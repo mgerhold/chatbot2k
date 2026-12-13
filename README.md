@@ -542,6 +542,7 @@ chatbot2k/
 ├── templates/              # Jinja2 HTML templates
 ├── static/                 # CSS, JS, images
 ├── migrations/             # Alembic database migrations
+├── deploy/backup/          # Backup and restore scripts for the deployed instance
 ├── data/                   # Runtime data (soundboard files, etc.)
 └── tests/                  # Test suite
 ```
@@ -553,6 +554,12 @@ chatbot2k/
 - **Command Handlers** – Pluggable handlers for different command types
 - **Scripting Engine** – Full lexer/parser/interpreter for custom language
 - **Broadcaster** – System for posting messages repeatedly at a specified interval
+
+### Backups
+
+The deployed instance is backed up weekly (and before every deploy) into an encrypted ZIP file that
+is uploaded to OneDrive. See [deploy/backup/README.md](deploy/backup/README.md) for installation and
+restore instructions.
 
 ---
 
