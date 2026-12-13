@@ -145,6 +145,8 @@ for path in "${RESTORED_PATHS[@]}"; do
     chown -R "$OWNER" "${DEPLOY_DIR}/${path}"
   fi
 done
+# The secrets are only read by docker compose (as the owner or root), whatever mode the backup has.
+chmod 600 "${DEPLOY_DIR}/.env"
 trap - ERR
 
 # --- Start the bot (the entrypoint migrates an older database to the current schema) ---

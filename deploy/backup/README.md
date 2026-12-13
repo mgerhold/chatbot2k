@@ -13,7 +13,7 @@ All paths are relative to the deployment directory (`/var/www/vhosts/coder2k.net
 | `storage/database.sqlite` | The database, as a consistent snapshot taken with SQLite's online backup API while the bot keeps running |
 | `static/` | Soundboard and entrance-sound files (`static/soundboard/`) and the static files served by the bot |
 | `data/` | Files read by scripts (`DATA_ROOT_PATH`) |
-| `.env` | All secrets, including the Twitch tokens that the bot refreshes itself |
+| `.env` | All secrets (restored with mode `0600`) |
 | `compose.yml`, `deploy.env` | Enough to set up the bot on a fresh server |
 | `manifest.txt` | Time, host, running image and Alembic revision (informational) |
 
