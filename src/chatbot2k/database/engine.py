@@ -831,12 +831,23 @@ class Database:
             return message is not None
 
     def upsert_user_profile(self, *, twitch_user_id: str, email: Optional[str]) -> None:
-        """Add a user profile with the given email."""
+        """Add a user profile with the given email, or update the email of an existing one. Changing or removing
+        the email resets its verification status."""
         with self._session() as s:
             user_profile = s.exec(select(UserProfile).where(UserProfile.twitch_user_id == twitch_user_id)).one_or_none()
             if user_profile is None:
                 user_profile = UserProfile(twitch_user_id=twitch_user_id, email=email)
             else:
+                previous_email: Final = user_profile.email
+                if email is None or previous_email is None or email.lower() != previous_email.lower():
+                    # A changed (or removed) email address has to be verified again. Verification links that
+                    # were sent to the previous address must not verify the new one.
+                    user_profile.email_is_verified = False
+                    s.exec(
+                        delete(EmailVerificationToken)
+                        .where(col(EmailVerificationToken.twitch_user_id) == twitch_user_id)
+                        .execution_options(synchronize_session=False)
+                    )
                 user_profile.email = email
             s.add(user_profile)
             s.commit()
