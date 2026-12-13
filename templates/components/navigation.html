@@ -1,0 +1,75 @@
+{% from "components/icons.html" import icon %}
+{% from "components/badges.html" import avatar, count_badge, notification_badge %}
+
+{#- App bar (Figma "Top app bar"): brand, notification bell with badge, account menu or login button. -#}
+{% macro app_bar() -%}
+<header class="app-bar">
+    <div class="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-3 px-4 lg:px-6">
+        <a href="/" class="flex min-h-11 min-w-0 items-center gap-3 rounded-sm text-fg no-underline">
+            <img src="/static/avatar.png" alt="" class="size-8 flex-none rounded-full" width="32" height="32">
+            <span class="truncate font-mono text-small">{{ bot_name }}</span>
+        </a>
+        <div class="flex flex-none items-center gap-2">
+            {%- if current_user %}
+            <a href="{{ request.app.url_path_for('viewer_dashboard_notifications') }}"
+               class="btn btn-icon btn-icon-only relative" data-notification-label data-testid="notification-bell"
+               aria-label="{{ 'Notifications, %d unread' % unread_notifications_count if unread_notifications_count > 0 else 'Notifications, %d total' % total_notifications_count }}">
+                {{ icon("bell") }}
+                {{ notification_badge(unread_notifications_count, total_notifications_count, overlay=True) }}
+            </a>
+            <button type="button" class="btn btn-icon gap-2 px-2" popovertarget="account-menu" data-testid="account-button"
+                    aria-label="Account menu for {{ current_user.display_name }}">
+                {{ avatar(profile_image_url, size=28) }}
+                <span class="hidden max-w-40 truncate text-fg min-[400px]:inline">{{ current_user.display_name }}</span>
+                {{ icon("chevron", size="sm") }}
+            </button>
+            {{ account_menu() }}
+            {%- else %}
+            {#- After logging in, return to the current page (unless that's the login page itself). -#}
+            {%- set current_page = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') %}
+            <a href="/login{% if request.url.path != '/login' %}?next={{ current_page | urlencode }}{% endif %}"
+               class="btn btn-primary" data-testid="login-link">Login</a>
+            {%- endif %}
+        </div>
+    </div>
+</header>
+{%- endmacro %}
+
+{#- Account menu (Popover API; closes with Esc and on outside clicks without any script). -#}
+{% macro account_menu() -%}
+<div id="account-menu" class="menu" popover>
+    <div class="flex items-center gap-3 px-3 pt-2 pb-3">
+        {{ avatar(profile_image_url, size=40) }}
+        <div class="min-w-0">
+            <p class="truncate font-medium">{{ current_user.display_name }}</p>
+            <p class="text-small text-fg-muted">Signed in with Twitch</p>
+        </div>
+    </div>
+    <div class="border-t border-divider pt-2">
+        <a class="menu-item" href="{{ request.app.url_path_for('viewer_dashboard') }}">{{ icon("user") }}<span>Viewer area</span></a>
+        {%- if is_broadcaster %}
+        <a class="menu-item" href="{{ request.app.url_path_for('admin_general_settings') }}">{{ icon("settings") }}<span>Admin</span>
+            {%- if pending_clips_count > 0 %}<span class="ml-auto">{{ count_badge(pending_clips_count, label="%d pending clips" % pending_clips_count) }}</span>{% endif %}</a>
+        {%- endif %}
+        <a class="menu-item menu-item-danger" href="/auth/twitch/logout">{{ icon("x") }}<span>Log out</span></a>
+    </div>
+</div>
+{%- endmacro %}
+
+{#- Sidebar item (desktop navigation). -#}
+{% macro nav_item(href, label, icon_name, active=False, badge=None, badge_attrs={}) -%}
+<a class="nav-item" href="{{ href }}"{% if active %} aria-current="page"{% endif %}>
+    {{ icon(icon_name) }}<span>{{ label }}</span>
+    {%- if badge %}{{ count_badge(badge, label="%d pending" % badge, attrs=badge_attrs) }}{% endif %}
+</a>
+{%- endmacro %}
+
+{#- Bottom navigation item (mobile). Renders a button instead of a link when `attrs` opens a dialog. -#}
+{% macro bottom_nav_item(label, icon_name, href=None, active=False, badge=None, badge_html=None, attrs={}) -%}
+{%- if href %}<a class="bottom-nav-item" href="{{ href }}"{% if active %} aria-current="page"{% endif %}{% if attrs %} {{ attrs | xmlattr }}{% endif %}>
+{%- else %}<button type="button" class="bottom-nav-item"{% if attrs %} {{ attrs | xmlattr }}{% endif %}>{% endif %}
+    <span class="bottom-nav-icon">{{ icon(icon_name) }}
+        {%- if badge_html %}{{ badge_html }}{% elif badge %}{{ count_badge(badge, label="%d pending" % badge) }}{% endif %}</span>
+    <span>{{ label }}</span>
+{%- if href %}</a>{% else %}</button>{% endif %}
+{%- endmacro %}

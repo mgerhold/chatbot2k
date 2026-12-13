@@ -1,0 +1,22 @@
+{% from "components/icons.html" import icon as render_icon %}
+
+{#- Button (Figma component "Button").
+    variant: primary | secondary | ghost | danger | icon (raised square, for toolbars)
+    icon: optional leading icon; icon_only: show only the icon (`label` is still read by screen readers).
+    href: renders a link that looks like a button (ignored when disabled).
+    loading: shows a spinner. While htmx sends a form, its submit button shows the spinner automatically.
+    attrs: extra attributes, e.g. {"hx-post": url, "data-dialog-open": "reject-dialog"}. -#}
+{% macro button(label, variant="secondary", type="button", icon=None, icon_only=False, href=None, block=False,
+                loading=False, disabled=False, class="", attrs={}) -%}
+{%- set classes = "btn btn-" ~ variant ~ (" btn-icon-only" if icon_only else "") ~ (" btn-block" if block else "") ~ (" " ~ class if class else "") -%}
+{%- set inner -%}
+    <svg class="icon icon-spin btn-spinner" aria-hidden="true"><use href="/static/icons.svg#spin"></use></svg>
+    {%- if icon %}{{ render_icon(icon, class="btn-leading-icon") }}{% endif %}
+    {%- if icon_only %}<span class="sr-only">{{ label }}</span>{% else %}<span>{{ label }}</span>{% endif %}
+{%- endset -%}
+{% if href and not disabled -%}
+<a href="{{ href }}" class="{{ classes }}"{% if attrs %} {{ attrs | xmlattr }}{% endif %}>{{ inner }}</a>
+{%- else -%}
+<button type="{{ type }}" class="{{ classes }}"{% if disabled %} disabled{% endif %}{% if loading %} aria-busy="true"{% endif %}{% if attrs %} {{ attrs | xmlattr }}{% endif %}>{{ inner }}</button>
+{%- endif %}
+{%- endmacro %}

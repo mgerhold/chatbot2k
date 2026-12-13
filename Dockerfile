@@ -5,7 +5,11 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY frontend ./frontend
 COPY scripts ./scripts
-RUN mkdir -p static/js && npm run build
+# Tailwind scans the templates for the CSS classes in use.
+COPY templates ./templates
+# The old stylesheet is bundled into app.css until the redesign is complete (see #257).
+COPY static/style.css ./static/style.css
+RUN mkdir -p static/js static/css static/fonts && npm run build
 
 # Stage 2: Final runtime image
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim
@@ -28,6 +32,8 @@ RUN chmod +x /app/entrypoint.sh
 
 # Copy built frontend assets from builder stage
 COPY --from=frontend-builder /app/static/js ./static/js
+COPY --from=frontend-builder /app/static/css ./static/css
+COPY --from=frontend-builder /app/static/fonts ./static/fonts
 
 # Create venv and install deps + the project
 RUN uv sync --frozen --no-dev

@@ -1,0 +1,66 @@
+{% from "components/icons.html" import icon %}
+
+{#- Count badge (Figma "Count badge"): prominent for unread items, muted for totals. -#}
+{% macro count_badge(count, muted=False, overlay=False, label=None, attrs={}) -%}
+<span class="count-badge{% if muted %} count-badge-muted{% endif %}{% if overlay %} count-badge-overlay{% endif %}"
+      {%- if attrs %} {{ attrs | xmlattr }}{% endif %}>{% if label %}<span aria-hidden="true">{{ count }}</span><span class="sr-only">{{ label }}</span>{% else %}{{ count }}{% endif %}</span>
+{%- endmacro %}
+
+{#- Notification count: the unread count if there is one, otherwise the total in the muted style. Every badge
+    marked with data-notification-badge is updated by `window.chatbot2k.setNotificationCounts()`. -#}
+{% macro notification_badge(unread, total, overlay=False) -%}
+{%- set count = unread if unread > 0 else total -%}
+<span class="count-badge{% if unread == 0 %} count-badge-muted{% endif %}{% if overlay %} count-badge-overlay{% endif %}"
+      data-notification-badge aria-hidden="true"{% if count == 0 %} hidden{% endif %}>{{ count }}</span>
+{%- endmacro %}
+
+{#- Small rounded label. tone: None | accent | info | warning | success | danger -#}
+{% macro pill(text, tone=None, icon_name=None) -%}
+<span class="pill{% if tone %} pill-{{ tone }}{% endif %}">{% if icon_name %}{{ icon(icon_name, size="xs") }}{% endif %}{{ text }}</span>
+{%- endmacro %}
+
+{#- Permission badge (Figma "Permission badge"): User / Moderator / Administrator. -#}
+{% macro permission_badge(level) -%}
+{%- set tones = {"Moderator": "info", "Administrator": "warning"} -%}
+{{ pill(level, tones.get(level)) }}
+{%- endmacro %}
+
+{#- Privacy badge of a pending clip. -#}
+{% macro privacy_badge(name_visible) -%}
+{{ pill("Name visible after approval" if name_visible else "Name deleted after approval") }}
+{%- endmacro %}
+
+{#- Command chip (Figma "Command chip"): monospace, wraps long usage strings such as
+    "!command [add|add-script|update|remove] <parameters>...". -#}
+{% macro command_chip(text) -%}
+<code class="command-chip">{{ text }}</code>
+{%- endmacro %}
+
+{#- Round avatar. The image lies on top of a placeholder icon; if it's missing or fails to load (Twitch avatars
+    can), the placeholder stays visible. `alt=""` because the name is always shown next to it. -#}
+{% macro avatar(url=None, size=32) -%}
+<span class="avatar avatar-fallback relative overflow-hidden" style="width: {{ size }}px; height: {{ size }}px">
+    {{- icon("user", size="sm") -}}
+    {%- if url %}<img class="absolute inset-0 size-full object-cover" src="{{ url }}" alt="" loading="lazy" referrerpolicy="no-referrer">{% endif -%}
+</span>
+{%- endmacro %}
+
+{#- Twitch user chip (Figma "Twitch user chip"): 32 px avatar with a placeholder when the image is missing or
+    fails to load, and the display name, truncated with an ellipsis. Links to the Twitch channel when `login` is
+    given. `hidden=True` shows "—" (the uploader chose not to be named). -#}
+{% macro user_chip(display_name, login=None, avatar_url=None, hidden=False, link=True) -%}
+{%- if hidden -%}
+<span class="user-chip text-fg-muted"><span aria-hidden="true">—</span><span class="sr-only">Uploader hidden</span></span>
+{%- else -%}
+{%- set inner -%}
+    {{- avatar(avatar_url) -}}
+    <span class="user-chip-name">{{ display_name }}</span>
+{%- endset -%}
+{%- if link and login -%}
+<a class="user-chip" href="https://www.twitch.tv/{{ login | urlencode }}" target="_blank" rel="noopener noreferrer"
+   title="{{ display_name }} on Twitch">{{ inner }}<span class="sr-only"> (opens Twitch in a new tab)</span>{{ icon("external", size="xs", class="flex-none text-fg-muted") }}</a>
+{%- else -%}
+<span class="user-chip">{{ inner }}</span>
+{%- endif -%}
+{%- endif -%}
+{%- endmacro %}

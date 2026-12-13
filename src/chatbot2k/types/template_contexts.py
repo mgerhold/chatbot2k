@@ -132,6 +132,7 @@ class AdminDashboardActivePage(StrEnum):
     ENTRANCE_SOUNDS = "entrance_sounds"
     AUTOMATIC_SHOUTOUTS = "automatic_shoutouts"
     EVENT_ACTIONS = "event_actions"
+    COMPONENTS = "components"
 
 
 class AdminContext(CommonContext):

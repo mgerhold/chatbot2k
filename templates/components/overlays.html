@@ -1,0 +1,52 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import textarea_field %}
+
+{#- Dialog / sheet on the native <dialog> element (Figma "Admin record, sheet & dialog"): a bottom sheet below
+    768 px, a centred dialog above. Open it with a button that has `data-dialog-open="<id>"`; it closes with Esc, the
+    close button, a click on the backdrop, or the server's `closeDialogs` trigger (frontend/components/dialog.js).
+
+    Usage:
+        {% call dialog("edit-clip", "Edit !bonk") %}…form…{% endcall %}
+-#}
+{% macro dialog(id, title, wide=False, fullscreen=False, reset_on_close=False, class="") -%}
+<dialog id="{{ id }}" class="dialog{% if wide %} dialog-wide{% endif %}{% if fullscreen %} dialog-fullscreen{% endif %}{% if class %} {{ class }}{% endif %}"
+        aria-labelledby="{{ id }}-title"{% if reset_on_close %} data-reset-on-close{% endif %}>
+    <div>
+        {%- if not fullscreen %}<div class="dialog-handle" aria-hidden="true"></div>{% endif %}
+        <div class="dialog-header">
+            <h2 class="dialog-title" id="{{ id }}-title">{{ title }}</h2>
+            {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+        </div>
+        <div class="dialog-body">
+            {{ caller() }}
+        </div>
+    </div>
+</dialog>
+{%- endmacro %}
+
+{#- Confirmation dialog for destructive actions (Figma "Admin record, sheet & dialog", patterns "Confirm delete"
+    and "Reject with reason"). Posts to `action`; with `htmx=True` the form is sent with htmx, so the page doesn't
+    reload and the server can answer with a toast and the `closeDialogs` trigger.
+
+    reason: optional text field, e.g. {"name": "reason", "label": "Rejection reason", "hint": "This message will be
+            sent to the uploader.", "max_length": 500, "placeholder": "Tell the viewer why…"}
+    hx_attrs: extra htmx attributes for the form (e.g. {"hx-target": "#clip-12", "hx-swap": "outerHTML"}). -#}
+{% macro confirm_dialog(id, title, message, action, confirm_label, confirm_variant="danger", cancel_label="Cancel",
+                        reason=None, htmx=True, hx_attrs={}) -%}
+{% call dialog(id, title, reset_on_close=True) %}
+<form method="post" action="{{ action }}" class="flex flex-col gap-4"
+      {%- if htmx %} hx-post="{{ action }}"{% endif %}{% if hx_attrs %} {{ hx_attrs | xmlattr }}{% endif %}>
+    {%- if message %}<p class="text-fg-secondary">{{ message }}</p>{% endif %}
+    {%- if reason %}
+    {{ textarea_field(reason.name, reason.label, id=id ~ "-" ~ reason.name, rows=3, optional=True,
+                      help=reason.get("hint"), placeholder=reason.get("placeholder"),
+                      max_length=reason.get("max_length")) }}
+    {%- endif %}
+    <div class="dialog-actions">
+        {{ button(cancel_label, variant="secondary", attrs={"data-dialog-close": ""}) }}
+        {{ button(confirm_label, variant=confirm_variant, type="submit") }}
+    </div>
+</form>
+{% endcall %}
+{%- endmacro %}

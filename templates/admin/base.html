@@ -1,169 +1,84 @@
 {% extends "base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/navigation.html" import nav_item, bottom_nav_item with context %}
+{% from "components/overlays.html" import dialog %}
+
+{#- Admin layout: sidebar from 1024 px; below that a bottom navigation with the live tools (Queue, Soundboard)
+    and "More", which opens a full-screen menu with all sections and the account links. -#}
+
+
+
+{% block body_class %}has-bottom-nav{% endblock %}
 
 {% block head_extra %}
+{#- Styles still used by the admin pages that haven't been redesigned yet (#251–#256). -#}
 <style>
-    .dashboard-container {
-        display: flex;
-        gap: 2rem;
-        margin-top: 2rem;
-    }
-
-    .dashboard-sidebar {
-        flex: 0 0 250px;
-        background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        padding: 1.5rem;
-        height: fit-content;
-        position: sticky;
-        top: 80px;
-    }
-
-    .dashboard-sidebar h2 {
-        margin: 0 0 1rem 0;
-        font-size: 1.2rem;
-        font-weight: 600;
-        color: var(--text);
-    }
-
-    .dashboard-nav {
-        list-style: none;
-        padding: 0;
-        margin: 0;
-    }
-
-    .dashboard-nav li {
-        margin-bottom: 0.5rem;
-    }
-
-    .dashboard-nav a {
-        display: block;
-        padding: 0.75rem 1rem;
-        color: var(--link);
-        text-decoration: none;
-        border-radius: 6px;
-        transition: background 0.2s ease, color 0.15s ease;
-        font-weight: 500;
-    }
-
-    .dashboard-nav a:hover,
-    .dashboard-nav a:focus-visible {
-        background: rgba(96, 165, 250, 0.12);
-        color: var(--link-hover);
-    }
-
-    .dashboard-nav a.active {
-        background: rgba(96, 165, 250, 0.2);
-        color: var(--accent);
-        font-weight: 600;
-    }
-
-    .nav-badge {
-        display: inline-block;
-        margin-left: 0.5rem;
-        padding: 0.125rem 0.5rem;
-        background: #ef4444;
-        color: white;
-        border-radius: 10px;
-        font-size: 0.75rem;
-        font-weight: 600;
-        line-height: 1;
-    }
-
-    .dashboard-content {
-        flex: 1;
-        min-width: 0;
-    }
-
-    .dashboard-header {
-        margin-bottom: 2rem;
-    }
-
-    .dashboard-header h1 {
-        margin: 0 0 0.5rem 0;
-        font-size: 2rem;
-        font-weight: 700;
-    }
-
-    .dashboard-header p {
-        margin: 0;
-        color: var(--muted);
-        font-size: 1.1rem;
-    }
-
-    @media (max-width: 768px) {
-        .dashboard-container {
-            flex-direction: column;
-        }
-
-        .dashboard-sidebar {
-            position: static;
-            flex: none;
-        }
-    }
+    .dashboard-header { margin-bottom: 2rem; }
+    .dashboard-header h1 { margin: 0 0 0.5rem 0; font-size: 2rem; font-weight: 700; line-height: 1.2; }
+    .dashboard-header p { margin: 0; color: var(--cb-fg-secondary); font-size: 1.1rem; }
 </style>
 {% endblock %}
 
-{% block content %}
-<div class="dashboard-container">
-    <aside class="dashboard-sidebar">
-        <h2>Admin Dashboard</h2>
-        <nav>
-            <ul class="dashboard-nav">
-                <li>
-                    <a href="{{ request.app.url_path_for('admin_general_settings') }}" class="{% if active_page == 'general_settings' %}active{% endif %}">
-                        General Settings
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ request.app.url_path_for('admin_constants') }}" class="{% if active_page == 'constants' %}active{% endif %}">
-                        Constants
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ request.app.url_path_for('admin_broadcasts') }}" class="{% if active_page == 'broadcasts' %}active{% endif %}">
-                        Broadcasts
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ request.app.url_path_for('admin_live_notifications') }}" class="{% if active_page == 'live_notifications' %}active{% endif %}">
-                        Live Notifications
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ request.app.url_path_for('admin_soundboard') }}" class="{% if active_page == 'soundboard' %}active{% endif %}">
-                        Soundboard
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ request.app.url_path_for('admin_pending_clips') }}" class="{% if active_page == 'pending_clips' %}active{% endif %}">
-                        Pending Clips
-                        {% if pending_clips_count > 0 %}
-                        <span class="nav-badge">{{ pending_clips_count }}</span>
-                        {% endif %}
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ request.app.url_path_for('admin_entrance_sounds') }}" class="{% if active_page == 'entrance_sounds' %}active{% endif %}">
-                        Entrance Sounds
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ request.app.url_path_for('admin_automatic_shoutouts') }}" class="{% if active_page == 'automatic_shoutouts' %}active{% endif %}">
-                        Automatic Shoutouts
-                    </a>
-                </li>
-                <li>
-                    <a href="{{ request.app.url_path_for('admin_event_actions') }}" class="{% if active_page == 'event_actions' %}active{% endif %}">
-                        Event Actions
-                    </a>
-                </li>
-            </ul>
+
+
+{% block page %}
+{% set admin_sections = [
+    ("pending_clips", "Pending Clips", "admin_pending_clips", "queue"),
+    ("soundboard", "Soundboard", "admin_soundboard", "volume"),
+    ("general_settings", "General Settings", "admin_general_settings", "settings"),
+    ("constants", "Constants", "admin_constants", "code"),
+    ("broadcasts", "Broadcasts", "admin_broadcasts", "clock"),
+    ("live_notifications", "Live Notifications", "admin_live_notifications", "bell"),
+    ("entrance_sounds", "Entrance Sounds", "admin_entrance_sounds", "play"),
+    ("automatic_shoutouts", "Automatic Shoutouts", "admin_automatic_shoutouts", "user"),
+    ("event_actions", "Event Actions", "admin_event_actions", "alert"),
+    ("components", "Component Review", "admin_components", "edit"),
+] %}
+
+{% macro section_links() -%}
+{%- for key, label, route, icon_name in admin_sections %}
+{{ nav_item(request.app.url_path_for(route), label, icon_name, active=(active_page == key),
+            badge=(pending_clips_count if key == "pending_clips" and pending_clips_count > 0 else None)) }}
+{%- endfor %}
+{%- endmacro %}
+
+<div class="mx-auto flex w-full max-w-[1440px] flex-1">
+    <aside class="hidden w-64 flex-none border-r border-divider lg:block">
+        <nav class="sticky top-[var(--cb-app-bar-height)] flex flex-col gap-1 p-3" aria-label="Admin sections">
+            <p class="eyebrow px-3 pt-2 pb-3">Broadcaster workspace</p>
+            {{ section_links() }}
         </nav>
     </aside>
 
-    <main class="dashboard-content">
-        {% block dashboard_content %}{% endblock %}
-    </main>
+    <div class="flex min-w-0 flex-1 flex-col">
+        <main id="main" class="flex-1 px-4 pt-6 pb-8 md:px-6 lg:px-8 lg:pt-8 lg:pb-10">
+            {% block dashboard_content %}{% endblock %}
+        </main>
+        <div class="pb-[calc(var(--cb-bottom-nav-height)+env(safe-area-inset-bottom))] lg:pb-0">
+            {{ self.footer() }}
+        </div>
+    </div>
 </div>
+
+<nav class="bottom-nav" aria-label="Admin">
+    {{ bottom_nav_item("Queue", "queue", href=request.app.url_path_for("admin_pending_clips"),
+                       active=(active_page == "pending_clips"),
+                       badge=(pending_clips_count if pending_clips_count > 0 else None)) }}
+    {{ bottom_nav_item("Soundboard", "volume", href=request.app.url_path_for("admin_soundboard"),
+                       active=(active_page == "soundboard")) }}
+    {{ bottom_nav_item("More", "menu", attrs={"data-dialog-open": "admin-more", "aria-expanded": "false",
+                                              "aria-haspopup": "dialog"}) }}
+</nav>
+
+{% call dialog("admin-more", "Admin menu", fullscreen=True) %}
+<nav class="flex flex-col gap-1" aria-label="All admin sections">
+    {{ section_links() }}
+</nav>
+<div class="border-t border-divider pt-4">
+    <p class="eyebrow px-3 pb-2">Account</p>
+    <a class="menu-item" href="/">{{ icon("wave") }}<span>Public site</span>{{ icon("chevron", size="sm", class="ml-auto -rotate-90 text-fg-muted") }}</a>
+    <a class="menu-item" href="{{ request.app.url_path_for('viewer_dashboard') }}">{{ icon("user") }}<span>Viewer area</span>{{ icon("chevron", size="sm", class="ml-auto -rotate-90 text-fg-muted") }}</a>
+    <a class="menu-item menu-item-danger" href="/auth/twitch/logout">{{ icon("x") }}<span>Log out</span></a>
+</div>
+{% endcall %}
 {% endblock %}

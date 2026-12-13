@@ -1,0 +1,33 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+
+{#- Inline alert / banner (Figma "Toast & inline banner", pattern "Inline banner").
+    tone: info | success | warning | danger. Use role="alert" (`urgent=True`) only for errors that just happened. -#}
+{% macro alert(title, message=None, tone="info", urgent=False, id=None) -%}
+<div class="alert alert-{{ tone }}"{% if id %} id="{{ id }}"{% endif %} role="{{ 'alert' if urgent else 'status' }}">
+    {{ icon("check" if tone == "success" else "alert") }}
+    <div class="min-w-0">
+        <p class="alert-title">{{ title }}</p>
+        {%- if message %}<p class="alert-message">{{ message }}</p>{% endif %}
+        {%- if caller is defined %}<div class="alert-message">{{ caller() }}</div>{% endif %}
+    </div>
+</div>
+{%- endmacro %}
+
+{#- Empty state (Figma "Empty state"): icon, title, one sentence and an optional call to action. -#}
+{% macro empty_state(title, message, icon_name="inbox", action_label=None, action_href=None, action_attrs={}) -%}
+<div class="empty-state">
+    {{ icon(icon_name) }}
+    <p class="empty-state-title">{{ title }}</p>
+    <p class="empty-state-message">{{ message }}</p>
+    {%- if action_label %}
+    <div class="mt-2">{{ button(action_label, variant="primary", href=action_href, attrs=action_attrs) }}</div>
+    {%- endif %}
+</div>
+{%- endmacro %}
+
+{#- Toasts that should appear when the page loads (e.g. after a redirect without htmx).
+    `toasts` is a list of {"kind": ..., "title": ..., "message": ...}. -#}
+{% macro initial_toasts(toasts) -%}
+{%- if toasts %}<script type="application/json" data-initial-toasts>{{ toasts | tojson }}</script>{% endif -%}
+{%- endmacro %}
