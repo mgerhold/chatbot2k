@@ -1394,6 +1394,8 @@ async def add_event_action(
         if not twitch_user_id.strip():
             raise HTTPException(status_code=400, detail="Twitch user ID is required for specific entries")
         target_user_id = twitch_user_id.strip()
+        if any(action.twitch_user_id == target_user_id for action in app_state.database.get_raid_event_actions()):
+            raise HTTPException(status_code=400, detail="An event action for this streamer already exists")
 
     # Validate that at least one action is specified
     chat_msg: Final = chat_message.strip() if chat_message.strip() else None
