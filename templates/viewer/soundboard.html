@@ -591,11 +591,11 @@
                 type="file" 
                 id="file" 
                 name="file" 
-                accept="audio/*,video/*" 
+                accept="{{ clip_upload_accept_attribute }}" 
                 required
                 {% if not user_can_upload %}disabled{% endif %}
             >
-            <small>Upload an audio or video file for the soundboard clip.</small>
+            <small>Upload an audio or video file for the soundboard clip. Accepted formats: {{ clip_upload_accepted_formats }} (maximum {{ max_clip_upload_size_megabytes }} MB).</small>
         </div>
 
         <div class="checkbox-group">

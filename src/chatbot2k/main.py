@@ -3,6 +3,7 @@ import logging
 import signal
 from collections.abc import AsyncGenerator
 from collections.abc import Callable
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from contextlib import suppress
 from http import HTTPStatus
@@ -15,6 +16,10 @@ from urllib.parse import urlencode
 import uvicorn
 from fastapi import FastAPI
 from fastapi import HTTPException
+from fastapi.exception_handlers import http_exception_handler as default_http_exception_handler
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
 from starlette.responses import Response
@@ -88,22 +93,81 @@ app: Final = FastAPI(lifespan=lifespan)
 templates: Final = Jinja2Templates(directory="templates")
 
 
-@app.exception_handler(HTTPException)
-async def http_exception_handler(request: Request, exc: HTTPException) -> Response:
-    """Handle HTTP exceptions by rendering an error page instead of JSON."""
+async def _render_error_page(
+    request: Request,
+    *,
+    error_detail: str,
+    status_code: int,
+    headers: Optional[Mapping[str, str]] = None,
+) -> Response:
     app_state: Final = get_app_state()
     common_context: Final = await get_common_context(get_current_user(request, app_state), app_state)
 
     context: Final = ErrorContext(
         **common_context.model_dump(),
-        error_detail=exc.detail,
+        error_detail=error_detail,
     )
 
     return templates.TemplateResponse(
         request=request,
         name="error.html",
         context=context.model_dump(),
+        status_code=status_code,
+        headers=headers,
+    )
+
+
+def _accepts_html(request: Request) -> bool:
+    """Whether the request was made by a browser (e.g. opening a page or submitting a form) instead of, e.g.,
+    a `fetch()` call expecting JSON."""
+    return "text/html" in request.headers.get("accept", "")
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException) -> Response:
+    """Handle HTTP exceptions by rendering an error page instead of JSON."""
+    return await _render_error_page(request, error_detail=exc.detail, status_code=exc.status_code)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def starlette_http_exception_handler(request: Request, exc: StarletteHTTPException) -> Response:
+    """Handle HTTP exceptions raised by Starlette itself (e.g. 404 for unknown routes) by rendering an error page
+    for browsers. Other clients get the default JSON response."""
+    if not _accepts_html(request):
+        return await default_http_exception_handler(request, exc)
+    error_detail: Final = "Page not found" if exc.status_code == HTTPStatus.NOT_FOUND else exc.detail
+    return await _render_error_page(
+        request,
+        error_detail=error_detail,
         status_code=exc.status_code,
+        headers=exc.headers,
+    )
+
+
+def _summarize_validation_errors(exc: RequestValidationError, *, max_errors: int = 3) -> str:
+    """Returns a short, human-readable summary of the validation errors, e.g. "file: Field required"."""
+    summaries: Final[list[str]] = []
+    for error in exc.errors()[:max_errors]:
+        location = [
+            str(part) for part in error.get("loc", ()) if part not in ("body", "query", "path", "header", "cookie")
+        ]
+        message = str(error.get("msg", "Invalid value"))
+        summaries.append(f"{'.'.join(location)}: {message}" if location else message)
+    if len(exc.errors()) > max_errors:
+        summaries.append("...")
+    return "; ".join(summaries)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> Response:
+    """Handle request validation errors (e.g. missing form fields) by rendering an error page for browsers.
+    Other clients get the default JSON response."""
+    if not _accepts_html(request):
+        return await request_validation_exception_handler(request, exc)
+    return await _render_error_page(
+        request,
+        error_detail=f"Invalid request: {_summarize_validation_errors(exc)}",
+        status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
     )
 
 

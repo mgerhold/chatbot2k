@@ -49,6 +49,7 @@ from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.auth import resolve_broadcaster_id
 from chatbot2k.utils.email import send_email
 from chatbot2k.utils.mime_types import get_file_extension_by_mime_type
+from chatbot2k.utils.mime_types import read_uploaded_clip
 from chatbot2k.utils.notifications import notify_user
 
 router: Final = APIRouter(prefix="/viewer", dependencies=[Depends(get_authenticated_user)])
@@ -441,10 +442,7 @@ async def upload_pending_soundboard_clip(
     if not file.filename:
         raise HTTPException(status_code=400, detail="No file uploaded")
 
-    try:
-        contents: Final = await file.read()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to read file: {e}") from e
+    contents: Final = await read_uploaded_clip(file)
 
     detected_extension: Final = await get_file_extension_by_mime_type(contents)
     if detected_extension is None:
