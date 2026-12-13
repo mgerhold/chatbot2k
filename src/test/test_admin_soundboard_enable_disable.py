@@ -15,6 +15,7 @@ from chatbot2k.routes import commands
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPT_ATTRIBUTE
 
 
 class _FakeDatabase:
@@ -90,3 +91,13 @@ def test_post_enables_the_soundboard() -> None:
 
     assert response.status_code == 200
     assert app_state.is_soundboard_enabled is True
+
+
+def test_upload_form_only_offers_accepted_formats_and_states_the_size_limit() -> None:
+    client = _make_client(_FakeAppState())
+
+    response = client.get("/admin/soundboard")
+
+    assert response.status_code == 200
+    assert f'accept="{CLIP_UPLOAD_ACCEPT_ATTRIBUTE}"' in response.text
+    assert "Accepted formats: MP3, WAV, OGG, FLAC, AAC, M4A, MP4, WEBM (maximum 25 MB)" in response.text

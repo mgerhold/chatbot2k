@@ -23,6 +23,7 @@ from chatbot2k.types.commands import SendTwitchBroadcastCommand
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import NewPendingClipEmailContext
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils import mime_types
 from chatbot2k.utils import notifications
 
 _BROADCASTER_ID = "1000"
@@ -211,3 +212,29 @@ def test_upload_posts_chat_message_even_if_broadcaster_cannot_be_resolved(
     assert _upload(client) == 303
 
     assert command_queue.qsize() == 1
+
+
+def test_upload_rejects_files_that_are_too_large(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(mime_types, "MAX_CLIP_UPLOAD_SIZE_BYTES", 8)
+    database = _FakeDatabase(broadcaster_profile=None)
+    client = _make_client(monkeypatch, tmp_path, database, broadcaster_id=_BROADCASTER_ID)
+
+    response = client.post(
+        "/viewer/soundboard/upload",
+        data={"command_name": "boom", "agree_terms": "on"},
+        files={"file": ("boom.mp3", b"123456789", "audio/mpeg")},
+    )
+
+    assert response.status_code == 413
+    assert response.json() == {"detail": "File is too large (maximum 25 MB)."}
+    assert database.pending_clips == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_upload_accepts_files_at_the_size_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(mime_types, "MAX_CLIP_UPLOAD_SIZE_BYTES", len(b"fake audio"))
+    database = _FakeDatabase(broadcaster_profile=None)
+    client = _make_client(monkeypatch, tmp_path, database, broadcaster_id=_BROADCASTER_ID)
+
+    assert _upload(client) == 303
+    assert database.pending_clips == ["<i>boom</i>"]

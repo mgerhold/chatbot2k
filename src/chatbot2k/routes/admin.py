@@ -64,6 +64,7 @@ from chatbot2k.utils.command_aliases import get_aliases
 from chatbot2k.utils.discord import get_available_discord_text_channels
 from chatbot2k.utils.markdown import markdown_to_sanitized_html
 from chatbot2k.utils.mime_types import get_file_extension_by_mime_type
+from chatbot2k.utils.mime_types import read_uploaded_clip
 from chatbot2k.utils.notifications import notify_user
 from chatbot2k.utils.soundboard import get_soundboard_clip_uploaded_at
 from chatbot2k.utils.soundboard import sort_order_to_reverse
@@ -740,10 +741,7 @@ async def upload_soundboard_clip(
     if not file.filename:
         raise HTTPException(status_code=400, detail="No file uploaded")
 
-    try:
-        contents: Final = await file.read()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to read file: {e}") from e
+    contents: Final = await read_uploaded_clip(file)
 
     detected_extension: Final = await get_file_extension_by_mime_type(contents)
     if detected_extension is None:
@@ -1140,10 +1138,7 @@ async def upload_entrance_sound(
     file: Annotated[UploadFile, File()],
 ) -> Response:
     """Upload a new entrance sound for a user."""
-    try:
-        contents: Final = await file.read()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to read file: {e}") from e
+    contents: Final = await read_uploaded_clip(file)
 
     detected_extension: Final = await get_file_extension_by_mime_type(contents)
     if detected_extension is None:

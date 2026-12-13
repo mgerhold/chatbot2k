@@ -27,6 +27,9 @@ from chatbot2k.utils.auth import get_broadcaster_id
 from chatbot2k.utils.auth import get_user_profile_image_url
 from chatbot2k.utils.auth import is_user_broadcaster
 from chatbot2k.utils.auth import is_user_moderator
+from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPT_ATTRIBUTE
+from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPTED_FORMATS
+from chatbot2k.utils.mime_types import MAX_CLIP_UPLOAD_SIZE_MEGABYTES
 
 
 @cache
@@ -41,7 +44,12 @@ def get_templates() -> Jinja2Templates:
     templates_path: Final = Path(__file__).parent.parent.parent / "templates"
     if not templates_path.exists():
         raise FileNotFoundError(f"Templates directory not found: {templates_path}")
-    return Jinja2Templates(templates_path)
+    templates: Final = Jinja2Templates(templates_path)
+    # Used by the clip upload forms.
+    templates.env.globals["clip_upload_accept_attribute"] = CLIP_UPLOAD_ACCEPT_ATTRIBUTE  # type: ignore[reportArgumentType]
+    templates.env.globals["clip_upload_accepted_formats"] = CLIP_UPLOAD_ACCEPTED_FORMATS  # type: ignore[reportArgumentType]
+    templates.env.globals["max_clip_upload_size_megabytes"] = MAX_CLIP_UPLOAD_SIZE_MEGABYTES  # type: ignore[reportArgumentType]
+    return templates
 
 
 def get_current_user(
