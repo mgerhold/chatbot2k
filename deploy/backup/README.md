@@ -11,7 +11,7 @@ All paths are relative to the deployment directory (`/var/www/vhosts/coder2k.net
 | Path | Contents |
 |---|---|
 | `storage/database.sqlite` | The database, as a consistent snapshot taken with SQLite's online backup API while the bot keeps running |
-| `static/` | Soundboard and entrance-sound files (`static/soundboard/`) and the static files served by the bot |
+| `static/soundboard/` | Soundboard and entrance-sound files (the only part of `static/` that is mounted into the container) |
 | `data/` | Files read by scripts (`DATA_ROOT_PATH`) |
 | `.env` | All secrets (restored with mode `0600`) |
 | `compose.yml`, `deploy.env` | Enough to set up the bot on a fresh server |
@@ -100,8 +100,8 @@ The script:
 2. asks for the private key (input is hidden; the key is never written to disk) and decrypts the
    backup,
 3. shows the manifest and asks you to type `restore`,
-4. stops the bot and moves the current `.env`, `compose.yml`, `deploy.env`, `storage/`, `static/`
-   and `data/` to `pre-restore-<timestamp>/` in the deployment directory,
+4. stops the bot and moves the current `.env`, `compose.yml`, `deploy.env`, `storage/`,
+   `static/soundboard/` and `data/` to `pre-restore-<timestamp>/` in the deployment directory,
 5. puts the backed-up files in place, owned by the owner of the deployment directory, and
 6. starts the bot again. On startup, the bot migrates an older database to the current schema.
 

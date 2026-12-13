@@ -22,7 +22,8 @@ PRE_DEPLOY_REMOTE_MAX_AGE="90d"  # weekly backups are never deleted from OneDriv
 
 # Paths relative to DEPLOY_DIR. The database is not listed: it is snapshotted separately.
 DB_RELATIVE_PATH="storage/database.sqlite"
-OPTIONAL_PATHS=(compose.yml deploy.env static data)
+# Only static/soundboard/ is mounted into the container; the rest of static/ comes from the image.
+OPTIONAL_PATHS=(compose.yml deploy.env static/soundboard data)
 
 log() { printf '[%s] %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }

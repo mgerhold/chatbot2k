@@ -19,7 +19,9 @@ LOCK_FILE="${CHATBOT2K_LOCK_FILE:-/var/lock/backup_chatbot2k.lock}"
 DEFAULT_OWNER="${CHATBOT2K_OWNER:-deploy-chatbot2k:docker}"
 
 # Everything a backup contains, relative to DEPLOY_DIR (manifest.txt is informational only).
-RESTORED_PATHS=(.env compose.yml deploy.env storage static data)
+# Only static/soundboard/ is mounted into the container; the rest of static/ comes from the image.
+# Older backups that contain all of static/ restore fine: only their soundboard folder is used.
+RESTORED_PATHS=(.env compose.yml deploy.env storage static/soundboard data)
 
 log() { printf '[%s] %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
@@ -133,7 +135,8 @@ mkdir -p "$ASIDE_DIR"
 for path in "${RESTORED_PATHS[@]}"; do
   if [[ -e "${DEPLOY_DIR}/${path}" ]]; then
     log "Moving ${path} to ${ASIDE_DIR}/"
-    mv "${DEPLOY_DIR}/${path}" "${ASIDE_DIR}/"
+    mkdir -p "$(dirname "${ASIDE_DIR}/${path}")"
+    mv "${DEPLOY_DIR}/${path}" "${ASIDE_DIR}/${path}"
   fi
 done
 
@@ -141,7 +144,11 @@ done
 for path in "${RESTORED_PATHS[@]}"; do
   if [[ -e "${EXTRACTED}/${path}" ]]; then
     log "Restoring ${path}"
-    mv "${EXTRACTED}/${path}" "${DEPLOY_DIR}/"
+    parent="$(dirname "${DEPLOY_DIR}/${path}")"
+    if [[ ! -d "$parent" ]]; then
+      install -d -m 755 -o "${OWNER%%:*}" -g "${OWNER##*:}" "$parent"
+    fi
+    mv "${EXTRACTED}/${path}" "${DEPLOY_DIR}/${path}"
     chown -R "$OWNER" "${DEPLOY_DIR}/${path}"
   fi
 done
