@@ -447,8 +447,8 @@
         
         <div class="form-group">
             <label for="chat_message">Chat Message</label>
-            <input type="text" id="chat_message" name="chat_message" placeholder="e.g., Thanks for the raid @{raider}!">
-            <p class="help-text">Optional: Message to send in chat. Leave empty for no message.</p>
+            <input type="text" id="chat_message" name="chat_message" placeholder="e.g., Thanks for the raid, @{raider_name}, and welcome to all {raid_viewer_count} raiders!">
+            <p class="help-text">Optional: Message to send in chat. Leave empty for no message. Placeholders: <code>{raider_name}</code> (name of the raiding streamer), <code>{raid_viewer_count}</code> (number of raiding viewers).</p>
         </div>
         
         <div class="form-group">
@@ -518,7 +518,8 @@
             <div class="form-row-full">
                 <div class="form-group">
                     <label for="chat_message_{{ action.id }}">Chat Message</label>
-                    <input type="text" id="chat_message_{{ action.id }}" name="chat_message" value="{{ action.chat_message_to_send | e if action.chat_message_to_send else '' }}" placeholder="e.g., Thanks for the raid @{raider}!">
+                    <input type="text" id="chat_message_{{ action.id }}" name="chat_message" value="{{ action.chat_message_to_send | e if action.chat_message_to_send else '' }}" placeholder="e.g., Thanks for the raid, @{raider_name}, and welcome to all {raid_viewer_count} raiders!">
+                    <p class="help-text">Placeholders: <code>{raider_name}</code> (name of the raiding streamer), <code>{raid_viewer_count}</code> (number of raiding viewers).</p>
                 </div>
             </div>
             <div class="form-row-full">
