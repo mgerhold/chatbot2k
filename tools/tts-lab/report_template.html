@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f7f7f5; --panel: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e2e2dc;
+    --accent: #5b4bdb; --good: #1f8a4c; --bad: #c2372b; --warn: #b26b00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --panel: #1f1f1d; --text: #ececE8; --muted: #9a9a93; --line: #33332f;
+            --accent: #9a8cff; --good: #4cc67f; --bad: #ff6b5e; --warn: #f0a83a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 1280px; margin: 0 auto; padding: 24px 20px 64px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 40px 0 12px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); white-space: nowrap; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .scroll { overflow-x: auto; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin-bottom: 14px; }
+  .controls label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 13px; background: var(--panel); cursor: pointer; user-select: none; }
+  .chip input { margin: 0 4px 0 0; }
+  button { font: inherit; font-size: 13px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  .item { margin: 0 0 18px; }
+  .item-head { display: flex; gap: 10px; align-items: baseline; margin-bottom: 8px; }
+  .lang { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: var(--accent); color: #fff; text-transform: uppercase; }
+  .text { font-size: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 8px; }
+  .cell { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--bg); }
+  .cell .name { font-size: 13px; font-weight: 600; margin-bottom: 4px; min-height: 1.4em; }
+  .cell audio { width: 100%; height: 34px; }
+  .cell .meta { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .stars button { border: none; background: none; padding: 0 1px; font-size: 16px; color: var(--muted); }
+  .stars button.on { color: var(--warn); }
+  .err { color: var(--bad); font-size: 12px; }
+  .ok { color: var(--good); font-weight: 600; }
+  .no { color: var(--bad); font-weight: 600; }
+  .bar { display: inline-block; height: 8px; border-radius: 4px; background: var(--accent); vertical-align: middle; }
+  .notes { max-width: 380px; font-size: 12.5px; color: var(--muted); }
+  .note-bad { color: var(--bad); }
+  input[type=range] { width: 180px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<main>
+  <h1>TTS lab: comparison for chatbot2k (#283)</h1>
+  <div class="muted small" id="meta"></div>
+
+  <h2>Summary</h2>
+  <div class="panel scroll">
+    <table id="summary"></table>
+    <p class="muted small">
+      <b>RTF</b> (real-time factor) = synthesis time ÷ audio length; below 1 is faster than real time.
+      Measured on the CPUs listed above with no GPU. The server (AMD EPYC Milan VPS, 6 vCPUs) is expected to be
+      noticeably slower than a desktop CPU, so treat these as relative numbers until they are measured there.
+      <b>Peak RAM</b> is the whole process after loading and synthesizing. <b>Env</b> is the size of the Python environment
+      (≈ what the Docker image would add), <b>Models</b> is the downloaded weights of the whole engine (all voices).
+      <b>Rating</b> is your average from the stars below.
+    </p>
+  </div>
+
+  <h2>Listen</h2>
+  <div class="panel">
+    <div class="controls">
+      <span class="muted small">Language</span>
+      <label><input type="radio" name="lang" value="all" checked> all</label>
+      <label><input type="radio" name="lang" value="en"> English</label>
+      <label><input type="radio" name="lang" value="de"> German</label>
+      <label title="Hides the voice names and shuffles their order, so that you rate what you hear"><input type="checkbox" id="blind"> blind mode</label>
+      <button id="export">Export ratings</button>
+      <button id="clear">Clear ratings</button>
+    </div>
+    <div class="controls small" style="margin-bottom:6px">
+      <span class="muted">Voices</span>
+      <button id="filter-all">all</button>
+      <button id="filter-none">none</button>
+      <button id="filter-unrated" title="Only voices that have no rating yet">unrated</button>
+    </div>
+    <div class="chips" id="voice-filter"></div>
+  </div>
+  <div id="items" style="margin-top:16px"></div>
+
+  <h2>Language detection (Lingua, English vs. German)</h2>
+  <div class="panel">
+    <div class="controls">
+      <label>Mode
+        <select id="ld-mode"><option value="high">high accuracy</option><option value="low">low accuracy</option></select>
+      </label>
+      <label>Fallback below confidence <input type="range" id="ld-threshold" min="0.5" max="1" step="0.01" value="0.5"> <span id="ld-threshold-value"></span></label>
+      <label>Fallback language
+        <select id="ld-fallback"><option value="de">German</option><option value="en">English</option></select>
+      </label>
+      <span id="ld-score"></span>
+    </div>
+    <div class="scroll"><table id="langdetect"></table></div>
+    <p class="muted small">
+      <b>Expected</b> is what we would want the bot to pick. Language-neutral chat words (<i>gg</i>, <i>LUL</i>) count as the
+      channel's main language. When the top confidence is below the threshold, the fallback language is used instead.
+      <b>Sections</b> shows Lingua's split of mixed-language text: Supertonic and Pocket TTS could read each part in its own
+      language, but on short parts the split is unreliable.
+    </p>
+  </div>
+</main>
+
+<script type="application/json" id="data">__DATA__</script>
+<script>
+"use strict";
+const DATA = JSON.parse(document.getElementById("data").textContent);
+const RATINGS_KEY = "tts-lab-ratings";
+const ratings = JSON.parse(localStorage.getItem(RATINGS_KEY) || "{}");
+const voiceKey = (v) => `${v.engine}/${v.id}`;
+const enabled = new Set(DATA.voices.map(voiceKey));
+let langFilter = "all";
+let blind = false;
+
+const el = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const c of children) node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return node;
+};
+const fmt = (x, digits = 2) => (x == null || Number.isNaN(x) ? "–" : x.toFixed(digits));
+const mb = (bytes) => (bytes / 1024 / 1024).toFixed(0);
+const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
+
+function saveRatings() { localStorage.setItem(RATINGS_KEY, JSON.stringify(ratings)); renderSummary(); }
+
+document.getElementById("meta").textContent =
+  `Generated ${DATA.generated} on ${DATA.host}. CPUs used: ` +
+  [...new Set(DATA.voices.map((v) => v.cpu_affinity.join(",")))].join(" / ") + ".";
+
+function renderSummary() {
+  const table = document.getElementById("summary");
+  table.replaceChildren(el("tr", {},
+    el("th", {}, "Voice"), el("th", {}, "Lang"), el("th", { class: "num" }, "Load s"), el("th", { class: "num" }, "Warm-up s"),
+    el("th", { class: "num" }, "Mean RTF"), el("th", { class: "num" }, "Max RTF"), el("th", { class: "num" }, "Peak RAM MiB"),
+    el("th", { class: "num" }, "Models MB"), el("th", { class: "num" }, "Env MB"), el("th", { class: "num" }, "Rating"),
+    el("th", {}, "Notes")));
+  for (const v of DATA.voices) {
+    const ok = v.samples.filter((s) => !s.error);
+    const rtfs = ok.map((s) => s.rtf);
+    const rated = Object.entries(ratings).filter(([k]) => k.startsWith(voiceKey(v) + "|")).map(([, r]) => r);
+    const failed = v.samples.length - ok.length;
+    const notes = [v.engine_notes, v.notes].filter(Boolean).join(" ");
+    const noteCell = el("td", { class: "notes" + (/NC|non-?commercial|blizzard/i.test(notes) ? " note-bad" : "") }, notes);
+    if (failed) noteCell.prepend(el("span", { class: "err" }, `${failed} sentence(s) failed. `));
+    table.append(el("tr", {},
+      el("td", {}, v.label), el("td", {}, v.languages.join("+")),
+      el("td", { class: "num" }, fmt(v.load_seconds)), el("td", { class: "num" }, fmt(v.warmup_seconds)),
+      el("td", { class: "num" }, fmt(mean(rtfs))), el("td", { class: "num" }, fmt(Math.max(...rtfs))),
+      el("td", { class: "num" }, fmt(v.peak_rss_mib, 0)), el("td", { class: "num" }, mb(v.models_bytes)),
+      el("td", { class: "num" }, mb(v.python_env_bytes)),
+      el("td", { class: "num" }, rated.length ? `${fmt(mean(rated), 1)} (${rated.length})` : "–"),
+      noteCell));
+  }
+}
+
+function renderFilter() {
+  const box = document.getElementById("voice-filter");
+  box.replaceChildren();
+  for (const v of DATA.voices) {
+    const input = el("input", { type: "checkbox" });
+    input.checked = enabled.has(voiceKey(v));
+    input.addEventListener("change", () => { input.checked ? enabled.add(voiceKey(v)) : enabled.delete(voiceKey(v)); renderItems(); });
+    box.append(el("label", { class: "chip" }, input, v.label));
+  }
+}
+
+function setFilter(predicate) {
+  enabled.clear();
+  for (const v of DATA.voices) if (predicate(v)) enabled.add(voiceKey(v));
+  renderFilter(); renderItems();
+}
+const isRated = (v) => Object.keys(ratings).some((k) => k.startsWith(voiceKey(v) + "|"));
+
+function stars(key) {
+  const box = el("span", { class: "stars" });
+  const paint = () => [...box.children].forEach((b, i) => b.classList.toggle("on", i < (ratings[key] || 0)));
+  for (let i = 1; i <= 5; i++) {
+    box.append(el("button", { title: `${i}/5`, onclick: () => {
+      if (ratings[key] === i) delete ratings[key]; else ratings[key] = i;
+      paint(); saveRatings();
+    } }, "★"));
+  }
+  paint();
+  return box;
+}
+
+function shuffled(xs, seed) {
+  // Deterministic per item, so the order doesn't change while you listen.
+  const out = [...xs];
+  let s = [...seed].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+  for (let i = out.length - 1; i > 0; i--) {
+    s = (s * 1103515245 + 12345) >>> 0;
+    const j = s % (i + 1);
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+function renderItems() {
+  const container = document.getElementById("items");
+  container.replaceChildren();
+  for (const item of DATA.items) {
+    if (langFilter !== "all" && item.lang !== langFilter) continue;
+    let voices = DATA.voices.filter((v) => enabled.has(voiceKey(v)) && v.languages.includes(item.lang));
+    if (blind) voices = shuffled(voices, item.id);
+    const grid = el("div", { class: "grid" });
+    voices.forEach((v, index) => {
+      const sample = v.samples.find((s) => s.id === item.id);
+      const name = blind ? `Voice ${String.fromCharCode(65 + index)}` : v.label;
+      const cell = el("div", { class: "cell" }, el("div", { class: "name" }, name));
+      if (!sample) cell.append(el("div", { class: "err" }, "not synthesized"));
+      else if (sample.error) cell.append(el("div", { class: "err" }, sample.error));
+      else {
+        cell.append(el("audio", { controls: "", preload: "none", src: sample.file }));
+        cell.append(el("div", { class: "meta" },
+          el("span", {}, blind ? "" : `${fmt(sample.synth_seconds)} s for ${fmt(sample.audio_seconds, 1)} s · RTF ${fmt(sample.rtf)}`),
+          stars(`${voiceKey(v)}|${item.id}`)));
+      }
+      grid.append(cell);
+    });
+    container.append(el("div", { class: "item panel" },
+      el("div", { class: "item-head" }, el("span", { class: "lang" }, item.lang), el("span", { class: "text" }, item.text)),
+      el("div", { class: "muted small", style: "margin:-4px 0 8px" }, item.id),
+      grid));
+  }
+}
+
+// Only one sample plays at a time.
+document.addEventListener("play", (e) => {
+  for (const a of document.querySelectorAll("audio")) if (a !== e.target) a.pause();
+}, true);
+
+document.getElementById("filter-all").addEventListener("click", () => setFilter(() => true));
+document.getElementById("filter-none").addEventListener("click", () => setFilter(() => false));
+document.getElementById("filter-unrated").addEventListener("click", () => setFilter((v) => !isRated(v)));
+
+for (const radio of document.querySelectorAll("input[name=lang]")) {
+  radio.addEventListener("change", () => { langFilter = radio.value; renderItems(); });
+}
+document.getElementById("blind").addEventListener("change", (e) => { blind = e.target.checked; renderItems(); });
+document.getElementById("export").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(ratings, null, 2)], { type: "application/json" });
+  const a = el("a", { href: URL.createObjectURL(blob), download: "tts-lab-ratings.json" });
+  a.click();
+});
+document.getElementById("clear").addEventListener("click", () => {
+  if (!confirm("Delete all ratings?")) return;
+  for (const k of Object.keys(ratings)) delete ratings[k];
+  saveRatings(); renderItems();
+});
+
+function renderLangdetect() {
+  const mode = document.getElementById("ld-mode").value;
+  const threshold = Number(document.getElementById("ld-threshold").value);
+  const fallback = document.getElementById("ld-fallback").value;
+  document.getElementById("ld-threshold-value").textContent = threshold <= 0.5 ? "off" : threshold.toFixed(2);
+  const table = document.getElementById("langdetect");
+  table.replaceChildren(el("tr", {},
+    el("th", {}, "Text"), el("th", {}, "Expected"), el("th", {}, "Lingua"), el("th", { class: "num" }, "Confidence"),
+    el("th", {}, "Final pick"), el("th", { class: "num" }, "ms"), el("th", {}, "Sections")));
+  let correct = 0;
+  for (const row of DATA.langdetect) {
+    const r = row[mode];
+    const confidence = r.confidence[r.pick];
+    const final = confidence < threshold ? fallback : r.pick;
+    if (final === row.expected) correct++;
+    table.append(el("tr", {},
+      el("td", {}, row.text), el("td", {}, row.expected), el("td", {}, r.pick),
+      el("td", { class: "num" }, el("span", { class: "bar", style: `width:${Math.round(confidence * 50)}px` }), " ", fmt(confidence)),
+      el("td", { class: final === row.expected ? "ok" : "no" }, final + (confidence < threshold ? " (fallback)" : "")),
+      el("td", { class: "num" }, fmt(r.ms, 1)),
+      el("td", { class: "small muted" }, row.sections.map((s) => `[${s.lang}] ${s.text}`).join(" · "))));
+  }
+  document.getElementById("ld-score").textContent = `${correct} / ${DATA.langdetect.length} correct`;
+}
+for (const id of ["ld-mode", "ld-threshold", "ld-fallback"]) document.getElementById(id).addEventListener("input", renderLangdetect);
+
+renderSummary();
+renderFilter();
+renderItems();
+renderLangdetect();
+</script>
+</body>
+</html>

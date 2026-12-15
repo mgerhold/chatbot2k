@@ -85,6 +85,8 @@ ignore = ["W191", "E111", "E114", "E117", "D206", "D300", "Q000", "Q001", "Q002"
 # Allow use of `subprocess` module in utility scripts.
 "scripts/check.py" = ["S404", "S603"]
 "src/chatbot2k/__init__.py" = ["S404", "S603", "S607"]
+# The TTS lab starts its engines as subprocesses and downloads model files.
+"tools/tts-lab/**/*.py" = ["S310", "S404", "S603", "S607"]
 
 [tool.ruff.lint.isort]
 force-single-line = true
