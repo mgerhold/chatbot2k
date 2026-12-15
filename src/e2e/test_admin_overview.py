@@ -1,6 +1,9 @@
 """End-to-end tests for the admin overview (/admin)."""
 
+import time
+
 from playwright.sync_api import Page
+from playwright.sync_api import Route
 from playwright.sync_api import expect
 
 from e2e.helpers import E2EData
@@ -55,5 +58,45 @@ def test_soundboard_switch(page: Page, e2e_state: E2EAppState) -> None:
 
     # A change from elsewhere (e.g. a chat command) arrives via server-sent events.
     e2e_state.is_soundboard_enabled = True
+    expect(status).to_contain_text("Enabled")
+    expect(switch).to_be_checked()
+
+
+_RECORD_STATUS_TEXTS = """
+() => {
+    window.statusTexts = [];
+    const status = document.querySelector("[data-switch-status]");
+    new MutationObserver(() => window.statusTexts.push(status.textContent)).observe(status, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+    });
+}
+"""
+
+
+def test_soundboard_switch_shows_syncing_only_when_slow(page: Page) -> None:
+    page.goto("/admin/")
+    switch = page.get_by_role("switch", name="Soundboard")
+    status = page.get_by_test_id("soundboard-status")
+    page.evaluate(_RECORD_STATUS_TEXTS)
+
+    # A quick change shows the new state right away, without a flash of "Syncing…".
+    switch.click()
+    expect(status).to_contain_text("Disabled")
+    page.wait_for_timeout(1000)
+    assert "Syncing…" not in page.evaluate("window.statusTexts")
+
+    # A slow one shows "Syncing…" until it's done.
+    url = switch.get_attribute("data-url")
+    assert url is not None
+
+    def delay(route: Route) -> None:
+        time.sleep(1.5)
+        route.continue_()
+
+    page.route(f"**{url}", delay)
+    switch.click()
+    expect(status).to_contain_text("Syncing…")
     expect(status).to_contain_text("Enabled")
     expect(switch).to_be_checked()
