@@ -10,6 +10,7 @@ from typing import cast
 from typing import final
 from uuid import uuid4
 
+from babel.dates import format_date
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import File
@@ -25,10 +26,12 @@ from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
 from chatbot2k.broadcasters.utils import render_broadcast_message
+from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import TwitchUserVariants
 from chatbot2k.database.tables import PendingSoundboardClip
+from chatbot2k.database.tables import SoundboardCommand as DbSoundboardCommand
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
@@ -62,10 +65,10 @@ from chatbot2k.types.template_contexts import SortOrder
 from chatbot2k.types.template_contexts import SoundboardCommand
 from chatbot2k.types.template_contexts import SoundboardSortBy
 from chatbot2k.types.user_info import UserInfo
-from chatbot2k.utils.command_aliases import get_aliases
 from chatbot2k.utils.command_names import next_free_command_name
 from chatbot2k.utils.command_names import normalize_command_name
 from chatbot2k.utils.discord import get_available_discord_text_channels
+from chatbot2k.utils.htmx import COMMAND_NAMES_CHANGED_EVENT
 from chatbot2k.utils.htmx import HX_RESWAP_HEADER
 from chatbot2k.utils.htmx import HX_RETARGET_HEADER
 from chatbot2k.utils.htmx import PENDING_CLIPS_CHANGED_EVENT
@@ -76,9 +79,11 @@ from chatbot2k.utils.htmx import is_htmx_request
 from chatbot2k.utils.htmx import trigger_event
 from chatbot2k.utils.htmx import trigger_toast
 from chatbot2k.utils.markdown import markdown_to_sanitized_html
+from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPTED_FORMATS
 from chatbot2k.utils.mime_types import get_file_extension_by_mime_type
 from chatbot2k.utils.mime_types import read_uploaded_clip
 from chatbot2k.utils.notifications import notify_user
+from chatbot2k.utils.soundboard import get_clip_media
 from chatbot2k.utils.soundboard import get_soundboard_clip_uploaded_at
 from chatbot2k.utils.soundboard import sort_order_to_reverse
 from chatbot2k.utils.soundboard import to_pending_clip
@@ -678,6 +683,40 @@ async def delete_live_notification_channel(
 # region Soundboard
 
 
+def _to_soundboard_command(app_state: AppState, command: DbSoundboardCommand) -> SoundboardCommand:
+    timezone, locale = get_timezone_and_locale(app_state)
+    uploaded_at: Final = get_soundboard_clip_uploaded_at(command.filename)
+    clip_media: Final = get_clip_media(command.filename)
+    return SoundboardCommand(
+        command=command.name,
+        aliases=[],  # Not shown in the admin area.
+        clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{command.filename}",
+        uploader_twitch_login=command.uploader_twitch_login,
+        uploader_twitch_display_name=command.uploader_twitch_display_name,
+        volume=command.volume,
+        uploaded_at=uploaded_at,
+        uploaded_at_display=(
+            format_date(uploaded_at.astimezone(timezone), format="medium", locale=locale)
+            if uploaded_at is not None
+            else None
+        ),
+        media=clip_media.media,
+        format=clip_media.format,
+        playable=clip_media.playable,
+    )
+
+
+def _find_soundboard_command(app_state: AppState, command_name: str) -> Optional[DbSoundboardCommand]:
+    return next(
+        (
+            command
+            for command in app_state.database.get_soundboard_commands()
+            if command.name.lower() == command_name.lower()
+        ),
+        None,
+    )
+
+
 @router.get("/soundboard", name="admin_soundboard")
 async def admin_soundboard(
     request: Request,
@@ -688,18 +727,8 @@ async def admin_soundboard(
     order: SortOrder = SortOrder.ASC,
 ) -> Response:
     """Admin dashboard page for viewing soundboard clips."""
-    db_commands = app_state.database.get_soundboard_commands()
     unsorted_soundboard_commands: Final = [
-        SoundboardCommand(
-            command=cmd.name,
-            aliases=list(get_aliases(cmd.regular_expression)),  # Not used in template.
-            clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{cmd.filename}",
-            uploader_twitch_login=cmd.uploader_twitch_login,
-            uploader_twitch_display_name=cmd.uploader_twitch_display_name,
-            volume=cmd.volume,
-            uploaded_at=get_soundboard_clip_uploaded_at(cmd.filename),
-        )
-        for cmd in db_commands
+        _to_soundboard_command(app_state, command) for command in app_state.database.get_soundboard_commands()
     ]
 
     reverse: Final = sort_order_to_reverse(order)
@@ -718,12 +747,11 @@ async def admin_soundboard(
                 reverse=reverse,
             )
 
-    existing_commands: Final = [command.name.lower() for command in app_state.command_handlers]
     context: Final = AdminSoundboardContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.SOUNDBOARD,
         soundboard_commands=soundboard_commands,
-        existing_commands=existing_commands,
+        existing_commands=_existing_command_names(app_state),
         sort_by=sort_by,
         order=order,
         is_soundboard_enabled=app_state.is_soundboard_enabled,
@@ -736,43 +764,96 @@ async def admin_soundboard(
     )
 
 
+@router.get("/soundboard/edit/{command_name}", name="soundboard_clip_editor")
+async def soundboard_clip_editor(
+    request: Request,
+    command_name: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of a soundboard clip (loaded with htmx)."""
+    command: Final = _find_soundboard_command(app_state, command_name)
+    if command is None:
+        raise HTTPException(status_code=404, detail=f"!{command_name} doesn't exist anymore.")
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/soundboard_editor.html",
+        context={"clip": _to_soundboard_command(app_state, command).model_dump()},
+    )
+
+
+_UPLOAD_FORM_VARIANTS: Final = frozenset({"inline", "sheet"})
+
+
+def _upload_form_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    variant: str,
+    command_name: str = "",
+    errors: Optional[dict[str, str]] = None,
+    status_code: int = 200,
+) -> Response:
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/soundboard_upload_form.html",
+        context={
+            "variant": variant if variant in _UPLOAD_FORM_VARIANTS else "inline",
+            "command_value": command_name,
+            "errors": errors or {},
+        },
+        status_code=status_code,
+    )
+
+
 @router.post("/soundboard/upload", name="upload_soundboard_clip")
 async def upload_soundboard_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     current_user: Annotated[UserInfo, Depends(get_broadcaster_user)],
-    command_name: Annotated[str, Form()],
-    file: Annotated[UploadFile, File()],
+    command_name: Annotated[str, Form()] = "",
+    file: Annotated[Optional[UploadFile], File()] = None,
+    variant: Annotated[str, Form()] = "inline",
 ) -> Response:
-    """Upload a new soundboard clip."""
-    command_name = command_name.strip().lstrip("!")
+    """Upload a new soundboard clip. With htmx, the form comes back with inline errors (422), or empty with the
+    new clip added to the library."""
+    command_name = normalize_command_name(command_name)
+    htmx: Final = is_htmx_request(request)
+    errors: Final[dict[str, str]] = {}
+
     if not command_name:
-        raise HTTPException(status_code=400, detail="Command name cannot be empty")
+        errors["command_name"] = "Enter a command name."
+    elif command_name.lower() in _existing_command_names(app_state):
+        errors["command_name"] = f"!{command_name} already exists. Choose another name."
+    contents: Optional[bytes] = None
+    detected_extension: Optional[str] = None
+    if file is None or not file.filename:
+        errors["file"] = "Choose an audio or video file."
+    elif not errors:
+        # Only read the file if the name is fine (the browser has to send it again anyway).
+        try:
+            contents = await read_uploaded_clip(file)
+        except HTTPException as e:
+            errors["file"] = str(e.detail)
+        else:
+            detected_extension = await get_file_extension_by_mime_type(contents)
+            if detected_extension is None:
+                errors["file"] = f"Unsupported file format. Use {CLIP_UPLOAD_ACCEPTED_FORMATS}."
 
-    if command_name.lower() in (command.name.lower() for command in app_state.command_handlers):
-        raise HTTPException(status_code=400, detail=f"Command '!{command_name}' already exists")
-
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="No file uploaded")
-
-    contents: Final = await read_uploaded_clip(file)
-
-    detected_extension: Final = await get_file_extension_by_mime_type(contents)
-    if detected_extension is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported file format.",
+    if errors or contents is None or detected_extension is None:
+        if not htmx:
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()) or "Invalid upload")
+        return _upload_form_response(
+            request, templates, variant=variant, command_name=command_name, errors=errors, status_code=422
         )
 
     unique_filename: Final = f"{uuid4()}{detected_extension}"
     file_path: Final = SOUNDBOARD_FILES_DIRECTORY / unique_filename
-
     SOUNDBOARD_FILES_DIRECTORY.mkdir(parents=True, exist_ok=True)
-
     try:
-        with open(file_path, "wb") as f:
-            f.write(contents)
-    except Exception as e:
+        file_path.write_bytes(contents)
+    except OSError as e:
         raise HTTPException(status_code=500, detail=f"Failed to save file: {e}") from e
 
     try:
@@ -786,11 +867,40 @@ async def upload_soundboard_clip(
     except ValueError as e:
         # If database insertion fails, clean up the file.
         file_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        if not htmx:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return _upload_form_response(
+            request,
+            templates,
+            variant=variant,
+            command_name=command_name,
+            errors={"command_name": str(e)},
+            status_code=422,
+        )
 
     app_state.reload_command_handlers()
 
-    return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+    if not htmx:
+        return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+
+    command: Final = _find_soundboard_command(app_state, command_name)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/soundboard_upload_form.html",
+        context={
+            "variant": variant if variant in _UPLOAD_FORM_VARIANTS else "inline",
+            "command_value": "",
+            "errors": {},
+            # Added to the top of the library.
+            "new_clip": _to_soundboard_command(app_state, command).model_dump() if command is not None else None,
+        },
+    )
+    trigger_event(response, COMMAND_NAMES_CHANGED_EVENT, {"added": [command_name.lower()], "removed": []})
+    close_dialogs(response)
+    return trigger_toast(
+        response,
+        Toast(kind=ToastKind.SUCCESS, title=f"!{command_name} uploaded", message="It's on the soundboard now."),
+    )
 
 
 @router.post("/soundboard/update/{old_command_name}", name="update_soundboard_command")
@@ -798,33 +908,61 @@ async def update_soundboard_command(
     request: Request,
     old_command_name: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    command_name: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    command_name: Annotated[str, Form()] = "",
 ) -> Response:
-    """Update a soundboard command name."""
-    new_command_name = command_name.strip().lower().replace("!", "")
+    """Rename a soundboard command. With htmx, the edit sheet comes back for the new name (or with the error, 422),
+    and the clip's row in the library is replaced."""
+    command: Final = _find_soundboard_command(app_state, old_command_name)
+    if command is None:
+        raise HTTPException(status_code=404, detail=f"!{old_command_name} doesn't exist anymore.")
+    old_clip: Final = _to_soundboard_command(app_state, command)
 
+    new_command_name: Final = normalize_command_name(command_name).lower()
+    error: Optional[str] = None
     if not new_command_name:
-        raise HTTPException(status_code=400, detail="Command name cannot be empty")
-
-    # Check if we're just changing case or if it's actually the same.
-    if new_command_name.lower() == old_command_name.lower():
-        # Just a case change or no change, allow it.
-        try:
-            app_state.database.update_soundboard_command_name(old_name=old_command_name, new_name=new_command_name)
-        except (ValueError, KeyError) as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
+        error = "Enter a command name."
+    elif new_command_name != command.name.lower() and new_command_name in _existing_command_names(app_state):
+        error = f"!{new_command_name} already exists. Choose another name."
     else:
-        # Different command name, check for duplicates.
         try:
-            app_state.database.update_soundboard_command_name(old_name=old_command_name, new_name=new_command_name)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
-        except KeyError as e:
-            raise HTTPException(status_code=404, detail=str(e)) from e
+            app_state.database.update_soundboard_command_name(old_name=command.name, new_name=new_command_name)
+        except (ValueError, KeyError) as e:
+            error = str(e)
+
+    if error is not None:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=error)
+        return templates.TemplateResponse(
+            request=request,
+            name="admin/partials/soundboard_editor.html",
+            context={"clip": old_clip.model_dump(), "name_value": new_command_name, "rename_error": error},
+            status_code=422,
+        )
 
     app_state.reload_command_handlers()
 
-    return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+
+    renamed: Final = _find_soundboard_command(app_state, new_command_name)
+    if renamed is None:
+        raise HTTPException(status_code=500, detail="The renamed clip is missing.")
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/soundboard_editor.html",
+        context={
+            "clip": _to_soundboard_command(app_state, renamed).model_dump(),
+            # Replaces the clip's row in the library.
+            "replace_row_id": old_clip.dom_id,
+        },
+    )
+    trigger_event(
+        response,
+        COMMAND_NAMES_CHANGED_EVENT,
+        {"added": [new_command_name], "removed": [command.name.lower()]},
+    )
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"Renamed to !{new_command_name}."))
 
 
 @final
@@ -865,12 +1003,15 @@ async def delete_soundboard_clip(
     command_name: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> Response:
-    """Delete a soundboard clip."""
-    soundboard_commands: Final = app_state.database.get_soundboard_commands()
-    command = next((c for c in soundboard_commands if c.name.lower() == command_name.lower()), None)
+    """Delete a soundboard clip. With htmx, the answer is empty (it replaces the clip's row)."""
+    command: Final = _find_soundboard_command(app_state, command_name)
 
     if command is None:
-        raise HTTPException(status_code=404, detail="Soundboard command not found")
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=404, detail="Soundboard command not found")
+        response = Response(status_code=200)
+        close_dialogs(response)
+        return trigger_toast(response, Toast(kind=ToastKind.INFO, message=f"!{command_name} was already deleted."))
 
     file_path: Final = SOUNDBOARD_FILES_DIRECTORY / command.filename
     try:
@@ -883,7 +1024,12 @@ async def delete_soundboard_clip(
 
     app_state.reload_command_handlers()
 
-    return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+    response = Response(status_code=200)
+    trigger_event(response, COMMAND_NAMES_CHANGED_EVENT, {"added": [], "removed": [command.name.lower()]})
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"!{command.name} deleted."))
 
 
 @final
@@ -967,11 +1113,9 @@ def _pending_clip_reviewed_response(
     else:
         # The empty answer replaces the clip's card.
         response = Response(status_code=200)
-    trigger_event(
-        response,
-        PENDING_CLIPS_CHANGED_EVENT,
-        {"count": remaining_count, "approvedCommand": approved_command},
-    )
+    trigger_event(response, PENDING_CLIPS_CHANGED_EVENT, {"count": remaining_count})
+    if approved_command is not None:
+        trigger_event(response, COMMAND_NAMES_CHANGED_EVENT, {"added": [approved_command], "removed": []})
     close_dialogs(response)
     return trigger_toast(response, toast)
 

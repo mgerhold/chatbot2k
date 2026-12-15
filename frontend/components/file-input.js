@@ -50,6 +50,15 @@ export function initFileInputs() {
     });
 
     // htmx sends forms with XMLHttpRequest, which reports the upload progress.
+    // "Cancel upload" (only visible while the form is sent) aborts the request.
+    document.addEventListener("click", (event) => {
+        const cancel = event.target.closest("[data-upload-cancel]");
+        const form = cancel?.closest("form");
+        if (form && window.htmx) {
+            window.htmx.trigger(form, "htmx:abort");
+        }
+    });
+
     document.body.addEventListener("htmx:xhr:progress", (event) => {
         const form = event.target.closest?.("form") ?? event.target;
         const progress = form?.querySelector?.("[data-upload-progress]");

@@ -20,6 +20,7 @@ from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils import soundboard as soundboard_utils
+from test.html_helpers import find_all_by_test_id
 
 
 class _FakeDatabase:
@@ -28,6 +29,9 @@ class _FakeDatabase:
 
     def get_soundboard_commands(self) -> list[DbSoundboardCommand]:
         return self._commands
+
+    def retrieve_configuration_setting_or_default[T](self, kind: object, default: T) -> T:
+        return default
 
 
 class _FakeAppState:
@@ -90,8 +94,9 @@ def _make_commands_with_mtimes(tmp_path: Path) -> list[DbSoundboardCommand]:
 
 
 def _command_order(html: str, names: list[str]) -> list[str]:
-    positions = {name: html.index(f'value="{name}"') for name in names}
-    return sorted(names, key=lambda name: positions[name])
+    rows = find_all_by_test_id(html, "soundboard-clip")
+    order = [(row["data-search"] or "").split()[0] for row in rows]
+    return [name for name in order if name in names]
 
 
 def test_default_sort_is_name_ascending(tmp_path: Path) -> None:
@@ -150,7 +155,7 @@ def test_missing_clip_file_does_not_crash_date_sort(tmp_path: Path) -> None:
     response = client.get("/admin/soundboard", params={"sort_by": "date", "order": "asc"})
 
     assert response.status_code == 200
-    assert 'value="ghost"' in response.text
+    assert _command_order(response.text, ["ghost"]) == ["ghost"]
 
 
 @pytest.mark.parametrize(
