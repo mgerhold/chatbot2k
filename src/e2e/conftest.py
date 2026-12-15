@@ -20,10 +20,12 @@ from sqlmodel import SQLModel
 from chatbot2k.database.engine import Database
 from chatbot2k.routes import admin
 from chatbot2k.routes import viewer
+from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.utils import soundboard as soundboard_utils
 from e2e.helpers import DESKTOP
 from e2e.helpers import PHONE
 from e2e.helpers import REPOSITORY_ROOT
+from e2e.helpers import SENT_EMAILS
 from e2e.helpers import E2EData
 from e2e.helpers import Viewport
 from e2e.server import BackgroundServer
@@ -37,7 +39,19 @@ def e2e_clips_directory(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Pa
     with pytest.MonkeyPatch.context() as patch:
         for module in (admin, viewer, soundboard_utils):
             patch.setattr(module, "SOUNDBOARD_FILES_DIRECTORY", directory)
+        # There is no Twitch to ask, so the broadcaster is not notified about suggested clips.
+        patch.setattr(viewer, "resolve_broadcaster_id", _no_broadcaster_id)
+        # Nor is there a mail server: verification emails are collected in `SENT_EMAILS`.
+        patch.setattr(viewer, "send_email", _collect_email)
         yield directory
+
+
+async def _no_broadcaster_id(app_state: object, user_id: str) -> None:
+    return None
+
+
+async def _collect_email(to_address: str, subject: str, template: object, context: object, settings: object) -> None:
+    SENT_EMAILS.append((to_address, context))
 
 
 @pytest.fixture(scope="session")
@@ -57,6 +71,8 @@ def e2e_server(e2e_state: E2EAppState, e2e_clips_directory: Path) -> Iterator[Ba
 def _create_database(path: Path) -> Database:
     database: Final = Database(path)
     SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    database.store_configuration_setting(ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS, "10")
+    database.store_configuration_setting(ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER, "3")
     return database
 
 
@@ -68,6 +84,7 @@ def data(e2e_state: E2EAppState, e2e_clips_directory: Path, tmp_path: Path) -> E
             shutil.rmtree(entry)
         else:
             entry.unlink()
+    SENT_EMAILS.clear()
     e2e_state.reset(_create_database(tmp_path / "test.sqlite"))
     return E2EData(e2e_state.database, e2e_clips_directory)
 
@@ -80,6 +97,11 @@ def viewport(request: pytest.FixtureRequest) -> Viewport:
 @pytest.fixture
 def base_url(e2e_server: BackgroundServer) -> str:
     return e2e_server.base_url
+
+
+def _is_inline_error(console_message: str) -> bool:
+    """Chromium logs every failed request, including 422: the answer with the form and its inline errors."""
+    return "status of 422" in console_message
 
 
 @pytest.fixture
@@ -96,7 +118,12 @@ def page(browser: Browser, viewport: Viewport, base_url: str, data: E2EData) -> 
     page: Final = context.new_page()
     errors: Final[list[str]] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    page.on(
+        "console",
+        lambda message: (
+            errors.append(message.text) if message.type == "error" and not _is_inline_error(message.text) else None
+        ),
+    )
     yield page
     context.close()
     assert errors == [], f"The page logged errors: {errors}"

@@ -1,0 +1,86 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import text_field, checkbox, file_upload %}
+{% from "components/feedback.html" import alert %}
+{#- The form for suggesting a clip. htmx replaces the whole section: with inline errors (422), or empty after a
+    successful upload (then `oob_updates` also sends the list and the counters). Disabled while a limit is reached.
+
+    upload_errors: {"form" | "command_name" | "file" | "agree_terms": message}
+    upload_values: {"command_name", "agree_terms", "may_persist_uploader_info"} -#}
+{%- set errors = upload_errors if upload_errors is defined else {} -%}
+{%- set values = upload_values if upload_values is defined else {} -%}
+{%- set upload_url = request.app.url_path_for("upload_pending_soundboard_clip") -%}
+{%- set terms_error = errors.get("agree_terms") -%}
+<section id="viewer-upload-section" class="card flex flex-col gap-4" aria-labelledby="viewer-upload-heading"
+         data-testid="viewer-upload-section"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+    <h2 class="text-h2" id="viewer-upload-heading">Suggest a clip</h2>
+    {%- if errors.get("form") %}
+    {{ alert("Can't suggest a clip right now", errors.get("form"), tone="danger", urgent=True) }}
+    {%- elif not user_can_upload %}
+    {%- if user_pending_clips_count >= max_pending_clips_per_user %}
+    {{ alert("You've reached your limit",
+             "You have %d clips waiting for review. You can suggest more once the broadcaster has reviewed them." % max_pending_clips_per_user,
+             tone="warning") }}
+    {%- else %}
+    {{ alert("The review queue is full",
+             "There are %d clips waiting for review. Try again once the broadcaster has reviewed some of them." % max_pending_clips,
+             tone="warning") }}
+    {%- endif %}
+    {%- endif %}
+    <form method="post" action="{{ upload_url }}" enctype="multipart/form-data"
+          hx-post="{{ upload_url }}" hx-encoding="multipart/form-data" hx-target="#viewer-upload-section" hx-swap="outerHTML"
+          hx-disabled-elt="find button[type=submit]" data-upload-form>
+        <fieldset class="flex min-w-0 flex-col gap-4"{% if not user_can_upload %} disabled{% endif %}>
+            <legend class="sr-only">Clip details</legend>
+            {{ text_field("command_name", "Command name", value=values.get("command_name", ""), id="viewer-upload-name",
+                          help="Leave out the !. Everyone types this in chat to play the clip.", error=errors.get("command_name"),
+                          required=True, placeholder="e.g. victorylap", mono=True,
+                          attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false", "maxlength": "100"}) }}
+            {{ file_upload("file", "Audio or video", accept=clip_upload_accept_attribute,
+                           max_bytes=max_clip_upload_size_megabytes * 1024 * 1024, id="viewer-upload-file", required=True,
+                           help="%d MB max. %s." % (max_clip_upload_size_megabytes, clip_upload_accepted_formats),
+                           error=errors.get("file")) }}
+
+            <div class="flex flex-col gap-2 rounded-sm border border-divider p-3" data-testid="upload-terms">
+                <p class="text-small font-semibold">By suggesting a clip, you agree that:</p>
+                <ul class="list-disc space-y-1 pl-5 text-small text-fg-secondary">
+                    <li>My Twitch ID ({{ current_user.id }}), login name ({{ current_user.login }}), and display name
+                        ({{ current_user.display_name }}) will be stored with this clip submission.</li>
+                    <li>I confirm that I own the copyright to this clip or have permission to upload it.</li>
+                </ul>
+                <div class="field">
+                    <label class="check" for="viewer-upload-terms">
+                        <input type="checkbox" id="viewer-upload-terms" name="agree_terms" value="on" required
+                               {%- if values.get("agree_terms") %} checked{% endif %}
+                               {%- if terms_error %} aria-invalid="true" aria-describedby="viewer-upload-terms-message"{% endif %}>
+                        <span>I accept these terms</span>
+                    </label>
+                    {%- if terms_error %}
+                    <p class="field-message field-message-error" id="viewer-upload-terms-message">{{ icon("alert", size="sm") }}<span>{{ terms_error }}</span></p>
+                    {%- endif %}
+                </div>
+            </div>
+
+            {{ checkbox("may_persist_uploader_info", "Keep my name visible after approval",
+                        checked=values.get("may_persist_uploader_info", False), id="viewer-upload-visible",
+                        help="If checked, your display name will be shown publicly on the soundboard page as the uploader of this clip. If unchecked, your data will be deleted after the broadcaster approves your clip.") }}
+
+            <p class="text-small text-fg-secondary">
+                Your Twitch user information is necessary to track your pending clips and enforce upload limits. If you
+                choose not to keep your name visible, your data will be permanently deleted once the broadcaster approves
+                your clip.
+            </p>
+
+            <div class="flex flex-wrap justify-end gap-2">
+                {{ button("Cancel upload", attrs={"data-upload-cancel": ""}, class="upload-cancel") }}
+                {{ button("Suggest clip", variant="primary", type="submit", icon="upload") }}
+            </div>
+        </fieldset>
+    </form>
+</section>
+{%- if oob_updates is defined and oob_updates %}
+{% with oob = True %}
+{% include "viewer/partials/clip_counters.html" %}
+{% include "viewer/partials/pending_clips_section.html" %}
+{% endwith %}
+{%- endif %}

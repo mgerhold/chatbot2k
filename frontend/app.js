@@ -53,6 +53,16 @@ document.addEventListener("DOMContentLoaded", () => {
             showToast({ kind: "error", message: `The server answered with status ${event.detail.xhr.status}.` });
         }
     });
+    // A form came back with inline errors (422): move focus to the first invalid field, so keyboard and screen
+    // reader users land on the problem (the button they pressed was replaced along with the form).
+    document.body.addEventListener("htmx:afterSettle", (event) => {
+        if (event.detail.xhr?.status !== 422) {
+            return;
+        }
+        const target = event.detail.target;
+        const root = target?.isConnected ? target : (target?.id && document.getElementById(target.id)) || document;
+        root.querySelector('[aria-invalid="true"]')?.focus({ preventScroll: false });
+    });
     document.body.addEventListener("htmx:sendError", () => {
         showToast({ kind: "error", message: "Couldn't reach the server. Check your connection and try again." });
     });

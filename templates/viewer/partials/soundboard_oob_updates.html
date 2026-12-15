@@ -1,0 +1,8 @@
+{#- After deleting a pending clip: the counters and the list, and the form if the limit state changed. -#}
+{% with oob = True %}
+{% include "viewer/partials/clip_counters.html" %}
+{% include "viewer/partials/pending_clips_section.html" %}
+{%- if include_upload_section %}
+{% include "viewer/partials/upload_section.html" %}
+{%- endif %}
+{% endwith %}

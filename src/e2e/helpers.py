@@ -55,6 +55,10 @@ def silent_wav(seconds: float = 0.3) -> bytes:
     return buffer.getvalue()
 
 
+# (address, template context) of the emails the routes sent, oldest first. Cleared before every test.
+SENT_EMAILS: Final[list[tuple[str, object]]] = []
+
+
 @final
 class E2EData:
     """Fills the database (and the clip directory) of the current test."""
@@ -88,13 +92,14 @@ class E2EData:
             newest = self.database.get_notifications(twitch_user_id=BROADCASTER.id)[0]
             self.database.mark_notification_as_read(notification_id=newest.id or 0)
 
-    def add_pending_clip(self, name: str, *, uploader: str = "Viewer") -> None:
+    def add_pending_clip(self, name: str, *, uploader: str = "Viewer", own: bool = False) -> None:
+        """A clip waiting for review; with `own`, suggested by the signed-in user (on the viewer's pages)."""
         self.database.add_pending_soundboard_clip(
             name=name,
             filename=self._clip_file(f"pending-{name}"),
-            uploader_twitch_id="2",
-            uploader_twitch_login=uploader.lower(),
-            uploader_twitch_display_name=uploader,
+            uploader_twitch_id=BROADCASTER.id if own else "2",
+            uploader_twitch_login=BROADCASTER.login if own else uploader.lower(),
+            uploader_twitch_display_name=BROADCASTER.display_name if own else uploader,
             may_persist_uploader_info=True,
         )
 

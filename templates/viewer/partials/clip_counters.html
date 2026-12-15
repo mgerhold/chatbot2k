@@ -1,0 +1,14 @@
+{#- How many clips are waiting for review: the viewer's own and all of them, each against its limit. Replaced out
+    of band (`oob=True`) after an upload or a deletion. -#}
+{%- macro counter(testid, label, count, maximum) -%}
+<div class="card flex flex-col gap-1 py-3" data-testid="{{ testid }}">
+    <p class="text-small text-fg-secondary">{{ label }}</p>
+    <p class="text-h2 tabular-nums{% if count >= maximum %} text-warning{% endif %}">
+        {{ count }}<span class="text-fg-secondary"> / {{ maximum }}</span>
+    </p>
+</div>
+{%- endmacro -%}
+<div id="viewer-clip-counters" class="grid grid-cols-2 gap-3" data-testid="viewer-clip-counters"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+    {{ counter("own-pending-clips-counter", "Your pending clips", user_pending_clips_count, max_pending_clips_per_user) }}
+    {{ counter("all-pending-clips-counter", "All pending clips", total_pending_clips, max_pending_clips) }}
+</div>

@@ -1,0 +1,22 @@
+{% from "components/feedback.html" import empty_state %}
+{#- The viewer's pending clips. Replaced out of band (`oob=True`) after an upload or a deletion. -#}
+<section id="viewer-pending-clips" class="flex flex-col gap-3" aria-labelledby="viewer-pending-clips-heading" data-testid="viewer-pending-clips"
+         {%- if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
+    <div class="flex flex-col gap-1">
+        <h2 class="text-h2" id="viewer-pending-clips-heading">Your pending clips</h2>
+        <p class="text-fg-secondary">Until the broadcaster reviews them, you can rename or delete your suggestions.</p>
+    </div>
+    {%- if pending_clips %}
+    <div class="flex flex-col gap-3">
+        {%- for clip in pending_clips %}
+        {%- with clip_error = clip_errors.get(clip.id) if clip_errors is defined else None,
+                 name_value = clip_values.get(clip.id) if clip_values is defined else None %}
+        {% include "viewer/partials/pending_clip_card.html" %}
+        {%- endwith %}
+        {%- endfor %}
+    </div>
+    {%- else %}
+    {{ empty_state("No clips waiting for review", "Clips you suggest appear here until the broadcaster reviews them.",
+                   icon_name="wave") }}
+    {%- endif %}
+</section>
