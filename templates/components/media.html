@@ -13,9 +13,10 @@
     volume:   0.0–1.0. Applied to playback. With `volume_save_url`, a volume control (slider plus −/+) is shown and
               every change is saved immediately (POST {"volume": 0.65} as JSON), with "Saved" / "not saved" feedback.
     duration: optional duration in seconds, if known (otherwise it's shown after the first playback).
+    transparent: a video with transparency: a checkerboard shows through it instead of black (and the heading says so).
     unsupported: the browser can't play this file type: shows a link to open the file instead. -#}
 {% macro clip_player(src, label="clip", media="audio", format=None, compact=False, volume=None, volume_save_url=None,
-                     duration=None, unsupported=False, id=None, class="") -%}
+                     duration=None, unsupported=False, transparent=False, id=None, class="") -%}
 {%- if unsupported -%}
 <div class="clip-player{% if compact %} clip-player-compact{% endif %}{% if class %} {{ class }}{% endif %}">
     <a class="btn btn-secondary" href="{{ src }}" target="_blank" rel="noopener">{{ icon("external") }}<span>Open file</span></a>
@@ -26,10 +27,11 @@
      {%- if id %} id="{{ id }}"{% endif %}
      {%- if volume is not none %} data-volume="{{ volume }}"{% endif %}
      {%- if duration %} data-duration="{{ duration }}"{% endif %}
+     {%- if transparent and media == "video" %} data-transparent{% endif %}
      {%- if compact %} data-time-compact{% endif %}>
     {%- if not compact and (media == "video" or volume_save_url) %}
     <div class="clip-player-heading">
-        <span>{{ "Video" if media == "video" else "Audio" }}</span>
+        <span>{{ ("Transparent video" if transparent else "Video") if media == "video" else "Audio" }}</span>
         {%- if format %}<span>{{ format }}</span>{% endif %}
     </div>
     {%- endif %}

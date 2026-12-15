@@ -100,6 +100,7 @@ class SoundboardCommand(BaseModel):
     media: Literal["audio", "video"] = "audio"
     format: str = ""
     playable: bool = True
+    transparent: bool = False
 
     @computed_field
     @property
@@ -302,6 +303,7 @@ class PendingClip(BaseModel):
     media: Literal["audio", "video"]
     format: str
     playable: bool
+    transparent: bool = False
 
 
 @final
@@ -325,6 +327,7 @@ class EntranceSound(BaseModel):
     media: Literal["audio", "video"] = "audio"
     format: str = ""
     playable: bool = True
+    transparent: bool = False
 
 
 @final

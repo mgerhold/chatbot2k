@@ -16,7 +16,7 @@
             </div>
         </div>
         {{ clip_player(sound.clip_url, label="entrance sound of " ~ sound.twitch_display_name, media=sound.media,
-                       compact=True, unsupported=not sound.playable) }}
+                       compact=True, unsupported=not sound.playable, transparent=sound.transparent) }}
     </div>
     {% endcall %}
     {%- endfor %}

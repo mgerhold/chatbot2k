@@ -161,3 +161,21 @@ def test_editor_shows_the_first_frame_of_a_video_clip(page: Page, data: E2EData)
     expect(player.get_by_role("button", name="Pause !dance")).to_be_visible()
     expect(player.locator("[data-clip-video-slot] > video")).to_be_visible()
     expect(player.get_by_role("button", name="Fullscreen")).to_be_visible()
+
+
+_VIDEO_BACKGROUND = "player => getComputedStyle(player.querySelector('.clip-player-video')).backgroundImage"
+
+
+def test_transparent_videos_show_a_checkerboard(page: Page, data: E2EData) -> None:
+    data.add_clip("dance", video=True)
+    data.add_clip("ghost", transparent=True)
+    page.goto("/admin/soundboard")
+    opaque = _visible_rows(page).filter(has_text="!dance").locator("[data-clip-player]")
+    transparent = _visible_rows(page).filter(has_text="!ghost").locator("[data-clip-player]")
+
+    expect_first_frame(transparent)
+    assert "conic-gradient" in transparent.evaluate(_VIDEO_BACKGROUND)
+    assert opaque.evaluate(_VIDEO_BACKGROUND) == "none"
+    # The editor says so, too.
+    editor = _open_editor(page, "ghost")
+    expect(editor.locator(".clip-player-heading")).to_contain_text("Transparent video")

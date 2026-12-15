@@ -178,6 +178,7 @@ def _soundboard_commands(app_state: AppState, sort_by: SoundboardSortBy, order: 
                 media=clip_media.media,
                 format=clip_media.format,
                 playable=clip_media.playable,
+                transparent=clip_media.transparent,
             )
         )
 

@@ -1182,6 +1182,7 @@ def _to_soundboard_command(app_state: AppState, command: DbSoundboardCommand) ->
         media=clip_media.media,
         format=clip_media.format,
         playable=clip_media.playable,
+        transparent=clip_media.transparent,
     )
 
 
@@ -1826,6 +1827,7 @@ async def _entrance_sounds(app_state: AppState) -> list[EntranceSound]:
                 media=clip_media.media,
                 format=clip_media.format,
                 playable=clip_media.playable,
+                transparent=clip_media.transparent,
             )
         )
     return sorted(sounds, key=lambda sound: sound.twitch_display_name.lower())

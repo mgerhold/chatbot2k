@@ -25,7 +25,7 @@
         <div class="field">
             <span class="field-label">Current sound</span>
             {{ clip_player(sound.clip_url, label="entrance sound of " ~ sound.twitch_display_name, media=sound.media,
-                           format=sound.format, unsupported=not sound.playable) }}
+                           format=sound.format, unsupported=not sound.playable, transparent=sound.transparent) }}
         </div>
         {%- else %}
         <p class="text-fg-secondary">The clip plays when the viewer writes their first chat message of the stream.</p>

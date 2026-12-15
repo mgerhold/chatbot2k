@@ -30,6 +30,7 @@ _WAIT_FOR_ANIMATIONS: Final = """
 _AXE_SCRIPT: Final = REPOSITORY_ROOT / "node_modules" / "axe-core" / "axe.min.js"
 # A one-second 160×90 WebM video (VP8 + Opus) with a test pattern and a tone, made with ffmpeg.
 _TEST_VIDEO: Final = Path(__file__).resolve().parent / "assets" / "test-video.webm"
+_TRANSPARENT_TEST_VIDEO: Final = Path(__file__).resolve().parent / "assets" / "transparent-video.webm"
 
 
 @final
@@ -78,20 +79,24 @@ class E2EData:
         self.database: Final = database
         self._clips_directory: Final = clips_directory
 
-    def _clip_file(self, name: str, *, video: bool = False) -> str:
-        if video:
+    def _clip_file(self, name: str, *, video: bool = False, transparent: bool = False) -> str:
+        if video or transparent:
             filename = f"{name}.webm"
-            (self._clips_directory / filename).write_bytes(_TEST_VIDEO.read_bytes())
+            source = _TRANSPARENT_TEST_VIDEO if transparent else _TEST_VIDEO
+            (self._clips_directory / filename).write_bytes(source.read_bytes())
         else:
             filename = f"{name}.wav"
             (self._clips_directory / filename).write_bytes(silent_wav())
         return filename
 
-    def add_clip(self, name: str, *, uploader: str | None = None, video: bool = False) -> None:
-        """A soundboard clip: a short silent WAV file, or with `video`, a one-second WebM video."""
+    def add_clip(
+        self, name: str, *, uploader: str | None = None, video: bool = False, transparent: bool = False
+    ) -> None:
+        """A soundboard clip: a short silent WAV file, or with `video`, a one-second WebM video (with `transparent`,
+        one with an alpha channel)."""
         self.database.add_soundboard_command(
             name=name,
-            filename=self._clip_file(name, video=video),
+            filename=self._clip_file(name, video=video, transparent=transparent),
             uploader_twitch_id="2" if uploader else None,
             uploader_twitch_login=uploader.lower() if uploader else None,
             uploader_twitch_display_name=uploader,

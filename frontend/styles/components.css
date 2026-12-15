@@ -1389,6 +1389,17 @@
         aspect-ratio: 16 / 9;
     }
 
+    /* Videos with transparency show the familiar checkerboard behind them (instead of black), so it's visible which
+       parts are see-through on stream. Mid greys keep both dark and light content readable, in both themes. */
+    .clip-player[data-transparent] .clip-player-video {
+        --checker-size: 16px;
+        background: repeating-conic-gradient(#8f8f8f 0 25%, #6b6b6b 0 50%) 0 0 / var(--checker-size) var(--checker-size);
+    }
+
+    .clip-player-compact[data-transparent]:not([data-active]) .clip-player-video {
+        --checker-size: 8px;
+    }
+
     .clip-player-video video {
         display: block;
         width: 100%;

@@ -43,7 +43,7 @@
         </div>
 
         {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
-                       unsupported=not clip.playable) }}
+                       unsupported=not clip.playable, transparent=clip.transparent) }}
 
         <div class="flex flex-col items-start gap-2">
             {{ user_chip(clip.uploader_twitch_display_name, login=clip.uploader_twitch_login) }}
