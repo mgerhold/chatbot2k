@@ -5,6 +5,7 @@ import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
+from typing import Optional
 
 # isort: split
 # Sets the environment variables the app needs before anything of `chatbot2k` is imported.
@@ -24,10 +25,12 @@ from chatbot2k.routes import viewer
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.utils import soundboard as soundboard_utils
+from chatbot2k.utils.twitch import TwitchUserInfo
 from e2e.helpers import DESKTOP
 from e2e.helpers import PHONE
 from e2e.helpers import REPOSITORY_ROOT
 from e2e.helpers import SENT_EMAILS
+from e2e.helpers import TWITCH_USERS
 from e2e.helpers import E2EData
 from e2e.helpers import Viewport
 from e2e.server import BackgroundServer
@@ -47,6 +50,22 @@ def e2e_clips_directory(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Pa
         # Nor is there a mail server: verification emails are collected in `SENT_EMAILS`.
         patch.setattr(viewer, "send_email", _collect_email)
         yield directory
+
+
+async def _twitch_users_by_ids(user_ids: list[str], app_state: object) -> dict[str, TwitchUserInfo]:
+    return {user.id: user for user in TWITCH_USERS.values() if user.id in user_ids}
+
+
+async def _twitch_users_by_logins(logins: list[str], app_state: object) -> dict[str, TwitchUserInfo]:
+    return {login: TWITCH_USERS[login] for login in logins if login in TWITCH_USERS}
+
+
+async def _twitch_user_by_login(login: str, app_state: object) -> Optional[TwitchUserInfo]:
+    return TWITCH_USERS.get(login)
+
+
+async def _discord_channels(app_state: E2EAppState) -> Optional[list[str]]:
+    return app_state.discord_text_channels
 
 
 async def _no_broadcaster_id(app_state: object, user_id: str) -> None:
@@ -76,6 +95,11 @@ def e2e_server(e2e_state: E2EAppState, e2e_clips_directory: Path) -> Iterator[Ba
         patch.setattr(main, "get_app_state", lambda: e2e_state)
         patch.setattr(main, "get_current_user", _signed_out)
         patch.setattr(main, "get_common_context", _common_context)
+        # There is no Twitch or Discord either: the users and channels come from the test data.
+        patch.setattr(admin, "get_twitch_user_info_by_ids", _twitch_users_by_ids)
+        patch.setattr(admin, "get_twitch_user_info_by_logins", _twitch_users_by_logins)
+        patch.setattr(admin, "get_twitch_user_by_login", _twitch_user_by_login)
+        patch.setattr(admin, "get_available_discord_text_channels", _discord_channels)
         server.start()
         yield server
         e2e_state.is_shutting_down.set()

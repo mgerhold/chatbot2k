@@ -1,0 +1,15 @@
+{% from "components/lists.html" import record %}
+{#- The broadcasts as record cards. `oob`: replaces the list's content out of band (after a change). -#}
+<div id="broadcast-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
+    {%- for broadcast in broadcasts %}
+    {% call record(request.app.url_path_for("broadcast_editor", broadcast_id=broadcast.id),
+                   "Edit the broadcast sent " ~ broadcast.interval_display,
+                   search=broadcast.message ~ " " ~ (broadcast.alias_command or ""), testid="broadcast") %}
+    <div class="flex flex-wrap items-center gap-2">
+        <span class="pill pill-accent">{{ broadcast.interval_display }}</span>
+        {%- if broadcast.alias_command %}<code class="command-chip">{{ broadcast.alias_command }}</code>{% endif %}
+    </div>
+    <div class="prose-inline mt-2 line-clamp-3 text-small text-fg-secondary">{{ broadcast.preview_html | safe }}</div>
+    {% endcall %}
+    {%- endfor %}
+</div>

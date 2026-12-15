@@ -1,380 +1,47 @@
 {% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import empty_state %}
+{% from "components/overlays.html" import record_editor %}
 
 {% block title %}{{ bot_name }} — Live Notifications{% endblock %}
 
-{% block head_extra %}
-{{ super() }}
-<style>
-    .channel-card {
-        margin-top: 1rem;
-        padding: 1.5rem;
-        background: rgba(96, 165, 250, 0.05);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-    }
-
-    .channel-card:first-child {
-        margin-top: 0;
-    }
-
-    .channel-card .form-row {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 1rem;
-        margin-bottom: 1rem;
-    }
-
-    .channel-card .form-row-full {
-        margin-bottom: 1rem;
-    }
-
-    @media (max-width: 768px) {
-        .channel-card .form-row {
-            grid-template-columns: 1fr;
-        }
-    }
-
-    .channel-card input[type="text"],
-    .channel-card select {
-        width: 100%;
-        padding: 0.75rem;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid var(--border);
-        border-radius: 4px;
-        color: var(--text);
-        font-family: inherit;
-    }
-
-    .channel-card input[type="text"]:focus,
-    .channel-card select:focus {
-        outline: 2px solid var(--accent);
-        outline-offset: 1px;
-        background: rgba(255, 255, 255, 0.08);
-    }
-
-    .channel-card .actions {
-        display: flex;
-        gap: 0.5rem;
-        justify-content: flex-end;
-        padding-top: 0.5rem;
-        border-top: 1px solid var(--border);
-    }
-
-    .btn {
-        padding: 0.5rem 1rem;
-        border: none;
-        border-radius: 4px;
-        cursor: pointer;
-        font-weight: 500;
-        transition: all 0.2s ease;
-        text-decoration: none;
-        display: inline-block;
-    }
-
-    .btn-primary {
-        background: var(--accent);
-        color: white;
-    }
-
-    .btn-primary:hover {
-        background: var(--link-hover);
-    }
-
-    .btn-danger {
-        background: #dc2626;
-        color: white;
-    }
-
-    .btn-danger:hover {
-        background: #b91c1c;
-    }
-
-    .btn-small {
-        padding: 0.4rem 0.8rem;
-        font-size: 0.9rem;
-    }
-
-    .add-section {
-        margin-top: 2rem;
-        padding: 1.5rem;
-        background: rgba(96, 165, 250, 0.05);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-    }
-
-    .add-section h3 {
-        margin: 0 0 1rem 0;
-    }
-
-    .form-group {
-        margin-bottom: 1rem;
-    }
-
-    .form-group label {
-        display: block;
-        margin-bottom: 0.5rem;
-        font-weight: 500;
-        color: var(--text);
-    }
-
-    .form-group input[type="text"],
-    .form-group select {
-        width: 100%;
-        padding: 0.75rem;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid var(--border);
-        border-radius: 4px;
-        color: var(--text);
-        font-family: inherit;
-    }
-
-    .form-group input[type="text"]:focus,
-    .form-group select:focus {
-        outline: 2px solid var(--accent);
-        outline-offset: 1px;
-        background: rgba(255, 255, 255, 0.08);
-    }
-
-    .empty-state {
-        text-align: center;
-        padding: 3rem 1rem;
-        color: var(--muted);
-    }
-
-    .user-validation {
-        display: none;
-        margin-top: 0.5rem;
-        padding: 0.5rem;
-        border-radius: 4px;
-        font-size: 0.875rem;
-        font-weight: 500;
-    }
-
-    .user-validation.success {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-        background: rgba(34, 197, 94, 0.1);
-        border: 1px solid rgba(34, 197, 94, 0.3);
-        color: #22c55e;
-    }
-
-    .user-validation.success .user-info {
-        display: flex;
-        align-items: center;
-        gap: 0.75rem;
-        flex: 1;
-    }
-
-    .user-validation.success .profile-image {
-        width: 32px;
-        height: 32px;
-        border-radius: 50%;
-        border: 2px solid rgba(34, 197, 94, 0.5);
-    }
-
-    .user-validation.success .user-details {
-        display: flex;
-        flex-direction: column;
-        gap: 0.125rem;
-    }
-
-    .user-validation.success .user-found-text {
-        font-weight: 600;
-    }
-
-    .user-validation.success .user-id {
-        font-size: 0.75rem;
-        opacity: 0.8;
-        font-family: 'Courier New', monospace;
-    }
-
-    .user-validation.error {
-        display: block;
-        background: rgba(239, 68, 68, 0.1);
-        border: 1px solid rgba(239, 68, 68, 0.3);
-        color: #ef4444;
-    }
-
-    .user-validation.loading {
-        display: block;
-        background: rgba(96, 165, 250, 0.1);
-        border: 1px solid rgba(96, 165, 250, 0.3);
-        color: #60a5fa;
-    }
-
-    .checkmark {
-        display: inline-block;
-        width: 16px;
-        height: 16px;
-        font-size: 16px;
-    }
-
-    /* External link icon for broadcaster links */
-    .channel-card a[href^="http"]::after {
-        content: "";
-        display: inline-block;
-        width: 0.9em;
-        height: 0.9em;
-        margin-left: 0.25em;
-        opacity: 0.75;
-        -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%23000' d='M14 3h7v7h-2V6.41l-9.29 9.3-1.42-1.42 9.3-9.29H14V3zM19 19H5V5h7V3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7z'/></svg>") no-repeat 50% 50%;
-        mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%23000' d='M14 3h7v7h-2V6.41l-9.29 9.3-1.42-1.42 9.3-9.29H14V3zM19 19H5V5h7V3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7z'/></svg>") no-repeat 50% 50%;
-        background: currentColor;
-    }
-
-    .channel-card a[href^="http"]:hover::after {
-        opacity: 1;
-    }
-</style>
-<script>
-    let userValidationTimeout = null;
-    let currentTwitchUserId = null;
-
-    async function validateTwitchUser(username) {
-        const validationElement = document.getElementById('user-validation');
-        const submitButton = document.getElementById('add-channel-submit');
-        
-        if (!username.trim()) {
-            validationElement.className = 'user-validation';
-            submitButton.disabled = true;
-            currentTwitchUserId = null;
-            return;
-        }
-
-        validationElement.className = 'user-validation loading';
-        validationElement.textContent = 'Checking user...';
-        submitButton.disabled = true;
-
-        try {
-            const response = await fetch(`{{ request.app.url_path_for('validate_twitch_user') }}?username=${encodeURIComponent(username)}`);
-            const data = await response.json();
-
-            if (data.valid) {
-                validationElement.className = 'user-validation success';
-                validationElement.innerHTML = `
-                    <span class="checkmark">✓</span>
-                    <div class="user-info">
-                        <img src="${data.profile_image_url}" alt="Profile" class="profile-image">
-                        <div class="user-details">
-                            <span class="user-found-text">User found</span>
-                            <span class="user-id">ID: ${data.user_id}</span>
-                        </div>
-                    </div>
-                `;
-                submitButton.disabled = false;
-                currentTwitchUserId = data.user_id;
-            } else {
-                validationElement.className = 'user-validation error';
-                validationElement.textContent = data.error || 'User not found';
-                submitButton.disabled = true;
-                currentTwitchUserId = null;
-            }
-        } catch (error) {
-            validationElement.className = 'user-validation error';
-            validationElement.textContent = 'Error checking user. Please try again.';
-            submitButton.disabled = true;
-            currentTwitchUserId = null;
-        }
-    }
-
-    document.addEventListener('DOMContentLoaded', function() {
-        const usernameInput = document.getElementById('broadcaster_name');
-
-        usernameInput.addEventListener('input', function() {
-            clearTimeout(userValidationTimeout);
-            userValidationTimeout = setTimeout(() => {
-                validateTwitchUser(this.value);
-            }, 500);
-        });
-    });
-</script>
-{% endblock %}
-
 {% block dashboard_content %}
-<div class="dashboard-header">
-    <h1>Live Notifications</h1>
-    <p>Manage live notifications for Twitch channels.</p>
+{%- set add_attrs = {"hx-get": request.app.url_path_for("new_live_notification_editor"), "hx-target": "#record-editor-panel",
+                     "hx-swap": "innerHTML", "data-dialog-open": "record-editor", "aria-haspopup": "dialog"} -%}
+<div class="flex flex-col gap-6" data-library data-noun="channel">
+    <header class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div class="flex flex-col gap-2">
+            <p class="eyebrow">Broadcaster / Community</p>
+            <h1 class="text-h1 lg:text-display">Live Notifications</h1>
+            <p class="text-fg-secondary">Messages on Discord when a Twitch channel goes live.</p>
+        </div>
+        {{ button("Add channel", variant="primary", icon="plus", attrs=add_attrs) }}
+    </header>
+
+    <section class="flex flex-col gap-4" aria-labelledby="live-notifications-heading">
+        <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-h2" id="live-notifications-heading">Channels</h2>
+            <span class="pill" data-library-count>{{ channels | length }} channel{{ "" if channels | length == 1 else "s" }}</span>
+        </div>
+        <div class="relative" data-library-controls{% if not channels %} hidden{% endif %}>
+            {{ icon("search", class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-muted") }}
+            <label class="sr-only" for="live-notification-search">Search channels</label>
+            <input class="input pl-10" type="search" id="live-notification-search" placeholder="Search channels" autocomplete="off"
+                   data-library-search>
+        </div>
+
+        {% include "admin/partials/live_notification_list.html" %}
+
+        <div data-library-empty{% if channels %} hidden{% endif %}>
+            {{ empty_state("No live notifications yet", "Add a Twitch channel to announce on Discord when it goes live.",
+                           icon_name="bell", action_label="Add channel", action_attrs=add_attrs) }}
+        </div>
+        <div data-library-no-results hidden>
+            {{ empty_state("No matching channels", "No channel matches your search.", icon_name="search") }}
+        </div>
+    </section>
 </div>
 
-<section class="add-section">
-    <h3>Add New Channel</h3>
-    <form method="post" action="{{ request.app.url_path_for('add_live_notification_channel') }}">
-        <div class="form-group">
-            <label for="broadcaster_name">Broadcaster Name</label>
-            <input type="text" id="broadcaster_name" name="broadcaster_name" placeholder="e.g., twitchusername" required autocomplete="off">
-            <div id="user-validation" class="user-validation"></div>
-        </div>
-        <div class="form-group">
-            <label for="text_template">Text Template</label>
-            <input type="text" id="text_template" name="text_template" placeholder="e.g., {broadcaster} is now live! https://twitch.tv/{broadcaster}" required>
-        </div>
-        <div class="form-group">
-            <label for="target_channel">Target Channel</label>
-            {% if discord_text_channels %}
-            <select id="target_channel" name="target_channel" required>
-                <option value="">Select a channel...</option>
-                {% for discord_channel in discord_text_channels %}
-                <option value="{{ discord_channel | e }}">{{ discord_channel | e }}</option>
-                {% endfor %}
-            </select>
-            {% else %}
-            <input type="text" id="target_channel" name="target_channel" placeholder="e.g., bot-test" required>
-            {% endif %}
-        </div>
-        <button type="submit" id="add-channel-submit" class="btn btn-primary" disabled>Add Channel</button>
-    </form>
-</section>
-
-<section>
-    <h2>Configured Channels</h2>
-    
-    {% if channels %}
-    {% for channel in channels %}
-    <div class="channel-card">
-        <form method="post" action="{{ request.app.url_path_for('update_live_notification_channel', channel_id=channel.notification_channel_id) }}">
-            <div class="form-row">
-                <div class="form-group">
-                    <label>Broadcaster</label>
-                    <div style="font-weight: 600; color: var(--text); margin-top: 0.25rem; display: flex; align-items: center; gap: 0.75rem;">
-                        <img src="{{ channel.broadcaster_profile_image_url | e }}" alt="{{ channel.broadcaster_name | e }}" style="width: 32px; height: 32px; border-radius: 50%;">
-                        <span><a href="{{ channel.broadcaster_twitch_url | e }}" target="_blank" rel="noopener noreferrer">{{ channel.broadcaster_name | e }}</a> <span style="font-weight: 400; color: var(--muted);">({{ channel.broadcaster_id | e }})</span></span>
-                    </div>
-                </div>
-                <div class="form-group">
-                    <label for="target_channel_{{ channel.notification_channel_id }}">Target Channel</label>
-                    {% if discord_text_channels %}
-                    <select id="target_channel_{{ channel.notification_channel_id }}" name="target_channel" required>
-                        {% for discord_channel in discord_text_channels %}
-                        <option value="{{ discord_channel | e }}" {% if discord_channel == channel.target_channel %}selected{% endif %}>{{ discord_channel | e }}</option>
-                        {% endfor %}
-                    </select>
-                    {% else %}
-                    <input type="text" id="target_channel_{{ channel.id }}" name="target_channel" value="{{ channel.target_channel | e }}" required>
-                    {% endif %}
-                </div>
-            </div>
-            <div class="form-row-full">
-                <div class="form-group">
-                    <label for="text_template_{{ channel.notification_channel_id }}">Text Template</label>
-                    <input type="text" id="text_template_{{ channel.notification_channel_id }}" name="text_template" value="{{ channel.text_template | e }}" required>
-                </div>
-            </div>
-            <div class="actions">
-                <button type="submit" class="btn btn-primary btn-small">Save Changes</button>
-        </form>
-        <form method="post" action="{{ request.app.url_path_for('delete_live_notification_channel', channel_id=channel.notification_channel_id) }}">
-                <button type="submit" class="btn btn-danger btn-small" onclick="return confirm('Are you sure you want to delete this notification channel?')">Delete</button>
-        </form>
-            </div>
-    </div>
-    {% endfor %}
-    {% else %}
-    <div class="empty-state">
-        <p>No live notification channels configured yet.</p>
-        <p>Add your first channel below to get started.</p>
-    </div>
-    {% endif %}
-</section>
-
+{{ record_editor() }}
 {% endblock %}

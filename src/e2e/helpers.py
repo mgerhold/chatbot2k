@@ -14,6 +14,7 @@ from typing import final
 from playwright.sync_api import Page
 
 from chatbot2k.database.engine import Database
+from chatbot2k.utils.twitch import TwitchUserInfo
 from e2e.server import BROADCASTER
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parents[2]
@@ -54,6 +55,12 @@ def silent_wav(seconds: float = 0.3) -> bytes:
         writer.writeframes(b"\0\0" * int(8000 * seconds))
     return buffer.getvalue()
 
+
+# The Twitch users the E2E server knows (there is no Twitch to ask), by login.
+TWITCH_USERS: Final = {
+    login: TwitchUserInfo(id=user_id, login=login, display_name=name, profile_image_url="/static/avatar.png")
+    for user_id, login, name in [("100", "coolviewer42", "CoolViewer42"), ("200", "nightowl", "NightOwl")]
+}
 
 # (address, template context) of the emails the routes sent, oldest first. Cleared before every test.
 SENT_EMAILS: Final[list[tuple[str, object]]] = []

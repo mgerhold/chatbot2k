@@ -935,6 +935,102 @@
         }
     }
 
+    /* Segmented control: a radio group that looks like connected buttons (e.g. preview "Formatted" / "Raw"). */
+    .segmented {
+        display: inline-flex;
+        padding: 2px;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-sm);
+        background: var(--cb-background);
+    }
+
+    .segmented label {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        min-height: 40px;
+        padding: 0 14px;
+        border-radius: calc(var(--radius-sm) - 2px);
+        color: var(--cb-fg-secondary);
+        font-size: var(--text-small);
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .segmented input {
+        position: absolute;
+        opacity: 0;
+        pointer-events: none;
+    }
+
+    .segmented label:has(input:checked) {
+        background: var(--cb-raised);
+        color: var(--cb-fg);
+    }
+
+    .segmented label:has(input:focus-visible) {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 1px;
+    }
+
+    /* Broadcast preview: the rendered message, as it will be posted. */
+    .broadcast-preview {
+        min-height: 48px;
+        padding: 12px;
+        border: 1px dashed var(--cb-divider);
+        border-radius: var(--radius-sm);
+        background: var(--cb-background);
+        overflow-wrap: anywhere;
+    }
+
+    .broadcast-preview [data-preview-html]:empty::before,
+    .broadcast-preview [data-preview-text]:empty::before {
+        content: "Nothing to preview yet";
+        color: var(--cb-fg-muted);
+        font-style: italic;
+    }
+
+    [data-broadcast-preview][data-state="unavailable"] .broadcast-preview {
+        color: var(--cb-fg-muted);
+    }
+
+    /* Status of the Twitch username lookup (twitch-lookup.js). */
+    .twitch-lookup-status {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        min-height: 24px;
+        color: var(--cb-fg-secondary);
+        font-size: var(--text-small);
+    }
+
+    .twitch-lookup-status[data-state="checking"] {
+        color: var(--cb-info);
+    }
+
+    .twitch-lookup-status[data-state="found"] {
+        color: var(--cb-success);
+    }
+
+    .twitch-lookup-status[data-state="not-found"],
+    .twitch-lookup-status[data-state="error"] {
+        color: var(--cb-danger);
+    }
+
+    .twitch-lookup-status button {
+        min-height: 44px;
+        color: inherit;
+        font-weight: 600;
+    }
+
+    .twitch-lookup-avatar {
+        width: 24px;
+        height: 24px;
+        border-radius: 9999px;
+        background: var(--cb-raised);
+    }
+
     /* Record card (admin lists): name and details, edit button on the right. */
     .record {
         display: flex;

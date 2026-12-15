@@ -147,3 +147,29 @@
     </p>
 </div>
 {%- endmacro %}
+
+{#- Twitch username lookup (Figma "03 / Twitch username lookup"): checks the name after a short pause and shows
+    "Checking…", the user with avatar and ID, "User not found" or a network error with "Try again"
+    (frontend/components/twitch-lookup.js). Submit buttons of the form with `data-requires-twitch-user` stay
+    disabled until a user was found; stale answers never unlock them. The server checks the name again.
+
+    url:     the lookup endpoint (`validate_twitch_user`)
+    id_name: optional name of a hidden field that receives the found user's ID -#}
+{% macro twitch_user_field(name, label, url, value="", id=None, error=None, id_name=None,
+                           help="Enter a Twitch username.") -%}
+{%- set id = id or "field-" ~ name -%}
+<div class="field" data-twitch-lookup data-url="{{ url }}">
+    <label class="field-label" for="{{ id }}">{{ label }}</label>
+    <div class="relative">
+        {{ icon("search", class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-muted") }}
+        <input class="input pl-10" type="text" id="{{ id }}" name="{{ name }}" value="{{ value or '' }}" required
+               autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="25"
+               aria-describedby="{{ id }}-status"{% if error %} aria-invalid="true"{% endif %} data-twitch-lookup-input>
+    </div>
+    <p class="twitch-lookup-status" id="{{ id }}-status" aria-live="polite" data-twitch-lookup-status
+       data-state="{{ 'error' if error else 'idle' }}" data-help="{{ help }}">
+        {%- if error %}{{ icon("alert", size="sm") }}<span>{{ error }}</span>{% else %}<span>{{ help }}</span>{% endif -%}
+    </p>
+    {%- if id_name %}<input type="hidden" name="{{ id_name }}" value="" data-twitch-lookup-id>{% endif %}
+</div>
+{%- endmacro %}

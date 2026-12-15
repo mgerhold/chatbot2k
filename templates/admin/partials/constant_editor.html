@@ -13,7 +13,7 @@
 </div>
 <div class="dialog-body" data-testid="constant-editor">
     <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
-          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4">
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
         <p class="text-fg-secondary">
             {%- if editing %}Update the details, then save when you're ready.
             {%- else %}A text you can reuse in commands and broadcasts.{% endif %}</p>
