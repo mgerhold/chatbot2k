@@ -1591,6 +1591,14 @@
         display: none;
     }
 
+    /* On phones, a video row's thumbnail leaves the seek bar too little room for "0:00 / 0:02": until the clip
+       plays (and the thumbnail makes way for the full-width picture), the row shows only the duration. */
+    @media (width < 48rem) {
+        .clip-player-row[data-media="video"]:not([data-active]) .clip-player-time-elapsed {
+            display: none;
+        }
+    }
+
     @media (width >= 64rem) {
         .clip-table thead {
             position: static;
