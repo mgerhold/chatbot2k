@@ -68,13 +68,13 @@ function initLibrary(library) {
     update(library);
 }
 
-/** The edit sheet shows "Loading…" again when it closes, so it never shows the previous clip while loading. */
-function initClipEditor(editor) {
+/** The edit sheet shows "Loading…" again when it closes, so it never shows the previous record while loading. */
+function initEditor(editor) {
     if (editor.dataset.editorReady) {
         return;
     }
     editor.dataset.editorReady = "";
-    const panel = editor.querySelector("#clip-editor-panel");
+    const panel = editor.querySelector("[data-editor-panel]");
     const placeholder = panel.innerHTML;
     editor.addEventListener("close", () => {
         // Nested dialogs (delete confirmation) also fire "close"; only reset for the editor itself.
@@ -88,7 +88,7 @@ export function initLibraryContent(root) {
     for (const library of root.querySelectorAll("[data-library], [data-clip-library]")) {
         initLibrary(library);
     }
-    for (const editor of root.querySelectorAll("[data-clip-editor]")) {
-        initClipEditor(editor);
+    for (const editor of root.querySelectorAll("[data-clip-editor], [data-record-editor]")) {
+        initEditor(editor);
     }
 }

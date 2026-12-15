@@ -166,18 +166,35 @@ class AdminContext(CommonContext):
 
 
 @final
+class SettingField(BaseModel):
+    """One field of the General Settings form."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str  # The form field's name.
+    label: str
+    help: str
+    input: Literal["text", "number", "timezone", "locale"]
+    value: str
+    error: Optional[str] = None
+    minimum: Optional[int] = None
+    unit: Optional[str] = None  # Shown after number fields, e.g. "seconds".
+
+
+@final
+class SettingsGroup(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    title: str
+    description: str
+    fields: list[SettingField]
+
+
+@final
 class AdminGeneralSettingsContext(AdminContext):
     model_config = ConfigDict(frozen=True)
 
-    current_bot_name: Optional[str]
-    current_author_name: Optional[str]
-    current_timezone: Optional[str]
-    current_locale: Optional[str]
-    current_max_pending_soundboard_clips: Optional[str]
-    current_max_pending_soundboard_clips_per_user: Optional[str]
-    current_script_execution_timeout: int
-    current_dictionary_twitch_cooldown_seconds: Optional[str]
-    current_dictionary_discord_cooldown_messages: Optional[str]
+    groups: list[SettingsGroup]
     available_timezones: list[str]
     available_locales: list[tuple[str, str]]
 

@@ -901,6 +901,52 @@
         background: var(--cb-raised);
     }
 
+    /* Save bar of long forms (General Settings): stays visible above the bottom navigation while scrolling. */
+    .sticky-actions {
+        position: sticky;
+        z-index: 10;
+        bottom: 8px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 12px 12px 16px;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-md);
+        background: var(--cb-raised);
+        box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+    }
+
+    .has-bottom-nav .sticky-actions {
+        bottom: calc(var(--cb-bottom-nav-height) + env(safe-area-inset-bottom) + 8px);
+    }
+
+    .sticky-actions [data-settings-status] {
+        color: var(--cb-fg-secondary);
+    }
+
+    .sticky-actions [data-settings-status][data-state="dirty"] {
+        color: var(--cb-warning);
+    }
+
+    @media (min-width: 64rem) {
+        .has-bottom-nav .sticky-actions {
+            bottom: 16px;
+        }
+    }
+
+    /* Record card (admin lists): name and details, edit button on the right. */
+    .record {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        min-width: 0;
+        padding: 12px 12px 12px 16px;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-md);
+        background: var(--cb-surface);
+    }
+
     .list-row-chevron {
         margin-left: auto;
         color: var(--cb-fg-muted);
