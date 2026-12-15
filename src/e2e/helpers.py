@@ -12,6 +12,7 @@ from typing import Final
 from typing import final
 
 from playwright.sync_api import Page
+from playwright.sync_api import expect
 
 from chatbot2k.database.engine import Database
 from chatbot2k.utils.twitch import TwitchUserInfo
@@ -128,3 +129,12 @@ def assert_accessible(page: Page) -> None:
         for violation in result["violations"]
     ]
     assert violations == [], json.dumps(violations, indent=2)
+
+
+def dismiss_toasts(page: Page) -> None:
+    """Closes the toasts, which can lie on top of the page's buttons (at the top right on desktop, at the bottom on
+    phones) until they time out."""
+    region: Final = page.locator("#toast-region")
+    for button in region.get_by_role("button", name="Dismiss").all():
+        button.click()
+    expect(region.locator(".toast")).to_have_count(0)
