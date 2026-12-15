@@ -5,6 +5,7 @@ from typing import Final
 from typing import Optional
 
 from cachetools import TTLCache
+from twitchAPI.oauth import revoke_token
 from twitchAPI.twitch import Twitch
 
 from chatbot2k.app_state import AppState
@@ -48,6 +49,19 @@ async def get_authenticated_twitch_client(app_state: AppState, user_id: str) -> 
         validate=True,
     )
     return twitch
+
+
+async def revoke_and_delete_twitch_tokens(app_state: AppState, user_id: str) -> None:
+    """Revoke the user's Twitch access token (as far as Twitch can be reached) and delete their stored tokens. This
+    ends their sessions on every device (see `get_current_user`)."""
+    token_set: Final = app_state.database.get_twitch_token_set(user_id=user_id)
+    if token_set is not None:
+        try:
+            await revoke_token(app_state.config.twitch_chatbot_web_interface_client_id, token_set.access_token)
+            logger.info(f"Revoked access token for user {user_id}")
+        except Exception as e:
+            logger.warning(f"Failed to revoke token for user {user_id}: {e}")
+    app_state.database.delete_twitch_token_set(user_id=user_id)
 
 
 async def get_broadcaster_id(twitch: Twitch, channel_name: str) -> str:

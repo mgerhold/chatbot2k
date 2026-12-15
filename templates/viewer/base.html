@@ -21,6 +21,8 @@
                {%- if active_page == 'soundboard' %} aria-current="page"{% endif %}>{{ icon("upload") }}<span>Suggest clips</span></a>
             <a class="nav-item" href="{{ request.app.url_path_for('viewer_dashboard_profile') }}"
                {%- if active_page == 'profile' %} aria-current="page"{% endif %}>{{ icon("user") }}<span>Profile</span></a>
+            <a class="nav-item" href="{{ request.app.url_path_for('viewer_privacy') }}"
+               {%- if active_page == 'privacy' %} aria-current="page"{% endif %}>{{ icon("shield") }}<span>Privacy</span></a>
         </nav>
     </aside>
 
@@ -42,5 +44,7 @@
                        active=(active_page == "soundboard")) }}
     {{ bottom_nav_item("Profile", "user", href=request.app.url_path_for("viewer_dashboard_profile"),
                        active=(active_page == "profile")) }}
+    {{ bottom_nav_item("Privacy", "shield", href=request.app.url_path_for("viewer_privacy"),
+                       active=(active_page == "privacy")) }}
 </nav>
 {% endblock %}

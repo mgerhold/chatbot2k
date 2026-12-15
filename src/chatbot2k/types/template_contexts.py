@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import computed_field
 
+from chatbot2k.personal_data import PersonalData
 from chatbot2k.types.user_info import UserInfo
 
 
@@ -356,6 +357,7 @@ class ViewerDashboardActivePage(StrEnum):
     NOTIFICATIONS = "notifications"
     SOUNDBOARD = "soundboard"
     PROFILE = "profile"
+    PRIVACY = "privacy"
 
 
 class ViewerContext(CommonContext):
@@ -406,6 +408,44 @@ class ViewerProfileContext(ViewerContext):
     # After an invalid submission: what was entered, and why it can't be used.
     email_value: Optional[str] = None
     email_error: Optional[str] = None
+
+
+@final
+class ViewerPrivacyContext(ViewerContext):
+    model_config = ConfigDict(frozen=True)
+
+    data: PersonalData
+    notice: Optional[ProfileNotice] = None
+
+
+@final
+class BroadcasterEntriesDeletedContext(BaseModel):
+    """Tells the broadcaster that a viewer deleted entries the broadcaster had set up for them."""
+
+    model_config = ConfigDict(frozen=True)
+
+    viewer_display_name: str
+    viewer_login: str
+    viewer_id: str
+    # E.g. "the entrance sound and the automatic shoutout".
+    entries: str
+    several_entries: bool
+    # Whether the viewer deleted all of their data (and not only these entries).
+    deleted_everything: bool
+
+
+@final
+class BroadcasterEntriesDeletedEmailContext(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    broadcaster_name: str
+    viewer_display_name: str
+    viewer_login: str
+    viewer_id: str
+    entries: str
+    several_entries: bool
+    deleted_everything: bool
+    bot_name: str
 
 
 @final

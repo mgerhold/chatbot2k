@@ -1,0 +1,235 @@
+{% extends "viewer/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/badges.html" import pill, command_chip %}
+{% from "components/feedback.html" import alert %}
+{% from "components/lists.html" import list, list_row %}
+{% from "components/overlays.html" import confirm_dialog %}
+
+{#- Everything stored about the viewer (see chatbot2k/personal_data.py), as a download, and deletable. Every delete
+    asks for confirmation and comes back to this page with a notice. -#}
+
+{% block title %}{{ bot_name }} — Privacy{% endblock %}
+
+{%- macro delete_entry(id, title, message, action, label="Delete", confirm_label="Delete") -%}
+{{ button(label, variant="secondary", attrs={"data-dialog-open": id, "aria-haspopup": "dialog"}) }}
+{{ confirm_dialog(id, title, message, action, confirm_label, htmx=False) }}
+{%- endmacro %}
+
+{%- macro empty(text) -%}
+<p class="text-fg-secondary">{{ text }}</p>
+{%- endmacro %}
+
+{% block dashboard_content %}
+{%- set has_broadcaster_entries = data.entrance_sound or data.automatic_shoutout or data.raid_action or data.live_notification %}
+<div class="mx-auto flex w-full max-w-3xl flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Viewer area</p>
+        <h1 class="text-h1 lg:text-display">Privacy</h1>
+        <p class="text-fg-secondary">
+            Everything this bot has stored about you. Download it, or delete it one entry at a time or all at once.
+        </p>
+        <div class="flex flex-wrap gap-2 pt-2">
+            {{ button("Download as JSON", icon="download", href=request.app.url_path_for("export_personal_data"),
+                      attrs={"download": ""}) }}
+            {{ button("Delete everything", variant="danger",
+                      attrs={"data-dialog-open": "delete-everything", "aria-haspopup": "dialog"}) }}
+        </div>
+        {{ confirm_dialog("delete-everything", "Delete everything?",
+                          "Your email address, notifications and clip suggestions are deleted, and your name is removed "
+                          ~ "from approved clips. Entries the broadcaster set up for you are deleted, too, and the "
+                          ~ "broadcaster is told about it. You're logged out on every device. This can't be undone.",
+                          request.app.url_path_for("privacy_delete_everything"), "Delete everything", htmx=False) }}
+    </header>
+
+    {%- if notice %}
+    <div data-testid="privacy-notice">
+        {{ alert(notice.title, notice.text, tone=notice.tone) }}
+    </div>
+    {%- endif %}
+
+    <section class="card flex flex-col gap-3" aria-labelledby="login-heading" data-testid="privacy-login">
+        <h2 class="text-h2" id="login-heading">Twitch login</h2>
+        <p class="text-fg-secondary">
+            You're logged in as <span class="text-fg">{{ data.twitch_display_name }}</span>
+            (Twitch user ID <span class="text-fg">{{ data.twitch_user_id }}</span>). While you're logged in, your Twitch
+            login tokens are stored so the bot can check who you are. Logging out deletes them.
+        </p>
+        <div>{{ button("Log out", href="/auth/twitch/logout") }}</div>
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="email-heading" data-testid="privacy-email">
+        <h2 class="text-h2" id="email-heading">Email address</h2>
+        {%- if data.email %}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex min-w-0 flex-col items-start gap-1">
+                <span class="break-all">{{ data.email.address }}</span>
+                {%- if data.email.is_verified %}
+                {{ pill("Verified", tone="success", icon_name="check") }}
+                {%- else %}
+                {{ pill("Not verified yet", tone="warning", icon_name="clock") }}
+                {%- endif %}
+            </div>
+            {{ delete_entry("delete-email", "Delete email address?",
+                            "You'll only get notifications on this website. Verification links stop working.",
+                            request.app.url_path_for("privacy_delete_email")) }}
+        </div>
+        {%- else %}
+        {{ empty("No email address is stored.") }}
+        {%- endif %}
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="notifications-heading" data-testid="privacy-notifications">
+        <h2 class="text-h2" id="notifications-heading">Notifications</h2>
+        {%- set count = data.notifications | length %}
+        {%- if count %}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <p class="text-fg-secondary">{{ count }} notification{{ "" if count == 1 else "s" }}, e.g. about the clips you suggested.</p>
+            <div class="flex flex-wrap gap-2">
+                {{ button("View", href=request.app.url_path_for("viewer_dashboard_notifications")) }}
+                {{ delete_entry("delete-notifications", "Delete all notifications?", "This can't be undone.",
+                                request.app.url_path_for("privacy_delete_notifications"), label="Delete all",
+                                confirm_label="Delete all") }}
+            </div>
+        </div>
+        {%- else %}
+        {{ empty("No notifications are stored.") }}
+        {%- endif %}
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="pending-clips-heading" data-testid="privacy-pending-clips">
+        <h2 class="text-h2" id="pending-clips-heading">Clip suggestions</h2>
+        {%- if data.pending_clips %}
+        <p class="text-fg-secondary">Clips you uploaded that haven't been reviewed yet, with your Twitch name.</p>
+        {% call list(label="Clip suggestions") %}
+            {%- for clip in data.pending_clips %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex min-w-0 flex-col items-start gap-1">
+                    {{ command_chip(clip.command) }}
+                    <span class="text-small text-fg-secondary">Waiting for review</span>
+                </div>
+                {{ delete_entry("delete-clip-" ~ clip.id, "Delete " ~ clip.command ~ "?",
+                                "The suggestion and its file are deleted. This can't be undone.",
+                                request.app.url_path_for("privacy_delete_pending_clip", clip_id=clip.id)) }}
+            </div>
+            {% endcall %}
+            {%- endfor %}
+        {% endcall %}
+        {%- else %}
+        {{ empty("You have no clip suggestions waiting for review.") }}
+        {%- endif %}
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="credited-clips-heading" data-testid="privacy-credited-clips">
+        <h2 class="text-h2" id="credited-clips-heading">Clips that show your name</h2>
+        {%- if data.credited_clips %}
+        <p class="text-fg-secondary">
+            Approved clips that show you as the uploader. If you remove your name, the clip stays on the soundboard.
+        </p>
+        {% call list(label="Clips that show your name") %}
+            {%- for clip in data.credited_clips %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                {{ command_chip(clip.command) }}
+                {{ delete_entry("remove-credit-" ~ loop.index, "Remove your name from " ~ clip.command ~ "?",
+                                "The clip stays on the soundboard, without your name. This can't be undone.",
+                                request.app.url_path_for("privacy_remove_clip_credit") ~ "?" ~ {"command": clip.command} | urlencode,
+                                label="Remove name", confirm_label="Remove name") }}
+            </div>
+            {% endcall %}
+            {%- endfor %}
+        {% endcall %}
+        {%- else %}
+        {{ empty("No approved clip shows your name.") }}
+        {%- endif %}
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="broadcaster-heading" data-testid="privacy-broadcaster-entries">
+        <h2 class="text-h2" id="broadcaster-heading">Set up by the broadcaster</h2>
+        {%- if has_broadcaster_entries %}
+        <p class="text-fg-secondary">
+            The broadcaster set these up for you. If you delete one, the broadcaster is told, so they don't set it up
+            again.
+        </p>
+        {% call list(label="Set up by the broadcaster") %}
+            {%- if data.entrance_sound %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3" data-testid="entry-entrance-sound">
+                <div class="flex min-w-0 flex-col gap-1">
+                    <span class="font-medium">Entrance sound</span>
+                    <span class="text-small text-fg-secondary">Plays when you chat for the first time in a stream.</span>
+                </div>
+                {{ delete_entry("delete-entrance-sound", "Delete your entrance sound?",
+                                "The broadcaster is told about it. This can't be undone.",
+                                request.app.url_path_for("privacy_delete_broadcaster_entry", entry="entrance-sound")) }}
+            </div>
+            {% endcall %}
+            {%- endif %}
+            {%- if data.automatic_shoutout %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3" data-testid="entry-automatic-shoutout">
+                <div class="flex min-w-0 flex-col gap-1">
+                    <span class="font-medium">Automatic shoutout</span>
+                    <span class="text-small text-fg-secondary">The bot gives you a shoutout when you chat in a stream.</span>
+                </div>
+                {{ delete_entry("delete-automatic-shoutout", "Delete your automatic shoutout?",
+                                "The broadcaster is told about it. This can't be undone.",
+                                request.app.url_path_for("privacy_delete_broadcaster_entry", entry="automatic-shoutout")) }}
+            </div>
+            {% endcall %}
+            {%- endif %}
+            {%- if data.raid_action %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3" data-testid="entry-raid-action">
+                <div class="flex min-w-0 flex-col gap-1">
+                    <span class="font-medium">Raid reaction</span>
+                    <span class="text-small text-fg-secondary">
+                        What happens when you raid the channel:
+                        {%- set reactions = [] %}
+                        {%- if data.raid_action.chat_message %}{% set _ = reactions.append("a chat message") %}{% endif %}
+                        {%- if data.raid_action.soundboard_clip %}{% set _ = reactions.append("the clip !" ~ data.raid_action.soundboard_clip) %}{% endif %}
+                        {%- if data.raid_action.shoutout %}{% set _ = reactions.append("a shoutout") %}{% endif %}
+                        {{ reactions | join(", ") if reactions else "nothing at the moment" }}.
+                    </span>
+                </div>
+                {{ delete_entry("delete-raid-action", "Delete your raid reaction?",
+                                "The broadcaster is told about it. This can't be undone.",
+                                request.app.url_path_for("privacy_delete_broadcaster_entry", entry="raid-action")) }}
+            </div>
+            {% endcall %}
+            {%- endif %}
+            {%- if data.live_notification %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3" data-testid="entry-live-notification">
+                <div class="flex min-w-0 flex-col gap-1">
+                    <span class="font-medium">Live notification</span>
+                    <span class="text-small text-fg-secondary">
+                        When you go live on Twitch, the bot announces it in {{ data.live_notification.target_channel }}.
+                    </span>
+                </div>
+                {{ delete_entry("delete-live-notification", "Delete your live notification?",
+                                "The broadcaster is told about it. This can't be undone.",
+                                request.app.url_path_for("privacy_delete_broadcaster_entry", entry="live-notification")) }}
+            </div>
+            {% endcall %}
+            {%- endif %}
+        {% endcall %}
+        {%- else %}
+        {{ empty("The broadcaster hasn't set up anything for you.") }}
+        {%- endif %}
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="not-listed-heading" data-testid="privacy-not-listed">
+        <h2 class="text-h2" id="not-listed-heading">What isn't listed here</h2>
+        <ul class="flex list-disc flex-col gap-1 pl-5 text-fg-secondary">
+            <li>Chat messages aren't stored.</li>
+            <li>The server log records your Twitch user ID each time you log in.</li>
+            <li>
+                Custom chat commands can store values, e.g. counters, that mention your name. They can't be assigned to
+                you automatically, so ask the broadcaster if you want them removed.
+            </li>
+        </ul>
+    </section>
+</div>
+{% endblock %}

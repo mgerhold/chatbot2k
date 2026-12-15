@@ -1,0 +1,275 @@
+"""The viewer's privacy page (/viewer/privacy): everything stored about them, as a JSON download, and deletable one
+entry at a time or all at once (see `chatbot2k.personal_data`)."""
+
+import logging
+from enum import StrEnum
+from typing import Annotated
+from typing import Final
+from typing import Optional
+from typing import final
+
+from fastapi import APIRouter
+from fastapi import Depends
+from fastapi import Query
+from starlette.requests import Request
+from starlette.responses import RedirectResponse
+from starlette.responses import Response
+from starlette.templating import Jinja2Templates
+
+from chatbot2k.app_state import AppState
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_authenticated_user
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_templates
+from chatbot2k.personal_data import BroadcasterEntry
+from chatbot2k.personal_data import collect_personal_data
+from chatbot2k.personal_data import delete_broadcaster_entry
+from chatbot2k.personal_data import delete_email
+from chatbot2k.personal_data import delete_pending_clip
+from chatbot2k.personal_data import delete_personal_data
+from chatbot2k.personal_data import export_personal_data
+from chatbot2k.personal_data import remove_clip_credit
+from chatbot2k.routes.auth_constants import SESSION_COOKIE
+from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
+from chatbot2k.types.template_contexts import BroadcasterEntriesDeletedContext
+from chatbot2k.types.template_contexts import BroadcasterEntriesDeletedEmailContext
+from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.template_contexts import ProfileNotice
+from chatbot2k.types.template_contexts import ViewerDashboardActivePage
+from chatbot2k.types.template_contexts import ViewerPrivacyContext
+from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.auth import resolve_broadcaster_id
+from chatbot2k.utils.auth import revoke_and_delete_twitch_tokens
+from chatbot2k.utils.notifications import notify_user
+
+# Included by the viewer router (/viewer), so every page with the viewer navigation can link to it.
+router: Final = APIRouter(prefix="/privacy", dependencies=[Depends(get_authenticated_user)])
+
+logger: Final = logging.getLogger(__name__)
+
+
+@final
+class PrivacyMessage(StrEnum):
+    """Messages to display on the privacy page (after a redirect)."""
+
+    EMAIL_DELETED = "email_deleted"
+    NOTIFICATIONS_DELETED = "notifications_deleted"
+    CLIP_DELETED = "clip_deleted"
+    CREDIT_REMOVED = "credit_removed"
+    ENTRY_DELETED = "entry_deleted"
+    ALREADY_GONE = "already_gone"
+
+
+def _notice(message: PrivacyMessage) -> ProfileNotice:
+    match message:
+        case PrivacyMessage.EMAIL_DELETED:
+            return ProfileNotice(
+                tone="success", title="Email address deleted", text="You'll only get notifications on this website."
+            )
+        case PrivacyMessage.NOTIFICATIONS_DELETED:
+            return ProfileNotice(tone="success", title="Notifications deleted")
+        case PrivacyMessage.CLIP_DELETED:
+            return ProfileNotice(tone="success", title="Clip suggestion deleted", text="Its file was deleted, too.")
+        case PrivacyMessage.CREDIT_REMOVED:
+            return ProfileNotice(
+                tone="success", title="Name removed", text="The clip stays on the soundboard without your name."
+            )
+        case PrivacyMessage.ENTRY_DELETED:
+            return ProfileNotice(
+                tone="success",
+                title="Entry deleted",
+                text="The broadcaster was told, so they don't set it up again.",
+            )
+        case PrivacyMessage.ALREADY_GONE:
+            return ProfileNotice(tone="info", title="This was already deleted")
+
+
+def _privacy_url(request: Request, message: PrivacyMessage) -> str:
+    return str(request.url_for("viewer_privacy").include_query_params(message=message))
+
+
+def _back(request: Request, message: PrivacyMessage) -> Response:
+    return RedirectResponse(_privacy_url(request, message), status_code=303)
+
+
+@router.get("", name="viewer_privacy")
+async def viewer_privacy(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    message: Annotated[Optional[PrivacyMessage], Query()] = None,
+) -> Response:
+    context: Final = ViewerPrivacyContext(
+        **common_context.model_dump(),
+        active_page=ViewerDashboardActivePage.PRIVACY,
+        data=collect_personal_data(app_state.database, current_user),
+        notice=None if message is None else _notice(message),
+    )
+    return templates.TemplateResponse(request=request, name="viewer/privacy.html", context=context.model_dump())
+
+
+@router.get("/export", name="export_personal_data")
+async def export(
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+) -> Response:
+    """Everything stored about the user, as a JSON file."""
+    return Response(
+        content=export_personal_data(app_state.database, current_user),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="personal-data-{current_user.login}.json"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/email/delete", name="privacy_delete_email")
+async def privacy_delete_email(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+) -> Response:
+    deleted: Final = delete_email(app_state.database, current_user.id)
+    return _back(request, PrivacyMessage.EMAIL_DELETED if deleted else PrivacyMessage.ALREADY_GONE)
+
+
+@router.post("/notifications/delete", name="privacy_delete_notifications")
+async def privacy_delete_notifications(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+) -> Response:
+    app_state.database.delete_notifications(twitch_user_id=current_user.id)
+    return _back(request, PrivacyMessage.NOTIFICATIONS_DELETED)
+
+
+@router.post("/pending-clips/{clip_id}/delete", name="privacy_delete_pending_clip")
+async def privacy_delete_pending_clip(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    clip_id: int,
+) -> Response:
+    deleted: Final = delete_pending_clip(app_state.database, current_user.id, clip_id)
+    return _back(request, PrivacyMessage.ALREADY_GONE if deleted is None else PrivacyMessage.CLIP_DELETED)
+
+
+@router.post("/credited-clips/remove-name", name="privacy_remove_clip_credit")
+async def privacy_remove_clip_credit(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    command: Annotated[str, Query()],
+) -> Response:
+    if not remove_clip_credit(app_state.database, current_user.id, command):
+        return _back(request, PrivacyMessage.ALREADY_GONE)
+    app_state.reload_command_handlers()
+    return _back(request, PrivacyMessage.CREDIT_REMOVED)
+
+
+@router.post("/broadcaster-entries/{entry}/delete", name="privacy_delete_broadcaster_entry")
+async def privacy_delete_broadcaster_entry(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    entry: BroadcasterEntry,
+) -> Response:
+    if not delete_broadcaster_entry(app_state.database, current_user.id, entry):
+        return _back(request, PrivacyMessage.ALREADY_GONE)
+    await _notify_broadcaster(request, app_state, templates, current_user, [entry], deleted_everything=False)
+    return _back(request, PrivacyMessage.ENTRY_DELETED)
+
+
+@router.post("/delete-everything", name="privacy_delete_everything")
+async def privacy_delete_everything(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+) -> Response:
+    """Delete everything stored about the user and log them out (on every device)."""
+    deleted_entries: Final = delete_personal_data(app_state.database, current_user.id)
+    app_state.reload_command_handlers()
+    # Finding out who the broadcaster is needs the user's Twitch tokens, so they are deleted last.
+    await _notify_broadcaster(request, app_state, templates, current_user, deleted_entries, deleted_everything=True)
+    await revoke_and_delete_twitch_tokens(app_state, current_user.id)
+    logger.info(f"User {current_user.id} deleted all of their data.")
+
+    signed_out_context: Final = common_context.model_copy(
+        update={
+            "current_user": None,
+            "profile_image_url": None,
+            "is_broadcaster": False,
+            "unread_notifications_count": 0,
+            "total_notifications_count": 0,
+        }
+    )
+    response: Final = templates.TemplateResponse(
+        request=request, name="viewer/data_deleted.html", context=signed_out_context.model_dump()
+    )
+    response.delete_cookie(key=SESSION_COOKIE, path="/")
+    return response
+
+
+def _join(entries: list[BroadcasterEntry]) -> str:
+    descriptions: Final = [entry.description for entry in entries]
+    if len(descriptions) == 1:
+        return descriptions[0]
+    return ", ".join(descriptions[:-1]) + " and " + descriptions[-1]
+
+
+async def _notify_broadcaster(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    current_user: UserInfo,
+    entries: list[BroadcasterEntry],
+    *,
+    deleted_everything: bool,
+) -> None:
+    """Tell the broadcaster which of the entries they set up the user deleted, so they don't set them up again."""
+    if not entries:
+        return
+    broadcaster_id: Final = await resolve_broadcaster_id(app_state, current_user.id)
+    if broadcaster_id is None:
+        logger.error("Cannot tell the broadcaster about the entries a user deleted.")
+        return
+    if broadcaster_id == current_user.id:
+        return
+    try:
+        await notify_user(
+            twitch_user_id=broadcaster_id,
+            templates=templates,
+            notification_template_name="notifications/broadcaster_entries_deleted.html",
+            notification_template_context=BroadcasterEntriesDeletedContext(
+                viewer_display_name=current_user.display_name,
+                viewer_login=current_user.login,
+                viewer_id=current_user.id,
+                entries=_join(entries),
+                several_entries=len(entries) > 1,
+                deleted_everything=deleted_everything,
+            ),
+            email_template_name="emails/broadcaster_entries_deleted.txt.j2",
+            email_subject="A viewer deleted their data",
+            email_template_context=BroadcasterEntriesDeletedEmailContext(
+                broadcaster_name=app_state.config.twitch_channel,
+                viewer_display_name=current_user.display_name,
+                viewer_login=current_user.login,
+                viewer_id=current_user.id,
+                entries=_join(entries),
+                several_entries=len(entries) > 1,
+                deleted_everything=deleted_everything,
+                bot_name=app_state.database.retrieve_configuration_setting_or_default(
+                    ConfigurationSettingKind.BOT_NAME, f"Chatbot of {app_state.config.twitch_channel}"
+                ),
+            ),
+            app_state=app_state,
+        )
+    except Exception:
+        # The user's data is deleted either way; a failed email mustn't turn that into an error page.
+        logger.exception("Failed to tell the broadcaster about the entries a user deleted.")
