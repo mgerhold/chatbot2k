@@ -23,7 +23,7 @@
     {%- endif %}
     <form method="post" action="{{ approve_url }}" class="flex flex-col gap-4"
           hx-post="{{ approve_url }}" hx-target="#{{ card_id }}" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]"
-          data-approve-form>
+          data-approve-form data-name-form>
         <div class="field">
             <label class="field-label" id="{{ card_id }}-name-label" for="{{ card_id }}-name">Suggested command</label>
             <input class="input" type="text" id="{{ card_id }}-name" name="command_name" value="{{ name_value }}" required
@@ -52,7 +52,7 @@
 
         <div class="grid grid-cols-2 gap-2">
             {{ button("Reject", attrs={"data-dialog-open": card_id ~ "-reject", "aria-haspopup": "dialog"}) }}
-            {{ button("Approve", variant="primary", type="submit", attrs={"data-approve-button": ""}) }}
+            {{ button("Approve", variant="primary", type="submit", attrs={"data-approve-button": "", "data-name-submit": ""}) }}
         </div>
     </form>
 

@@ -1,0 +1,28 @@
+{% from "components/icons.html" import icon %}
+{% from "components/badges.html" import command_chip, user_chip %}
+{% from "components/media.html" import clip_player %}
+{#- One clip in the admin soundboard library: a table row on desktop, a two-line row on mobile (tapping it opens the
+    edit sheet). `oob`: htmx out-of-band swap (e.g. "outerHTML:#clip-…" after renaming). -#}
+<tr id="{{ clip.dom_id }}" class="clip-row" data-clip-row data-testid="soundboard-clip"
+    data-search="{{ (clip.command ~ ' ' ~ (clip.uploader_twitch_display_name or ''))|lower }}"
+    {%- if oob is defined and oob %} hx-swap-oob="{{ oob }}"{% endif %}>
+    <td class="clip-row-command">{{ command_chip("!" ~ clip.command) }}</td>
+    <td class="clip-row-uploader">
+        {%- if clip.uploader_twitch_display_name %}{{ user_chip(clip.uploader_twitch_display_name, login=clip.uploader_twitch_login) }}
+        {%- else %}{{ user_chip("", hidden=True) }}{% endif -%}
+    </td>
+    <td class="clip-row-preview">
+        {{ clip_player(clip.clip_url, label="!" ~ clip.command, volume=clip.volume, unsupported=not clip.playable,
+                       class="clip-player-compact clip-player-row") }}
+    </td>
+    <td class="clip-row-date">{% if clip.uploaded_at %}<time datetime="{{ clip.uploaded_at.isoformat() }}">{{ clip.uploaded_at_display }}</time>{% endif %}</td>
+    <td class="clip-row-more">
+        <button type="button" class="btn btn-ghost btn-icon-only clip-row-edit"
+                hx-get="{{ request.app.url_path_for('soundboard_clip_editor', command_name=clip.command) }}"
+                hx-target="#clip-editor-panel" hx-swap="innerHTML"
+                data-dialog-open="clip-editor" aria-haspopup="dialog">
+            {{ icon("more", class="hidden lg:block") }}{{ icon("chevron", class="-rotate-90 lg:hidden") }}
+            <span class="sr-only">Edit !{{ clip.command }}</span>
+        </button>
+    </td>
+</tr>

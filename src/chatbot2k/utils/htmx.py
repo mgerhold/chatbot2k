@@ -30,9 +30,12 @@ HX_RETARGET_HEADER: Final = "HX-Retarget"
 
 # Event that closes all open dialogs and sheets (handled in frontend/components/dialog.js).
 CLOSE_DIALOGS_EVENT: Final = "closeDialogs"
-# Event with the new number of pending clips ({"count": 3, "approvedCommand": "bonk2" or null}); updates the badges
+# Event with the new number of pending clips ({"count": 3}); updates the badges
 # and the review queue (frontend/components/review-queue.js).
 PENDING_CLIPS_CHANGED_EVENT: Final = "pendingClipsChanged"
+# Event with command names that were added or removed ({"added": ["bonk2"], "removed": ["bonk"]}, lowercase); keeps the
+# live duplicate-name checks up to date (frontend/components/command-name.js).
+COMMAND_NAMES_CHANGED_EVENT: Final = "commandNamesChanged"
 
 
 class ToastKind(StrEnum):

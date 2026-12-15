@@ -1,605 +1,112 @@
 {% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import switch %}
+{% from "components/feedback.html" import empty_state %}
+{% from "components/overlays.html" import dialog %}
 
-{% block title %}{{ bot_name }} — Soundboard{% endblock %}
-
-{% block head_extra %}
-{{ super() }}
-<style>
-    .add-section {
-        margin-bottom: 2rem;
-        padding: 1.5rem;
-        background: rgba(96, 165, 250, 0.05);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-    }
-
-    .add-section h2 {
-        margin: 0 0 1rem 0;
-        font-size: 1.25rem;
-    }
-
-    .form-group {
-        margin-bottom: 1rem;
-    }
-
-    .form-group label {
-        display: block;
-        margin-bottom: 0.5rem;
-        font-weight: 500;
-        color: var(--text);
-    }
-
-    .form-group input[type="text"],
-    .form-group input[type="file"] {
-        width: 100%;
-        padding: 0.75rem;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid var(--border);
-        border-radius: 4px;
-        color: var(--text);
-        font-family: inherit;
-    }
-
-    .form-group input[type="file"] {
-        padding: 0.6rem 0.75rem;
-    }
-
-    .form-group input[type="text"]:focus,
-    .form-group input[type="file"]:focus {
-        outline: 2px solid var(--accent);
-        outline-offset: 1px;
-        background: rgba(255, 255, 255, 0.08);
-    }
-
-    .form-group small {
-        display: block;
-        margin-top: 0.25rem;
-        color: var(--muted);
-        font-size: 0.875rem;
-    }
-
-    .btn {
-        padding: 0.5rem 1rem;
-        border: none;
-        border-radius: 4px;
-        cursor: pointer;
-        font-weight: 500;
-        transition: all 0.2s ease;
-        text-decoration: none;
-        display: inline-block;
-    }
-
-    .btn-primary {
-        background: var(--accent);
-        color: white;
-        padding: 0.75rem 1.5rem;
-    }
-
-    .btn-primary:hover {
-        background: var(--link-hover);
-    }
-
-    .btn-danger {
-        background: #ef4444;
-        color: white;
-        padding: 0.5rem 1rem;
-        font-size: 0.875rem;
-    }
-
-    .btn-danger:hover {
-        background: #dc2626;
-    }
-
-    .dashboard-header-title {
-        display: flex;
-        align-items: center;
-        gap: 1rem;
-        margin-bottom: 0.5rem;
-    }
-
-    .dashboard-header-title h1 {
-        margin: 0;
-    }
-
-    .soundboard-status {
-        font-weight: 600;
-    }
-
-    .soundboard-status.enabled {
-        color: #22c55e;
-    }
-
-    .soundboard-status.disabled {
-        color: #ef4444;
-    }
-
-    .table-container {
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        background: rgba(255, 255, 255, 0.02);
-        overflow: auto;
-    }
-
-    .data-table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 0.95rem;
-    }
-
-    .data-table th,
-    .data-table td {
-        padding: 0.75rem 1rem;
-        text-align: left;
-        border-bottom: 1px solid var(--border);
-    }
-
-    .data-table thead th {
-        background: rgba(255, 255, 255, 0.03);
-        font-weight: 600;
-        color: var(--text);
-        position: sticky;
-        top: 0;
-    }
-
-    .data-table .sort-link {
-        color: inherit;
-        text-decoration: none;
-        display: inline-flex;
-        align-items: center;
-        gap: 0.35rem;
-    }
-
-    .data-table .sort-link:hover {
-        color: var(--accent);
-    }
-
-    .sort-indicator {
-        font-size: 0.75rem;
-    }
-
-    .data-table tbody tr:last-child td {
-        border-bottom: none;
-    }
-
-    .data-table tbody tr:hover {
-        background: rgba(96, 165, 250, 0.05);
-    }
-
-    .data-table td.empty {
-        text-align: center;
-        color: var(--muted);
-        padding: 2rem 1rem;
-    }
-
-    .data-table th:last-child,
-    .data-table td:last-child {
-        width: 1px;
-        white-space: nowrap;
-    }
-
-    .data-table td:nth-child(2) {
-        max-width: 400px;
-    }
-
-    .data-table audio,
-    .data-table video {
-        max-width: 100%;
-        height: auto;
-        display: inline-block;
-        min-height: 32px;
-    }
-
-    .data-table audio {
-        min-width: 200px;
-    }
-
-    .clip-preview {
-        max-height: 200px;
-    }
-
-    .action-buttons {
-        display: flex;
-        gap: 0.5rem;
-        margin: 0;
-    }
-
-    .action-buttons .btn-primary {
-        padding: 0.5rem 1rem;
-        font-size: 0.875rem;
-        background: #22c55e;
-    }
-
-    .action-buttons .btn-primary:hover {
-        background: #16a34a;
-    }
-
-    .edit-input {
-        width: 100%;
-        padding: 0.5rem;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid var(--border);
-        border-radius: 4px;
-        color: var(--text);
-        font-family: 'Courier New', monospace;
-        font-size: 0.9rem;
-    }
-
-    .edit-input:focus {
-        outline: 2px solid var(--accent);
-        outline-offset: 1px;
-        background: rgba(255, 255, 255, 0.08);
-    }
-
-    .duplicate-warning {
-        display: none;
-        margin-top: 0.5rem;
-        padding: 0.5rem;
-        background: rgba(239, 68, 68, 0.1);
-        border: 1px solid rgba(239, 68, 68, 0.3);
-        border-radius: 4px;
-        color: #ef4444;
-        font-size: 0.875rem;
-        font-weight: 500;
-    }
-
-    .duplicate-warning.show {
-        display: block;
-    }
-</style>
-<script>
-    const existingCommands = {{ existing_commands | tojson }};
-    
-    document.addEventListener('DOMContentLoaded', function() {
-        const commandInputs = document.querySelectorAll('.data-table input[name="command_name"]');
-        
-        commandInputs.forEach(input => {
-            const originalValueAttr = input.getAttribute('data-original-value');
-            if (!originalValueAttr) {
-                console.error('Missing data-original-value attribute on input:', input);
-                return;
-            }
-            const originalValue = originalValueAttr.toLowerCase();
-            const warning = document.createElement('div');
-            warning.className = 'duplicate-warning';
-            warning.textContent = 'Warning: A command with this name already exists!';
-            input.parentElement.appendChild(warning);
-            
-            // Get the associated save button
-            const formId = input.getAttribute('form');
-            const saveForm = document.getElementById(formId);
-            const saveButton = saveForm ? saveForm.querySelector('button[type="submit"]') : null;
-            
-            const checkDuplicate = function() {
-                const value = input.value.trim().toLowerCase().replace(/^!/, '');
-                // It's a duplicate only if it matches an existing command AND it's not the original value
-                const isDuplicate = value && existingCommands.includes(value) && value !== originalValue;
-                
-                if (isDuplicate) {
-                    warning.classList.add('show');
-                    if (saveButton) {
-                        saveButton.disabled = true;
-                        saveButton.style.opacity = '0.5';
-                        saveButton.style.cursor = 'not-allowed';
-                    }
-                } else {
-                    warning.classList.remove('show');
-                    if (saveButton) {
-                        saveButton.disabled = false;
-                        saveButton.style.opacity = '1';
-                        saveButton.style.cursor = 'pointer';
-                    }
-                }
-            };
-            
-            input.addEventListener('input', checkDuplicate);
-            
-            // Check initial value
-            checkDuplicate();
-        });
-        
-        // Set volume on all audio/video elements based on data-volume attribute
-        const mediaElements = document.querySelectorAll('audio[data-volume], video[data-volume]');
-        mediaElements.forEach(element => {
-            const volumeValue = parseFloat(element.getAttribute('data-volume'));
-            if (!isNaN(volumeValue) && volumeValue >= 0.0 && volumeValue <= 1.0) {
-                element.volume = volumeValue;
-            }
-        });
-
-        // Handle volume changes and send to backend (attach listeners AFTER setting initial volume)
-        const volumeDebounceTimers = new Map();
-        let initializationComplete = false;
-        
-        mediaElements.forEach((element, index) => {
-            const commandName = element.getAttribute('data-command');
-            element.addEventListener('volumechange', function() {
-                // Ignore volumechange events during initialization
-                if (!initializationComplete) {
-                    return;
-                }
-                if (!commandName) {
-                    console.error('Missing data-command attribute on media element:', element);
-                    return;
-                }
-                
-                const newVolume = element.volume;
-                
-                // Clear existing timer for this element
-                if (volumeDebounceTimers.has(element)) {
-                    clearTimeout(volumeDebounceTimers.get(element));
-                }
-                
-                // Set new debounced timer
-                const timerId = setTimeout(async () => {
-                    try {
-                        const response = await fetch(`/admin/soundboard/volume/${encodeURIComponent(commandName)}`, {
-                            method: 'POST',
-                            headers: {
-                                'Content-Type': 'application/json',
-                            },
-                            body: JSON.stringify({ volume: newVolume }),
-                        });
-                        
-                        if (!response.ok) {
-                            const errorText = await response.text();
-                            let errorMessage = 'Failed to update volume';
-                            try {
-                                const errorJson = JSON.parse(errorText);
-                                errorMessage = errorJson.detail || errorMessage;
-                            } catch {
-                                // Keep default error message
-                            }
-                            console.error('Failed to update volume:', errorMessage);
-                        }
-                    } catch (error) {
-                        console.error('Error updating volume:', error);
-                    } finally {
-                        volumeDebounceTimers.delete(element);
-                    }
-                }, 500); // Debounce for 500ms
-                
-                volumeDebounceTimers.set(element, timerId);
-            });
-        });
-        
-        // Mark initialization as complete after a short delay to allow queued events to be ignored
-        setTimeout(() => {
-            initializationComplete = true;
-            console.log('[DEBUG] Initialization flag set to true - POST requests now enabled');
-        }, 100);
-    });
-</script>
-<script>
-    document.addEventListener('DOMContentLoaded', function () {
-        const toggleButton = document.getElementById('soundboard-toggle-button');
-        const statusSpan = document.getElementById('soundboard-status');
-
-        function applyState(isEnabled) {
-            statusSpan.textContent = isEnabled ? 'enabled' : 'disabled';
-            statusSpan.className = 'soundboard-status ' + (isEnabled ? 'enabled' : 'disabled');
-            toggleButton.textContent = isEnabled ? 'Disable Soundboard' : 'Enable Soundboard';
-            toggleButton.className = 'btn ' + (isEnabled ? 'btn-danger' : 'btn-primary');
-        }
-
-        toggleButton.addEventListener('click', async function () {
-            const isCurrentlyEnabled = statusSpan.classList.contains('enabled');
-            toggleButton.disabled = true;
-            try {
-                const response = await fetch('{{ request.app.url_path_for("set_soundboard_enabled") }}', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ is_enabled: !isCurrentlyEnabled }),
-                });
-                if (!response.ok) {
-                    console.error('Failed to update soundboard state:', await response.text());
-                }
-                // On success, the SSE stream below applies the confirmed new state,
-                // so every open tab (including this one) stays in sync.
-            } catch (error) {
-                console.error('Error updating soundboard state:', error);
-            } finally {
-                toggleButton.disabled = false;
-            }
-        });
-
-        // ---- SSE hookup with auto-reconnect, mirroring the overlay page ----
-        let eventSource = null;
-        const RECONNECT_DELAY = 5000; // 5 seconds
-
-        function connect() {
-            if (eventSource) {
-                try { eventSource.close(); } catch {}
-                eventSource = null;
-            }
-
-            eventSource = new EventSource('{{ request.app.url_path_for("soundboard_events") }}');
-
-            eventSource.onmessage = (ev) => {
-                try {
-                    const data = JSON.parse(ev.data);
-                    if (data && typeof data.is_enabled === 'boolean') {
-                        applyState(data.is_enabled);
-                    }
-                } catch {}
-            };
-
-            eventSource.onerror = () => {
-                eventSource.close();
-                setTimeout(connect, RECONNECT_DELAY);
-            };
-        }
-
-        connect();
-    });
-</script>
-{% endblock %}
+{% block title %}Soundboard - {{ bot_name }}{% endblock %}
 
 {% block dashboard_content %}
-<div class="dashboard-header">
-    <div class="dashboard-header-title">
-        <h1>Soundboard</h1>
-        <button
-            type="button"
-            id="soundboard-toggle-button"
-            class="btn {{ 'btn-danger' if is_soundboard_enabled else 'btn-primary' }}"
-        >
-            {{ 'Disable Soundboard' if is_soundboard_enabled else 'Enable Soundboard' }}
-        </button>
-    </div>
-    <p>
-        Manage and preview soundboard clips. The soundboard is currently
-        <span id="soundboard-status" class="soundboard-status {{ 'enabled' if is_soundboard_enabled else 'disabled' }}">
-            {{ 'enabled' if is_soundboard_enabled else 'disabled' }}
-        </span>.
-        This also reflects changes made via <code>!soundboard enable|disable</code> in chat.
-    </p>
+{%- macro sort_link(key, label_asc, label_desc, default_order) -%}
+{%- set active = sort_by == key -%}
+{%- set next_order = ("desc" if order == "asc" else "asc") if active else default_order -%}
+<a class="btn {{ 'btn-primary' if active else 'btn-secondary' }}"
+   href="{{ request.app.url_path_for('admin_soundboard') }}?sort_by={{ key }}&amp;order={{ next_order }}"
+   {%- if active %} aria-current="true"{% endif %}>{{ (label_asc if order == "asc" else label_desc) if active else (label_asc if default_order == "asc" else label_desc) }}</a>
+{%- endmacro -%}
+
+<div class="flex flex-col gap-6">
+    <header class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+        <div class="flex flex-col gap-2">
+            <p class="eyebrow">Broadcaster / Live tools</p>
+            <h1 class="text-h1 lg:text-display">Soundboard</h1>
+            <p class="text-fg-secondary">Manage the clips that play on stream.</p>
+        </div>
+        <div class="flex flex-col gap-2 lg:w-80">
+            <div class="card flex items-center gap-3 py-2" data-testid="soundboard-status">
+                {{ icon("wave", class="flex-none text-fg-secondary") }}
+                <div class="min-w-0 flex-1">
+                    {{ switch("is_enabled", "Soundboard", checked=is_soundboard_enabled, id="soundboard-switch",
+                              status="Enabled" if is_soundboard_enabled else "Disabled",
+                              attrs={"data-soundboard-switch": "", "data-testid": "soundboard-switch",
+                                     "data-url": request.app.url_path_for("set_soundboard_enabled"),
+                                     "data-events-url": request.app.url_path_for("soundboard_events")}) }}
+                </div>
+            </div>
+            <p class="text-caption text-fg-muted">Live status syncs with chat commands and other tabs.</p>
+        </div>
+    </header>
+
+    <section class="card hidden flex-col gap-4 lg:flex" aria-labelledby="upload-heading">
+        <h2 class="text-h3" id="upload-heading">Upload a clip</h2>
+        {% with variant = "inline", command_value = "", errors = {} %}{% include "admin/partials/soundboard_upload_form.html" %}{% endwith %}
+    </section>
+
+    <section class="flex flex-col gap-4" aria-labelledby="library-heading" data-clip-library>
+        <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-h2" id="library-heading">Clip library</h2>
+            <span class="pill" data-clip-count>{{ soundboard_commands | length }} clips</span>
+            <span class="flex-1"></span>
+            {{ button("Upload clip", variant="primary", icon="plus", class="lg:hidden",
+                      attrs={"data-dialog-open": "upload-sheet", "aria-haspopup": "dialog"}) }}
+        </div>
+
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-center" data-library-controls{% if not soundboard_commands %} hidden{% endif %}>
+            <div class="relative flex-1">
+                {{ icon("search", class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-muted") }}
+                <label class="sr-only" for="clip-search">Search clips</label>
+                <input class="input pl-10" type="search" id="clip-search" placeholder="Search clips" autocomplete="off"
+                       data-clip-search>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="text-small text-fg-secondary">Sort by</span>
+                {{ sort_link("name", "Name A–Z", "Name Z–A", "asc") }}
+                {{ sort_link("date", "Oldest first", "Newest first", "desc") }}
+            </div>
+        </div>
+
+        <div class="clip-table-wrapper"{% if not soundboard_commands %} hidden{% endif %} data-library-table>
+            <table class="clip-table">
+                <caption class="sr-only">Soundboard clips</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Command</th>
+                        <th scope="col">Uploaded by</th>
+                        <th scope="col">Preview</th>
+                        <th scope="col">Added</th>
+                        <th scope="col"><span class="sr-only">Edit</span><span aria-hidden="true">More</span></th>
+                    </tr>
+                </thead>
+                <tbody id="clip-rows">
+                    {%- for clip in soundboard_commands %}
+                    {% include "admin/partials/soundboard_clip_row.html" %}
+                    {%- endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <div data-library-empty{% if soundboard_commands %} hidden{% endif %} data-testid="soundboard-empty">
+            {{ empty_state("No clips yet", "Upload a clip, or approve one that a viewer suggested.", icon_name="volume") }}
+        </div>
+        <div data-library-no-results hidden>
+            {{ empty_state("No matching clips", "No clip matches your search. Try another name or uploader.", icon_name="search") }}
+        </div>
+        <p class="text-small text-fg-muted" data-library-summary aria-live="polite"{% if not soundboard_commands %} hidden{% endif %}>
+            Showing all {{ soundboard_commands | length }} clips.</p>
+    </section>
 </div>
 
-<!-- Upload Form -->
-<section class="add-section">
-    <h2>Upload New Clip</h2>
-    <form action="{{ request.app.url_path_for('upload_soundboard_clip') }}" method="post" enctype="multipart/form-data">
-        <div class="form-group">
-            <label for="command_name">Command Name</label>
-            <input type="text" id="command_name" name="command_name" placeholder="e.g., mycommand" required>
-            <small>Don't include the "!" prefix</small>
-        </div>
-        <div class="form-group">
-            <label for="file">Audio/Video File</label>
-            <input type="file" id="file" name="file" accept="{{ clip_upload_accept_attribute }}" required>
-            <small>Accepted formats: {{ clip_upload_accepted_formats }} (maximum {{ max_clip_upload_size_megabytes }} MB)</small>
-        </div>
-        <button type="submit" class="btn btn-primary">Upload Clip</button>
-    </form>
-</section>
+{% call dialog("upload-sheet", "Upload clip", reset_on_close=True) %}
+{% with variant = "sheet", command_value = "", errors = {} %}{% include "admin/partials/soundboard_upload_form.html" %}{% endwith %}
+{% endcall %}
 
-<section>
-    <h2>Existing Clips</h2>
-    <div class="table-container" role="region" aria-labelledby="soundboard-heading" tabindex="0">
-        <h3 id="soundboard-heading" class="sr-only">Soundboard Commands</h3>
-        <table class="data-table">
-            <caption class="sr-only">Soundboard commands</caption>
-            <thead>
-            <tr>
-                <th scope="col">
-                    <a class="sort-link" href="{{ request.app.url_path_for('admin_soundboard') }}?sort_by=name&amp;order={{ 'desc' if (sort_by == 'name' and order == 'asc') else 'asc' }}">
-                        Command
-                        {% if sort_by == 'name' %}<span class="sort-indicator">{{ '▲' if order == 'asc' else '▼' }}</span>{% endif %}
-                    </a>
-                </th>
-                <th scope="col">Clip</th>
-                <th scope="col">Uploader</th>
-                <th scope="col">
-                    <a class="sort-link" href="{{ request.app.url_path_for('admin_soundboard') }}?sort_by=date&amp;order={{ 'desc' if (sort_by == 'date' and order == 'asc') else 'asc' }}">
-                        Uploaded
-                        {% if sort_by == 'date' %}<span class="sort-indicator">{{ '▲' if order == 'asc' else '▼' }}</span>{% endif %}
-                    </a>
-                </th>
-                <th scope="col">Actions</th>
-            </tr>
-            </thead>
-            <tbody>
-            {% for sb in soundboard_commands %}
-            {% set lower = (sb.clip_url|lower) %}
-            {% set base = lower.split('?')[0] %}
-            <tr>
-                <td>
-                    <div>
-                        <input 
-                            type="text" 
-                            name="command_name" 
-                            value="{{ sb.command }}" 
-                            class="edit-input"
-                            required
-                            placeholder="Command name"
-                            form="save-form-{{ loop.index }}"
-                            data-original-value="{{ sb.command | lower }}"
-                        >
-                    </div>
-                </td>
-                <td>
-                    {% if base.endswith('.mp3') %}
-                    <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/mpeg" data-volume="{{ sb.volume }}" data-command="{{ sb.command }}">
-                        Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                    </audio>
-                    {% elif base.endswith('.wav') %}
-                    <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/wav" data-volume="{{ sb.volume }}" data-command="{{ sb.command }}">
-                        Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                    </audio>
-                    {% elif base.endswith('.ogg') or base.endswith('.opus') %}
-                    <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/ogg" data-volume="{{ sb.volume }}" data-command="{{ sb.command }}">
-                        Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                    </audio>
-                    {% elif base.endswith('.flac') %}
-                    <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/flac" data-volume="{{ sb.volume }}" data-command="{{ sb.command }}">
-                        Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                    </audio>
-                    {% elif base.endswith('.aac') %}
-                    <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/aac" data-volume="{{ sb.volume }}" data-command="{{ sb.command }}">
-                        Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                    </audio>
-                    {% elif base.endswith('.m4a') %}
-                    <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/mp4" data-volume="{{ sb.volume }}" data-command="{{ sb.command }}">
-                        Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                    </audio>
-                    {% elif base.endswith('.mp4') or base.endswith('.m4v') %}
-                    <video controls preload="metadata" playsinline class="clip-preview" src="{{ sb.clip_url }}" type="video/mp4" data-volume="{{ sb.volume }}" data-command="{{ sb.command }}">
-                        Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                    </video>
-                    {% elif base.endswith('.webm') %}
-                    <video controls preload="metadata" playsinline class="clip-preview" src="{{ sb.clip_url }}" type="video/webm" data-volume="{{ sb.volume }}" data-command="{{ sb.command }}">
-                        Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                    </video>
-                    {% elif base.endswith('.mov') %}
-                    <video controls preload="metadata" playsinline class="clip-preview" src="{{ sb.clip_url }}" type="video/quicktime" data-volume="{{ sb.volume }}" data-command="{{ sb.command }}">
-                        Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                    </video>
-                    {% elif base.endswith('.mkv') %}
-                    <video controls preload="metadata" playsinline class="clip-preview" src="{{ sb.clip_url }}" type="video/x-matroska" data-volume="{{ sb.volume }}" data-command="{{ sb.command }}">
-                        Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                    </video>
-                    {% else %}
-                    <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open clip</a>
-                    {% endif %}
-                </td>
-                <td>
-                    {% if sb.uploader_twitch_login and sb.uploader_twitch_display_name %}
-                    <a href="https://twitch.tv/{{ sb.uploader_twitch_login }}" target="_blank" rel="noopener noreferrer">
-                        {{ sb.uploader_twitch_display_name }}
-                    </a>
-                    {% else %}
-                    <span style="color: var(--muted);">—</span>
-                    {% endif %}
-                </td>
-                <td>
-                    {% if sb.uploaded_at %}
-                    {{ sb.uploaded_at.strftime('%Y-%m-%d %H:%M') }}
-                    {% else %}
-                    <span style="color: var(--muted);">—</span>
-                    {% endif %}
-                </td>
-                <td>
-                    <div class="action-buttons">
-                        <form 
-                            id="save-form-{{ loop.index }}"
-                            action="{{ request.app.url_path_for('update_soundboard_command', old_command_name=sb.command|urlencode) }}"
-                            method="post"
-                        >
-                            <button type="submit" class="btn btn-primary">Save</button>
-                        </form>
-                        <form action="{{ request.app.url_path_for('delete_soundboard_clip', command_name=sb.command|urlencode) }}" method="post" onsubmit="return confirm('Are you sure you want to delete this clip?');">
-                            <button type="submit" class="btn btn-danger">Delete</button>
-                        </form>
-                    </div>
-                </td>
-            </tr>
-            {% else %}
-            <tr>
-                <td colspan="5" class="empty">No soundboard commands available.</td>
-            </tr>
-            {% endfor %}
-            </tbody>
-        </table>
+<dialog id="clip-editor" class="dialog" aria-labelledby="clip-editor-title" data-clip-editor>
+    <div id="clip-editor-panel">
+        <div class="dialog-header"><h2 class="dialog-title" id="clip-editor-title">Loading…</h2></div>
+        <div class="dialog-body"><p class="text-fg-secondary">Loading the clip…</p></div>
     </div>
-</section>
+</dialog>
+
+<script type="application/json" id="existing-commands">{{ existing_commands | tojson }}</script>
 {% endblock %}

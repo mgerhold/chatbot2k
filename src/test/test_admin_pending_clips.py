@@ -125,7 +125,8 @@ def test_approving_with_htmx_removes_the_card_and_updates_the_counts(app_state: 
     assert response.status_code == 200
     assert response.text == ""
     events = _events(response.headers)
-    assert events["pendingClipsChanged"] == {"count": 2, "approvedCommand": "airhorn"}
+    assert events["pendingClipsChanged"] == {"count": 2}
+    assert events["commandNamesChanged"] == {"added": ["airhorn"], "removed": []}
     assert events["toast"] == {
         "kind": "success",
         "title": "!Airhorn approved",
@@ -175,7 +176,7 @@ def test_rejecting_the_last_clip_shows_the_empty_state(app_state: _AppState) -> 
     assert response.headers["HX-Retarget"] == "#pending-clips-queue"
     assert response.headers["HX-Reswap"] == "outerHTML"
     assert "No pending clips at the moment." in response.text
-    assert _events(response.headers)["pendingClipsChanged"] == {"count": 0, "approvedCommand": None}
+    assert _events(response.headers)["pendingClipsChanged"] == {"count": 0}
     assert "closeDialogs" in _events(response.headers)
     notifications = app_state.database.get_notifications(twitch_user_id="102")
     assert "Too loud" in notifications[0].message

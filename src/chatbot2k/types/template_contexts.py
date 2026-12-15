@@ -1,3 +1,4 @@
+import hashlib
 from datetime import datetime
 from enum import StrEnum
 from typing import Literal
@@ -6,6 +7,7 @@ from typing import final
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
+from pydantic import computed_field
 
 from chatbot2k.types.user_info import UserInfo
 
@@ -84,6 +86,19 @@ class SoundboardCommand(BaseModel):
     uploader_twitch_display_name: Optional[str]
     volume: float
     uploaded_at: Optional[datetime] = None
+    # Upload date in the configured locale, e.g. "17 Jun 2026".
+    uploaded_at_display: Optional[str] = None
+    # How the clip player shows the file (see `get_clip_media()`).
+    media: Literal["audio", "video"] = "audio"
+    format: str = ""
+    playable: bool = True
+
+    @computed_field
+    @property
+    def dom_id(self) -> str:
+        """A stable HTML id for the clip's row (command names can contain characters that aren't valid in CSS
+        selectors)."""
+        return "clip-" + hashlib.sha256(self.command.lower().encode()).hexdigest()[:12]
 
 
 @final

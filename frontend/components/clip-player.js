@@ -245,6 +245,13 @@ async function saveVolume(control, volume) {
             throw new Error(`HTTP ${response.status}`);
         }
         setVolumeStatus(control, "saved", "Saved");
+        // E.g. the clip's row in the library plays with the new volume as well.
+        const src = control.closest("[data-clip-player]")?.dataset.src;
+        for (const player of document.querySelectorAll("[data-clip-player]")) {
+            if (src && player.dataset.src === src) {
+                player.dataset.volume = String(volume);
+            }
+        }
     } catch {
         setVolumeStatus(control, "error", "Volume not saved. Try adjusting it again.");
     }

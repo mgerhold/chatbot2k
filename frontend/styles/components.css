@@ -441,6 +441,24 @@
         opacity: 0.7;
     }
 
+    /* State text of a switch, e.g. the soundboard status (frontend/components/soundboard-status.js). */
+    [data-switch-status][data-state="on"] {
+        color: var(--cb-success);
+    }
+
+    [data-switch-status][data-state="syncing"] {
+        color: var(--cb-fg-muted);
+    }
+
+    [data-switch-status][data-state="error"] {
+        color: var(--cb-danger);
+    }
+
+    /* "Cancel upload" is only shown while the form is being sent. */
+    form:not(.htmx-request) .upload-cancel {
+        display: none;
+    }
+
     /* File upload: the native input stays accessible but is visually replaced by the label button. */
     .file-input {
         display: flex;
@@ -626,6 +644,11 @@
 
     .pill-danger {
         color: var(--cb-danger);
+    }
+
+    /* The old stylesheet adds its own external-link glyph to links in table cells; user chips have an icon. */
+    a.user-chip::after {
+        content: none;
     }
 
     .command-chip {
@@ -1256,5 +1279,159 @@
 
     .volume-control-status[data-state="saving"] {
         color: var(--cb-fg-muted);
+    }
+
+    /* Admin soundboard library: a table from 1024 px; below, every row is two lines (command and uploader, then
+       player, date and chevron) and opens the edit sheet when tapped. */
+    .clip-table-wrapper {
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-md);
+        background: var(--cb-surface);
+        overflow: hidden;
+    }
+
+    .clip-table {
+        width: 100%;
+        border-collapse: collapse;
+    }
+
+    .clip-table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+
+    .clip-row {
+        position: relative;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-areas:
+            "command uploader uploader"
+            "preview date more";
+        align-items: center;
+        gap: 4px 12px;
+        padding: 8px 8px 8px 12px;
+        border-top: 1px solid var(--cb-divider);
+    }
+
+    .clip-row:first-child {
+        border-top: 0;
+    }
+
+    .clip-row[hidden] {
+        display: none;
+    }
+
+    .clip-row > td {
+        min-width: 0;
+    }
+
+    .clip-row-command {
+        grid-area: command;
+    }
+
+    .clip-row-command .command-chip {
+        overflow-wrap: normal;
+        white-space: nowrap;
+    }
+
+    .clip-row-uploader {
+        grid-area: uploader;
+    }
+
+    .clip-row-preview {
+        grid-area: preview;
+    }
+
+    .clip-row-date {
+        grid-area: date;
+        justify-self: end;
+        color: var(--cb-fg-secondary);
+        font-size: var(--text-small);
+        white-space: nowrap;
+    }
+
+    .clip-row-more {
+        grid-area: more;
+    }
+
+    /* On mobile, the whole row opens the edit sheet; the player and the uploader link stay clickable above it. */
+    .clip-row-edit.btn {
+        position: static;
+    }
+
+    .clip-row-edit::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+    }
+
+    .clip-row-command,
+    .clip-row-uploader a,
+    .clip-row-preview {
+        position: relative;
+        z-index: 1;
+    }
+
+    .clip-row-command {
+        pointer-events: none;
+    }
+
+    .clip-player-row [data-clip-seek] {
+        display: none;
+    }
+
+    @media (width >= 64rem) {
+        .clip-table thead {
+            position: static;
+            width: auto;
+            height: auto;
+            clip-path: none;
+        }
+
+        .clip-table th {
+            padding: 10px 12px;
+            background: var(--cb-raised);
+            color: var(--cb-fg-secondary);
+            font-family: var(--font-mono);
+            font-size: var(--text-caption);
+            font-weight: 400;
+            letter-spacing: 0.04em;
+            text-align: left;
+            text-transform: uppercase;
+        }
+
+        .clip-row {
+            display: table-row;
+            padding: 0;
+        }
+
+        .clip-row > td {
+            padding: 6px 12px;
+            border-top: 1px solid var(--cb-divider);
+            vertical-align: middle;
+        }
+
+        .clip-row:first-child > td {
+            border-top: 0;
+        }
+
+        .clip-row-preview {
+            width: 34%;
+        }
+
+        .clip-row-more {
+            width: 1px;
+        }
+
+        .clip-row-edit::after {
+            content: none;
+        }
+
+        .clip-player-row [data-clip-seek] {
+            display: block;
+        }
     }
 }

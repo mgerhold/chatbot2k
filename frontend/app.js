@@ -7,10 +7,13 @@
 //   a generic error toast is shown here, so failures are never silent.
 import htmx from "htmx.org";
 
+import { initClipLibraryContent } from "./components/clip-library.js";
 import { initClipPlayerContent, initClipPlayers } from "./components/clip-player.js";
+import { initCommandNameChecks, initCommandNameContent } from "./components/command-name.js";
 import { initDialogContent, initDialogs } from "./components/dialog.js";
 import { initFileInputs } from "./components/file-input.js";
 import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
+import { initSoundboardSwitchContent } from "./components/soundboard-status.js";
 import { showInitialToasts, showToast } from "./components/toast.js";
 
 window.htmx = htmx;
@@ -55,6 +58,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initClipPlayers();
     initFileInputs();
     initReviewQueues();
+    initCommandNameChecks();
 
     document.body.addEventListener("toast", (event) => showToast(event.detail));
 
@@ -75,4 +79,7 @@ htmx.onLoad((root) => {
     initDialogContent(root);
     initClipPlayerContent(root);
     initReviewQueueContent(root);
+    initCommandNameContent(root);
+    initClipLibraryContent(root);
+    initSoundboardSwitchContent(root);
 });

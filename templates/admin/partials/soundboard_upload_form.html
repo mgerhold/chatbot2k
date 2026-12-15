@@ -1,0 +1,40 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import file_upload %}
+{#- Upload form of the admin soundboard: inline on desktop (`variant="inline"`), in a sheet on mobile ("sheet").
+    htmx replaces the whole form: with inline errors (422) or empty after a successful upload. -#}
+{%- set prefix = "upload-" ~ variant -%}
+{%- set upload_url = request.app.url_path_for("upload_soundboard_clip") -%}
+{%- set name_error = errors.get("command_name") -%}
+<form id="{{ prefix }}-form" method="post" action="{{ upload_url }}" enctype="multipart/form-data"
+      hx-post="{{ upload_url }}" hx-encoding="multipart/form-data" hx-target="this" hx-swap="outerHTML"
+      hx-disabled-elt="find button[type=submit]" data-name-form data-upload-form
+      class="grid gap-4 {% if variant == 'inline' %}lg:grid-cols-[1fr_1fr_auto] lg:items-start{% endif %}">
+    <input type="hidden" name="variant" value="{{ variant }}">
+    <div class="field">
+        <label class="field-label" for="{{ prefix }}-name">Command name</label>
+        <input class="input input-mono" type="text" id="{{ prefix }}-name" name="command_name" value="{{ command_value }}"
+               placeholder="e.g. victorylap" required autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="100"
+               aria-describedby="{{ prefix }}-name-help {{ prefix }}-name-message"
+               {%- if name_error %} aria-invalid="true"{% endif %} data-command-name-input>
+        <p class="field-help" id="{{ prefix }}-name-help">Leave out the !</p>
+        {%- if name_error %}
+        <p class="field-message field-message-error" id="{{ prefix }}-name-message">{{ icon("alert", size="sm") }}<span>{{ name_error }}</span></p>
+        {%- else %}
+        <p class="field-message field-message-warning" id="{{ prefix }}-name-message" data-name-warning aria-live="polite" hidden>
+            {{ icon("alert", size="sm") }}<span>A command with this name already exists!</span>
+        </p>
+        {%- endif %}
+    </div>
+    {{ file_upload("file", "Audio or video", accept=clip_upload_accept_attribute,
+                   max_bytes=max_clip_upload_size_megabytes * 1024 * 1024, id=prefix ~ "-file", required=True,
+                   help="%d MB max. %s." % (max_clip_upload_size_megabytes, clip_upload_accepted_formats),
+                   error=errors.get("file")) }}
+    <div class="flex flex-wrap gap-2 {% if variant == 'inline' %}lg:pt-6{% else %}justify-end{% endif %}">
+        {{ button("Cancel upload", attrs={"data-upload-cancel": ""}, class="upload-cancel") }}
+        {{ button("Upload clip", variant="primary", type="submit", icon="plus", attrs={"data-name-submit": ""}) }}
+    </div>
+</form>
+{%- if new_clip is defined and new_clip %}
+<template><tbody hx-swap-oob="afterbegin:#clip-rows">{% with clip = new_clip %}{% include "admin/partials/soundboard_clip_row.html" %}{% endwith %}</tbody></template>
+{%- endif %}

@@ -16,11 +16,15 @@ from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPT_ATTRIBUTE
+from test.html_helpers import find_by_test_id
 
 
 class _FakeDatabase:
     def get_soundboard_commands(self) -> list[object]:
         return []
+
+    def retrieve_configuration_setting_or_default[T](self, kind: object, default: T) -> T:
+        return default
 
 
 class _FakeAppState:
@@ -58,8 +62,10 @@ def test_page_shows_enabled_state_and_button() -> None:
     response = client.get("/admin/soundboard")
 
     assert response.status_code == 200
-    assert "Disable Soundboard" in response.text
-    assert 'class="soundboard-status enabled"' in response.text
+    switch = find_by_test_id(response.text, "soundboard-switch")
+    assert "checked" in switch
+    assert switch["role"] == "switch"
+    assert ">Enabled</span>" in response.text
 
 
 def test_page_shows_disabled_state_and_button() -> None:
@@ -69,8 +75,8 @@ def test_page_shows_disabled_state_and_button() -> None:
     response = client.get("/admin/soundboard")
 
     assert response.status_code == 200
-    assert "Enable Soundboard" in response.text
-    assert 'class="soundboard-status disabled"' in response.text
+    assert "checked" not in find_by_test_id(response.text, "soundboard-switch")
+    assert ">Disabled</span>" in response.text
 
 
 def test_post_disables_the_soundboard() -> None:
@@ -100,4 +106,4 @@ def test_upload_form_only_offers_accepted_formats_and_states_the_size_limit() ->
 
     assert response.status_code == 200
     assert f'accept="{CLIP_UPLOAD_ACCEPT_ATTRIBUTE}"' in response.text
-    assert "Accepted formats: MP3, WAV, OGG, FLAC, AAC, M4A, MP4, WEBM (maximum 25 MB)" in response.text
+    assert "25 MB max. MP3, WAV, OGG, FLAC, AAC, M4A, MP4, WEBM." in response.text

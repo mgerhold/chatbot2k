@@ -1,79 +1,13 @@
 // Review queue of the admin Pending Clips page (templates/admin/pending_clips.html).
 //
-// - Name check: while typing, a name that's already a command shows "A command with this name already exists!",
-//   offers the next free name ("Use !bonk2") and blocks Approve. The server checks again when approving.
+// - The name check ("A command with this name already exists!", "Use !bonk2") is in command-name.js.
 // - Focused review: shows one clip at a time ("Clip 2 of 4", Previous / Next). When a clip is approved or rejected,
 //   its card disappears and the next clip takes its place.
-// - Counts: the server sends `pendingClipsChanged` ({count, approvedCommand}) after every review; this updates the
-//   badges in the navigation and the "n waiting" label.
+// - Counts: the server sends `pendingClipsChanged` ({count}) after every review; this updates the badges in the
+//   navigation and the "n waiting" label.
 import { stopClipsIn } from "./clip-player.js";
 
 const MODE_STORAGE_KEY = "chatbot2k:review-mode";
-
-let existingCommands = null;
-
-function getExistingCommands() {
-    if (existingCommands === null) {
-        const data = document.getElementById("existing-commands");
-        existingCommands = new Set(data ? JSON.parse(data.textContent) : []);
-    }
-    return existingCommands;
-}
-
-function normalize(name) {
-    return name.trim().replace(/^!/, "").trim();
-}
-
-/** Same rules as `next_free_command_name()` in src/chatbot2k/utils/command_names.py. */
-export function nextFreeCommandName(name, taken) {
-    const stem = name.replace(/\d+$/, "") || name;
-    const digits = name.slice(stem.length);
-    let number = digits && stem !== name ? Number(digits) + 1 : 2;
-    while (taken.has(`${stem}${number}`.toLowerCase())) {
-        number += 1;
-    }
-    return `${stem}${number}`;
-}
-
-function checkName(input) {
-    const form = input.closest("[data-approve-form]");
-    if (!form) {
-        return;
-    }
-    const name = normalize(input.value);
-    const taken = getExistingCommands();
-    const isTaken = name !== "" && taken.has(name.toLowerCase());
-
-    if (isTaken) {
-        input.dataset.state = "warning";
-    } else {
-        delete input.dataset.state;
-    }
-    const warning = form.querySelector("[data-name-warning]");
-    if (warning) {
-        warning.hidden = !isTaken;
-    }
-    const suggestionWrapper = form.querySelector("[data-name-suggestion-wrapper]");
-    const suggestion = form.querySelector("[data-name-suggestion]");
-    if (suggestionWrapper && suggestion) {
-        suggestionWrapper.hidden = !isTaken;
-        if (isTaken) {
-            const free = nextFreeCommandName(name, taken);
-            suggestion.dataset.name = free;
-            suggestion.querySelector("[data-name-suggestion-text]").textContent = free;
-        }
-    }
-    const approve = form.querySelector("[data-approve-button]");
-    if (approve) {
-        approve.disabled = name === "" || isTaken;
-    }
-}
-
-function checkAllNames(root = document) {
-    for (const input of root.querySelectorAll("[data-command-name-input]")) {
-        checkName(input);
-    }
-}
 
 // --- Focused review ---------------------------------------------------------------------------------------------
 
@@ -169,40 +103,17 @@ function setPendingClipsCount(count) {
 }
 
 export function initReviewQueues() {
-    document.addEventListener("input", (event) => {
-        if (event.target instanceof HTMLInputElement && event.target.matches("[data-command-name-input]")) {
-            checkName(event.target);
-        }
-    });
-    document.addEventListener("click", (event) => {
-        const suggestion = event.target.closest("[data-name-suggestion]");
-        if (!suggestion) {
-            return;
-        }
-        const input = suggestion.closest("[data-approve-form]")?.querySelector("[data-command-name-input]");
-        if (input && suggestion.dataset.name) {
-            input.value = suggestion.dataset.name;
-            checkName(input);
-            input.focus();
-        }
-    });
     document.body.addEventListener("pendingClipsChanged", (event) => {
-        const { count, approvedCommand } = event.detail ?? {};
+        const { count } = event.detail ?? {};
         if (typeof count === "number") {
             setPendingClipsCount(count);
-        }
-        if (approvedCommand) {
-            // Another clip can't take this name anymore.
-            getExistingCommands().add(String(approvedCommand).toLowerCase());
-            checkAllNames();
         }
     });
 }
 
-/** Initialises queues and name checks inside freshly inserted content. */
+/** Initialises queues inside freshly inserted content. */
 export function initReviewQueueContent(root) {
     for (const queue of root.querySelectorAll("[data-review-queue]")) {
         initQueue(queue);
     }
-    checkAllNames(root);
 }
