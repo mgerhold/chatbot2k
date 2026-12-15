@@ -35,7 +35,6 @@
 @layer components {
     /* ------------------------------------------------------------------ Page structure */
 
-    /* Overrides the legacy body background and font while the old stylesheet is still bundled. */
     .app-body {
         min-height: 100dvh;
         display: flex;

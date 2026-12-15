@@ -7,20 +7,7 @@
 {#- Admin layout: sidebar from 1024 px; below that a bottom navigation with the live tools (Queue, Soundboard)
     and "More", which opens a full-screen menu with all sections and the account links. -#}
 
-
-
 {% block body_class %}has-bottom-nav{% endblock %}
-
-{% block head_extra %}
-{#- Styles still used by the admin pages that haven't been redesigned yet (#251–#256). -#}
-<style>
-    .dashboard-header { margin-bottom: 2rem; }
-    .dashboard-header h1 { margin: 0 0 0.5rem 0; font-size: 2rem; font-weight: 700; line-height: 1.2; }
-    .dashboard-header p { margin: 0; color: var(--cb-fg-secondary); font-size: 1.1rem; }
-</style>
-{% endblock %}
-
-
 
 {% block page %}
 {% set admin_sections = [
@@ -34,7 +21,6 @@
     ("entrance_sounds", "Entrance Sounds", "admin_entrance_sounds", "play"),
     ("automatic_shoutouts", "Automatic Shoutouts", "admin_automatic_shoutouts", "user"),
     ("event_actions", "Event Actions", "admin_event_actions", "alert"),
-    ("components", "Component Review", "admin_components", "edit"),
 ] %}
 
 {% macro section_links() -%}
