@@ -1549,6 +1549,40 @@
         list-style: revert;
     }
 
+    /* Long-form text (imprint): readable line length, spaced sections, visible links. */
+    .prose-page {
+        display: flex;
+        flex-direction: column;
+        gap: 32px;
+        color: var(--cb-fg-secondary);
+        line-height: 1.7;
+        overflow-wrap: anywhere;
+    }
+
+    .prose-page h2 {
+        margin-bottom: 8px;
+        color: var(--cb-fg);
+        font-size: var(--text-h3);
+        font-weight: 600;
+        line-height: 1.3;
+    }
+
+    .prose-page address {
+        font-style: normal;
+        color: var(--cb-fg);
+    }
+
+    .prose-page p + p,
+    .prose-page address + p {
+        margin-top: 8px;
+    }
+
+    .prose-page a {
+        color: var(--cb-info);
+        text-decoration: underline;
+        text-underline-offset: 2px;
+    }
+
     /* Read-only code viewer (scripts_tab.js replaces the <pre> with CodeMirror). */
     .code-viewer {
         display: flex;

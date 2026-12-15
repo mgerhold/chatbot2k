@@ -170,3 +170,29 @@ def test_main_app_registers_the_error_handlers() -> None:
     assert handlers[HTTPException] is main.http_exception_handler
     assert handlers[StarletteHTTPException] is main.starlette_http_exception_handler
     assert handlers[RequestValidationError] is main.validation_exception_handler
+
+
+def _heading(html: str) -> str:
+    return html.split('id="error-heading">', 1)[1].split("</h1>", 1)[0]
+
+
+@pytest.mark.parametrize(
+    ("path", "status_code", "heading"),
+    [("/forbidden", 403, "No access"), ("/does-not-exist", 404, "Page not found"), ("/form", 405, "That didn't work")],
+)
+def test_error_page_has_a_friendly_heading(
+    monkeypatch: pytest.MonkeyPatch, path: str, status_code: int, heading: str
+) -> None:
+    response = _make_client(monkeypatch).get(path, headers={"Accept": _BROWSER_ACCEPT_HEADER})
+
+    assert response.status_code == status_code
+    assert _heading(response.text).replace("&#39;", "'") == heading
+    assert f"Error {status_code}" in response.text
+    assert "Go to home" in response.text
+
+
+def test_error_page_does_not_repeat_the_heading_as_detail(monkeypatch: pytest.MonkeyPatch) -> None:
+    html = _make_client(monkeypatch).get("/does-not-exist", headers={"Accept": _BROWSER_ACCEPT_HEADER}).text
+
+    assert 'data-testid="error-detail"' not in html
+    assert "The link may be broken" in html

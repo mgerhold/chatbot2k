@@ -17,10 +17,12 @@ from playwright.sync_api import Browser
 from playwright.sync_api import Page
 from sqlmodel import SQLModel
 
+from chatbot2k import main
 from chatbot2k.database.engine import Database
 from chatbot2k.routes import admin
 from chatbot2k.routes import viewer
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
+from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.utils import soundboard as soundboard_utils
 from e2e.helpers import DESKTOP
 from e2e.helpers import PHONE
@@ -30,6 +32,7 @@ from e2e.helpers import E2EData
 from e2e.helpers import Viewport
 from e2e.server import BackgroundServer
 from e2e.server import E2EAppState
+from e2e.server import common_context
 from e2e.server import create_app
 
 
@@ -61,11 +64,22 @@ def e2e_state(tmp_path_factory: pytest.TempPathFactory) -> E2EAppState:
 
 @pytest.fixture(scope="session")
 def e2e_server(e2e_state: E2EAppState, e2e_clips_directory: Path) -> Iterator[BackgroundServer]:
+    async def _common_context(current_user: object, app_state: object) -> CommonContext:
+        return common_context(e2e_state)
+
+    def _signed_out(request: object, app_state: object) -> None:
+        return None
+
     server: Final = BackgroundServer(create_app(e2e_state, e2e_clips_directory, REPOSITORY_ROOT / "static"))
-    server.start()
-    yield server
-    e2e_state.is_shutting_down.set()
-    server.stop()
+    with pytest.MonkeyPatch.context() as patch:
+        # The error page handlers look these up themselves instead of using dependencies.
+        patch.setattr(main, "get_app_state", lambda: e2e_state)
+        patch.setattr(main, "get_current_user", _signed_out)
+        patch.setattr(main, "get_common_context", _common_context)
+        server.start()
+        yield server
+        e2e_state.is_shutting_down.set()
+        server.stop()
 
 
 def _create_database(path: Path) -> Database:
@@ -105,7 +119,15 @@ def _is_inline_error(console_message: str) -> bool:
 
 
 @pytest.fixture
-def page(browser: Browser, viewport: Viewport, base_url: str, data: E2EData) -> Iterator[Page]:
+def expected_console_errors() -> list[str]:
+    """Parts of console errors the test expects, e.g. "status of 404" when it opens the error page."""
+    return []
+
+
+@pytest.fixture
+def page(
+    browser: Browser, viewport: Viewport, base_url: str, data: E2EData, expected_console_errors: list[str]
+) -> Iterator[Page]:
     """A page at the test's viewport. Fails the test if the page logs an error or throws."""
     del data  # Requested so that every test starts with an empty database.
     context: Final = browser.new_context(
@@ -118,12 +140,12 @@ def page(browser: Browser, viewport: Viewport, base_url: str, data: E2EData) -> 
     page: Final = context.new_page()
     errors: Final[list[str]] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.on(
-        "console",
-        lambda message: (
-            errors.append(message.text) if message.type == "error" and not _is_inline_error(message.text) else None
-        ),
-    )
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
     yield page
     context.close()
-    assert errors == [], f"The page logged errors: {errors}"
+    unexpected: Final = [
+        error
+        for error in errors
+        if not _is_inline_error(error) and not any(expected in error for expected in expected_console_errors)
+    ]
+    assert unexpected == [], f"The page logged errors: {unexpected}"

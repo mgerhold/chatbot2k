@@ -31,6 +31,7 @@ class ErrorContext(CommonContext):
     model_config = ConfigDict(frozen=True)
 
     error_detail: str
+    status_code: int = 500
 
 
 @final

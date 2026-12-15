@@ -15,8 +15,12 @@ from uuid import UUID
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi import HTTPException
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
+from chatbot2k import main
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
@@ -25,7 +29,10 @@ from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.routes import admin
+from chatbot2k.routes import auth
 from chatbot2k.routes import commands
+from chatbot2k.routes import imprint
+from chatbot2k.routes import login
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
@@ -114,12 +121,24 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.include_router(admin.router)
     app.include_router(viewer.router)
     app.include_router(commands.router)
+    app.include_router(auth.router)
+    app.include_router(login.router)
+    app.include_router(imprint.router)
     app.mount("/static/soundboard", StaticFiles(directory=clips_directory), name="clips")
     app.mount("/static", StaticFiles(directory=static_directory), name="static")
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: BROADCASTER
     app.dependency_overrides[get_authenticated_user] = lambda: BROADCASTER
-    app.dependency_overrides[get_common_context] = lambda: CommonContext(
+    app.dependency_overrides[get_common_context] = lambda: common_context(app_state)
+    # The error pages, rendered by the real handlers (conftest.py points them at this app state).
+    app.add_exception_handler(HTTPException, main.http_exception_handler)  # type: ignore[reportArgumentType]
+    app.add_exception_handler(StarletteHTTPException, main.starlette_http_exception_handler)  # type: ignore[reportArgumentType]
+    app.add_exception_handler(RequestValidationError, main.validation_exception_handler)  # type: ignore[reportArgumentType]
+    return app
+
+
+def common_context(app_state: E2EAppState) -> CommonContext:
+    return CommonContext(
         bot_name="TestBot",
         author_name="Tester",
         copyright_year=2026,
@@ -130,7 +149,6 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
         unread_notifications_count=0,
         total_notifications_count=0,
     )
-    return app
 
 
 def _free_port() -> int:
