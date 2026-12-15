@@ -9,7 +9,7 @@
     name_value:     the name in the field (after a failed rename)
     rename_error:   why renaming failed
     replace_row_id: after renaming, the id of the clip's old row in the library (replaced out of band) -#}
-{%- set rename_url = request.app.url_path_for("update_soundboard_command", old_command_name=clip.command) -%}
+{%- set rename_url = request.app.url_path_for("update_soundboard_command", old_command_name=clip.url_name) -%}
 {%- set name_input_value = name_value if name_value is defined and name_value is not none else clip.command -%}
 <div class="dialog-handle" aria-hidden="true"></div>
 <div class="dialog-header">
@@ -28,7 +28,9 @@
                    required autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="100"
                    aria-describedby="clip-editor-name-help clip-editor-name-message"
                    data-command-name-input data-original-name="{{ clip.command }}">
-            <p class="field-help" id="clip-editor-name-help">Leave out the !</p>
+            <p class="field-help" id="clip-editor-name-help">Leave out the !. The name can also be a regular expression that
+                matches the whole command: <code class="font-mono">bonk(s|ed)?</code> plays the clip for !bonk, !bonks
+                and !bonked.</p>
             <p class="field-message field-message-warning" id="clip-editor-name-message" data-name-warning aria-live="polite" hidden>
                 {{ icon("alert", size="sm") }}<span>A command with this name already exists!</span>
             </p>
@@ -45,7 +47,7 @@
 
     {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
                    volume=clip.volume, unsupported=not clip.playable,
-                   volume_save_url=request.app.url_path_for("update_soundboard_clip_volume", command_name=clip.command)) }}
+                   volume_save_url=request.app.url_path_for("update_soundboard_clip_volume", command_name=clip.url_name)) }}
 
     <div class="flex items-center justify-between gap-2 border-t border-divider pt-4">
         {{ button("Delete clip", variant="danger", attrs={"data-dialog-open": "clip-delete", "aria-haspopup": "dialog"}) }}
@@ -55,7 +57,7 @@
 
 {{ confirm_dialog("clip-delete", "Delete !%s?" % clip.command,
                   "The clip will be removed from the soundboard. This can't be undone.",
-                  request.app.url_path_for("delete_soundboard_clip", command_name=clip.command), "Delete clip",
+                  request.app.url_path_for("delete_soundboard_clip", command_name=clip.url_name), "Delete clip",
                   hx_attrs={"hx-target": "#" ~ clip.dom_id, "hx-swap": "outerHTML",
                             "hx-disabled-elt": "find button[type=submit]"}) }}
 

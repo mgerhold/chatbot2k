@@ -69,6 +69,7 @@ from chatbot2k.types.template_contexts import SortOrder
 from chatbot2k.types.template_contexts import SoundboardCommand
 from chatbot2k.types.template_contexts import SoundboardSortBy
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.command_names import command_name_pattern_error
 from chatbot2k.utils.command_names import next_free_command_name
 from chatbot2k.utils.command_names import normalize_command_name
 from chatbot2k.utils.discord import get_available_discord_text_channels
@@ -1302,6 +1303,8 @@ async def upload_soundboard_clip(
 
     if not command_name:
         errors["command_name"] = "Enter a command name."
+    elif (pattern_error := command_name_pattern_error(command_name)) is not None:
+        errors["command_name"] = pattern_error
     elif command_name.lower() in _existing_command_names(app_state):
         errors["command_name"] = f"!{command_name} already exists. Choose another name."
     contents: Optional[bytes] = None
@@ -1400,6 +1403,8 @@ async def update_soundboard_command(
     error: Optional[str] = None
     if not new_command_name:
         error = "Enter a command name."
+    elif (pattern_error := command_name_pattern_error(new_command_name)) is not None:
+        error = pattern_error
     elif new_command_name != command.name.lower() and new_command_name in _existing_command_names(app_state):
         error = f"!{new_command_name} already exists. Choose another name."
     else:
@@ -1653,6 +1658,8 @@ async def approve_pending_clip(
     error: Optional[str] = None
     if not command_name:
         error = "Enter a command name."
+    elif (pattern_error := command_name_pattern_error(command_name)) is not None:
+        error = pattern_error
     elif command_name.lower() in _existing_command_names(app_state):
         error = f"!{command_name} already exists. Choose another name."
     else:

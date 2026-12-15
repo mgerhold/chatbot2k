@@ -1,5 +1,8 @@
 from collections.abc import Collection
 from typing import Final
+from typing import Optional
+
+from chatbot2k.utils.regular_expressions import parse_regular_expression
 
 
 def normalize_command_name(name: str) -> str:
@@ -18,3 +21,18 @@ def next_free_command_name(name: str, taken_names: Collection[str]) -> str:
     while f"{stem}{number}".lower() in taken:
         number += 1
     return f"{stem}{number}"
+
+
+def command_name_pattern_error(name: str) -> Optional[str]:
+    """Why `name` can't be used as a command trigger, or `None` if it can. Triggers are regular expressions, and one
+    that can't be parsed would break loading the command handlers (the bot would stop answering commands)."""
+    try:
+        parse_regular_expression(name)
+    except Exception:  # greenery raises different exceptions for different syntax errors.
+        return " ".join(
+            (
+                f"!{name} isn't a valid regular expression.",
+                "Check the brackets, or put a \\ before special characters like ( [ * + ? to use them literally.",
+            )
+        )
+    return None

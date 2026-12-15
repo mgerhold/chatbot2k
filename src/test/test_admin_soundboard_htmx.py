@@ -134,6 +134,7 @@ def test_upload_adds_the_clip_to_the_library(app_state: _AppState) -> None:
     [
         ("hello", b"ID3 x", "!hello already exists. Choose another name."),
         ("", b"ID3 x", "Enter a command name."),
+        ("bonk(", b"ID3 x", "!bonk( isn&#39;t a valid regular expression."),
         ("new", b"not audio", "Unsupported file format. Use MP3, WAV, OGG, FLAC, AAC, M4A, MP4, WEBM."),
     ],
 )
@@ -202,6 +203,49 @@ def test_rename_to_a_taken_name_keeps_the_input(app_state: _AppState) -> None:
     assert "!hello already exists. Choose another name." in response.text
     assert 'value="hello"' in response.text
     assert _names(app_state) == ["bonk"]
+
+
+def test_rename_to_an_invalid_regular_expression_keeps_the_name(app_state: _AppState) -> None:
+    response = _make_client(app_state).post(
+        "/admin/soundboard/update/bonk", data={"command_name": "bonk[s"}, headers=_HTMX
+    )
+
+    assert response.status_code == 422
+    assert "!bonk[s isn&#39;t a valid regular expression." in response.text
+    assert _names(app_state) == ["bonk"]
+
+
+def test_rename_to_a_regular_expression(app_state: _AppState) -> None:
+    response = _make_client(app_state).post(
+        "/admin/soundboard/update/bonk", data={"command_name": "bonk(s|ed)?"}, headers=_HTMX
+    )
+
+    assert response.status_code == 200
+    assert _names(app_state) == ["bonk(s|ed)?"]
+
+
+def test_a_clip_named_by_a_regular_expression_can_be_edited_and_deleted(app_state: _AppState) -> None:
+    # "?" (and "#") would end the URL path if the name weren't escaped in the clip's URLs.
+    client = _make_client(app_state)
+    client.post("/admin/soundboard/update/bonk", data={"command_name": "bonk(s|ed)?"}, headers=_HTMX)
+    escaped = "bonk%28s%7Ced%29%3F"
+
+    page = client.get("/admin/soundboard").text
+    assert f'hx-get="/admin/soundboard/edit/{escaped}"' in page
+    editor = client.get(f"/admin/soundboard/edit/{escaped}", headers=_HTMX)
+    assert editor.status_code == 200
+    assert "Edit !bonk(s|ed)?" in editor.text
+    assert f'data-save-url="/admin/soundboard/volume/{escaped}"' in editor.text
+    assert client.post(f"/admin/soundboard/volume/{escaped}", json={"volume": 0.5}).status_code == 200
+    assert client.post(f"/admin/soundboard/delete/{escaped}", headers=_HTMX).status_code == 200
+    assert _names(app_state) == []
+
+
+def test_editor_explains_regular_expressions(app_state: _AppState) -> None:
+    response = _make_client(app_state).get("/admin/soundboard/edit/bonk")
+
+    assert "The name can also be a regular expression" in response.text
+    assert "bonk(s|ed)?" in response.text
 
 
 def test_delete_removes_the_clip_and_its_file(app_state: _AppState) -> None:
