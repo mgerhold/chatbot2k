@@ -3,12 +3,12 @@ from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
 from typing import Annotated
+from typing import Any
 from typing import Final
 from typing import Literal
 from typing import NamedTuple
 from typing import Optional
 from typing import Self
-from typing import cast
 from typing import final
 from uuid import uuid4
 
@@ -2257,6 +2257,138 @@ async def reset_automatic_shoutouts_session(
 # region Event Actions
 
 
+async def _event_actions(app_state: AppState) -> list[RaidEventAction]:
+    """The raid event actions: the general one (for all raiders) first, then by streamer name."""
+    entries: Final = app_state.database.get_raid_event_actions()
+    users: Final = await get_twitch_user_info_by_ids(
+        user_ids=[entry.twitch_user_id for entry in entries if entry.twitch_user_id is not None],
+        app_state=app_state,
+    )
+    actions: Final[list[RaidEventAction]] = []
+    for entry in entries:
+        if entry.id is None:
+            continue
+        user_info: Optional[RaidEventUserInfo] = None
+        if entry.twitch_user_id is not None:
+            user = users.get(entry.twitch_user_id)
+            # If Twitch doesn't know the user (anymore), show the ID instead of failing.
+            user_info = RaidEventUserInfo(
+                twitch_user_id=entry.twitch_user_id,
+                twitch_user_login=user.login if user is not None else entry.twitch_user_id,
+                twitch_display_name=user.display_name if user is not None else entry.twitch_user_id,
+                twitch_profile_image_url=user.profile_image_url if user is not None else "",
+                twitch_url=f"https://twitch.tv/{user.login}" if user is not None else "",
+            )
+        actions.append(
+            RaidEventAction(
+                id=entry.id,
+                twitch_user_info=user_info,
+                chat_message_to_send=entry.chat_message_to_send,
+                soundboard_clip_to_play=entry.soundboard_clip_to_play,
+                should_shoutout=entry.should_shoutout,
+            )
+        )
+    return sorted(
+        actions,
+        key=lambda action: (
+            not action.is_general_entry,
+            "" if action.twitch_user_info is None else action.twitch_user_info.twitch_display_name.lower(),
+        ),
+    )
+
+
+async def _find_event_action(app_state: AppState, action_id: int) -> RaidEventAction:
+    action: Final = next((a for a in await _event_actions(app_state) if a.id == action_id), None)
+    if action is None:
+        raise HTTPException(status_code=404, detail="This event action doesn't exist anymore.")
+    return action
+
+
+def _event_action_name(action: RaidEventAction) -> str:
+    return "all raiders" if action.twitch_user_info is None else action.twitch_user_info.twitch_display_name
+
+
+def _soundboard_clip_names(app_state: AppState) -> list[str]:
+    return sorted((command.name for command in app_state.database.get_soundboard_commands()), key=str.lower)
+
+
+@final
+class _EventActionForm(NamedTuple):
+    chat_message: Optional[str]
+    soundboard_clip: Optional[str]
+    should_shoutout: bool
+
+
+def _validate_event_action(
+    app_state: AppState, chat_message: str, soundboard_clip: str, should_shoutout: str
+) -> tuple[_EventActionForm, dict[str, str]]:
+    errors: Final[dict[str, str]] = {}
+    clip_name: Final = soundboard_clip.strip().removeprefix("!").strip()
+    clip_names: Final = _soundboard_clip_names(app_state)
+    clip: Optional[str] = None
+    if clip_name:
+        clip = next((name for name in clip_names if name.lower() == clip_name.lower()), None)
+        if clip is None:
+            errors["soundboard_clip"] = f"There's no clip called !{clip_name}."
+    form: Final = _EventActionForm(
+        chat_message=chat_message.strip() or None,
+        soundboard_clip=clip,
+        should_shoutout=should_shoutout == "on",
+    )
+    if not clip_name and form.chat_message is None and not form.should_shoutout:
+        errors["actions"] = "Choose at least one action: a chat message, a clip or a shoutout."
+    return form, errors
+
+
+def _event_action_editor_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    *,
+    action: Optional[RaidEventAction],
+    entry_type: Literal["general", "specific"],
+    values: Optional[dict[str, Any]] = None,
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The event action sheet: adding (`action=None`, for all raiders or one streamer) or editing, with inline
+    errors (422)."""
+    if values is None:
+        values = {
+            "twitch_username": "",
+            "chat_message": (action.chat_message_to_send or "") if action is not None else "",
+            "soundboard_clip": (action.soundboard_clip_to_play or "") if action is not None else "",
+            "should_shoutout": action.should_shoutout if action is not None else False,
+        }
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/event_action_editor.html",
+        context={
+            "action": None if action is None else action.model_dump(),
+            "entry_type": entry_type,
+            "values": values,
+            "errors": errors or {},
+            "soundboard_clips": _soundboard_clip_names(app_state),
+        },
+        status_code=422 if errors else 200,
+    )
+
+
+async def _event_action_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_event_actions"), status_code=303)
+    actions: Final = await _event_actions(app_state)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/event_action_list.html",
+        context={"raid_event_actions": [action.model_dump() for action in actions], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
+
+
 @router.get("/event-actions", name="admin_event_actions")
 async def admin_event_actions(
     request: Request,
@@ -2265,55 +2397,14 @@ async def admin_event_actions(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     """Admin dashboard page for managing event actions (raid events)."""
-    database_entries: Final = app_state.database.get_raid_event_actions()
-
-    # Get Twitch user info for all non-general entries.
-    user_ids: Final = [entry.twitch_user_id for entry in database_entries if entry.twitch_user_id is not None]
-    user_info_by_id: Final = await get_twitch_user_info_by_ids(
-        user_ids=user_ids,
-        app_state=app_state,
-    )
-
-    # Build raid event actions list.
-    raid_event_actions: Final = sorted(
-        (
-            RaidEventAction(
-                id=cast(int, entry.id),
-                twitch_user_info=None
-                if entry.twitch_user_id is None
-                else RaidEventUserInfo(
-                    twitch_user_id=entry.twitch_user_id,
-                    twitch_user_login=user_info_by_id[entry.twitch_user_id].login,
-                    twitch_display_name=user_info_by_id[entry.twitch_user_id].display_name,
-                    twitch_profile_image_url=user_info_by_id[entry.twitch_user_id].profile_image_url,
-                    twitch_url=f"https://twitch.tv/{user_info_by_id[entry.twitch_user_id].login}",
-                ),
-                chat_message_to_send=entry.chat_message_to_send,
-                soundboard_clip_to_play=entry.soundboard_clip_to_play,
-                should_shoutout=entry.should_shoutout,
-            )
-            for entry in database_entries
-        ),
-        key=lambda entry: (
-            not entry.is_general_entry,
-            "" if entry.twitch_user_info is None else entry.twitch_user_info.twitch_display_name,
-        ),
-    )
-
-    # Get all soundboard commands for the dropdown.
-    soundboard_commands: Final = sorted([f"!{cmd.name}" for cmd in app_state.database.get_soundboard_commands()])
-
-    # Check if a general entry already exists.
-    has_general_entry: Final = any(action.is_general_entry for action in raid_event_actions)
-
+    actions: Final = await _event_actions(app_state)
     context: Final = AdminEventActionsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.EVENT_ACTIONS,
-        raid_event_actions=raid_event_actions,
-        soundboard_commands=soundboard_commands,
-        has_general_entry=has_general_entry,
+        raid_event_actions=actions,
+        soundboard_commands=[f"!{name}" for name in _soundboard_clip_names(app_state)],
+        has_general_entry=any(action.is_general_entry for action in actions),
     )
-
     return templates.TemplateResponse(
         request=request,
         name="admin/event_actions.html",
@@ -2321,55 +2412,87 @@ async def admin_event_actions(
     )
 
 
+@router.get("/event-actions/new", name="new_event_action_editor")
+async def new_event_action_editor(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    entry_type: Literal["general", "specific"] = "specific",
+) -> Response:
+    """The content of the sheet for adding an event action (loaded with htmx)."""
+    return _event_action_editor_response(request, app_state, templates, action=None, entry_type=entry_type)
+
+
+@router.get("/event-actions/{action_id}/edit", name="event_action_editor")
+async def event_action_editor(
+    request: Request,
+    action_id: int,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of an event action (loaded with htmx)."""
+    action: Final = await _find_event_action(app_state, action_id)
+    return _event_action_editor_response(
+        request,
+        app_state,
+        templates,
+        action=action,
+        entry_type="general" if action.is_general_entry else "specific",
+    )
+
+
 @router.post("/event-actions/add", name="add_event_action")
 async def add_event_action(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     entry_type: Annotated[Literal["general", "specific"], Form()],
-    twitch_user_id: Annotated[str, Form()] = "",
+    twitch_username: Annotated[str, Form()] = "",
     chat_message: Annotated[str, Form()] = "",
     soundboard_clip: Annotated[str, Form()] = "",
     should_shoutout: Annotated[str, Form()] = "",
 ) -> Response:
-    """Add a new raid event action."""
-    if entry_type not in ("general", "specific"):
-        raise HTTPException(status_code=400, detail="Invalid entry type")
-
-    # For general entries, check if one already exists.
+    """Add a raid event action for all raiders or one streamer. Problems come back in the sheet (422) with htmx,
+    as an error page without."""
+    form, errors = _validate_event_action(app_state, chat_message, soundboard_clip, should_shoutout)
+    target: str | Literal[TwitchUserVariants.ALL_USERS] = TwitchUserVariants.ALL_USERS
+    name = "all raiders"
     if entry_type == "general":
-        general_raid_event_action: Final = app_state.database.get_general_raid_event_action()
-        if general_raid_event_action is not None:
-            raise HTTPException(status_code=400, detail="A general raid action already exists")
-        target_user_id = TwitchUserVariants.ALL_USERS
+        if app_state.database.get_general_raid_event_action() is not None:
+            errors["actions"] = "There already is an action for all raiders. Edit it instead."
     else:
-        if not twitch_user_id.strip():
-            raise HTTPException(status_code=400, detail="Twitch user ID is required for specific entries")
-        target_user_id = twitch_user_id.strip()
-        if any(action.twitch_user_id == target_user_id for action in app_state.database.get_raid_event_actions()):
-            raise HTTPException(status_code=400, detail="An event action for this streamer already exists")
-
-    # Validate that at least one action is specified
-    chat_msg: Final = chat_message.strip() if chat_message.strip() else None
-    soundboard: Final = soundboard_clip.strip().removeprefix("!") if soundboard_clip.strip().removeprefix("!") else None
-    shoutout: Final = should_shoutout == "on"
-
-    if chat_msg is None and soundboard is None and not shoutout:
-        raise HTTPException(
-            status_code=400,
-            detail="At least one action must be specified (chat message, soundboard clip, or shoutout)",
+        user, user_error = await _lookup_twitch_user(twitch_username, app_state)
+        if user is None:
+            errors["twitch_username"] = user_error or "User not found."
+        elif any(action.twitch_user_id == user.id for action in app_state.database.get_raid_event_actions()):
+            errors["twitch_username"] = f"There already is an action for {user.display_name}. Edit it instead."
+        else:
+            target = user.id
+            name = user.display_name
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _event_action_editor_response(
+            request,
+            app_state,
+            templates,
+            action=None,
+            entry_type=entry_type,
+            values={
+                "twitch_username": twitch_username,
+                "chat_message": chat_message,
+                "soundboard_clip": soundboard_clip,
+                "should_shoutout": should_shoutout == "on",
+            },
+            errors=errors,
         )
-
-    try:
-        app_state.database.add_raid_event_action(
-            twitch_user_id=target_user_id,
-            chat_message_to_send=chat_msg,
-            soundboard_clip_to_play=soundboard,
-            should_shoutout=shoutout,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-
-    return RedirectResponse(request.url_for("admin_event_actions"), status_code=303)
+    app_state.database.add_raid_event_action(
+        twitch_user_id=target,
+        chat_message_to_send=form.chat_message,
+        soundboard_clip_to_play=form.soundboard_clip,
+        should_shoutout=form.should_shoutout,
+    )
+    return await _event_action_list_response(request, app_state, templates, f"Raid action for {name} added.")
 
 
 @router.post("/event-actions/update/{action_id}", name="update_event_action")
@@ -2377,42 +2500,42 @@ async def update_event_action(
     request: Request,
     action_id: int,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     chat_message: Annotated[str, Form()] = "",
     soundboard_clip: Annotated[str, Form()] = "",
     should_shoutout: Annotated[str, Form()] = "",
 ) -> Response:
-    """Update an existing raid event action."""
-    existing_action: Final = app_state.database.get_raid_event_action_by_id(id_=action_id)
-
-    if existing_action is None:
-        raise HTTPException(status_code=404, detail="Event action not found")
-
-    target_user_id: Final = (
-        TwitchUserVariants.ALL_USERS if existing_action.twitch_user_id is None else existing_action.twitch_user_id
+    """Change what happens when a streamer (or anyone) raids."""
+    action: Final = await _find_event_action(app_state, action_id)
+    form, errors = _validate_event_action(app_state, chat_message, soundboard_clip, should_shoutout)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _event_action_editor_response(
+            request,
+            app_state,
+            templates,
+            action=action,
+            entry_type="general" if action.is_general_entry else "specific",
+            values={
+                "twitch_username": "",
+                "chat_message": chat_message,
+                "soundboard_clip": soundboard_clip,
+                "should_shoutout": should_shoutout == "on",
+            },
+            errors=errors,
+        )
+    app_state.database.update_raid_event_action(
+        twitch_user_id=(
+            TwitchUserVariants.ALL_USERS if action.twitch_user_info is None else action.twitch_user_info.twitch_user_id
+        ),
+        chat_message_to_send=form.chat_message,
+        soundboard_clip_to_play=form.soundboard_clip,
+        should_shoutout=form.should_shoutout,
     )
-
-    # Validate that at least one action is specified
-    chat_msg: Final = chat_message.strip() if chat_message.strip() else None
-    soundboard: Final = soundboard_clip.strip().removeprefix("!") if soundboard_clip.strip().removeprefix("!") else None
-    shoutout: Final = should_shoutout == "on"
-
-    if chat_msg is None and soundboard is None and not shoutout:
-        raise HTTPException(
-            status_code=400,
-            detail="At least one action must be specified (chat message, soundboard clip, or shoutout)",
-        )
-
-    try:
-        app_state.database.update_raid_event_action(
-            twitch_user_id=target_user_id,
-            chat_message_to_send=chat_msg,
-            soundboard_clip_to_play=soundboard,
-            should_shoutout=shoutout,
-        )
-    except (ValueError, KeyError) as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-
-    return RedirectResponse(request.url_for("admin_event_actions"), status_code=303)
+    return await _event_action_list_response(
+        request, app_state, templates, f"Raid action for {_event_action_name(action)} saved."
+    )
 
 
 @router.post("/event-actions/delete/{action_id}", name="delete_event_action")
@@ -2420,23 +2543,23 @@ async def delete_event_action(
     request: Request,
     action_id: int,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
     """Delete a raid event action."""
-    existing_action: Final = app_state.database.get_raid_event_action_by_id(id_=action_id)
-
-    if existing_action is None:
-        raise HTTPException(status_code=404, detail="Event action not found")
-
-    target_user_id: Final = (
-        TwitchUserVariants.ALL_USERS if existing_action.twitch_user_id is None else existing_action.twitch_user_id
-    )
-
+    action: Final = await _find_event_action(app_state, action_id)
     try:
-        app_state.database.delete_raid_event_action(twitch_user_id=target_user_id)
+        app_state.database.delete_raid_event_action(
+            twitch_user_id=(
+                TwitchUserVariants.ALL_USERS
+                if action.twitch_user_info is None
+                else action.twitch_user_info.twitch_user_id
+            )
+        )
     except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-
-    return RedirectResponse(request.url_for("admin_event_actions"), status_code=303)
+        raise HTTPException(status_code=404, detail="This event action doesn't exist anymore.") from e
+    return await _event_action_list_response(
+        request, app_state, templates, f"Raid action for {_event_action_name(action)} deleted."
+    )
 
 
 # endregion
