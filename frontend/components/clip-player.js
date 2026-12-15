@@ -15,7 +15,6 @@ let media = null;
 let audioContext = null;
 let gainNode = null;
 let activePlayer = null;
-const wideScreen = window.matchMedia("(width >= 64rem)");
 
 function formatTime(seconds) {
     if (!Number.isFinite(seconds) || seconds < 0) {
@@ -125,9 +124,7 @@ function renderPlayer(player) {
         seek.style.setProperty("--range-fill", `${fill}%`);
         seek.setAttribute("aria-valuetext", `${formatTime(current)} of ${formatTime(duration)}`);
     }
-    // Rows of the soundboard libraries show only one time on mobile, where they have no seek bar either.
-    const compact =
-        player.hasAttribute("data-time-compact") || (player.classList.contains("clip-player-row") && !wideScreen.matches);
+    const compact = player.hasAttribute("data-time-compact");
     if (compact) {
         setTime(player, playing || current > 0 ? formatTime(current) : formatTime(duration));
     } else {
@@ -371,12 +368,6 @@ export function initClipPlayers() {
     document.body.addEventListener("htmx:beforeSwap", (event) => {
         if (event.detail.target instanceof Element) {
             stopClipsIn(event.detail.target);
-        }
-    });
-
-    wideScreen.addEventListener("change", () => {
-        for (const player of document.querySelectorAll(".clip-player-row")) {
-            renderPlayer(player);
         }
     });
 

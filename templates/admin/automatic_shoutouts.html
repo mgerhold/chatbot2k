@@ -16,7 +16,8 @@
             <h1 class="text-h1 lg:text-display">Automatic Shoutouts</h1>
             <p class="text-fg-secondary">These streamers get a shoutout when they first chat in a stream.</p>
         </div>
-        <div class="flex flex-wrap gap-2">
+        {#- On phones, both buttons take the whole width, the primary one on top. -#}
+        <div class="flex flex-col-reverse gap-2 sm:flex-row">
             {{ button("Reset session", attrs={"data-dialog-open": "reset-automatic-shoutouts-dialog", "aria-haspopup": "dialog"}) }}
             {{ button("Add streamer", variant="primary", icon="plus", attrs=add_attrs) }}
         </div>
