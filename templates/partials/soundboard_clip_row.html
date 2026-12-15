@@ -4,7 +4,8 @@
 {#- One clip in a soundboard library: a table row on desktop, a two-line row on mobile.
     Admin (default): tapping the row on mobile opens the edit sheet. `oob`: htmx out-of-band swap
     (e.g. "outerHTML:#clip-…" after renaming).
-    Public (`public` set): shows all aliases and links to the clip file instead of editing it. -#}
+    Public (`public` set): shows all aliases and links to the clip file instead of editing it.
+    A video clip shows its picture below the play button while it plays (on mobile across the whole row). -#}
 {%- set public = public is defined and public -%}
 <tr id="{{ clip.dom_id }}" class="clip-row" data-clip-row data-testid="soundboard-clip"
     data-search="{{ ((clip.aliases | join(' ') if public else clip.command) ~ ' ' ~ (clip.uploader_twitch_display_name or ''))|lower }}"
@@ -18,8 +19,8 @@
         {%- else %}{{ user_chip("", hidden=True) }}{% endif -%}
     </td>
     <td class="clip-row-preview">
-        {{ clip_player(clip.clip_url, label="!" ~ clip.command, volume=clip.volume, unsupported=not clip.playable,
-                       class="clip-player-compact clip-player-row") }}
+        {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, volume=clip.volume,
+                       unsupported=not clip.playable, class="clip-player-compact clip-player-row") }}
     </td>
     <td class="clip-row-date">{% if clip.uploaded_at %}<time datetime="{{ clip.uploaded_at.isoformat() }}">{{ clip.uploaded_at_display }}</time>{% endif %}</td>
     <td class="clip-row-more">
