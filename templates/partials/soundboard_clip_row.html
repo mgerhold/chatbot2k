@@ -20,7 +20,7 @@
     </td>
     <td class="clip-row-preview">
         {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, volume=clip.volume,
-                       unsupported=not clip.playable, class="clip-player-compact clip-player-row") }}
+                       unsupported=not clip.playable, transparent=clip.transparent, class="clip-player-compact clip-player-row") }}
     </td>
     <td class="clip-row-date">{% if clip.uploaded_at %}<time datetime="{{ clip.uploaded_at.isoformat() }}">{{ clip.uploaded_at_display }}</time>{% endif %}</td>
     <td class="clip-row-more">

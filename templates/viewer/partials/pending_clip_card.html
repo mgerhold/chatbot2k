@@ -30,7 +30,7 @@
         </div>
 
         {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
-                       unsupported=not clip.playable) }}
+                       unsupported=not clip.playable, transparent=clip.transparent) }}
 
         {{ checkbox("may_persist_uploader_info", "Keep my name visible after approval", checked=visible,
                     id=card_id ~ "-visible") }}
