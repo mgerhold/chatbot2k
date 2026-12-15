@@ -1,4 +1,5 @@
 import logging
+from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
 from typing import Annotated
@@ -62,6 +63,8 @@ from chatbot2k.types.template_contexts import EntranceSound
 from chatbot2k.types.template_contexts import LiveNotificationChannel
 from chatbot2k.types.template_contexts import RaidEventAction
 from chatbot2k.types.template_contexts import RaidEventUserInfo
+from chatbot2k.types.template_contexts import SettingField
+from chatbot2k.types.template_contexts import SettingsGroup
 from chatbot2k.types.template_contexts import SortOrder
 from chatbot2k.types.template_contexts import SoundboardCommand
 from chatbot2k.types.template_contexts import SoundboardSortBy
@@ -253,6 +256,187 @@ def _session_reset_response(
 # region General Settings
 
 
+@final
+@dataclass(frozen=True)
+class _SettingSpec:
+    kind: ConfigurationSettingKind
+    name: str
+    label: str
+    help: str
+    input: Literal["text", "number", "timezone", "locale"] = "text"
+    minimum: Optional[int] = None
+    unit: Optional[str] = None
+    default: str = ""
+
+
+_SETTINGS_GROUPS: Final[tuple[tuple[str, str, tuple[_SettingSpec, ...]], ...]] = (
+    (
+        "Identity",
+        "How the bot appears across the site.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.BOT_NAME, "bot_name", "Bot name", "Shown in the header and page titles."
+            ),
+            _SettingSpec(
+                ConfigurationSettingKind.AUTHOR_NAME,
+                "author_name",
+                "Author name",
+                "Your name or the name of the bot's creator, shown in the footer.",
+            ),
+        ),
+    ),
+    (
+        "Localization",
+        "How dates, times and numbers are shown.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.TIMEZONE,
+                "timezone",
+                "Time zone",
+                "Type to search, e.g. Berlin.",
+                input="timezone",
+            ),
+            _SettingSpec(
+                ConfigurationSettingKind.LOCALE,
+                "locale",
+                "Locale",
+                "The language and region for formatting dates, numbers and messages.",
+                input="locale",
+            ),
+        ),
+    ),
+    (
+        "Soundboard limits",
+        "How many suggested clips can wait for your review.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS,
+                "max_pending_soundboard_clips",
+                "Pending clips in total",
+                "Viewers can't suggest more clips while this many are waiting.",
+                input="number",
+                minimum=1,
+                unit="clips",
+                default="10",
+            ),
+            _SettingSpec(
+                ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER,
+                "max_pending_soundboard_clips_per_user",
+                "Pending clips per viewer",
+                "How many clips one viewer can have waiting at the same time.",
+                input="number",
+                minimum=1,
+                unit="clips",
+                default="2",
+            ),
+        ),
+    ),
+    (
+        "Scripting",
+        "Limits for script commands.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT,
+                "script_execution_timeout",
+                "Time limit per script",
+                "A script that runs longer is stopped.",
+                input="number",
+                minimum=1,
+                unit="seconds",
+                default="30",
+            ),
+        ),
+    ),
+    (
+        "Dictionary",
+        "How often a word can be explained again.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.DICTIONARY_TWITCH_COOLDOWN_SECONDS,
+                "dictionary_twitch_cooldown_seconds",
+                "Cooldown on Twitch",
+                "How long a word stays on cooldown after it was explained in the Twitch chat.",
+                input="number",
+                minimum=0,
+                unit="seconds",
+                default="60",
+            ),
+            _SettingSpec(
+                ConfigurationSettingKind.DICTIONARY_DISCORD_COOLDOWN_MESSAGES,
+                "dictionary_discord_cooldown_messages",
+                "Cooldown on Discord",
+                "How many messages must pass in a Discord channel before a word is explained there again.",
+                input="number",
+                minimum=0,
+                unit="messages",
+                default="20",
+            ),
+        ),
+    ),
+)
+_SETTING_SPECS: Final = tuple(spec for _, _, specs in _SETTINGS_GROUPS for spec in specs)
+
+
+def _validate_setting(spec: _SettingSpec, value: str) -> Optional[str]:
+    """Why `value` can't be stored for `spec`, if it can't."""
+    match spec.input:
+        case "text":
+            return None if value else f"Enter the {spec.label.lower()}."
+        case "timezone":
+            return None if value in get_common_timezones() else "Choose a time zone from the list, e.g. Europe/Berlin."
+        case "locale":
+            return None if value in dict(get_common_locales()) else "Choose a locale from the list."
+        case "number":
+            minimum: Final = spec.minimum or 0
+            if not value.isdigit() or int(value) < minimum:
+                return f"Enter a whole number of at least {minimum}."
+            return None
+
+
+def _general_settings_response(
+    request: Request,
+    templates: Jinja2Templates,
+    common_context: CommonContext,
+    values: dict[str, str],
+    *,
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The page, or with htmx only its form (with inline errors, 422)."""
+    groups: Final = [
+        SettingsGroup(
+            title=title,
+            description=description,
+            fields=[
+                SettingField(
+                    name=spec.name,
+                    label=spec.label,
+                    help=spec.help,
+                    input=spec.input,
+                    value=values.get(spec.name, ""),
+                    error=(errors or {}).get(spec.name),
+                    minimum=spec.minimum,
+                    unit=spec.unit,
+                )
+                for spec in specs
+            ],
+        )
+        for title, description, specs in _SETTINGS_GROUPS
+    ]
+    context: Final = AdminGeneralSettingsContext(
+        **common_context.model_dump(),
+        active_page=AdminDashboardActivePage.GENERAL_SETTINGS,
+        groups=groups,
+        available_timezones=get_common_timezones(),
+        available_locales=get_common_locales(),
+    )
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/general_settings_form.html" if is_htmx_request(request) else "admin/general_settings.html",
+        context=context.model_dump(),
+        status_code=422 if errors else 200,
+    )
+
+
 @router.get("/general-settings", name="admin_general_settings")
 async def admin_general_settings(
     request: Request,
@@ -261,191 +445,106 @@ async def admin_general_settings(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     """Admin dashboard general settings page - only accessible to the broadcaster."""
-    bot_name: Final = app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.BOT_NAME)
-    author_name: Final = app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.AUTHOR_NAME)
-    timezone: Final = app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.TIMEZONE)
-    locale: Final = app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.LOCALE)
-    max_pending_soundboard_clips: Final = app_state.database.retrieve_configuration_setting(
-        ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS
-    )
-    max_pending_soundboard_clips_per_user: Final = app_state.database.retrieve_configuration_setting(
-        ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER
-    )
-    current_script_execution_timeout_string: Final = app_state.database.retrieve_configuration_setting_or_raise(
-        ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT,
-    )
-    dictionary_twitch_cooldown_seconds: Final = app_state.database.retrieve_configuration_setting(
-        ConfigurationSettingKind.DICTIONARY_TWITCH_COOLDOWN_SECONDS
-    )
-    dictionary_discord_cooldown_messages: Final = app_state.database.retrieve_configuration_setting(
-        ConfigurationSettingKind.DICTIONARY_DISCORD_COOLDOWN_MESSAGES
-    )
-
-    if (
-        not current_script_execution_timeout_string
-        or not current_script_execution_timeout_string.isdigit()
-        or int(current_script_execution_timeout_string) < 1
-    ):
-        raise HTTPException(status_code=500, detail="Invalid script execution timeout configuration")
-
-    context: Final = AdminGeneralSettingsContext(
-        **common_context.model_dump(),
-        active_page=AdminDashboardActivePage.GENERAL_SETTINGS,
-        current_bot_name=bot_name,
-        current_author_name=author_name,
-        current_timezone=timezone,
-        current_locale=locale,
-        current_max_pending_soundboard_clips=max_pending_soundboard_clips,
-        current_max_pending_soundboard_clips_per_user=max_pending_soundboard_clips_per_user,
-        current_script_execution_timeout=int(current_script_execution_timeout_string),
-        current_dictionary_twitch_cooldown_seconds=dictionary_twitch_cooldown_seconds,
-        current_dictionary_discord_cooldown_messages=dictionary_discord_cooldown_messages,
-        available_timezones=get_common_timezones(),
-        available_locales=get_common_locales(),
-    )
-
-    return templates.TemplateResponse(
-        request=request,
-        name="admin/general_settings.html",
-        context=context.model_dump(),
-    )
+    values: Final = {
+        spec.name: app_state.database.retrieve_configuration_setting_or_default(spec.kind, spec.default)
+        for spec in _SETTING_SPECS
+    }
+    return _general_settings_response(request, templates, common_context, values)
 
 
 @router.post("/general-settings", name="update_general_settings")
 async def update_general_settings(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    bot_name: Annotated[str, Form()],
-    author_name: Annotated[str, Form()],
-    timezone: Annotated[str, Form()],
-    locale: Annotated[str, Form()],
-    max_pending_soundboard_clips: Annotated[str, Form()],
-    max_pending_soundboard_clips_per_user: Annotated[str, Form()],
-    script_execution_timeout: Annotated[str, Form()],
-    dictionary_twitch_cooldown_seconds: Annotated[str, Form()],
-    dictionary_discord_cooldown_messages: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
-    """Update general settings."""
-    if not bot_name.strip():
-        raise HTTPException(status_code=400, detail="Bot name cannot be empty")
-    if not author_name.strip():
-        raise HTTPException(status_code=400, detail="Author name cannot be empty")
-    if not timezone.strip():
-        raise HTTPException(status_code=400, detail="Timezone cannot be empty")
-    if not locale.strip():
-        raise HTTPException(status_code=400, detail="Locale cannot be empty")
+    """Update the general settings. Nothing is stored unless every value is valid; problems are shown next to
+    their fields (422)."""
+    form: Final = await request.form()
+    values: Final = {spec.name: str(form.get(spec.name, "")).strip() for spec in _SETTING_SPECS}
+    errors: Final = {
+        spec.name: error for spec in _SETTING_SPECS if (error := _validate_setting(spec, values[spec.name])) is not None
+    }
+    if errors:
+        return _general_settings_response(request, templates, common_context, values, errors=errors)
 
-    # Validate max_pending_soundboard_clips is a non-negative integer.
-    try:
-        max_clips: Final = int(max_pending_soundboard_clips.strip())
-        if max_clips < 0:
-            raise HTTPException(
-                status_code=400,
-                detail="Max pending soundboard clips must be a non-negative integer",
-            )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Max pending soundboard clips must be a non-negative integer",
-        ) from e
+    for spec in _SETTING_SPECS:
+        value = values[spec.name]
+        app_state.database.store_configuration_setting(spec.kind, str(int(value)) if spec.input == "number" else value)
 
-    # Validate max_pending_soundboard_clips_per_user is a non-negative integer.
-    try:
-        max_clips_per_user: Final = int(max_pending_soundboard_clips_per_user.strip())
-        if max_clips_per_user < 0:
-            raise HTTPException(
-                status_code=400,
-                detail="Max pending soundboard clips per user must be a non-negative integer",
-            )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Max pending soundboard clips per user must be a non-negative integer",
-        ) from e
-
-    # Validate script_execution_timeout is a positive integer.
-    try:
-        timeout_seconds: Final = int(script_execution_timeout.strip())
-        if timeout_seconds < 1:
-            raise HTTPException(status_code=400, detail="Script execution timeout must be a positive integer")
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Script execution timeout must be a positive integer",
-        ) from e
-
-    # Validate dictionary_twitch_cooldown_seconds is a non-negative integer.
-    try:
-        twitch_cooldown_seconds: Final = int(dictionary_twitch_cooldown_seconds.strip())
-        if twitch_cooldown_seconds < 0:
-            raise HTTPException(
-                status_code=400,
-                detail="Twitch dictionary cooldown must be a non-negative integer",
-            )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Twitch dictionary cooldown must be a non-negative integer",
-        ) from e
-
-    # Validate dictionary_discord_cooldown_messages is a non-negative integer.
-    try:
-        discord_cooldown_messages: Final = int(dictionary_discord_cooldown_messages.strip())
-        if discord_cooldown_messages < 0:
-            raise HTTPException(
-                status_code=400,
-                detail="Discord dictionary cooldown must be a non-negative integer",
-            )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Discord dictionary cooldown must be a non-negative integer",
-        ) from e
-
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.BOT_NAME,
-        bot_name.strip(),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.AUTHOR_NAME,
-        author_name.strip(),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.TIMEZONE,
-        timezone.strip(),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.LOCALE,
-        locale.strip(),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS,
-        str(max_clips),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER,
-        str(max_clips_per_user),
-    )
-
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT,
-        str(timeout_seconds),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.DICTIONARY_TWITCH_COOLDOWN_SECONDS,
-        str(twitch_cooldown_seconds),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.DICTIONARY_DISCORD_COOLDOWN_MESSAGES,
-        str(discord_cooldown_messages),
-    )
-
-    return RedirectResponse(request.url_for("admin_general_settings"), status_code=303)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_general_settings"), status_code=303)
+    response: Final = _general_settings_response(request, templates, common_context, values)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message="Settings saved."))
 
 
 # endregion
 
 # region Constants
+
+
+def _constants(app_state: AppState) -> list[Constant]:
+    return sorted(
+        (Constant(name=constant.name, text=constant.text) for constant in app_state.database.get_constants()),
+        key=lambda constant: constant.name.lower(),
+    )
+
+
+def _find_constant(app_state: AppState, name: str) -> Optional[Constant]:
+    return next((constant for constant in _constants(app_state) if constant.name == name), None)
+
+
+def _validate_constant(app_state: AppState, name: str, text: str, *, old_name: Optional[str] = None) -> dict[str, str]:
+    """Inline errors of the constant form: {"name" | "text": message}."""
+    errors: Final[dict[str, str]] = {}
+    if not name:
+        errors["name"] = "Enter a name."
+    elif any(character.isspace() or character in "{}" for character in name):
+        errors["name"] = "Use a name without spaces or braces, e.g. DISCORD_LINK."
+    elif name != old_name and _find_constant(app_state, name) is not None:
+        errors["name"] = f"{{{name}}} already exists. Choose another name."
+    if not text.strip():
+        errors["text"] = "Enter the text."
+    return errors
+
+
+def _constant_editor_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    constant: Optional[Constant],
+    name_value: str = "",
+    text_value: str = "",
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The edit sheet's content: adding (`constant=None`) or editing a constant, with inline errors (422)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/constant_editor.html",
+        context={
+            "constant": None if constant is None else constant.model_dump(),
+            "name_value": name_value if errors else (constant.name if constant else ""),
+            "text_value": text_value if errors else (constant.text if constant else ""),
+            "errors": errors or {},
+        },
+        status_code=422 if errors else 200,
+    )
+
+
+def _constant_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    """After a change: the list (out of band), closing the sheet, and a toast."""
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/constant_list.html",
+        context={"constants": [constant.model_dump() for constant in _constants(app_state)], "oob": True},
+    )
+    # The sheet closes; its content stays as it is while it does.
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
 
 
 @router.get("/constants", name="admin_constants")
@@ -455,25 +554,11 @@ async def admin_constants(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
-    admin_context: Final = AdminContext(
+    context: Final = AdminConstantsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.CONSTANTS,
+        constants=_constants(app_state),
     )
-    constants: Final = sorted(
-        (
-            Constant(
-                name=constant.name,
-                text=constant.text,
-            )
-            for constant in app_state.database.get_constants()
-        ),
-        key=lambda c: c.name,
-    )
-    context: Final = AdminConstantsContext(
-        **admin_context.model_dump(),
-        constants=constants,
-    )
-
     return templates.TemplateResponse(
         request=request,
         name="admin/constants.html",
@@ -481,65 +566,99 @@ async def admin_constants(
     )
 
 
+@router.get("/constants/new", name="new_constant_editor")
+async def new_constant_editor(
+    request: Request,
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the sheet for adding a constant (loaded with htmx)."""
+    return _constant_editor_response(request, templates, constant=None)
+
+
+@router.get("/constants/{constant_name}/edit", name="constant_editor")
+async def constant_editor(
+    request: Request,
+    constant_name: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of a constant (loaded with htmx)."""
+    constant: Final = _find_constant(app_state, constant_name)
+    if constant is None:
+        raise HTTPException(status_code=404, detail=f"{{{constant_name}}} doesn't exist anymore.")
+    return _constant_editor_response(request, templates, constant=constant)
+
+
 @router.post("/constants/add", name="add_constant")
 async def add_constant(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    constant_name: Annotated[str, Form()],
-    constant_text: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    constant_name: Annotated[str, Form()] = "",
+    constant_text: Annotated[str, Form()] = "",
 ) -> Response:
-    """Add a new constant."""
-    try:
-        app_state.database.add_constant(name=constant_name, text=constant_text)
-        logger.info(f"Added constant: {constant_name}")
-    except ValueError as e:
-        logger.error(f"Failed to add constant: {e}")
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_constants"),
-        status_code=303,
-    )
+    """Add a constant. With htmx, problems come back in the sheet (422); without, as an error page."""
+    name: Final = constant_name.strip()
+    errors: Final = _validate_constant(app_state, name, constant_text)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _constant_editor_response(
+            request, templates, constant=None, name_value=name, text_value=constant_text, errors=errors
+        )
+    app_state.database.add_constant(name=name, text=constant_text)
+    logger.info(f"Added constant: {name}")
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_constants"), status_code=303)
+    return _constant_list_response(request, app_state, templates, f"{{{name}}} added.")
 
 
 @router.post("/constants/{old_constant_name}/update", name="update_constant")
 async def update_constant(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     old_constant_name: str,
-    constant_name: Annotated[str, Form()],
-    constant_text: Annotated[str, Form()],
+    constant_name: Annotated[str, Form()] = "",
+    constant_text: Annotated[str, Form()] = "",
 ) -> Response:
-    """Update an existing constant."""
-    try:
-        app_state.database.remove_constant(name=old_constant_name)
-        app_state.database.add_constant(name=constant_name, text=constant_text)
-        logger.info(f"Renamed constant: {old_constant_name} -> {constant_name}")
-    except (ValueError, KeyError) as e:
-        logger.error(f"Failed to update constant: {e}")
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_constants"),
-        status_code=303,
-    )
+    """Change a constant's name and text. The new values are checked before anything is changed."""
+    constant: Final = _find_constant(app_state, old_constant_name)
+    if constant is None:
+        raise HTTPException(status_code=404, detail=f"{{{old_constant_name}}} doesn't exist anymore.")
+    name: Final = constant_name.strip()
+    errors: Final = _validate_constant(app_state, name, constant_text, old_name=constant.name)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _constant_editor_response(
+            request, templates, constant=constant, name_value=name, text_value=constant_text, errors=errors
+        )
+    app_state.database.remove_constant(name=constant.name)
+    app_state.database.add_constant(name=name, text=constant_text)
+    logger.info(f"Updated constant: {constant.name} -> {name}")
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_constants"), status_code=303)
+    renamed: Final = f"Renamed to {{{name}}}." if name != constant.name else f"{{{name}}} saved."
+    return _constant_list_response(request, app_state, templates, renamed)
 
 
 @router.post("/constants/{constant_name}/delete", name="delete_constant")
 async def delete_constant(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     constant_name: str,
 ) -> Response:
     """Delete a constant."""
     try:
         app_state.database.remove_constant(name=constant_name)
-        logger.info(f"Deleted constant: {constant_name}")
     except KeyError as e:
-        logger.error(f"Failed to delete constant: {e}")
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_constants"),
-        status_code=303,
-    )
+        raise HTTPException(status_code=404, detail=f"{{{constant_name}}} doesn't exist anymore.") from e
+    logger.info(f"Deleted constant: {constant_name}")
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_constants"), status_code=303)
+    return _constant_list_response(request, app_state, templates, f"{{{constant_name}}} deleted.")
 
 
 # endregion

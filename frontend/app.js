@@ -15,6 +15,7 @@ import { initLibraryContent } from "./components/library.js";
 import { setNotificationCounts } from "./components/notification-counts.js";
 import { initNotificationsContent } from "./components/notifications.js";
 import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
+import { initSettingsFormContent, initSettingsForms } from "./components/settings-form.js";
 import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
 import { showInitialToasts, showToast } from "./components/toast.js";
 
@@ -45,6 +46,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initFileInputs();
     initReviewQueues();
     initCommandNameChecks();
+    initSettingsForms();
 
     document.body.addEventListener("toast", (event) => showToast(event.detail));
 
@@ -87,4 +89,5 @@ htmx.onLoad((root) => {
     initSoundboardSwitchContent(root);
     initSoundboardLiveStatusContent(root);
     initNotificationsContent(root);
+    initSettingsFormContent(root);
 });

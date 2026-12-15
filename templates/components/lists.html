@@ -30,3 +30,20 @@
 {%- if href %}</a>{% elif attrs %}</button>{% else %}</div>{% endif %}
 </div>
 {%- endmacro %}
+
+{#- Record card (Figma "Admin record, sheet & dialog", pattern "Read-only"): the record's name and details, and an
+    edit button that loads the edit sheet into `editor` (see `record_editor` in overlays.html). Searchable with
+    frontend/components/library.js (`search`).
+
+    Usage:
+        {% call record(edit_url, "Edit {DISCORD_LINK}", search="discord_link https://…") %}…{% endcall %}
+-#}
+{% macro record(edit_url, edit_label, search="", editor="record-editor", id=None, testid="record") -%}
+<article class="record"{% if id %} id="{{ id }}"{% endif %} data-library-item data-search="{{ search | lower }}" data-testid="{{ testid }}">
+    <div class="min-w-0 flex-1">{{ caller() }}</div>
+    <button type="button" class="btn btn-icon btn-icon-only flex-none" hx-get="{{ edit_url }}" hx-target="#{{ editor }}-panel"
+            hx-swap="innerHTML" data-dialog-open="{{ editor }}" aria-haspopup="dialog">
+        {{ icon("edit") }}<span class="sr-only">{{ edit_label }}</span>
+    </button>
+</article>
+{%- endmacro %}

@@ -50,3 +50,15 @@
 </form>
 {% endcall %}
 {%- endmacro %}
+
+{#- The edit sheet of an admin list. Its content (`<id>-panel`) is loaded with htmx when a record's edit button (or
+    an "Add" button with `hx-get`) opens it; it shows "Loading…" again after closing (frontend/components/library.js).
+    The loaded content uses `<id>-title` for its heading. -#}
+{% macro record_editor(id="record-editor") -%}
+<dialog id="{{ id }}" class="dialog" aria-labelledby="{{ id }}-title" data-record-editor>
+    <div id="{{ id }}-panel" data-editor-panel>
+        <div class="dialog-header"><h2 class="dialog-title" id="{{ id }}-title">Loading…</h2></div>
+        <div class="dialog-body"><p class="text-fg-secondary">Loading…</p></div>
+    </div>
+</dialog>
+{%- endmacro %}

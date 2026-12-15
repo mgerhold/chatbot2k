@@ -1,0 +1,65 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import alert %}
+{#- The General Settings form, grouped. htmx replaces it: with inline errors (422) or with the saved values.
+    frontend/components/settings-form.js shows "Unsaved changes" while it differs from what was loaded. -#}
+{%- set action = request.app.url_path_for("update_general_settings") -%}
+{%- set error_count = groups | map(attribute="fields") | sum(start=[]) | selectattr("error") | list | length -%}
+<form id="general-settings-form" method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="this" hx-swap="outerHTML"
+      hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate data-settings-form>
+    {%- if error_count %}
+    {{ alert("Settings not saved", "Check the %s marked below." % ("field" if error_count == 1 else "%d fields" % error_count),
+             tone="danger", urgent=True) }}
+    {%- endif %}
+    {%- for group in groups %}
+    {%- set group_id = "settings-" ~ group.title | lower | replace(" ", "-") %}
+    <section class="card flex flex-col gap-4" aria-labelledby="{{ group_id }}" data-testid="{{ group_id }}">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h3" id="{{ group_id }}">{{ group.title }}</h2>
+            <p class="text-small text-fg-secondary">{{ group.description }}</p>
+        </div>
+        <div class="grid gap-4 md:grid-cols-2">
+            {%- for field in group.fields %}
+            {%- set id = "setting-" ~ field.name %}
+            <div class="field">
+                <label class="field-label" for="{{ id }}">{{ field.label }}</label>
+                {%- set described = id ~ "-help" ~ (" " ~ id ~ "-message" if field.error else "") %}
+                {%- if field.input == "locale" %}
+                <div class="select-wrapper">
+                    <select class="input" id="{{ id }}" name="{{ field.name }}" required aria-describedby="{{ described }}"
+                            {%- if field.error %} aria-invalid="true"{% endif %}>
+                        {%- if field.value not in available_locales | map("first") %}<option value="" selected>Choose a locale</option>{% endif %}
+                        {%- for code, locale_label in available_locales %}
+                        <option value="{{ code }}"{% if code == field.value %} selected{% endif %}>{{ locale_label }}</option>
+                        {%- endfor %}
+                    </select>
+                    {{ icon("chevron", size="sm") }}
+                </div>
+                {%- elif field.input == "number" %}
+                <div class="flex items-center gap-3">
+                    <input class="input w-32" type="number" inputmode="numeric" id="{{ id }}" name="{{ field.name }}"
+                           value="{{ field.value }}" min="{{ field.minimum }}" step="1" required aria-describedby="{{ described }}"
+                           {%- if field.error %} aria-invalid="true"{% endif %}>
+                    {%- if field.unit %}<span class="text-fg-secondary">{{ field.unit }}</span>{% endif %}
+                </div>
+                {%- else %}
+                <input class="input" type="text" id="{{ id }}" name="{{ field.name }}" value="{{ field.value }}" required
+                       aria-describedby="{{ described }}"
+                       {%- if field.input == "timezone" %} list="timezone-options" autocomplete="off" spellcheck="false" placeholder="e.g. Europe/Berlin"{% endif %}
+                       {%- if field.error %} aria-invalid="true"{% endif %}>
+                {%- endif %}
+                <p class="field-help" id="{{ id }}-help">{{ field.help }}</p>
+                {%- if field.error %}
+                <p class="field-message field-message-error" id="{{ id }}-message">{{ icon("alert", size="sm") }}<span>{{ field.error }}</span></p>
+                {%- endif %}
+            </div>
+            {%- endfor %}
+        </div>
+    </section>
+    {%- endfor %}
+
+    <div class="sticky-actions" data-testid="settings-actions">
+        <p class="flex-1 text-small" data-settings-status aria-live="polite">No unsaved changes</p>
+        {{ button("Save settings", variant="primary", type="submit", icon="check") }}
+    </div>
+</form>
