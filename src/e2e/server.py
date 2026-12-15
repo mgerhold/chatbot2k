@@ -66,6 +66,9 @@ class E2EAppState:
         self.dictionary: Final = SimpleNamespace(as_dict=lambda: dict(self.dictionary_entries))
         # False: the pages are shown to a guest (not signed in) instead of the broadcaster.
         self.is_signed_in = True
+        # Chat messages the routes send (e.g. "New clip suggested!").
+        self.command_queue: asyncio.Queue[object] = asyncio.Queue()
+        self.translations_manager: Final = SimpleNamespace(get_translation=str)
 
     def reset(self, database: Database) -> None:
         self.database = database
@@ -75,6 +78,7 @@ class E2EAppState:
         self.extra_command_handlers = []
         self.dictionary_entries = {}
         self.is_signed_in = True
+        self.command_queue = asyncio.Queue()
 
     @property
     def is_soundboard_enabled(self) -> bool:

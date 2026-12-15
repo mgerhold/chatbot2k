@@ -15,12 +15,14 @@ from pydantic import BaseModel
 from chatbot2k.database.tables import Notification
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
+from chatbot2k.dependencies import get_common_context
 from chatbot2k.routes import admin
 from chatbot2k.routes import viewer
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.commands import Command
 from chatbot2k.types.commands import SendTwitchBroadcastCommand
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
+from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import NewPendingClipEmailContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils import mime_types
@@ -50,6 +52,9 @@ class _FakeDatabase:
         return len(self.pending_clips)
 
     def get_pending_soundboard_clips_by_twitch_user_id(self, *, twitch_user_id: str) -> list[object]:
+        return []
+
+    def get_all_pending_soundboard_clips(self) -> list[object]:
         return []
 
     def add_pending_soundboard_clip(self, *, name: str, **kwargs: object) -> None:
@@ -94,6 +99,17 @@ def _make_client(
     app.include_router(admin.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_authenticated_user] = lambda: _UPLOADER
+    app.dependency_overrides[get_common_context] = lambda: CommonContext(
+        bot_name="TestBot",
+        author_name="Tester",
+        copyright_year=2026,
+        current_user=_UPLOADER,
+        profile_image_url=None,
+        is_broadcaster=False,
+        pending_clips_count=0,
+        unread_notifications_count=0,
+        total_notifications_count=0,
+    )
     return TestClient(app, follow_redirects=False)
 
 
@@ -223,10 +239,12 @@ def test_upload_rejects_files_that_are_too_large(monkeypatch: pytest.MonkeyPatch
         "/viewer/soundboard/upload",
         data={"command_name": "boom", "agree_terms": "on"},
         files={"file": ("boom.mp3", b"123456789", "audio/mpeg")},
+        headers={"HX-Request": "true"},
     )
 
-    assert response.status_code == 413
-    assert response.json() == {"detail": "File is too large (maximum 25 MB)."}
+    # The form comes back with the reason next to the file field.
+    assert response.status_code == 422
+    assert "File is too large (maximum 25 MB)." in response.text
     assert database.pending_clips == []
     assert list(tmp_path.iterdir()) == []
 

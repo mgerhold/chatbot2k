@@ -355,12 +355,26 @@ class ViewerNotificationsContext(ViewerContext):
 
 
 @final
+class ProfileNotice(BaseModel):
+    """A message at the top of the profile page, e.g. "Check your inbox"."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tone: Literal["info", "success", "warning", "danger"]
+    title: str
+    text: Optional[str] = None
+
+
+@final
 class ViewerProfileContext(ViewerContext):
     model_config = ConfigDict(frozen=True)
 
     email: Optional[str]
     email_is_verified: bool
-    message: Optional[str]
+    notice: Optional[ProfileNotice] = None
+    # After an invalid submission: what was entered, and why it can't be used.
+    email_value: Optional[str] = None
+    email_error: Optional[str] = None
 
 
 @final
