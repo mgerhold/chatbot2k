@@ -1,5 +1,7 @@
 # TTS lab (issue #283)
 
+The results and the decision are in [`FINDINGS.md`](FINDINGS.md).
+
 A throwaway test bench for comparing self-hosted text-to-speech engines in English and German.
 It is not part of the bot: every engine runs in its own uv-managed environment, so none of
 these dependencies end up in `pyproject.toml` or the Docker image.
@@ -19,7 +21,7 @@ Change or add test sentences in [`corpus.toml`](corpus.toml) and run again.
 
 ### On the production server
 
-The numbers in [`docs/tts-investigation.md`](../../docs/tts-investigation.md) were measured on the server in a
+The numbers in [`FINDINGS.md`](FINDINGS.md) were measured on the server in a
 throwaway container, so nothing was installed on the host. Copy this folder (without `models/` and `out/`) to a
 temporary directory, then run there:
 
