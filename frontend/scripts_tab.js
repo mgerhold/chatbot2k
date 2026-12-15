@@ -29,7 +29,13 @@ const theme = EditorView.theme(
             borderRadius: "var(--radius-sm)",
         },
         "&.cm-focused": { outline: "2px solid var(--cb-focus)", outlineOffset: "2px" },
-        ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "20px" },
+        // A thin scrollbar in the theme's colours (browsers otherwise draw a thick grey bar below long lines).
+        ".cm-scroller": {
+            fontFamily: "var(--font-mono)",
+            lineHeight: "20px",
+            scrollbarWidth: "thin",
+            scrollbarColor: "var(--cb-divider) transparent",
+        },
         ".cm-content": { padding: "12px 0" },
         ".cm-gutters": {
             backgroundColor: "var(--cb-background)",

@@ -29,8 +29,9 @@
                    aria-describedby="clip-editor-name-help clip-editor-name-message"
                    data-command-name-input data-original-name="{{ clip.command }}">
             <p class="field-help" id="clip-editor-name-help">Leave out the !. The name can also be a regular expression that
-                matches the whole command: <code class="font-mono">bonk(s|ed)?</code> plays the clip for !bonk, !bonks
-                and !bonked.</p>
+                matches the whole command: <code class="font-mono">bonk(s|ed)?</code> plays the clip for
+                <span class="whitespace-nowrap">!bonk</span>, <span class="whitespace-nowrap">!bonks</span>
+                and <span class="whitespace-nowrap">!bonked</span>.</p>
             <p class="field-message field-message-warning" id="clip-editor-name-message" data-name-warning aria-live="polite" hidden>
                 {{ icon("alert", size="sm") }}<span>A command with this name already exists!</span>
             </p>

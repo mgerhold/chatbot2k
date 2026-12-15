@@ -1508,16 +1508,19 @@
         clip-path: inset(50%);
     }
 
+    /* On phones, each clip is three lines: the command(s) and the edit/open button, the uploader and the date, and the
+       player across the whole width. Long (regular expression) names wrap, so nothing collides at any text size. */
     .clip-row {
         position: relative;
         display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) auto;
         grid-template-areas:
-            "command uploader uploader"
-            "preview date more";
+            "command more"
+            "uploader date"
+            "preview preview";
         align-items: center;
-        gap: 4px 12px;
-        padding: 8px 8px 8px 12px;
+        gap: 6px 12px;
+        padding: 8px 8px 12px 12px;
         border-top: 1px solid var(--cb-divider);
     }
 
@@ -1538,8 +1541,7 @@
     }
 
     .clip-row-command .command-chip {
-        overflow-wrap: normal;
-        white-space: nowrap;
+        word-break: break-all;
     }
 
     .clip-row-uploader {
@@ -1560,6 +1562,7 @@
 
     .clip-row-more {
         grid-area: more;
+        justify-self: end;
     }
 
     /* On mobile, the whole row opens the edit sheet; the player and the uploader link stay clickable above it. */
@@ -1584,22 +1587,8 @@
         pointer-events: none;
     }
 
-    .clip-player-row [data-clip-seek],
     .clip-player-row .clip-player-heading {
         display: none;
-    }
-
-    /* On mobile, the thumbnail of a video clip is smaller (there's little room next to the date), and a playing video
-       clip (see .clip-player-compact) takes the whole width of the row: the date moves to its own line. */
-    .clip-player-row:not([data-active]) .clip-player-video {
-        width: 48px;
-    }
-
-    .clip-row:has(.clip-player[data-media="video"][data-active]) {
-        grid-template-areas:
-            "command uploader uploader"
-            "preview preview preview"
-            ". date more";
     }
 
     @media (width >= 64rem) {
@@ -1649,23 +1638,21 @@
             content: none;
         }
 
-        .clip-player-row [data-clip-seek] {
-            display: block;
-        }
-
-        .clip-player-row:not([data-active]) .clip-player-video {
-            width: 64px;
+        .clip-row-command .command-chip {
+            word-break: normal;
+            white-space: nowrap;
         }
     }
 
     /* ------------------------------------------------------------------ Public page (commands.html) */
 
     /* Section tabs: real links (each section is its own page); they wrap onto a second line on small screens. */
+    /* On phones, a grid of two columns with the soundboard tab (and its live status) across both, so the tabs don't
+       wrap unevenly; from tablets on, one row. */
     .section-tabs {
-        display: flex;
-        flex-wrap: wrap;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 4px;
-        align-self: flex-start;
         max-width: 100%;
         padding: 6px;
         border: 1px solid var(--cb-divider);
@@ -1675,7 +1662,7 @@
 
     .section-tab {
         display: inline-flex;
-        flex: 1 0 auto;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: center;
         gap: 8px;
@@ -1688,6 +1675,10 @@
         transition: background-color var(--cb-duration-fast) var(--cb-ease-exit);
     }
 
+    .section-tab:last-child:nth-child(odd) {
+        grid-column: 1 / -1;
+    }
+
     .section-tab:hover {
         background: var(--cb-raised);
     }
@@ -1698,6 +1689,12 @@
     }
 
     @media (width >= 48rem) {
+        .section-tabs {
+            display: flex;
+            flex-wrap: wrap;
+            align-self: flex-start;
+        }
+
         .section-tab {
             flex: none;
             padding: 8px 10px;
