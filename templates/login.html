@@ -1,20 +1,25 @@
 {% extends "base.html" %}
 
-{% block title %}{{ bot_name }} — Login{% endblock %}
+{% block title %}{{ bot_name }} — Sign in{% endblock %}
 
 {% block content %}
-    <div class="login-container">
-        <div class="login-card">
-            <h1>Login</h1>
-            <p class="login-subtitle">Sign in to access your account</p>
-
-            <a href="{{ twitch_login_url }}" class="twitch-button">
-                <svg class="twitch-icon" viewBox="0 0 24 24" aria-hidden="true">
-                    <path fill="currentColor"
-                          d="M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714Z"></path>
-                </svg>
-                Sign in via Twitch
-            </a>
+<div class="flex min-h-[60vh] items-center justify-center">
+    <section class="card flex w-full max-w-sm flex-col items-center gap-5 px-6 py-8 text-center" aria-labelledby="login-heading">
+        <img src="/static/avatar.png" alt="" width="72" height="72" class="size-18 rounded-full">
+        <div class="flex flex-col gap-2">
+            <h1 class="text-h1" id="login-heading">Sign in</h1>
+            <p class="text-fg-secondary">
+                Sign in with your Twitch account to suggest soundboard clips and get notified when they're reviewed.
+            </p>
         </div>
-    </div>
+        <a href="{{ twitch_login_url }}" class="btn btn-primary btn-block" data-testid="twitch-login">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="currentColor"
+                      d="M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714Z"></path>
+            </svg>
+            <span>Sign in via Twitch</span>
+        </a>
+        <p class="text-small text-fg-muted">You'll continue on twitch.tv and come back here afterwards.</p>
+    </section>
+</div>
 {% endblock %}

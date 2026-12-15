@@ -67,6 +67,13 @@ document.addEventListener("DOMContentLoaded", () => {
         showToast({ kind: "error", message: "Couldn't reach the server. Check your connection and try again." });
     });
 
+    // "Go back" on the error page: only offered when the visitor came from one of our pages.
+    const cameFromHere = document.referrer && new URL(document.referrer).origin === window.location.origin;
+    for (const back of document.querySelectorAll("[data-history-back]")) {
+        back.hidden = !cameFromHere;
+        back.addEventListener("click", () => window.history.back());
+    }
+
     showInitialToasts();
 });
 

@@ -108,6 +108,7 @@ async def _render_error_page(
     context: Final = ErrorContext(
         **common_context.model_dump(),
         error_detail=error_detail,
+        status_code=status_code,
     )
 
     return get_templates().TemplateResponse(
