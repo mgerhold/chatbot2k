@@ -1102,6 +1102,24 @@
         margin-left: auto;
     }
 
+    /* Admin overview: one link per section with its entry count (Figma "Admin overview / Section count"). */
+    .section-tile {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-height: 44px;
+        padding: 8px 8px 8px 12px;
+        border-radius: var(--radius-sm);
+        background: var(--cb-surface);
+        color: var(--cb-fg);
+        text-decoration: none;
+        transition: background-color var(--cb-duration-fast) var(--cb-ease-exit);
+    }
+
+    .section-tile:hover {
+        background: var(--cb-raised);
+    }
+
     .bottom-nav {
         position: fixed;
         z-index: 40;

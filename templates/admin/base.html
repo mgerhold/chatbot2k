@@ -24,6 +24,7 @@
 
 {% block page %}
 {% set admin_sections = [
+    ("overview", "Overview", "admin_overview", "wave"),
     ("pending_clips", "Pending Clips", "admin_pending_clips", "queue"),
     ("soundboard", "Soundboard", "admin_soundboard", "volume"),
     ("general_settings", "General Settings", "admin_general_settings", "settings"),
@@ -62,6 +63,8 @@
 </div>
 
 <nav class="bottom-nav" aria-label="Admin">
+    {{ bottom_nav_item("Overview", "wave", href=request.app.url_path_for("admin_overview"),
+                       active=(active_page == "overview")) }}
     {{ bottom_nav_item("Queue", "queue", href=request.app.url_path_for("admin_pending_clips"),
                        active=(active_page == "pending_clips"),
                        badge_html=pending_clips_badge(pending_clips_count)) }}

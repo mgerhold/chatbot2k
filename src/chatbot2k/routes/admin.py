@@ -47,7 +47,9 @@ from chatbot2k.types.template_contexts import AdminEntranceSoundsContext
 from chatbot2k.types.template_contexts import AdminEventActionsContext
 from chatbot2k.types.template_contexts import AdminGeneralSettingsContext
 from chatbot2k.types.template_contexts import AdminLiveNotificationsContext
+from chatbot2k.types.template_contexts import AdminOverviewContext
 from chatbot2k.types.template_contexts import AdminPendingClipsContext
+from chatbot2k.types.template_contexts import AdminSectionSummary
 from chatbot2k.types.template_contexts import AdminSoundboardContext
 from chatbot2k.types.template_contexts import AutomaticShoutout
 from chatbot2k.types.template_contexts import Broadcast
@@ -97,10 +99,161 @@ router: Final = APIRouter(prefix="/admin", dependencies=[Depends(get_broadcaster
 
 logger: Final = logging.getLogger(__name__)
 
+# region Overview
+
+# The settings on the General Settings page (shown as its count on the overview).
+_GENERAL_SETTINGS: Final = (
+    ConfigurationSettingKind.BOT_NAME,
+    ConfigurationSettingKind.AUTHOR_NAME,
+    ConfigurationSettingKind.TIMEZONE,
+    ConfigurationSettingKind.LOCALE,
+    ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS,
+    ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER,
+    ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT,
+    ConfigurationSettingKind.DICTIONARY_TWITCH_COOLDOWN_SECONDS,
+    ConfigurationSettingKind.DICTIONARY_DISCORD_COOLDOWN_MESSAGES,
+)
+
+
+def _section_summary(
+    page: AdminDashboardActivePage,
+    label: str,
+    route_name: str,
+    count: int,
+    singular: str,
+    plural: str,
+) -> AdminSectionSummary:
+    return AdminSectionSummary(
+        page=page,
+        label=label,
+        route_name=route_name,
+        count=count,
+        unit=singular if count == 1 else plural,
+    )
+
+
+def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> list[AdminSectionSummary]:
+    database: Final = app_state.database
+    return [
+        _section_summary(
+            AdminDashboardActivePage.GENERAL_SETTINGS,
+            "General Settings",
+            "admin_general_settings",
+            len(_GENERAL_SETTINGS),
+            "setting",
+            "settings",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.CONSTANTS,
+            "Constants",
+            "admin_constants",
+            len(database.get_constants()),
+            "constant",
+            "constants",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.BROADCASTS,
+            "Broadcasts",
+            "admin_broadcasts",
+            len(database.get_broadcasts()),
+            "message",
+            "messages",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.LIVE_NOTIFICATIONS,
+            "Live Notifications",
+            "admin_live_notifications",
+            len(database.get_live_notification_channels()),
+            "rule",
+            "rules",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.SOUNDBOARD,
+            "Soundboard",
+            "admin_soundboard",
+            len(database.get_soundboard_commands()),
+            "clip",
+            "clips",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.PENDING_CLIPS,
+            "Pending Clips",
+            "admin_pending_clips",
+            pending_clips_count,
+            "pending",
+            "pending",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.ENTRANCE_SOUNDS,
+            "Entrance Sounds",
+            "admin_entrance_sounds",
+            len(database.get_all_entry_sounds()),
+            "sound",
+            "sounds",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.AUTOMATIC_SHOUTOUTS,
+            "Automatic Shoutouts",
+            "admin_automatic_shoutouts",
+            len(database.get_all_automatic_shoutouts()),
+            "user",
+            "users",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.EVENT_ACTIONS,
+            "Event Actions",
+            "admin_event_actions",
+            len(database.get_raid_event_actions()),
+            "action",
+            "actions",
+        ),
+    ]
+
+
+@router.get("/", name="admin_overview")
+async def admin_overview(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """Landing page of the admin area: live controls, session resets and a count per section."""
+    context: Final = AdminOverviewContext(
+        **common_context.model_dump(),
+        active_page=AdminDashboardActivePage.OVERVIEW,
+        sections=_admin_section_summaries(app_state, common_context.pending_clips_count),
+        is_soundboard_enabled=app_state.is_soundboard_enabled,
+    )
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/overview.html",
+        context=context.model_dump(),
+    )
+
+
+def _session_reset_response(
+    request: Request,
+    *,
+    section_route: str,
+    return_to: Optional[str],
+    message: str,
+) -> Response:
+    """The answer to a session reset. With htmx: closes the confirmation dialog and shows a toast. Without:
+    redirects back to the page the reset came from (the overview or the section's own page)."""
+    if not is_htmx_request(request):
+        target: Final = "admin_overview" if return_to == "overview" else section_route
+        return RedirectResponse(request.url_for(target), status_code=303)
+    response: Final = Response(status_code=200)
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
+
+
+# endregion
+
 # region General Settings
 
 
-@router.get("/", name="admin_general_settings")
+@router.get("/general-settings", name="admin_general_settings")
 async def admin_general_settings(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -158,7 +311,7 @@ async def admin_general_settings(
     )
 
 
-@router.post("/", name="update_general_settings")
+@router.post("/general-settings", name="update_general_settings")
 async def update_general_settings(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -1457,9 +1610,15 @@ async def delete_entrance_sound(
 async def reset_entry_sounds_session(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    return_to: Optional[str] = None,
 ) -> Response:
     app_state.entrance_sound_handler.reset_entrance_sounds_session()
-    return RedirectResponse(request.url_for("admin_entrance_sounds"), status_code=303)
+    return _session_reset_response(
+        request,
+        section_route="admin_entrance_sounds",
+        return_to=return_to,
+        message="Entrance sounds can play again this session.",
+    )
 
 
 # endregion
@@ -1545,9 +1704,15 @@ async def delete_automatic_shoutout(
 async def reset_automatic_shoutouts_session(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    return_to: Optional[str] = None,
 ) -> Response:
     app_state.automatic_shoutout_handler.reset_automatic_shoutouts_session()
-    return RedirectResponse(request.url_for("admin_automatic_shoutouts"), status_code=303)
+    return _session_reset_response(
+        request,
+        section_route="admin_automatic_shoutouts",
+        return_to=return_to,
+        message="Automatic shoutouts can trigger again this session.",
+    )
 
 
 # endregion
