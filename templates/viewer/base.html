@@ -12,6 +12,8 @@
     <aside class="hidden w-64 flex-none border-r border-divider lg:block">
         <nav class="sticky top-[var(--cb-app-bar-height)] flex flex-col gap-1 p-3" aria-label="Viewer sections">
             <p class="eyebrow px-3 pt-2 pb-3">Viewer area</p>
+            {#- Without a Twitch account (logged in with an unlinked Discord account), only the privacy page. -#}
+            {%- if current_user %}
             <a class="nav-item" href="{{ request.app.url_path_for('viewer_dashboard_notifications') }}"
                {%- if active_page == 'notifications' %} aria-current="page"{% endif %}>
                 {{ icon("bell") }}<span>Notifications</span>
@@ -21,6 +23,7 @@
                {%- if active_page == 'soundboard' %} aria-current="page"{% endif %}>{{ icon("upload") }}<span>Suggest clips</span></a>
             <a class="nav-item" href="{{ request.app.url_path_for('viewer_dashboard_profile') }}"
                {%- if active_page == 'profile' %} aria-current="page"{% endif %}>{{ icon("user") }}<span>Profile</span></a>
+            {%- endif %}
             <a class="nav-item" href="{{ request.app.url_path_for('viewer_privacy') }}"
                {%- if active_page == 'privacy' %} aria-current="page"{% endif %}>{{ icon("shield") }}<span>Privacy</span></a>
         </nav>
@@ -37,6 +40,7 @@
 </div>
 
 <nav class="bottom-nav" aria-label="Viewer area">
+    {%- if current_user %}
     {{ bottom_nav_item("Notifications", "bell", href=request.app.url_path_for("viewer_dashboard_notifications"),
                        active=(active_page == "notifications"),
                        badge_html=notification_badge(unread_notifications_count, total_notifications_count)) }}
@@ -44,6 +48,7 @@
                        active=(active_page == "soundboard")) }}
     {{ bottom_nav_item("Profile", "user", href=request.app.url_path_for("viewer_dashboard_profile"),
                        active=(active_page == "profile")) }}
+    {%- endif %}
     {{ bottom_nav_item("Privacy", "shield", href=request.app.url_path_for("viewer_privacy"),
                        active=(active_page == "privacy")) }}
 </nav>

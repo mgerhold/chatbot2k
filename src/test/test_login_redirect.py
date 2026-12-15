@@ -95,6 +95,7 @@ def _make_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
             twitch_chatbot_web_interface_client_id="client-id",
             twitch_redirect_uri="http://testserver/auth/twitch/callback",
             environment=Environment.DEVELOPMENT,
+            discord_oauth_settings=None,
         )
     )
     app.dependency_overrides[get_common_context] = lambda: CommonContext(

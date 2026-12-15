@@ -33,6 +33,7 @@ from chatbot2k.database.tables import Notification as DbNotification
 from chatbot2k.database.tables import PendingSoundboardClip
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
+from chatbot2k.dependencies import get_authenticated_viewer
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.routes import privacy
@@ -51,6 +52,7 @@ from chatbot2k.types.template_contexts import ViewerNotificationsContext
 from chatbot2k.types.template_contexts import ViewerProfileContext
 from chatbot2k.types.template_contexts import ViewerSoundboardContext
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.auth import resolve_broadcaster_id
 from chatbot2k.utils.email import send_email
 from chatbot2k.utils.htmx import Toast
@@ -64,7 +66,10 @@ from chatbot2k.utils.mime_types import read_uploaded_clip
 from chatbot2k.utils.notifications import notify_user
 from chatbot2k.utils.soundboard import to_pending_clip
 
-router: Final = APIRouter(prefix="/viewer", dependencies=[Depends(get_authenticated_user)])
+router: Final = APIRouter(prefix="/viewer")
+# The viewer area's Twitch features (notifications, clip suggestions, email) need a Twitch account: logged in with,
+# or linked to the Discord account logged in with. Its routes are added to `router` at the end of this module.
+_twitch_router: Final = APIRouter(dependencies=[Depends(get_authenticated_user)])
 
 logger: Final = logging.getLogger(__name__)
 
@@ -86,12 +91,15 @@ class ProfileMessage(StrEnum):
 async def viewer_dashboard(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
 ) -> Response:
-    """Redirect to viewer soundboard page."""
+    """Redirect to the notifications (if there are unread ones), the clip suggestions, or, without a Twitch account,
+    the privacy page."""
+    if viewer.twitch is None:
+        return RedirectResponse(request.url_for("viewer_privacy"), status_code=303)
     unread_notifications: Final = [
         notification
-        for notification in app_state.database.get_notifications(twitch_user_id=current_user.id)
+        for notification in app_state.database.get_notifications(twitch_user_id=viewer.twitch.id)
         if not notification.has_been_read
     ]
     if unread_notifications:
@@ -142,7 +150,7 @@ def _notification_card_response(
     )
 
 
-@router.get("/notifications", name="viewer_dashboard_notifications")
+@_twitch_router.get("/notifications", name="viewer_dashboard_notifications")
 async def viewer_dashboard_notifications(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -162,7 +170,7 @@ async def viewer_dashboard_notifications(
     )
 
 
-@router.post("/notifications/mark-as-read/{notification_id}", name="mark_notifications_as_read")
+@_twitch_router.post("/notifications/mark-as-read/{notification_id}", name="mark_notifications_as_read")
 async def mark_notifications_as_read(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -176,7 +184,7 @@ async def mark_notifications_as_read(
     return _notification_card_response(request, app_state, templates, notification_id)
 
 
-@router.post("/notifications/mark-as-unread/{notification_id}", name="mark_notifications_as_unread")
+@_twitch_router.post("/notifications/mark-as-unread/{notification_id}", name="mark_notifications_as_unread")
 async def mark_notifications_as_unread(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -190,7 +198,7 @@ async def mark_notifications_as_unread(
     return _notification_card_response(request, app_state, templates, notification_id)
 
 
-@router.post("/notifications/mark-all-as-read", name="mark_all_notifications_as_read")
+@_twitch_router.post("/notifications/mark-all-as-read", name="mark_all_notifications_as_read")
 async def mark_all_notifications_as_read(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -216,7 +224,7 @@ async def mark_all_notifications_as_read(
     )
 
 
-@router.post("/notifications/delete/{notification_id}", name="delete_notification")
+@_twitch_router.post("/notifications/delete/{notification_id}", name="delete_notification")
 async def delete_notification(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -353,7 +361,7 @@ def _render_profile(
     )
 
 
-@router.get("/profile", name="viewer_dashboard_profile")
+@_twitch_router.get("/profile", name="viewer_dashboard_profile")
 async def viewer_dashboard_profile(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -372,7 +380,7 @@ async def viewer_dashboard_profile(
     )
 
 
-@router.post("/profile", name="update_viewer_profile")
+@_twitch_router.post("/profile", name="update_viewer_profile")
 async def update_viewer_profile(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -410,7 +418,7 @@ async def update_viewer_profile(
     return RedirectResponse(_profile_url(request, message), status_code=303)
 
 
-@router.post("/profile/resend-verification", name="resend_verification_email")
+@_twitch_router.post("/profile/resend-verification", name="resend_verification_email")
 async def resend_verification_email(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -425,7 +433,7 @@ async def resend_verification_email(
     return RedirectResponse(_profile_url(request, message), status_code=303)
 
 
-@router.post("/profile/delete", name="viewer_delete_profile")
+@_twitch_router.post("/profile/delete", name="viewer_delete_profile")
 async def viewer_delete_profile(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -435,7 +443,7 @@ async def viewer_delete_profile(
     return RedirectResponse(_profile_url(request, ProfileMessage.PROFILE_DELETED), status_code=303)
 
 
-@router.get("/verify-email/{token}", name="verify_email", dependencies=[])
+@_twitch_router.get("/verify-email/{token}", name="verify_email", dependencies=[])
 async def verify_email(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -584,7 +592,7 @@ def _render(
     )
 
 
-@router.get("/soundboard", name="viewer_soundboard")
+@_twitch_router.get("/soundboard", name="viewer_soundboard")
 async def viewer_soundboard(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -601,7 +609,7 @@ async def viewer_soundboard(
     )
 
 
-@router.post("/soundboard/upload", name="upload_pending_soundboard_clip")
+@_twitch_router.post("/soundboard/upload", name="upload_pending_soundboard_clip")
 async def upload_pending_soundboard_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -746,7 +754,7 @@ async def upload_pending_soundboard_clip(
     )
 
 
-@router.post("/soundboard/update/{clip_id}", name="update_pending_soundboard_clip")
+@_twitch_router.post("/soundboard/update/{clip_id}", name="update_pending_soundboard_clip")
 async def update_pending_soundboard_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -815,7 +823,7 @@ async def update_pending_soundboard_clip(
     return response
 
 
-@router.post("/soundboard/delete/{clip_id}", name="delete_pending_soundboard_clip")
+@_twitch_router.post("/soundboard/delete/{clip_id}", name="delete_pending_soundboard_clip")
 async def delete_pending_soundboard_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -849,5 +857,6 @@ async def delete_pending_soundboard_clip(
     return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"!{clip.name} deleted."))
 
 
-# The privacy page (/viewer/privacy) is part of the viewer area.
+router.include_router(_twitch_router)
+# The privacy page (/viewer/privacy) is part of the viewer area, for Twitch and Discord logins.
 router.include_router(privacy.router)

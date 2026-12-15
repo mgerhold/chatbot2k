@@ -1,14 +1,21 @@
 """End-to-end tests for the viewer's privacy page (/viewer/privacy)."""
 
 import json
+from datetime import UTC
+from datetime import datetime
 from pathlib import Path
+from typing import Final
 
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.types.user_info import DiscordUserInfo
+from chatbot2k.types.user_info import LoginPlatform
+from chatbot2k.types.user_info import Viewer
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.server import BROADCASTER
+from e2e.server import E2EAppState
 
 
 def test_shows_the_data_and_downloads_it(page: Page, data: E2EData, tmp_path: Path) -> None:
@@ -114,3 +121,83 @@ def test_delete_everything_dialog_starts_over_when_reopened(page: Page, data: E2
 
     expect(dialog.get_by_label(f"Type {BROADCASTER.login} to confirm")).to_have_value("")
     expect(dialog.get_by_role("button", name="Delete everything")).to_be_disabled()
+
+
+_DISCORD: Final = DiscordUserInfo(id="900", username="streamer_dc", display_name="Streamer on Discord")
+
+
+def _link(data: E2EData) -> None:
+    data.database.add_account_link(
+        twitch_user_id=BROADCASTER.id,
+        twitch_login=BROADCASTER.login,
+        twitch_display_name=BROADCASTER.display_name,
+        discord_user_id=_DISCORD.id,
+        discord_username=_DISCORD.username,
+        discord_display_name=_DISCORD.display_name,
+        linked_at=datetime.now(UTC),
+    )
+
+
+def _sign_in_with_discord(e2e_state: E2EAppState, data: E2EData, *, linked: bool) -> None:
+    data.database.add_or_update_discord_login(
+        discord_user_id=_DISCORD.id,
+        username=_DISCORD.username,
+        display_name=_DISCORD.display_name,
+        logged_in_at=datetime.now(UTC),
+    )
+    e2e_state.viewer = Viewer(
+        logged_in_with=LoginPlatform.DISCORD, twitch=BROADCASTER if linked else None, discord=_DISCORD
+    )
+
+
+def test_discord_login_without_twitch_account(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    _sign_in_with_discord(e2e_state, data, linked=False)
+    page.goto("/viewer/privacy")
+
+    accounts = page.get_by_test_id("privacy-accounts")
+    expect(accounts.get_by_test_id("account-discord")).to_contain_text("Streamer on Discord")
+    expect(accounts.get_by_role("link", name="Link Twitch account")).to_have_attribute(
+        "href", "/auth/twitch/login?link=1"
+    )
+    expect(page.get_by_test_id("privacy-no-twitch")).to_be_visible()
+    expect(page.get_by_test_id("privacy-email")).to_have_count(0)
+    expect(page.get_by_role("link", name="Suggest clips")).to_have_count(0)
+    expect(page.get_by_test_id("notification-bell")).to_have_count(0)
+    assert_accessible(page)
+
+    page.get_by_role("button", name="Delete everything").click()
+    dialog = page.get_by_role("dialog", name="Delete everything?")
+    dialog.get_by_label(f"Type {_DISCORD.username} to confirm").fill(_DISCORD.username)
+    dialog.get_by_role("button", name="Delete everything").click()
+
+    expect(page.get_by_role("heading", name="Your data has been deleted")).to_be_visible()
+    assert data.database.get_discord_login(discord_user_id=_DISCORD.id) is None
+
+
+def test_linked_discord_login_shows_the_twitch_data(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    data.database.upsert_user_profile(twitch_user_id=BROADCASTER.id, email="me@example.com")
+    _link(data)
+    _sign_in_with_discord(e2e_state, data, linked=True)
+    page.goto("/viewer/privacy")
+
+    expect(page.get_by_test_id("account-twitch")).to_contain_text("Linked to your Discord account")
+    expect(page.get_by_test_id("privacy-email")).to_contain_text("me@example.com")
+    expect(page.get_by_role("link", name="Suggest clips").first).to_be_visible()
+    assert_accessible(page)
+
+
+def test_unlink_accounts(page: Page, data: E2EData) -> None:
+    _link(data)
+    page.goto("/viewer/privacy")
+    accounts = page.get_by_test_id("privacy-accounts")
+    expect(accounts.get_by_test_id("account-discord")).to_contain_text("Linked to your Twitch account")
+
+    accounts.get_by_role("button", name="Unlink").click()
+    dialog = page.get_by_role("dialog", name="Unlink your accounts?")
+    expect(dialog).to_be_visible()
+    assert_accessible(page)
+    dialog.get_by_role("button", name="Unlink").click()
+
+    expect(page.get_by_test_id("privacy-notice")).to_contain_text("Accounts unlinked")
+    expect(accounts.get_by_role("link", name="Link Discord account")).to_be_visible()
+    assert data.database.get_account_link(twitch_user_id=BROADCASTER.id) is None

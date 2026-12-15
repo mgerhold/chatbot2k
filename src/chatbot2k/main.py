@@ -31,10 +31,11 @@ from chatbot2k.core import run_main_loop
 from chatbot2k.dependencies import NotAuthenticatedException
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_current_user
+from chatbot2k.dependencies import get_current_viewer
 from chatbot2k.dependencies import get_templates
 from chatbot2k.routes import admin
 from chatbot2k.routes import auth
+from chatbot2k.routes import auth_discord
 from chatbot2k.routes import commands
 from chatbot2k.routes import imprint
 from chatbot2k.routes import login
@@ -103,7 +104,7 @@ async def _render_error_page(
     headers: Optional[Mapping[str, str]] = None,
 ) -> Response:
     app_state: Final = get_app_state()
-    common_context: Final = await get_common_context(get_current_user(request, app_state), app_state)
+    common_context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
 
     context: Final = ErrorContext(
         **common_context.model_dump(),
@@ -210,6 +211,7 @@ app.include_router(imprint.router)
 app.include_router(login.router)
 app.include_router(overlay.router)
 app.include_router(auth.router)
+app.include_router(auth_discord.router)
 app.include_router(admin.router)
 app.include_router(viewer.router)
 app.mount(

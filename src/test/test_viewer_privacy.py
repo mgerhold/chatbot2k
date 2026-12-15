@@ -17,14 +17,19 @@ from sqlmodel import SQLModel
 
 from chatbot2k import personal_data
 from chatbot2k.database.engine import Database
+from chatbot2k.dependencies import NotAuthenticatedException
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
+from chatbot2k.dependencies import get_authenticated_viewer
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.routes import commands
 from chatbot2k.routes import privacy
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.user_info import DiscordUserInfo
+from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils import auth as auth_utils
 
 _VIEWER: Final = UserInfo(id="7", login="viewer", display_name="Viewer")
@@ -87,23 +92,45 @@ def app_state(database: Database) -> _AppState:
     return _AppState(
         database=database,
         config=SimpleNamespace(
-            twitch_channel="the_broadcaster", smtp_settings=object(), twitch_chatbot_web_interface_client_id="id"
+            twitch_channel="the_broadcaster",
+            smtp_settings=object(),
+            twitch_chatbot_web_interface_client_id="id",
+            discord_oauth_settings=object(),
         ),
     )
 
 
 @pytest.fixture
-def client(app_state: _AppState, clips: Path, revoked: list[str], broadcaster_id: list[Optional[str]]) -> TestClient:
+def logged_in() -> list[Viewer]:
+    """Who is logged in (change the list's item to change it): by default, `_VIEWER` with Twitch, not linked."""
+    return [Viewer(logged_in_with=LoginPlatform.TWITCH, twitch=_VIEWER, discord=None)]
+
+
+@pytest.fixture
+def client(
+    app_state: _AppState,
+    clips: Path,
+    revoked: list[str],
+    broadcaster_id: list[Optional[str]],
+    logged_in: list[Viewer],
+) -> TestClient:
+    def _twitch_account() -> UserInfo:
+        if logged_in[0].twitch is None:
+            raise NotAuthenticatedException()
+        return logged_in[0].twitch
+
     app = FastAPI()
     app.include_router(commands.router)
     app.include_router(viewer.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
-    app.dependency_overrides[get_authenticated_user] = lambda: _VIEWER
+    app.dependency_overrides[get_authenticated_viewer] = lambda: logged_in[0]
+    app.dependency_overrides[get_authenticated_user] = _twitch_account
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",
         copyright_year=2026,
-        current_user=_VIEWER,
+        current_user=logged_in[0].twitch,
+        viewer=logged_in[0],
         profile_image_url=None,
         is_broadcaster=False,
         pending_clips_count=0,
@@ -151,7 +178,7 @@ def test_page_without_data(client: TestClient) -> None:
     assert "You have no clip suggestions waiting for review." in html
     assert "No approved clip shows your name." in html
     assert "The broadcaster hasn't set up anything for you." in html
-    assert 'Twitch user ID <span class="text-fg">7</span>' in html
+    assert "(user ID 7)" in _section(html, "privacy-accounts")
 
 
 def test_page_lists_the_data(client: TestClient, database: Database, clips: Path) -> None:
@@ -284,7 +311,9 @@ def test_delete_everything(
     assert 'session=""' in response.headers["set-cookie"] or "Max-Age=0" in response.headers["set-cookie"]
     assert revoked == ["access"]
     assert database.get_twitch_token_set(user_id=_VIEWER.id) is None
-    data = personal_data.collect_personal_data(database, _VIEWER)
+    data = personal_data.collect_personal_data(
+        database, Viewer(logged_in_with=LoginPlatform.TWITCH, twitch=_VIEWER, discord=None)
+    )
     assert data.email is None and data.pending_clips == [] and data.broadcaster_entries == []
     assert app_state.reloads == 1
     [message] = _broadcaster_notifications(database)
@@ -322,3 +351,91 @@ def test_page_shows_dates(client: TestClient, database: Database, clips: Path) -
     assert "from Jan 2, 2026 to Mar 4, 2026." in _section(html, "privacy-notifications")
     assert "Uploaded " in _section(html, "privacy-pending-clips")
     assert "the broadcaster gets a notification with your Twitch name" in _section(html, "privacy-not-listed")
+
+
+_DISCORD: Final = DiscordUserInfo(id="900", username="viewer_dc", display_name="Viewer on Discord")
+
+
+def _link(database: Database) -> None:
+    database.add_account_link(
+        twitch_user_id=_VIEWER.id,
+        twitch_login=_VIEWER.login,
+        twitch_display_name=_VIEWER.display_name,
+        discord_user_id=_DISCORD.id,
+        discord_username=_DISCORD.username,
+        discord_display_name=_DISCORD.display_name,
+        linked_at=datetime.now(UTC),
+    )
+
+
+def _log_in_with_discord(database: Database, logged_in: list[Viewer], *, linked: bool) -> None:
+    database.add_or_update_discord_login(
+        discord_user_id=_DISCORD.id,
+        username=_DISCORD.username,
+        display_name=_DISCORD.display_name,
+        logged_in_at=datetime.now(UTC),
+    )
+    logged_in[0] = Viewer(logged_in_with=LoginPlatform.DISCORD, twitch=_VIEWER if linked else None, discord=_DISCORD)
+
+
+def test_discord_only_page(client: TestClient, database: Database, logged_in: list[Viewer]) -> None:
+    _log_in_with_discord(database, logged_in, linked=False)
+
+    html = _text(client.get("/viewer/privacy").text)
+
+    accounts = _section(html, "privacy-accounts")
+    assert "Viewer on Discord" in accounts and "You're logged in with it" in accounts
+    assert "/auth/twitch/login?link=1" in accounts
+    assert "These belong to a Twitch account" in _section(html, "privacy-no-twitch")
+    assert 'data-testid="privacy-email"' not in html
+    # The Twitch features aren't in the navigation.
+    assert "/viewer/notifications" not in html
+
+
+def test_twitch_features_need_a_twitch_account(client: TestClient, database: Database, logged_in: list[Viewer]) -> None:
+    _log_in_with_discord(database, logged_in, linked=False)
+
+    assert client.post("/viewer/privacy/notifications/delete").status_code == 401
+    assert client.get("/viewer/").headers["location"].endswith("/viewer/privacy")
+
+
+def test_linked_discord_login_shows_the_twitch_data(
+    client: TestClient, database: Database, logged_in: list[Viewer]
+) -> None:
+    database.upsert_user_profile(twitch_user_id=_VIEWER.id, email="me@example.com")
+    _link(database)
+    _log_in_with_discord(database, logged_in, linked=True)
+
+    html = _text(client.get("/viewer/privacy").text)
+
+    assert "Linked to your Twitch account" not in _section(html, "privacy-accounts")
+    assert "Linked to your Discord account" in _section(html, "privacy-accounts")
+    assert "me@example.com" in _section(html, "privacy-email")
+    assert 'data-confirm-text="viewer_dc"' in html
+
+
+def test_unlink(client: TestClient, database: Database) -> None:
+    _link(database)
+
+    response = client.post("/viewer/privacy/link/delete")
+
+    assert response.headers["location"].endswith("?message=accounts_unlinked")
+    assert database.get_account_link(twitch_user_id=_VIEWER.id) is None
+
+
+def test_delete_everything_covers_both_linked_accounts(
+    client: TestClient, database: Database, logged_in: list[Viewer], revoked: list[str]
+) -> None:
+    database.upsert_user_profile(twitch_user_id=_VIEWER.id, email="me@example.com")
+    _link(database)
+    _log_in_with_discord(database, logged_in, linked=True)
+
+    response = client.post("/viewer/privacy/delete-everything", data={"confirm_login": "viewer_dc"})
+
+    assert response.status_code == 200
+    assert database.get_account_link(twitch_user_id=_VIEWER.id) is None
+    assert database.get_discord_login(discord_user_id=_DISCORD.id) is None
+    assert database.get_user_profile(twitch_user_id=_VIEWER.id) is None
+    # The Twitch login (on another device) ends, too.
+    assert database.get_twitch_token_set(user_id=_VIEWER.id) is None
+    assert revoked == ["access"]

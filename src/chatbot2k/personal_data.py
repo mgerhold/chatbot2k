@@ -18,7 +18,8 @@ from pydantic import ConfigDict
 
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import Database
-from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import DiscordUserInfo
+from chatbot2k.types.user_info import Viewer
 
 logger: Final = logging.getLogger(__name__)
 
@@ -42,6 +43,15 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
         "automaticshoutout.twitch_user_id",
         "raideventaction.twitch_user_id",
         "livenotificationchannel.broadcaster_id",
+        "discordlogin.discord_user_id",
+        "discordlogin.username",
+        "discordlogin.display_name",
+        "accountlink.twitch_user_id",
+        "accountlink.twitch_login",
+        "accountlink.twitch_display_name",
+        "accountlink.discord_user_id",
+        "accountlink.discord_username",
+        "accountlink.discord_display_name",
     }
 )
 
@@ -56,8 +66,9 @@ KEPT_AFTER_DELETION: Final = (
 
 _NOTES: Final = (
     "Twitch login tokens aren't part of this export because they are secrets. They are deleted when you log out.",
+    "Discord login tokens aren't stored: they are revoked right after you log in with Discord.",
     "Uploaded clip files aren't part of this export, only their file names.",
-    "Chat messages aren't stored. The server log records the Twitch user ID of every login.",
+    "Chat messages aren't stored. The server log records the Twitch or Discord user ID of every login.",
     "Custom commands can store values that mention your name. Ask the broadcaster if you want them removed.",
     *KEPT_AFTER_DELETION,
 )
@@ -87,10 +98,32 @@ class BroadcasterEntry(StrEnum):
 
 
 @final
-class LoginData(BaseModel):
+class TwitchAccountData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    expires_at: datetime
+    user_id: str
+    login: str
+    display_name: str
+    # Until when the stored login tokens are valid; `None` if there are none (e.g. logged in with Discord).
+    login_expires_at: Optional[datetime]
+
+
+@final
+class DiscordAccountData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    user_id: str
+    username: str
+    display_name: str
+    # When they last logged in with Discord; `None` if they aren't logged in with it.
+    logged_in_at: Optional[datetime]
+
+
+@final
+class AccountLinkData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    linked_at: datetime
 
 
 @final
@@ -161,10 +194,11 @@ class LiveNotificationData(BaseModel):
 class PersonalData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    twitch_user_id: str
-    twitch_login: str
-    twitch_display_name: str
-    login: Optional[LoginData]
+    # The accounts of the viewer: the one they logged in with, and the linked one. The data below is all keyed by
+    # the Twitch account (empty without one).
+    twitch: Optional[TwitchAccountData]
+    discord: Optional[DiscordAccountData]
+    link: Optional[AccountLinkData]
     email: Optional[EmailData]
     notifications: list[NotificationData]
     pending_clips: list[PendingClipData]
@@ -197,8 +231,12 @@ class PersonalDataExport(BaseModel):
     data: PersonalData
 
 
-def collect_personal_data(database: Database, user: UserInfo) -> PersonalData:
-    user_id: Final = user.id
+def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
+    twitch: Final = viewer.twitch
+    discord: Final = viewer.discord
+    if twitch is None:
+        return _collect_discord_only(database, viewer)
+    user_id: Final = twitch.id
     token_set: Final = database.get_twitch_token_set(user_id=user_id)
     profile: Final = database.get_user_profile(twitch_user_id=user_id)
     verification_tokens: Final = database.get_email_verification_tokens_by_twitch_user_id(twitch_user_id=user_id)
@@ -206,12 +244,14 @@ def collect_personal_data(database: Database, user: UserInfo) -> PersonalData:
     raid_action: Final = database.get_raid_event_action_for_twitch_user_only(twitch_user_id=user_id)
     live_notification: Final = database.get_live_notification_channel_by_broadcaster_id(broadcaster_id=user_id)
     return PersonalData(
-        twitch_user_id=user_id,
-        twitch_login=user.login,
-        twitch_display_name=user.display_name,
-        login=(
-            None if token_set is None else LoginData(expires_at=datetime.fromtimestamp(token_set.expires_at, tz=UTC))
+        twitch=TwitchAccountData(
+            user_id=user_id,
+            login=twitch.login,
+            display_name=twitch.display_name,
+            login_expires_at=(None if token_set is None else datetime.fromtimestamp(token_set.expires_at, tz=UTC)),
         ),
+        discord=None if discord is None else _discord_account(database, discord),
+        link=_link(database, twitch_user_id=user_id),
         email=(
             None
             if profile is None or profile.email is None
@@ -275,12 +315,12 @@ def collect_personal_data(database: Database, user: UserInfo) -> PersonalData:
     )
 
 
-def export_personal_data(database: Database, user: UserInfo) -> str:
+def export_personal_data(database: Database, viewer: Viewer) -> str:
     """The user's data as JSON, for the download."""
     return PersonalDataExport(
         exported_at=datetime.now(UTC),
         notes=list(_NOTES),
-        data=collect_personal_data(database, user),
+        data=collect_personal_data(database, viewer),
     ).model_dump_json(indent=2)
 
 
@@ -343,12 +383,20 @@ def delete_broadcaster_entry(database: Database, user_id: str, entry: Broadcaste
     return True
 
 
-def delete_personal_data(database: Database, user_id: str) -> list[BroadcasterEntry]:
-    """Delete everything stored about the user, except their Twitch login tokens: the caller revokes them last,
-    because they are needed to find out who the broadcaster is. Approved clips are kept without the user's name.
-    Returns the deleted entries the broadcaster had set up, so the broadcaster can be told about them.
+def delete_personal_data(database: Database, viewer: Viewer) -> list[BroadcasterEntry]:
+    """Delete everything stored about the viewer (both accounts, if linked) and unlink the accounts, except their
+    logins: the caller ends them last, because the Twitch tokens are needed to find out who the broadcaster is.
+    Approved clips are kept without the user's name. Returns the deleted entries the broadcaster had set up, so the
+    broadcaster can be told about them.
 
     The clip handlers have the uploader in memory, so the caller has to reload them afterwards."""
+    if viewer.twitch is not None:
+        database.delete_account_link(twitch_user_id=viewer.twitch.id)
+    elif viewer.discord is not None:
+        database.delete_account_link(discord_user_id=viewer.discord.id)
+    if viewer.twitch is None:
+        return []
+    user_id: Final = viewer.twitch.id
     delete_email(database, user_id)
     database.delete_notifications(twitch_user_id=user_id)
     for clip in database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id=user_id):
@@ -356,6 +404,40 @@ def delete_personal_data(database: Database, user_id: str) -> list[BroadcasterEn
             delete_pending_clip(database, user_id, clip.id)
     database.remove_uploader_from_soundboard_commands(twitch_user_id=user_id)
     return [entry for entry in BroadcasterEntry if delete_broadcaster_entry(database, user_id, entry)]
+
+
+def _collect_discord_only(database: Database, viewer: Viewer) -> PersonalData:
+    """Without a Twitch account, there is only the Discord login."""
+    if viewer.discord is None:
+        raise ValueError("A viewer has a Twitch or a Discord account.")
+    return PersonalData(
+        twitch=None,
+        discord=_discord_account(database, viewer.discord),
+        link=None,
+        email=None,
+        notifications=[],
+        pending_clips=[],
+        credited_clips=[],
+        entrance_sound=None,
+        automatic_shoutout=False,
+        raid_action=None,
+        live_notification=None,
+    )
+
+
+def _discord_account(database: Database, discord: DiscordUserInfo) -> DiscordAccountData:
+    login: Final = database.get_discord_login(discord_user_id=discord.id)
+    return DiscordAccountData(
+        user_id=discord.id,
+        username=discord.username,
+        display_name=discord.display_name,
+        logged_in_at=None if login is None else _as_utc(login.logged_in_at),
+    )
+
+
+def _link(database: Database, *, twitch_user_id: str) -> Optional[AccountLinkData]:
+    link: Final = database.get_account_link(twitch_user_id=twitch_user_id)
+    return None if link is None else AccountLinkData(linked_at=_as_utc(link.linked_at))
 
 
 def _as_utc(timestamp: datetime) -> datetime:
