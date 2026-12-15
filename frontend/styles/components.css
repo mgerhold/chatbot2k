@@ -1549,8 +1549,22 @@
         pointer-events: none;
     }
 
-    .clip-player-row [data-clip-seek] {
+    .clip-player-row [data-clip-seek],
+    .clip-player-row .clip-player-heading {
         display: none;
+    }
+
+    /* A playing video clip: the picture appears below the play button, so the button doesn't move away from the
+       pointer. On mobile, the preview then takes the whole width of the row and the date moves to its own line. */
+    .clip-player-row .clip-player-video {
+        order: 1;
+    }
+
+    .clip-row:has(.clip-player[data-media="video"][data-active]) {
+        grid-template-areas:
+            "command uploader uploader"
+            "preview preview preview"
+            ". date more";
     }
 
     @media (width >= 64rem) {

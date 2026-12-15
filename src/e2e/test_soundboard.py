@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 from e2e.helpers import E2EData
 from e2e.helpers import Viewport
 from e2e.helpers import assert_accessible
+from e2e.helpers import assert_video_plays_in_row
 from e2e.helpers import silent_wav
 
 
@@ -115,3 +116,9 @@ def test_delete_asks_for_confirmation(page: Page, data: E2EData) -> None:
     expect(_visible_rows(page)).to_have_count(1)
     expect(page.locator("[data-clip-count]")).to_have_text("1 clip")
     assert _command_names(data) == ["gong"]
+
+
+def test_video_clip_shows_its_picture(page: Page, data: E2EData) -> None:
+    data.add_clip("dance", video=True)
+    page.goto("/admin/soundboard")
+    assert_video_plays_in_row(page, _visible_rows(page), "!dance")
