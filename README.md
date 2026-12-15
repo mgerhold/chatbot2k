@@ -33,10 +33,23 @@ The project is written in **Python 3.13+** and uses [Astral's uv](https://docs.a
 
 ### Setup
 
+The tools (uv and Node.js 20 or newer) come with the Nix dev shell: with [direnv](https://direnv.net/), run
+`direnv allow` once and the shell loads whenever you enter the directory. Without direnv, use `nix develop`. Without
+Nix, install uv and Node.js 20+ yourself.
+
 Install dependencies:
 
 ```bash
 uv sync
+npm ci
+```
+
+The web interface's CSS and JavaScript are built from `frontend/` into `static/` (the built files are committed).
+After changing templates or files in `frontend/`, rebuild them, or keep a watcher running:
+
+```bash
+npm run build
+npm run dev
 ```
 
 Run the bot locally with hot-reloading:
