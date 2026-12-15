@@ -10,6 +10,7 @@ from e2e.helpers import assert_accessible
 from e2e.helpers import assert_video_plays_in_row
 from e2e.helpers import expect_first_frame
 from e2e.helpers import silent_wav
+from e2e.server import BROADCASTER
 
 
 def _command_names(data: E2EData) -> list[str]:
@@ -69,6 +70,30 @@ def test_upload_adds_the_clip(page: Page, viewport: Viewport, data: E2EData) -> 
     expect(_visible_rows(page).first).to_contain_text("!airhorn")
     expect(page.locator("[data-clip-count]")).to_have_text("2 clips")
     assert _command_names(data) == ["airhorn", "bonk"]
+    # The broadcaster's name is shown with the clip, unless they uncheck "Show my name as the uploader".
+    expect(_visible_rows(page).first).to_contain_text(BROADCASTER.display_name)
+
+
+def test_upload_can_leave_out_the_broadcasters_name(page: Page, viewport: Viewport, data: E2EData) -> None:
+    page.goto("/admin/soundboard")
+    form = _upload_form(page, viewport)
+    checkbox = form.get_by_label("Show my name as the uploader")
+    expect(checkbox).to_be_checked()
+    checkbox.uncheck()
+
+    form.get_by_label("Command name").fill("airhorn")
+    form.locator("input[type=file]").set_input_files(
+        files=[{"name": "airhorn.wav", "mimeType": "audio/wav", "buffer": silent_wav()}]
+    )
+    form.get_by_role("button", name="Upload clip").click()
+
+    expect(page.get_by_role("status").filter(has_text="!airhorn uploaded")).to_be_visible()
+    expect(_visible_rows(page).first).to_contain_text("!airhorn")
+    expect(_visible_rows(page).first).not_to_contain_text(BROADCASTER.display_name)
+    [command] = data.database.get_soundboard_commands()
+    assert command.uploader_twitch_display_name is None
+    # The next upload starts with the name shown again.
+    expect(page.locator(f"#upload-{'sheet' if viewport.is_mobile else 'inline'}-show-uploader")).to_be_checked()
 
 
 def test_upload_with_a_taken_name_is_blocked(page: Page, viewport: Viewport, data: E2EData) -> None:

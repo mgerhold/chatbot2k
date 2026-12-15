@@ -18,7 +18,7 @@
                 <span class="ml-auto">{{ notification_badge(unread_notifications_count, total_notifications_count) }}</span>
             </a>
             <a class="nav-item" href="{{ request.app.url_path_for('viewer_soundboard') }}"
-               {%- if active_page == 'soundboard' %} aria-current="page"{% endif %}>{{ icon("volume") }}<span>Soundboard</span></a>
+               {%- if active_page == 'soundboard' %} aria-current="page"{% endif %}>{{ icon("upload") }}<span>Suggest clips</span></a>
             <a class="nav-item" href="{{ request.app.url_path_for('viewer_dashboard_profile') }}"
                {%- if active_page == 'profile' %} aria-current="page"{% endif %}>{{ icon("user") }}<span>Profile</span></a>
         </nav>
@@ -38,7 +38,7 @@
     {{ bottom_nav_item("Notifications", "bell", href=request.app.url_path_for("viewer_dashboard_notifications"),
                        active=(active_page == "notifications"),
                        badge_html=notification_badge(unread_notifications_count, total_notifications_count)) }}
-    {{ bottom_nav_item("Soundboard", "volume", href=request.app.url_path_for("viewer_soundboard"),
+    {{ bottom_nav_item("Suggest clips", "upload", href=request.app.url_path_for("viewer_soundboard"),
                        active=(active_page == "soundboard")) }}
     {{ bottom_nav_item("Profile", "user", href=request.app.url_path_for("viewer_dashboard_profile"),
                        active=(active_page == "profile")) }}
