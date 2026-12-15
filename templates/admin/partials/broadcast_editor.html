@@ -1,0 +1,99 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- Content of the broadcast sheet (#record-editor-panel): adding (`broadcast` is none) or editing a broadcast.
+    The preview updates while typing (frontend/components/broadcast-preview.js). -#}
+{%- set editing = broadcast is not none -%}
+{%- set action = request.app.url_path_for("update_broadcast", broadcast_id=broadcast.id) if editing
+                 else request.app.url_path_for("add_broadcast") -%}
+{%- macro message(id, error) -%}
+{%- if error %}<p class="field-message field-message-error" id="{{ id }}">{{ icon("alert", size="sm") }}<span>{{ error }}</span></p>{% endif -%}
+{%- endmacro -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title" id="record-editor-title">{{ "Edit broadcast" if editing else "Add broadcast" }}</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="broadcast-editor">
+    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
+        <p class="text-fg-secondary">A message the bot posts in the chat again and again.</p>
+
+        <fieldset class="field">
+            <legend class="field-label">Interval</legend>
+            <div class="flex items-center gap-2">
+                <span class="text-fg-secondary">Every</span>
+                <input class="input w-24" type="number" inputmode="numeric" min="1" step="1" name="interval_amount"
+                       value="{{ form.interval_amount }}" required aria-label="Interval"
+                       {%- if errors.interval %} aria-invalid="true" aria-describedby="broadcast-interval-message"{% endif %}>
+                <div class="select-wrapper flex-1">
+                    <select class="input" name="interval_unit" aria-label="Unit">
+                        {%- for unit in ["seconds", "minutes", "hours"] %}
+                        <option value="{{ unit }}"{% if unit == form.interval_unit %} selected{% endif %}>{{ unit }}</option>
+                        {%- endfor %}
+                    </select>
+                    {{ icon("chevron", size="sm") }}
+                </div>
+            </div>
+            {{ message("broadcast-interval-message", errors.interval) }}
+        </fieldset>
+
+        <div class="field">
+            <label class="field-label" for="broadcast-message">Message</label>
+            <textarea class="input" id="broadcast-message" name="message" rows="4" required
+                      aria-describedby="broadcast-message-help{% if errors.message %} broadcast-message-message{% endif %}"
+                      {%- if errors.message %} aria-invalid="true"{% endif %}
+                      data-broadcast-message data-preview-url="{{ request.app.url_path_for('preview_broadcast') }}">{{ form.message }}</textarea>
+            <p class="field-help" id="broadcast-message-help">
+                Placeholders: <code>{CURRENT_TIME}</code>, <code>{CURRENT_DATE}</code> and your constants, e.g.
+                <code>{DISCORD_LINK}</code>. Markdown works, e.g. <code>**bold**</code>.
+            </p>
+            {{ message("broadcast-message-message", errors.message) }}
+        </div>
+
+        <div class="flex flex-col gap-2" data-broadcast-preview data-mode="formatted">
+            <div class="flex flex-wrap items-center gap-3">
+                <span class="field-label" id="broadcast-preview-label">Preview</span>
+                <div class="segmented" role="radiogroup" aria-labelledby="broadcast-preview-label">
+                    <label><input type="radio" name="preview_mode" value="formatted" checked data-preview-mode><span>Formatted</span></label>
+                    <label><input type="radio" name="preview_mode" value="raw" data-preview-mode><span>Raw</span></label>
+                </div>
+                <span class="text-small text-fg-muted" data-preview-status aria-live="polite"></span>
+            </div>
+            <div class="broadcast-preview" data-testid="broadcast-preview">
+                <div class="prose-inline" data-preview-html>{{ preview.html | safe }}</div>
+                <pre class="whitespace-pre-wrap break-words font-sans" data-preview-text hidden>{{ preview.text }}</pre>
+            </div>
+        </div>
+
+        <div class="field">
+            <label class="field-label" for="broadcast-alias">Alias command <span class="field-optional">(optional)</span></label>
+            <div class="select-wrapper">
+                <select class="input" id="broadcast-alias" name="alias_command" aria-describedby="broadcast-alias-help{% if errors.alias_command %} broadcast-alias-message{% endif %}"
+                        {%- if errors.alias_command %} aria-invalid="true"{% endif %}>
+                    <option value="">None</option>
+                    {%- for command in static_commands %}
+                    <option value="{{ command }}"{% if command == form.alias_command %} selected{% endif %}>{{ command }}</option>
+                    {%- endfor %}
+                </select>
+                {{ icon("chevron", size="sm") }}
+            </div>
+            <p class="field-help" id="broadcast-alias-help">When someone uses this command in the chat, the timer starts over, so the same text isn't posted twice in a row.</p>
+            {{ message("broadcast-alias-message", errors.alias_command) }}
+        </div>
+
+        <div class="dialog-actions">
+            {%- if editing %}
+            {{ button("Delete", variant="danger", class="mr-auto", attrs={"data-dialog-open": "broadcast-delete", "aria-haspopup": "dialog"}) }}
+            {%- endif %}
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {{ button("Save broadcast" if editing else "Add broadcast", variant="primary", type="submit") }}
+        </div>
+    </form>
+</div>
+{%- if editing %}
+{{ confirm_dialog("broadcast-delete", "Delete broadcast?",
+                  "The bot stops posting it (%s). This can't be undone." % broadcast.interval_display,
+                  request.app.url_path_for("delete_broadcast", broadcast_id=broadcast.id), "Delete",
+                  hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}
+{%- endif %}

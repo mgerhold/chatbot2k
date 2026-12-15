@@ -1,0 +1,85 @@
+{% from "components/lists.html" import record %}
+{% from "components/badges.html" import avatar, command_chip, pill %}
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import empty_state %}
+{% from "components/icons.html" import icon %}
+{#- The raid event actions: the one for all raiders (or a prompt to add it) and the streamer-specific ones.
+    `oob`: replaces the content out of band (after a change). -#}
+{%- macro _summary(action) -%}
+<div class="mt-2 flex flex-col gap-2">
+    {%- if action.chat_message_to_send %}
+    <p class="line-clamp-2 break-words text-small text-fg-secondary">{{ action.chat_message_to_send }}</p>
+    {%- endif %}
+    {%- if action.soundboard_clip_to_play or action.should_shoutout %}
+    <div class="flex flex-wrap items-center gap-2">
+        {%- if action.soundboard_clip_to_play %}{{ command_chip("!" ~ action.soundboard_clip_to_play) }}{% endif %}
+        {%- if action.should_shoutout %}{{ pill("Shoutout", "info") }}{% endif %}
+    </div>
+    {%- endif %}
+</div>
+{%- endmacro -%}
+{%- macro _search_text(name, action) -%}
+{{ [name, action.chat_message_to_send or "", "!" ~ action.soundboard_clip_to_play if action.soundboard_clip_to_play else "",
+    "shoutout" if action.should_shoutout else ""] | select | join(" ") }}
+{%- endmacro -%}
+{%- macro _editor_attrs(url) -%}
+{{ {"hx-get": url, "hx-target": "#record-editor-panel", "hx-swap": "innerHTML", "data-dialog-open": "record-editor",
+    "aria-haspopup": "dialog"} | xmlattr }}
+{%- endmacro -%}
+{%- set general = raid_event_actions | selectattr("twitch_user_info", "none") | first -%}
+{%- set specific = raid_event_actions | rejectattr("twitch_user_info", "none") | list -%}
+<div id="event-action-list" class="flex flex-col gap-8"{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
+    <section class="flex flex-col gap-3" aria-labelledby="event-actions-general-heading">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h2" id="event-actions-general-heading">All raiders</h2>
+            <p class="text-small text-fg-secondary">Used for every raid without an action for the raiding streamer.</p>
+        </div>
+        {%- if general %}
+        <div class="grid gap-3 lg:grid-cols-2">
+            {% call record(request.app.url_path_for("event_action_editor", action_id=general.id),
+                           "Edit the raid action for all raiders", testid="event-action",
+                           search=_search_text("All raiders", general)) %}
+            <p class="font-semibold">All raiders</p>
+            {{ _summary(general) }}
+            {% endcall %}
+        </div>
+        {%- else %}
+        <div class="record record-placeholder items-center" data-testid="event-action-general-placeholder">
+            <p class="min-w-0 flex-1 text-fg-secondary">No action for all raiders yet.</p>
+            <button type="button" class="btn btn-secondary flex-none"
+                    {{ _editor_attrs(request.app.url_path_for("new_event_action_editor") ~ "?entry_type=general") }}>
+                {{ icon("plus") }}<span>Add</span><span class="sr-only"> an action for all raiders</span>
+            </button>
+        </div>
+        {%- endif %}
+    </section>
+
+    <section class="flex flex-col gap-3" aria-labelledby="event-actions-specific-heading">
+        <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-h2" id="event-actions-specific-heading">Streamers</h2>
+            <span class="pill">{{ specific | length }} streamer{{ "" if specific | length == 1 else "s" }}</span>
+        </div>
+        {%- if specific %}
+        <div class="grid gap-3 lg:grid-cols-2">
+            {%- for action in specific %}
+            {%- set user = action.twitch_user_info %}
+            {% call record(request.app.url_path_for("event_action_editor", action_id=action.id),
+                           "Edit the raid action for " ~ user.twitch_display_name, testid="event-action",
+                           search=_search_text(user.twitch_display_name, action)) %}
+            <div class="flex min-w-0 items-center gap-3">
+                {{ avatar(user.twitch_profile_image_url or None, size=32) }}
+                <p class="truncate font-semibold">{{ user.twitch_display_name }}</p>
+            </div>
+            {{ _summary(action) }}
+            {% endcall %}
+            {%- endfor %}
+        </div>
+        {%- else %}
+        {{ empty_state("No streamer-specific actions", "Add a streamer to do something special when they raid.",
+                       icon_name="user", action_label="Add streamer",
+                       action_attrs={"hx-get": request.app.url_path_for("new_event_action_editor") ~ "?entry_type=specific",
+                                     "hx-target": "#record-editor-panel", "hx-swap": "innerHTML",
+                                     "data-dialog-open": "record-editor", "aria-haspopup": "dialog"}) }}
+        {%- endif %}
+    </section>
+</div>

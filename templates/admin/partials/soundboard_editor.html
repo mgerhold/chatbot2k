@@ -1,0 +1,66 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import alert %}
+{% from "components/media.html" import clip_player %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- Content of the edit sheet of a soundboard clip (#clip-editor-panel): rename, volume, delete.
+
+    clip:           SoundboardCommand
+    name_value:     the name in the field (after a failed rename)
+    rename_error:   why renaming failed
+    replace_row_id: after renaming, the id of the clip's old row in the library (replaced out of band) -#}
+{%- set rename_url = request.app.url_path_for("update_soundboard_command", old_command_name=clip.url_name) -%}
+{%- set name_input_value = name_value if name_value is defined and name_value is not none else clip.command -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title" id="clip-editor-title">Edit !{{ clip.command }}</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="clip-editor">
+    {%- if rename_error is defined and rename_error %}
+    {{ alert("Name not saved", rename_error, tone="danger", urgent=True) }}
+    {%- endif %}
+    <form method="post" action="{{ rename_url }}" hx-post="{{ rename_url }}" hx-target="#clip-editor-panel"
+          hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-2" data-name-form>
+        <div class="field">
+            <label class="field-label" for="clip-editor-name">Command name</label>
+            <input class="input input-mono" type="text" id="clip-editor-name" name="command_name" value="{{ name_input_value }}"
+                   required autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="100"
+                   aria-describedby="clip-editor-name-help clip-editor-name-message"
+                   data-command-name-input data-original-name="{{ clip.command }}">
+            <p class="field-help" id="clip-editor-name-help">Leave out the !. The name can also be a regular expression that
+                matches the whole command: <code class="font-mono">bonk(s|ed)?</code> plays the clip for !bonk, !bonks
+                and !bonked.</p>
+            <p class="field-message field-message-warning" id="clip-editor-name-message" data-name-warning aria-live="polite" hidden>
+                {{ icon("alert", size="sm") }}<span>A command with this name already exists!</span>
+            </p>
+            <div hidden data-name-suggestion-wrapper>
+                <button type="button" class="btn btn-secondary mt-1" data-name-suggestion>
+                    <span>Use !<span data-name-suggestion-text></span></span>
+                </button>
+            </div>
+        </div>
+        <div class="flex justify-end">
+            {{ button("Save name", variant="primary", type="submit", attrs={"data-name-submit": ""}) }}
+        </div>
+    </form>
+
+    {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
+                   volume=clip.volume, unsupported=not clip.playable,
+                   volume_save_url=request.app.url_path_for("update_soundboard_clip_volume", command_name=clip.url_name)) }}
+
+    <div class="flex items-center justify-between gap-2 border-t border-divider pt-4">
+        {{ button("Delete clip", variant="danger", attrs={"data-dialog-open": "clip-delete", "aria-haspopup": "dialog"}) }}
+        {{ button("Cancel", variant="ghost", attrs={"data-dialog-close": ""}) }}
+    </div>
+</div>
+
+{{ confirm_dialog("clip-delete", "Delete !%s?" % clip.command,
+                  "The clip will be removed from the soundboard. This can't be undone.",
+                  request.app.url_path_for("delete_soundboard_clip", command_name=clip.url_name), "Delete clip",
+                  hx_attrs={"hx-target": "#" ~ clip.dom_id, "hx-swap": "outerHTML",
+                            "hx-disabled-elt": "find button[type=submit]"}) }}
+
+{%- if replace_row_id is defined and replace_row_id %}
+<template>{% with oob = "outerHTML:#" ~ replace_row_id %}{% include "partials/soundboard_clip_row.html" %}{% endwith %}</template>
+{%- endif %}

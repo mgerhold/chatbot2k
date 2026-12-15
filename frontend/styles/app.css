@@ -1,0 +1,13 @@
+/*
+ * Entry point of the stylesheet (built to static/css/app.css by `npm run build:css`).
+ */
+@layer theme, base, components, utilities;
+
+@import "tailwindcss" source(none);
+@import "./tokens.css";
+@import "./fonts.css";
+@import "./components.css";
+
+@source "../../templates";
+@source "../app.js";
+@source "../components";

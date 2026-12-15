@@ -1,6 +1,6 @@
 """Tests for sorting the publicly visible soundboard list on the main page by name
 or upload date, ascending or descending, and for the active tab surviving the
-resulting full-page reload (issue #209 follow-up)."""
+resulting full-page reload (issue #209 follow-up; each section is its own page since #254)."""
 
 import os
 import time
@@ -23,6 +23,9 @@ from chatbot2k.utils import soundboard as soundboard_utils
 class _FakeDatabase:
     def get_constants(self) -> list[object]:
         return []
+
+    def retrieve_configuration_setting_or_default(self, kind: object, default: str) -> str:
+        return default
 
 
 class _FakeDictionary:
@@ -100,7 +103,7 @@ def test_default_sort_is_name_ascending(tmp_path: Path) -> None:
     handlers = _make_handlers_with_mtimes(tmp_path)
     client = _make_client(tmp_path, handlers)
 
-    response = client.get("/")
+    response = client.get("/", params={"section": "soundboard"})
 
     assert response.status_code == 200
     assert _command_order(response.text, ["alpha", "bravo", "charlie"]) == ["alpha", "bravo", "charlie"]
@@ -144,8 +147,10 @@ def test_soundboard_tab_stays_active_after_sorting(tmp_path: Path) -> None:
     response = client.get("/", params={"section": "soundboard", "sort_by": "date", "order": "desc"})
 
     assert response.status_code == 200
-    assert 'id="tab-soundboard" checked' in response.text
-    assert 'id="tab-commands" checked' not in response.text
+    assert 'href="/?section=soundboard" aria-current="page"' in response.text
+    assert response.text.count('aria-current="page"') == 1
+    # The sort links keep the Soundboard section.
+    assert 'href="/?section=soundboard&amp;sort_by=date&amp;order=asc"' in response.text
 
 
 def test_commands_tab_is_active_by_default(tmp_path: Path) -> None:
@@ -155,5 +160,5 @@ def test_commands_tab_is_active_by_default(tmp_path: Path) -> None:
     response = client.get("/")
 
     assert response.status_code == 200
-    assert 'id="tab-commands" checked' in response.text
-    assert 'id="tab-soundboard" checked' not in response.text
+    assert 'href="/?section=commands" aria-current="page"' in response.text
+    assert response.text.count('aria-current="page"') == 1

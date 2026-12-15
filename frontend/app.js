@@ -1,0 +1,97 @@
+// Entry point of the frontend bundle (built to static/js/app.bundle.js by `npm run build:js`).
+//
+// htmx conventions (server side: src/chatbot2k/utils/htmx.py):
+// - 2xx/3xx responses are swapped as usual; 204 means "nothing to swap".
+// - 422 responses are swapped too: they carry the form again, with inline errors and the user's input.
+// - Other 4xx/5xx responses are not swapped. The server sends an error toast via `HX-Trigger`; if it doesn't,
+//   a generic error toast is shown here, so failures are never silent.
+import htmx from "htmx.org";
+
+import { initBroadcastPreviewContent } from "./components/broadcast-preview.js";
+import { initClipPlayerContent, initClipPlayers } from "./components/clip-player.js";
+import { initCommandNameChecks, initCommandNameContent } from "./components/command-name.js";
+import { initDialogContent, initDialogs } from "./components/dialog.js";
+import { initFileInputs } from "./components/file-input.js";
+import { initLibraryContent } from "./components/library.js";
+import { setNotificationCounts } from "./components/notification-counts.js";
+import { initNotificationsContent } from "./components/notifications.js";
+import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
+import { initSettingsFormContent, initSettingsForms } from "./components/settings-form.js";
+import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
+import { showInitialToasts, showToast } from "./components/toast.js";
+import { initTwitchLookupContent } from "./components/twitch-lookup.js";
+
+window.htmx = htmx;
+
+htmx.config.responseHandling = [
+    { code: "204", swap: false },
+    { code: "[23]..", swap: true },
+    { code: "422", swap: true },
+    { code: "[45]..", swap: false, error: true },
+    { code: "...", swap: false },
+];
+// Our own styles show loading states; don't inject htmx's default indicator CSS.
+htmx.config.includeIndicatorStyles = false;
+// Don't keep whole pages in localStorage (they can contain personal data).
+htmx.config.historyCacheSize = 0;
+
+function hasServerToast(xhr) {
+    const trigger = xhr?.getResponseHeader("HX-Trigger");
+    return Boolean(trigger && trigger.includes('"toast"'));
+}
+
+window.chatbot2k = { showToast, setNotificationCounts };
+
+document.addEventListener("DOMContentLoaded", () => {
+    initDialogs();
+    initClipPlayers();
+    initFileInputs();
+    initReviewQueues();
+    initCommandNameChecks();
+    initSettingsForms();
+
+    document.body.addEventListener("toast", (event) => showToast(event.detail));
+
+    document.body.addEventListener("htmx:responseError", (event) => {
+        if (!hasServerToast(event.detail.xhr)) {
+            showToast({ kind: "error", message: `The server answered with status ${event.detail.xhr.status}.` });
+        }
+    });
+    // A form came back with inline errors (422): move focus to the first invalid field, so keyboard and screen
+    // reader users land on the problem (the button they pressed was replaced along with the form).
+    document.body.addEventListener("htmx:afterSettle", (event) => {
+        if (event.detail.xhr?.status !== 422) {
+            return;
+        }
+        const target = event.detail.target;
+        const root = target?.isConnected ? target : (target?.id && document.getElementById(target.id)) || document;
+        root.querySelector('[aria-invalid="true"]')?.focus({ preventScroll: false });
+    });
+    document.body.addEventListener("htmx:sendError", () => {
+        showToast({ kind: "error", message: "Couldn't reach the server. Check your connection and try again." });
+    });
+
+    // "Go back" on the error page: only offered when the visitor came from one of our pages.
+    const cameFromHere = document.referrer && new URL(document.referrer).origin === window.location.origin;
+    for (const back of document.querySelectorAll("[data-history-back]")) {
+        back.hidden = !cameFromHere;
+        back.addEventListener("click", () => window.history.back());
+    }
+
+    showInitialToasts();
+});
+
+// Runs for the initial page and for every piece of content htmx inserts.
+htmx.onLoad((root) => {
+    initDialogContent(root);
+    initClipPlayerContent(root);
+    initReviewQueueContent(root);
+    initCommandNameContent(root);
+    initLibraryContent(root);
+    initSoundboardSwitchContent(root);
+    initSoundboardLiveStatusContent(root);
+    initNotificationsContent(root);
+    initSettingsFormContent(root);
+    initBroadcastPreviewContent(root);
+    initTwitchLookupContent(root);
+});

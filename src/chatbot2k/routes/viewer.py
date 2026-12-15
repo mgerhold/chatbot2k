@@ -1,6 +1,7 @@
 import logging
 from datetime import UTC
 from datetime import datetime
+from datetime import timedelta
 from enum import StrEnum
 from typing import Annotated
 from typing import Final
@@ -11,6 +12,8 @@ from typing import cast
 from typing import final
 from uuid import uuid4
 
+from babel.dates import format_datetime
+from babel.dates import format_timedelta
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import File
@@ -24,8 +27,10 @@ from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
-from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
+from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
+from chatbot2k.database.tables import Notification as DbNotification
+from chatbot2k.database.tables import PendingSoundboardClip
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_common_context
@@ -38,9 +43,8 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import NewPendingClipContext
 from chatbot2k.types.template_contexts import NewPendingClipEmailContext
 from chatbot2k.types.template_contexts import Notification
-from chatbot2k.types.template_contexts import PendingClip
+from chatbot2k.types.template_contexts import ProfileNotice
 from chatbot2k.types.template_contexts import VerifyEmailContext
-from chatbot2k.types.template_contexts import ViewerContext
 from chatbot2k.types.template_contexts import ViewerDashboardActivePage
 from chatbot2k.types.template_contexts import ViewerNotificationsContext
 from chatbot2k.types.template_contexts import ViewerProfileContext
@@ -48,9 +52,16 @@ from chatbot2k.types.template_contexts import ViewerSoundboardContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.auth import resolve_broadcaster_id
 from chatbot2k.utils.email import send_email
+from chatbot2k.utils.htmx import Toast
+from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import close_dialogs
+from chatbot2k.utils.htmx import is_htmx_request
+from chatbot2k.utils.htmx import trigger_toast
+from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPTED_FORMATS
 from chatbot2k.utils.mime_types import get_file_extension_by_mime_type
 from chatbot2k.utils.mime_types import read_uploaded_clip
 from chatbot2k.utils.notifications import notify_user
+from chatbot2k.utils.soundboard import to_pending_clip
 
 router: Final = APIRouter(prefix="/viewer", dependencies=[Depends(get_authenticated_user)])
 
@@ -59,10 +70,12 @@ logger: Final = logging.getLogger(__name__)
 
 @final
 class ProfileMessage(StrEnum):
-    """Messages to display on the profile page."""
+    """Messages to display on the profile page (after a redirect)."""
 
     EMAIL_VERIFICATION_SENT = "email_verification_sent"
     EMAIL_VERIFIED = "email_verified"
+    EMAIL_SEND_FAILED = "email_send_failed"
+    EMAIL_LINK_EXPIRED = "email_link_expired"
     PROFILE_DELETED = "profile_deleted"
     PROFILE_UPDATED = "profile_updated"
     ERROR = "error"
@@ -86,6 +99,48 @@ async def viewer_dashboard(
         return RedirectResponse(request.url_for("viewer_soundboard"), status_code=303)
 
 
+def _to_notification(app_state: AppState, notification: DbNotification) -> Notification:
+    timezone, locale = get_timezone_and_locale(app_state)
+    sent_at: Final = (
+        notification.sent_at.replace(tzinfo=UTC) if notification.sent_at.tzinfo is None else notification.sent_at
+    )
+    return Notification(
+        id=cast(int, notification.id),  # This cannot be `None` here when coming from the DB.
+        twitch_user_id=notification.twitch_user_id,
+        message=notification.message,
+        sent_at=sent_at,
+        sent_at_display=format_datetime(sent_at.astimezone(timezone), format="medium", locale=locale),
+        sent_ago=format_timedelta(sent_at - datetime.now(UTC), add_direction=True, locale="en"),
+        has_been_read=notification.has_been_read,
+    )
+
+
+def _get_own_notification(app_state: AppState, current_user: UserInfo, notification_id: int) -> DbNotification:
+    notification: Final = app_state.database.get_notification(notification_id=notification_id)
+    if notification is None or notification.twitch_user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    return notification
+
+
+def _notification_card_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    notification_id: int,
+) -> Response:
+    """Without htmx: back to the notifications page. With htmx: the notification's card, as it is now."""
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("viewer_dashboard_notifications"), status_code=303)
+    notification: Final = app_state.database.get_notification(notification_id=notification_id)
+    if notification is None:
+        return Response(status_code=200)
+    return templates.TemplateResponse(
+        request=request,
+        name="viewer/partials/notification_card.html",
+        context={"notification": _to_notification(app_state, notification).model_dump()},
+    )
+
+
 @router.get("/notifications", name="viewer_dashboard_notifications")
 async def viewer_dashboard_notifications(
     request: Request,
@@ -101,135 +156,154 @@ async def viewer_dashboard_notifications(
         context=ViewerNotificationsContext(
             **common_context.model_dump(),
             active_page=ViewerDashboardActivePage.NOTIFICATIONS,
-            notifications=[
-                Notification(
-                    id=cast(int, notification.id),  # This cannot be `None` here when coming from the DB.
-                    twitch_user_id=notification.twitch_user_id,
-                    message=notification.message,
-                    sent_at=(
-                        notification.sent_at.replace(tzinfo=UTC)
-                        if notification.sent_at.tzinfo is None
-                        else notification.sent_at
-                    ),
-                    has_been_read=notification.has_been_read,
-                )
-                for notification in notifications
-            ],
+            notifications=[_to_notification(app_state, notification) for notification in notifications],
         ).model_dump(),
     )
 
 
 @router.post("/notifications/mark-as-read/{notification_id}", name="mark_notifications_as_read")
 async def mark_notifications_as_read(
+    request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
     notification_id: int,
 ) -> Response:
-    """Mark a notification as read (delete it)."""
-    notifications: Final = app_state.database.get_notification(notification_id=notification_id)
-    if notifications is None or notifications.twitch_user_id != current_user.id:
-        raise HTTPException(status_code=404, detail="Notification not found")
-
+    """Mark a notification as read."""
+    _get_own_notification(app_state, current_user, notification_id)
     app_state.database.mark_notification_as_read(notification_id=notification_id)
-    return Response(status_code=200)
+    return _notification_card_response(request, app_state, templates, notification_id)
 
 
 @router.post("/notifications/mark-as-unread/{notification_id}", name="mark_notifications_as_unread")
 async def mark_notifications_as_unread(
+    request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
     notification_id: int,
 ) -> Response:
-    """Mark a notification as unread (re-add it)."""
-    notifications: Final = app_state.database.get_notification(notification_id=notification_id)
-    if notifications is None or notifications.twitch_user_id != current_user.id:
-        raise HTTPException(status_code=404, detail="Notification not found")
-
+    """Mark a notification as unread."""
+    _get_own_notification(app_state, current_user, notification_id)
     app_state.database.mark_notification_as_unread(notification_id=notification_id)
-    return Response(status_code=200)
+    return _notification_card_response(request, app_state, templates, notification_id)
+
+
+@router.post("/notifications/mark-all-as-read", name="mark_all_notifications_as_read")
+async def mark_all_notifications_as_read(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+) -> Response:
+    """Mark all of the user's notifications as read. With htmx, the answer is the updated list."""
+    notifications: Final = app_state.database.get_notifications(twitch_user_id=current_user.id)
+    for notification in notifications:
+        if not notification.has_been_read:
+            app_state.database.mark_notification_as_read(notification_id=cast(int, notification.id))
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("viewer_dashboard_notifications"), status_code=303)
+    return templates.TemplateResponse(
+        request=request,
+        name="viewer/partials/notification_list.html",
+        context={
+            "notifications": [
+                _to_notification(app_state, notification).model_dump()
+                for notification in app_state.database.get_notifications(twitch_user_id=current_user.id)
+            ],
+        },
+    )
 
 
 @router.post("/notifications/delete/{notification_id}", name="delete_notification")
 async def delete_notification(
+    request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
     notification_id: int,
 ) -> Response:
-    """Delete a notification."""
-    notifications: Final = app_state.database.get_notification(notification_id=notification_id)
-    if notifications is None or notifications.twitch_user_id != current_user.id:
-        raise HTTPException(status_code=404, detail="Notification not found")
-
+    """Delete a notification. The page sends this only once the "Undo" toast is gone (or when leaving the page)."""
+    _get_own_notification(app_state, current_user, notification_id)
     app_state.database.delete_notification(notification_id=notification_id)
+    if not is_htmx_request(request) and request.headers.get("content-type", "").startswith(
+        "application/x-www-form-urlencoded"
+    ):
+        # A regular form submission (without JavaScript).
+        return RedirectResponse(request.url_for("viewer_dashboard_notifications"), status_code=303)
     return Response(status_code=200)
 
 
-def _get_message_text(message: ProfileMessage) -> str:
+_VERIFICATION_LINK_VALIDITY: Final = timedelta(hours=24)
+
+
+def _profile_notice(message: ProfileMessage) -> ProfileNotice:
     match message:
         case ProfileMessage.EMAIL_VERIFICATION_SENT:
-            return "Please verify your email address. We've sent an email containing a verification link."
+            return ProfileNotice(
+                tone="info",
+                title="Check your inbox",
+                text="We've sent you an email with a verification link. It's valid for 24 hours.",
+            )
         case ProfileMessage.EMAIL_VERIFIED:
-            return "Your email address has been successfully verified!"
+            return ProfileNotice(
+                tone="success",
+                title="Email address verified",
+                text="From now on, you'll get notifications by email, too.",
+            )
+        case ProfileMessage.EMAIL_SEND_FAILED:
+            return ProfileNotice(
+                tone="danger",
+                title="Couldn't send the verification email",
+                text="Your email address was saved. Try sending a new link later.",
+            )
+        case ProfileMessage.EMAIL_LINK_EXPIRED:
+            return ProfileNotice(
+                tone="warning",
+                title="This verification link has expired",
+                text="Links are valid for 24 hours. Send yourself a new one below.",
+            )
         case ProfileMessage.PROFILE_DELETED:
-            return "Profile data has been deleted."
+            return ProfileNotice(
+                tone="success",
+                title="Profile deleted",
+                text="Your email address has been removed. You'll only get notifications here.",
+            )
         case ProfileMessage.PROFILE_UPDATED:
-            return "Profile has been updated successfully."
+            return ProfileNotice(tone="success", title="Profile saved")
         case ProfileMessage.ERROR:
-            return "An error occurred while processing your request."
+            return ProfileNotice(
+                tone="danger",
+                title="This verification link doesn't work",
+                text="It may have been used already, or your email address changed since it was sent.",
+            )
 
 
-@router.get("/profile", name="viewer_dashboard_profile")
-async def viewer_dashboard_profile(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    common_context: Annotated[CommonContext, Depends(get_common_context)],
-    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
-    message: Annotated[Optional[ProfileMessage], Query()] = None,
-) -> Response:
-    user_profile: Final = app_state.database.get_user_profile(twitch_user_id=current_user.id)
-    viewer_context: Final = ViewerContext(**common_context.model_dump(), active_page=ViewerDashboardActivePage.PROFILE)
+def _profile_url(request: Request, message: ProfileMessage) -> str:
+    return str(request.url_for("viewer_dashboard_profile").include_query_params(message=message))
 
-    message_text: Final = None if message is None else _get_message_text(message)
 
-    context: Final = ViewerProfileContext(
-        **viewer_context.model_dump(),
-        email=None if user_profile is None else user_profile.email,
-        email_is_verified=False if user_profile is None else user_profile.email_is_verified,
-        message=message_text,
-    )
-    return templates.TemplateResponse(
-        request=request,
-        name="viewer/profile.html",
-        context=context.model_dump(),
+def _is_valid_email(email: str) -> bool:
+    """A plausibility check (the verification email is the real one): one @ with text on both sides, a dot in the
+    domain, no whitespace."""
+    local, at, domain = email.rpartition("@")
+    return (
+        bool(at and local and domain)
+        and "." in domain.strip(".")
+        and not any(character.isspace() for character in email)
+        and len(email) <= 254
     )
 
 
-@router.post("/profile", name="update_viewer_profile")
-async def update_viewer_profile(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
-    email: Annotated[Optional[str], Form()],
-) -> Response:
-    email = None if email is None else email.strip().lower()
-    if email is None or not email:
-        email = None
-
-    app_state.database.upsert_user_profile(
+async def _send_verification_email(
+    request: Request, app_state: AppState, templates: Jinja2Templates, current_user: UserInfo, email: str
+) -> ProfileMessage:
+    token: Final = uuid4().hex
+    app_state.database.add_email_verification_token(
+        token=token,
         twitch_user_id=current_user.id,
-        email=email,
+        created_at=datetime.now(UTC),
     )
-
-    message_type: ProfileMessage
-    if email is not None:
-        token: Final = uuid4().hex
-        app_state.database.add_email_verification_token(
-            token=token,
-            twitch_user_id=current_user.id,
-            created_at=datetime.now(UTC),
-        )
+    try:
         await send_email(
             to_address=email,
             subject="Verify Your Email Address",
@@ -243,12 +317,111 @@ async def update_viewer_profile(
             ),
             settings=app_state.config.smtp_settings,
         )
-        message_type = ProfileMessage.EMAIL_VERIFICATION_SENT
-    else:
-        message_type = ProfileMessage.PROFILE_UPDATED
+    except Exception:
+        logger.exception("Failed to send the verification email.")
+        return ProfileMessage.EMAIL_SEND_FAILED
+    return ProfileMessage.EMAIL_VERIFICATION_SENT
 
-    redirect_url: Final = request.url_for("viewer_dashboard_profile").include_query_params(message=message_type)
-    return RedirectResponse(redirect_url, status_code=303)
+
+def _render_profile(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    common_context: CommonContext,
+    current_user: UserInfo,
+    *,
+    notice: Optional[ProfileNotice] = None,
+    email_value: Optional[str] = None,
+    email_error: Optional[str] = None,
+) -> Response:
+    user_profile: Final = app_state.database.get_user_profile(twitch_user_id=current_user.id)
+    context: Final = ViewerProfileContext(
+        **common_context.model_dump(),
+        active_page=ViewerDashboardActivePage.PROFILE,
+        email=None if user_profile is None else user_profile.email,
+        email_is_verified=False if user_profile is None else user_profile.email_is_verified,
+        notice=notice,
+        email_value=email_value,
+        email_error=email_error,
+    )
+    return templates.TemplateResponse(
+        request=request,
+        name="viewer/profile.html",
+        context=context.model_dump(),
+        status_code=422 if email_error is not None else 200,
+    )
+
+
+@router.get("/profile", name="viewer_dashboard_profile")
+async def viewer_dashboard_profile(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    message: Annotated[Optional[ProfileMessage], Query()] = None,
+) -> Response:
+    return _render_profile(
+        request,
+        app_state,
+        templates,
+        common_context,
+        current_user,
+        notice=None if message is None else _profile_notice(message),
+    )
+
+
+@router.post("/profile", name="update_viewer_profile")
+async def update_viewer_profile(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    email: Annotated[Optional[str], Form()] = None,
+) -> Response:
+    """Set, change or remove the email address. A new address gets a verification email; an invalid one is shown
+    again with an inline error (422)."""
+    entered: Final = (email or "").strip()
+    if entered and not _is_valid_email(entered):
+        return _render_profile(
+            request,
+            app_state,
+            templates,
+            common_context,
+            current_user,
+            email_value=entered,
+            email_error="Enter an email address like name@example.com.",
+        )
+    new_email: Final = entered.lower() or None
+
+    previous: Final = app_state.database.get_user_profile(twitch_user_id=current_user.id)
+    if previous is not None and previous.email == new_email and previous.email_is_verified:
+        # Nothing to verify again.
+        return RedirectResponse(_profile_url(request, ProfileMessage.PROFILE_UPDATED), status_code=303)
+
+    app_state.database.upsert_user_profile(twitch_user_id=current_user.id, email=new_email)
+    message: Final = (
+        ProfileMessage.PROFILE_UPDATED
+        if new_email is None
+        else await _send_verification_email(request, app_state, templates, current_user, new_email)
+    )
+    return RedirectResponse(_profile_url(request, message), status_code=303)
+
+
+@router.post("/profile/resend-verification", name="resend_verification_email")
+async def resend_verification_email(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+) -> Response:
+    """Send a new verification link to the (not yet verified) email address."""
+    profile: Final = app_state.database.get_user_profile(twitch_user_id=current_user.id)
+    if profile is None or profile.email is None or profile.email_is_verified:
+        return RedirectResponse(request.url_for("viewer_dashboard_profile"), status_code=303)
+    message: Final = await _send_verification_email(request, app_state, templates, current_user, profile.email)
+    return RedirectResponse(_profile_url(request, message), status_code=303)
 
 
 @router.post("/profile/delete", name="viewer_delete_profile")
@@ -258,11 +431,7 @@ async def viewer_delete_profile(
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
 ) -> Response:
     app_state.database.delete_user_profile(twitch_user_id=current_user.id)
-
-    redirect_url: Final = request.url_for("viewer_dashboard_profile").include_query_params(
-        message=ProfileMessage.PROFILE_DELETED
-    )
-    return RedirectResponse(redirect_url, status_code=303)
+    return RedirectResponse(_profile_url(request, ProfileMessage.PROFILE_DELETED), status_code=303)
 
 
 @router.get("/verify-email/{token}", name="verify_email", dependencies=[])
@@ -273,12 +442,8 @@ async def verify_email(
 ) -> Response:
     """Verify a user's email address using a verification token."""
     verification_token: Final = app_state.database.get_email_verification_token(token=token)
-
     if verification_token is None:
-        error_url: Final = request.url_for("viewer_dashboard_profile").include_query_params(
-            message=ProfileMessage.ERROR
-        )
-        return RedirectResponse(error_url, status_code=303)
+        return RedirectResponse(_profile_url(request, ProfileMessage.ERROR), status_code=303)
 
     # Ensure created_at is timezone-aware (UTC)
     created_at: Final = (
@@ -286,27 +451,17 @@ async def verify_email(
         if verification_token.created_at.tzinfo is not None
         else verification_token.created_at.replace(tzinfo=UTC)
     )
-    token_age: Final = datetime.now(UTC) - created_at
-    if token_age.total_seconds() > 24 * 60 * 60:  # 24 hours.
+    if datetime.now(UTC) - created_at > _VERIFICATION_LINK_VALIDITY:
         app_state.database.delete_email_verification_token(token=token)
-        expired_url: Final = request.url_for("viewer_dashboard_profile").include_query_params(
-            message=ProfileMessage.ERROR
-        )
-        return RedirectResponse(expired_url, status_code=303)
+        return RedirectResponse(_profile_url(request, ProfileMessage.EMAIL_LINK_EXPIRED), status_code=303)
 
     try:
         app_state.database.mark_email_as_verified(twitch_user_id=verification_token.twitch_user_id)
         app_state.database.delete_email_verification_token(token=token)
     except KeyError:
-        profile_error_url: Final = request.url_for("viewer_dashboard_profile").include_query_params(
-            message=ProfileMessage.ERROR
-        )
-        return RedirectResponse(profile_error_url, status_code=303)
+        return RedirectResponse(_profile_url(request, ProfileMessage.ERROR), status_code=303)
 
-    success_url: Final = request.url_for("viewer_dashboard_profile").include_query_params(
-        message=ProfileMessage.EMAIL_VERIFIED
-    )
-    return RedirectResponse(success_url, status_code=303)
+    return RedirectResponse(_profile_url(request, ProfileMessage.EMAIL_VERIFIED), status_code=303)
 
 
 @final
@@ -344,6 +499,90 @@ class _ClipsConfigurationLimits(NamedTuple):
         )
 
 
+def _viewer_soundboard_context(
+    app_state: AppState,
+    common_context: CommonContext,
+    current_user: UserInfo,
+) -> ViewerSoundboardContext:
+    limits: Final = _ClipsConfigurationLimits.get(app_state)
+    total_pending_count: Final = app_state.database.get_number_of_pending_soundboard_clips()
+    user_pending_clips: Final = app_state.database.get_pending_soundboard_clips_by_twitch_user_id(
+        twitch_user_id=current_user.id
+    )
+    return ViewerSoundboardContext(
+        **common_context.model_dump(),
+        active_page=ViewerDashboardActivePage.SOUNDBOARD,
+        max_pending_clips=limits.max_clips,
+        max_pending_clips_per_user=limits.max_clips_per_user,
+        total_pending_clips=total_pending_count,
+        user_pending_clips_count=len(user_pending_clips),
+        user_can_upload=(
+            total_pending_count < limits.max_clips and len(user_pending_clips) < limits.max_clips_per_user
+        ),
+        pending_clips=sorted(
+            (to_pending_clip(clip) for clip in user_pending_clips if clip.id is not None),
+            key=lambda c: c.command,
+        ),
+    )
+
+
+def _limit_reached_message(context: ViewerSoundboardContext) -> str:
+    if context.user_pending_clips_count >= context.max_pending_clips_per_user:
+        return " ".join(
+            [
+                f"You have {context.max_pending_clips_per_user} clips waiting for review, which is the limit.",
+                "You can suggest more once the broadcaster has reviewed them.",
+            ]
+        )
+    return " ".join(
+        [
+            f"There are {context.max_pending_clips} clips waiting for review, which is the limit.",
+            "Try again once the broadcaster has reviewed some of them.",
+        ]
+    )
+
+
+def _is_name_pending(app_state: AppState, name: str, *, except_clip_id: Optional[int] = None) -> bool:
+    """Whether another pending clip already has this name (case-insensitive)."""
+    return any(
+        clip.name.lower() == name.lower() and clip.id != except_clip_id
+        for clip in app_state.database.get_all_pending_soundboard_clips()
+    )
+
+
+def _get_own_pending_clip(app_state: AppState, current_user: UserInfo, clip_id: int) -> PendingSoundboardClip:
+    clip: Final = next(
+        (
+            clip
+            for clip in app_state.database.get_pending_soundboard_clips_by_twitch_user_id(
+                twitch_user_id=current_user.id
+            )
+            if clip.id == clip_id
+        ),
+        None,
+    )
+    if clip is None:
+        raise HTTPException(status_code=404, detail="Clip not found or access denied")
+    return clip
+
+
+def _render(
+    request: Request,
+    templates: Jinja2Templates,
+    name: str,
+    context: ViewerSoundboardContext,
+    *,
+    status_code: int = 200,
+    **extra: object,
+) -> Response:
+    return templates.TemplateResponse(
+        request=request,
+        name=name,
+        context={**context.model_dump(), **extra},
+        status_code=status_code,
+    )
+
+
 @router.get("/soundboard", name="viewer_soundboard")
 async def viewer_soundboard(
     request: Request,
@@ -352,48 +591,12 @@ async def viewer_soundboard(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
 ) -> Response:
-    """Viewer soundboard page for uploading pending clips."""
-    limits: Final = _ClipsConfigurationLimits.get(app_state)
-
-    total_pending_count: Final = app_state.database.get_number_of_pending_soundboard_clips()
-    user_pending_clips: Final = app_state.database.get_pending_soundboard_clips_by_twitch_user_id(
-        twitch_user_id=current_user.id
-    )
-    user_pending_count: Final = len(user_pending_clips)
-
-    user_can_upload: Final = total_pending_count < limits.max_clips and user_pending_count < limits.max_clips_per_user
-
-    pending_clips: Final = sorted(
-        (
-            PendingClip(
-                id=clip.id,
-                command=clip.name,
-                clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{clip.filename}",
-                may_persist_uploader_info=clip.may_persist_uploader_info,
-                uploader_twitch_login=clip.uploader_twitch_login,
-                uploader_twitch_display_name=clip.uploader_twitch_display_name,
-            )
-            for clip in user_pending_clips
-            if clip.id is not None  # Should never happen, but needed to satisfy the type checker.
-        ),
-        key=lambda c: c.command,
-    )
-
-    context: Final = ViewerSoundboardContext(
-        **common_context.model_dump(),
-        active_page=ViewerDashboardActivePage.SOUNDBOARD,
-        max_pending_clips=limits.max_clips,
-        max_pending_clips_per_user=limits.max_clips_per_user,
-        total_pending_clips=total_pending_count,
-        user_pending_clips_count=user_pending_count,
-        user_can_upload=user_can_upload,
-        pending_clips=pending_clips,
-    )
-
-    return templates.TemplateResponse(
-        request=request,
-        name="viewer/soundboard.html",
-        context=context.model_dump(),
+    """Viewer soundboard page for suggesting clips."""
+    return _render(
+        request,
+        templates,
+        "viewer/soundboard.html",
+        _viewer_soundboard_context(app_state, common_context, current_user),
     )
 
 
@@ -403,53 +606,60 @@ async def upload_pending_soundboard_clip(
     app_state: Annotated[AppState, Depends(get_app_state)],
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    command_name: Annotated[str, Form()],
-    file: Annotated[UploadFile, File()],
-    agree_terms: Annotated[str, Form()],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    command_name: Annotated[str, Form()] = "",
+    file: Annotated[Optional[UploadFile], File()] = None,
+    agree_terms: Annotated[str, Form()] = "off",
     may_persist_uploader_info: Annotated[str, Form()] = "off",
 ) -> Response:
-    """Upload a pending soundboard clip."""
-    # Validate terms agreement.
+    """Upload a pending soundboard clip. Problems are shown in the form (422): with htmx, the answer is the upload
+    section; without, the whole page."""
+    context: Final = _viewer_soundboard_context(app_state, common_context, current_user)
+    htmx: Final = is_htmx_request(request)
+    name: Final = command_name.strip().lstrip("!").strip()
+    keep_name_visible: Final = may_persist_uploader_info == "on"
+    errors: dict[str, str] = {}
+
+    def _form_with_errors() -> Response:
+        values: Final = {
+            "upload_errors": errors,
+            "upload_values": {
+                "command_name": command_name,
+                "agree_terms": agree_terms == "on",
+                "may_persist_uploader_info": keep_name_visible,
+            },
+        }
+        if htmx:
+            return _render(
+                request, templates, "viewer/partials/upload_section.html", context, status_code=422, **values
+            )
+        return _render(request, templates, "viewer/soundboard.html", context, status_code=422, **values)
+
+    if not context.user_can_upload:
+        errors["form"] = _limit_reached_message(context)
+        return _form_with_errors()
+    if not name:
+        errors["command_name"] = "Enter a command name."
+    elif _is_name_pending(app_state, name):
+        errors["command_name"] = f"!{name} is already waiting for review. Choose another name."
     if agree_terms != "on":
-        raise HTTPException(
-            status_code=400,
-            detail="You must agree to the terms before uploading a clip",
-        )
+        errors["agree_terms"] = "Accept the terms to suggest a clip."
 
-    limits: Final = _ClipsConfigurationLimits.get(app_state)
-
-    total_pending: Final = app_state.database.get_number_of_pending_soundboard_clips()
-    if total_pending >= limits.max_clips:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Maximum number of pending clips ({limits.max_clips}) reached. Please try again later.",
-        )
-
-    user_pending_clips: Final = app_state.database.get_pending_soundboard_clips_by_twitch_user_id(
-        twitch_user_id=current_user.id
-    )
-    if len(user_pending_clips) >= limits.max_clips_per_user:
-        raise HTTPException(
-            status_code=400,
-            detail=f"You have reached your limit of {limits.max_clips_per_user} pending clips.",
-        )
-
-    command_name = command_name.strip().lstrip("!")
-    if not command_name:
-        raise HTTPException(status_code=400, detail="Command name cannot be empty")
-
-    # Validate file
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="No file uploaded")
-
-    contents: Final = await read_uploaded_clip(file)
-
-    detected_extension: Final = await get_file_extension_by_mime_type(contents)
-    if detected_extension is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported file format.",
-        )
+    contents: Optional[bytes] = None
+    detected_extension: Optional[str] = None
+    if file is None or not file.filename:
+        errors["file"] = "Choose an audio or video file."
+    else:
+        try:
+            contents = await read_uploaded_clip(file)
+        except HTTPException as e:
+            errors["file"] = str(e.detail)
+        else:
+            detected_extension = await get_file_extension_by_mime_type(contents)
+            if detected_extension is None:
+                errors["file"] = f"Unsupported file format. Use {CLIP_UPLOAD_ACCEPTED_FORMATS}."
+    if errors or contents is None or detected_extension is None:
+        return _form_with_errors()
 
     unique_filename: Final = f"{uuid4()}{detected_extension}"
     file_path: Final = SOUNDBOARD_FILES_DIRECTORY / unique_filename
@@ -464,17 +674,18 @@ async def upload_pending_soundboard_clip(
 
     try:
         app_state.database.add_pending_soundboard_clip(
-            name=command_name,
+            name=name,
             filename=unique_filename,
             uploader_twitch_id=current_user.id,
             uploader_twitch_login=current_user.login,
             uploader_twitch_display_name=current_user.display_name,
-            may_persist_uploader_info=(may_persist_uploader_info == "on"),
+            may_persist_uploader_info=keep_name_visible,
         )
     except ValueError as e:
         # If database insertion fails, clean up the file.
         file_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        errors["command_name"] = str(e)
+        return _form_with_errors()
 
     broadcaster_id: Final = await resolve_broadcaster_id(app_state, current_user.id)
     if broadcaster_id is None:
@@ -486,7 +697,7 @@ async def upload_pending_soundboard_clip(
             notification_template_name="notifications/new_pending_clip.html",
             notification_template_context=NewPendingClipContext(
                 uploader_display_name=current_user.display_name,
-                command_name=command_name,
+                command_name=name,
                 pending_clips_url=request.app.url_path_for("admin_pending_clips"),
             ),
             email_template_name="emails/new_pending_clip.txt.j2",
@@ -495,7 +706,7 @@ async def upload_pending_soundboard_clip(
                 broadcaster_name=app_state.config.twitch_channel,
                 uploader_display_name=current_user.display_name,
                 uploader_id=current_user.id,
-                command_name=command_name,
+                command_name=name,
                 dashboard_url=str(request.url_for("admin_pending_clips")),
                 bot_name=app_state.database.retrieve_configuration_setting_or_default(
                     ConfigurationSettingKind.BOT_NAME, f"Chatbot of {app_state.config.twitch_channel}"
@@ -508,7 +719,7 @@ async def upload_pending_soundboard_clip(
     # name is never mentioned, since it has not been reviewed by the broadcaster yet.
     chat_message_template: Final = app_state.translations_manager.get_translation(
         TranslationKey.SOUNDBOARD_CLIP_SUGGESTED_BY_USER
-        if may_persist_uploader_info == "on"
+        if keep_name_visible
         else TranslationKey.SOUNDBOARD_CLIP_SUGGESTED
     )
     chat_message: Final = (
@@ -518,7 +729,20 @@ async def upload_pending_soundboard_clip(
     )
     await app_state.command_queue.put(SendTwitchBroadcastCommand(BroadcastMessage(text=chat_message)))
 
-    return RedirectResponse(request.url_for("viewer_soundboard"), status_code=303)
+    if not htmx:
+        return RedirectResponse(request.url_for("viewer_soundboard"), status_code=303)
+    # The empty form, plus the updated list and counters (out of band).
+    response: Final = _render(
+        request,
+        templates,
+        "viewer/partials/upload_section.html",
+        _viewer_soundboard_context(app_state, common_context, current_user),
+        oob_updates=True,
+    )
+    return trigger_toast(
+        response,
+        Toast(kind=ToastKind.SUCCESS, title=f"!{name} suggested", message="The broadcaster will review it soon."),
+    )
 
 
 @router.post("/soundboard/update/{clip_id}", name="update_pending_soundboard_clip")
@@ -526,32 +750,68 @@ async def update_pending_soundboard_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
     clip_id: int,
-    command_name: Annotated[str, Form()],
+    command_name: Annotated[str, Form()] = "",
     may_persist_uploader_info: Annotated[str, Form()] = "off",
 ) -> Response:
-    """Update a pending soundboard clip's name and visibility preference."""
-    # Verify the clip belongs to the current user.
-    user_pending_clips: Final = app_state.database.get_pending_soundboard_clips_by_twitch_user_id(
-        twitch_user_id=current_user.id
-    )
-    if not any(clip.id == clip_id for clip in user_pending_clips):
-        raise HTTPException(status_code=404, detail="Clip not found or access denied")
+    """Update a pending soundboard clip's name and visibility preference. With htmx, the answer is the clip's card
+    (with an inline error and status 422 if the name can't be used)."""
+    clip: Final = _get_own_pending_clip(app_state, current_user, clip_id)
+    name: Final = command_name.strip().lstrip("!").strip()
+    keep_name_visible: Final = may_persist_uploader_info == "on"
 
-    command_name = command_name.strip().lstrip("!")
-    if not command_name:
-        raise HTTPException(status_code=400, detail="Command name cannot be empty")
+    error: Optional[str] = None
+    if not name:
+        error = "Enter a command name."
+    elif _is_name_pending(app_state, name, except_clip_id=clip_id):
+        error = f"!{name} is already waiting for review. Choose another name."
 
-    try:
-        app_state.database.update_pending_soundboard_clip(
-            id_=clip_id,
-            name=command_name,
-            may_persist_uploader_info=(may_persist_uploader_info == "on"),
+    if error is None:
+        try:
+            app_state.database.update_pending_soundboard_clip(
+                id_=clip_id,
+                name=name,
+                may_persist_uploader_info=keep_name_visible,
+            )
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
+
+    context: Final = _viewer_soundboard_context(app_state, common_context, current_user)
+    if not is_htmx_request(request):
+        if error is None:
+            return RedirectResponse(request.url_for("viewer_soundboard"), status_code=303)
+        return _render(
+            request,
+            templates,
+            "viewer/soundboard.html",
+            context,
+            status_code=422,
+            clip_errors={clip_id: error},
+            clip_values={clip_id: name},
         )
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
 
-    return RedirectResponse(request.url_for("viewer_soundboard"), status_code=303)
+    updated_clip: Final = next(pending for pending in context.pending_clips if pending.id == clip_id)
+    response: Final = _render(
+        request,
+        templates,
+        "viewer/partials/pending_clip_card.html",
+        context,
+        status_code=422 if error is not None else 200,
+        clip=updated_clip.model_dump(),
+        clip_error=error,
+        name_value=command_name if error is not None else updated_clip.command,
+        keep_name_visible=keep_name_visible if error is not None else updated_clip.may_persist_uploader_info,
+    )
+    if error is None:
+        changes: Final[list[str]] = []
+        if name != clip.name:
+            changes.append(f"Renamed to !{name}.")
+        if keep_name_visible != clip.may_persist_uploader_info:
+            changes.append("Your name stays visible." if keep_name_visible else "Your name will be removed.")
+        trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=" ".join(changes) or "Saved."))
+    return response
 
 
 @router.post("/soundboard/delete/{clip_id}", name="delete_pending_soundboard_clip")
@@ -559,19 +819,30 @@ async def delete_pending_soundboard_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
     clip_id: int,
 ) -> Response:
-    """Delete a pending soundboard clip."""
-    # Verify the clip belongs to the current user.
-    user_pending_clips: Final = app_state.database.get_pending_soundboard_clips_by_twitch_user_id(
-        twitch_user_id=current_user.id
-    )
-    if not any(clip.id == clip_id for clip in user_pending_clips):
-        raise HTTPException(status_code=404, detail="Clip not found or access denied")
+    """Delete one of the viewer's pending soundboard clips (and its file)."""
+    clip: Final = _get_own_pending_clip(app_state, current_user, clip_id)
+    could_upload: Final = _viewer_soundboard_context(app_state, common_context, current_user).user_can_upload
 
     try:
         app_state.database.remove_pending_soundboard_clip(id_=clip_id)
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
+    (SOUNDBOARD_FILES_DIRECTORY / clip.filename).unlink(missing_ok=True)
 
-    return RedirectResponse(request.url_for("viewer_soundboard"), status_code=303)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("viewer_soundboard"), status_code=303)
+    # The updated list and counters, out of band (and the upload form, if it was blocked by the limit before).
+    context: Final = _viewer_soundboard_context(app_state, common_context, current_user)
+    response: Final = _render(
+        request,
+        templates,
+        "viewer/partials/soundboard_oob_updates.html",
+        context,
+        include_upload_section=context.user_can_upload != could_upload,
+    )
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"!{clip.name} deleted."))

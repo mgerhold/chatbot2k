@@ -12,6 +12,7 @@ from typing import Final
 from typing import Optional
 from typing import cast
 from urllib.parse import urlencode
+from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI
@@ -24,7 +25,6 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
-from starlette.templating import Jinja2Templates
 
 from chatbot2k.constants import STATIC_FILES_DIRECTORY
 from chatbot2k.core import run_main_loop
@@ -32,6 +32,7 @@ from chatbot2k.dependencies import NotAuthenticatedException
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_current_user
+from chatbot2k.dependencies import get_templates
 from chatbot2k.routes import admin
 from chatbot2k.routes import auth
 from chatbot2k.routes import commands
@@ -40,6 +41,9 @@ from chatbot2k.routes import login
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import ErrorContext
+from chatbot2k.utils.htmx import HX_REDIRECT_HEADER
+from chatbot2k.utils.htmx import htmx_error_response
+from chatbot2k.utils.htmx import is_htmx_request
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 
@@ -90,8 +94,6 @@ if not STATIC_FILES_DIRECTORY.exists():
 
 app: Final = FastAPI(lifespan=lifespan)
 
-templates: Final = Jinja2Templates(directory="templates")
-
 
 async def _render_error_page(
     request: Request,
@@ -106,9 +108,10 @@ async def _render_error_page(
     context: Final = ErrorContext(
         **common_context.model_dump(),
         error_detail=error_detail,
+        status_code=status_code,
     )
 
-    return templates.TemplateResponse(
+    return get_templates().TemplateResponse(
         request=request,
         name="error.html",
         context=context.model_dump(),
@@ -126,6 +129,8 @@ def _accepts_html(request: Request) -> bool:
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException) -> Response:
     """Handle HTTP exceptions by rendering an error page instead of JSON."""
+    if is_htmx_request(request):
+        return htmx_error_response(str(exc.detail), status_code=exc.status_code)
     return await _render_error_page(request, error_detail=exc.detail, status_code=exc.status_code)
 
 
@@ -133,6 +138,8 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> Respon
 async def starlette_http_exception_handler(request: Request, exc: StarletteHTTPException) -> Response:
     """Handle HTTP exceptions raised by Starlette itself (e.g. 404 for unknown routes) by rendering an error page
     for browsers. Other clients get the default JSON response."""
+    if is_htmx_request(request):
+        return htmx_error_response(str(exc.detail), status_code=exc.status_code)
     if not _accepts_html(request):
         return await default_http_exception_handler(request, exc)
     error_detail: Final = "Page not found" if exc.status_code == HTTPStatus.NOT_FOUND else exc.detail
@@ -162,6 +169,11 @@ def _summarize_validation_errors(exc: RequestValidationError, *, max_errors: int
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> Response:
     """Handle request validation errors (e.g. missing form fields) by rendering an error page for browsers.
     Other clients get the default JSON response."""
+    if is_htmx_request(request):
+        return htmx_error_response(
+            f"Invalid request: {_summarize_validation_errors(exc)}",
+            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+        )
     if not _accepts_html(request):
         return await request_validation_exception_handler(request, exc)
     return await _render_error_page(
@@ -175,6 +187,13 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 async def not_authenticated_exception_handler(request: Request, exc: NotAuthenticatedException) -> Response:
     """Redirect browsers that open a page requiring a login to the login page. After logging in, they
     are redirected back to the requested page."""
+    if is_htmx_request(request):
+        # E.g. the session expired while the page was open: load the login page, then come back to that page.
+        current_page = urlsplit(request.headers.get("HX-Current-URL", ""))
+        back_to = (current_page.path or "/") + (f"?{current_page.query}" if current_page.query else "")
+        response = Response(status_code=HTTPStatus.NO_CONTENT)
+        response.headers[HX_REDIRECT_HEADER] = f"{request.app.url_path_for('login')}?{urlencode({'next': back_to})}"
+        return response
     is_page_request: Final = request.method == "GET" and "text/html" in request.headers.get("accept", "")
     if not is_page_request:
         # E.g. `fetch()` calls, which expect the error status instead of the login page.

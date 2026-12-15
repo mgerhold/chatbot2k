@@ -31,6 +31,7 @@ from chatbot2k.routes.auth_constants import POST_LOGIN_REDIRECT_COOKIE
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.redirects import get_safe_redirect_target
+from test.html_helpers import find_by_test_id
 
 _BROWSER_ACCEPT_HEADER: Final = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
@@ -216,7 +217,7 @@ def test_navbar_login_link_returns_to_current_page(monkeypatch: pytest.MonkeyPat
     response = client.get("/imprint", params={"x": "1"})
 
     assert response.status_code == 200
-    assert 'href="/login?next=/imprint%3Fx%3D1" class="navbar-link">Login</a>' in response.text
+    assert find_by_test_id(response.text, "login-link")["href"] == "/login?next=/imprint%3Fx%3D1"
 
 
 def test_navbar_login_link_on_login_page_has_no_redirect_target(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,4 +226,19 @@ def test_navbar_login_link_on_login_page_has_no_redirect_target(monkeypatch: pyt
     response = client.get("/login")
 
     assert response.status_code == 200
-    assert 'href="/login" class="navbar-link">Login</a>' in response.text
+    assert find_by_test_id(response.text, "login-link")["href"] == "/login"
+
+
+def test_htmx_request_without_session_redirects_the_page_to_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(monkeypatch)
+
+    response = client.post(
+        "/protected",
+        headers={"HX-Request": "true", "HX-Current-URL": "http://testserver/admin/soundboard?sort_by=date"},
+    )
+
+    # htmx loads the login page itself (instead of swapping it into the current page) and comes back afterwards.
+    assert response.status_code == 204
+    location = urlsplit(response.headers["HX-Redirect"])
+    assert location.path == "/login"
+    assert parse_qs(location.query) == {"next": ["/admin/soundboard?sort_by=date"]}

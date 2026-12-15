@@ -1,0 +1,60 @@
+{% from "components/buttons.html" import button %}
+{% from "components/badges.html" import user_chip %}
+{% from "components/forms.html" import file_upload, twitch_user_field %}
+{% from "components/media.html" import clip_player %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- Content of the entrance sound sheet (#record-editor-panel): adding (`sound` is none: Twitch user lookup and
+    file) or editing (listen, replace the file, delete). -#}
+{%- set editing = sound is not none -%}
+{%- set action = request.app.url_path_for("replace_entrance_sound", twitch_user_id=sound.twitch_user_id) if editing
+                 else request.app.url_path_for("upload_entrance_sound") -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title" id="record-editor-title">{{ "Edit entrance sound" if editing else "Add entrance sound" }}</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="entrance-sound-editor">
+    <form method="post" action="{{ action }}" enctype="multipart/form-data" hx-post="{{ action }}"
+          hx-encoding="multipart/form-data" hx-target="#record-editor-panel" hx-swap="innerHTML"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
+        {%- if editing %}
+        <div class="field">
+            <span class="field-label">Viewer</span>
+            {{ user_chip(sound.twitch_display_name, avatar_url=sound.twitch_profile_image_url or None, link=False) }}
+        </div>
+        <div class="field">
+            <span class="field-label">Current sound</span>
+            {{ clip_player(sound.clip_url, label="entrance sound of " ~ sound.twitch_display_name, media=sound.media,
+                           format=sound.format, unsupported=not sound.playable) }}
+        </div>
+        {%- else %}
+        <p class="text-fg-secondary">The clip plays when the viewer writes their first chat message of the stream.</p>
+        {{ twitch_user_field("twitch_username", "Viewer", request.app.url_path_for("validate_twitch_user"),
+                             value=username, id="entrance-sound-user", error=errors.get("twitch_username"),
+                             help="Enter the viewer's Twitch username.") }}
+        {%- endif %}
+
+        {{ file_upload("file", "Replace with" if editing else "Audio or video", accept=clip_upload_accept_attribute,
+                       max_bytes=max_clip_upload_size_megabytes * 1024 * 1024, id="entrance-sound-file", required=True,
+                       help="%d MB max. %s." % (max_clip_upload_size_megabytes, clip_upload_accepted_formats),
+                       error=errors.get("file")) }}
+
+        <div class="dialog-actions">
+            {%- if editing %}
+            {{ button("Delete", variant="danger", class="mr-auto", attrs={"data-dialog-open": "entrance-sound-delete", "aria-haspopup": "dialog"}) }}
+            {%- endif %}
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {%- if editing %}
+            {{ button("Replace", variant="primary", type="submit", icon="upload") }}
+            {%- else %}
+            {{ button("Add", variant="primary", type="submit", attrs={"data-requires-twitch-user": ""}) }}
+            {%- endif %}
+        </div>
+    </form>
+</div>
+{%- if editing %}
+{{ confirm_dialog("entrance-sound-delete", "Delete entrance sound?",
+                  "%s's entrance sound and its file will be deleted." % sound.twitch_display_name,
+                  request.app.url_path_for("delete_entrance_sound", twitch_user_id=sound.twitch_user_id), "Delete",
+                  hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}
+{%- endif %}

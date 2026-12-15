@@ -1,0 +1,22 @@
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import twitch_user_field %}
+{#- Content of the sheet for adding an automatic shoutout (#record-editor-panel). -#}
+{%- set action = request.app.url_path_for("add_automatic_shoutout") -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title" id="record-editor-title">Add automatic shoutout</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="automatic-shoutout-editor">
+    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
+        <p class="text-fg-secondary">The bot gives the streamer a shoutout when they first chat in a stream.</p>
+        {{ twitch_user_field("twitch_username", "Streamer", request.app.url_path_for("validate_twitch_user"),
+                             value=username, id="automatic-shoutout-user", error=errors.get("twitch_username"),
+                             help="Enter the streamer's Twitch username.") }}
+        <div class="dialog-actions">
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {{ button("Add", variant="primary", type="submit", attrs={"data-requires-twitch-user": ""}) }}
+        </div>
+    </form>
+</div>

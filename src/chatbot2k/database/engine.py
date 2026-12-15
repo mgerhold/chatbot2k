@@ -629,7 +629,9 @@ class Database:
     ) -> None:
         """Add a pending soundboard clip."""
         with self._session() as s:
-            existing: Final = s.get(PendingSoundboardClip, name)
+            existing: Final = s.exec(
+                select(PendingSoundboardClip).where(func.lower(PendingSoundboardClip.name) == name.lower())
+            ).first()
             if existing is not None:
                 raise ValueError(f"PendingSoundboardClip '{name}' already exists")
             clip: Final = PendingSoundboardClip(

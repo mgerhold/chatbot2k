@@ -1,5 +1,5 @@
-"""Tests for the soundboard status indicator (green/red dot + tooltip) shown in the
-Soundboard tab label on the publicly visible main page."""
+"""Tests for the soundboard status ("Enabled on stream" / "Disabled on stream") shown next to the Soundboard tab
+on the publicly visible main page."""
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -51,23 +51,21 @@ def _make_client(*, is_soundboard_enabled: bool) -> TestClient:
     return TestClient(app)
 
 
-def test_shows_green_dot_and_enabled_tooltip_when_enabled() -> None:
+def test_shows_enabled_status_text_when_enabled() -> None:
     client = _make_client(is_soundboard_enabled=True)
 
     response = client.get("/")
 
     assert response.status_code == 200
-    assert 'class="status-dot enabled"' in response.text
-    assert "Soundboard is currently" in response.text
-    assert "enabled" in response.text.split("Soundboard is currently", 1)[1][:20]
+    assert 'data-state="on"' in response.text
+    assert "Enabled on stream" in response.text
 
 
-def test_shows_red_dot_and_disabled_tooltip_when_disabled() -> None:
+def test_shows_disabled_status_text_when_disabled() -> None:
     client = _make_client(is_soundboard_enabled=False)
 
     response = client.get("/")
 
     assert response.status_code == 200
-    assert 'class="status-dot disabled"' in response.text
-    assert "Soundboard is currently" in response.text
-    assert "disabled" in response.text.split("Soundboard is currently", 1)[1][:20]
+    assert 'data-state="off"' in response.text
+    assert "Disabled on stream" in response.text

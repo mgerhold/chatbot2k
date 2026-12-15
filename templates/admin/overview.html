@@ -1,0 +1,96 @@
+{% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import switch %}
+{% from "components/overlays.html" import confirm_dialog %}
+
+{% block title %}Admin - {{ bot_name }}{% endblock %}
+
+{#- Figma "Admin overview / Quick action": icon + title, one line of explanation, one action. -#}
+{% macro quick_action(icon_name, title, message, testid) -%}
+<section class="card flex flex-col items-start gap-3" data-testid="{{ testid }}">
+    <h3 class="flex items-center gap-2 text-h3">{{ icon(icon_name, class="flex-none text-accent") }}<span>{{ title }}</span></h3>
+    <p class="text-fg-secondary">{{ message }}</p>
+    {{ caller() }}
+</section>
+{%- endmacro %}
+
+{% block dashboard_content %}
+<div class="flex flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Broadcaster / Workspace</p>
+        <h1 class="text-h1 lg:text-display">Overview</h1>
+        <p class="text-fg-secondary">Review clips and manage what happens on stream.</p>
+    </header>
+
+    <section class="flex flex-col gap-3" aria-labelledby="live-controls-heading">
+        <h2 class="text-h2" id="live-controls-heading">Live controls</h2>
+        <div class="grid gap-3 md:grid-cols-2">
+            <section class="card flex flex-col items-start gap-3" data-testid="overview-pending-clips">
+                <h3 class="flex items-center gap-2 text-h3">
+                    {{ icon("queue", class="flex-none text-accent") }}
+                    <span><span data-pending-clips-count>{{ pending_clips_count }}</span>
+                        {{- " clip" if pending_clips_count == 1 else " clips" }} to review</span>
+                </h3>
+                <p class="text-fg-secondary">Preview new viewer submissions before they go live.</p>
+                {{ button("Review", variant="primary", href=request.app.url_path_for("admin_pending_clips")) }}
+            </section>
+
+            <section class="card flex flex-col gap-3" aria-labelledby="playback-heading">
+                <h3 class="text-h3" id="playback-heading">On-stream playback</h3>
+                <div class="card flex items-center gap-3 bg-background py-2" data-testid="soundboard-status">
+                    {{ icon("wave", class="flex-none text-fg-secondary") }}
+                    <div class="min-w-0 flex-1">
+                        {{ switch("is_enabled", "Soundboard", checked=is_soundboard_enabled, id="soundboard-switch",
+                                  status="Enabled" if is_soundboard_enabled else "Disabled",
+                                  attrs={"data-soundboard-switch": "", "data-testid": "soundboard-switch",
+                                         "data-url": request.app.url_path_for("set_soundboard_enabled"),
+                                         "data-events-url": request.app.url_path_for("soundboard_events")}) }}
+                    </div>
+                </div>
+                <p class="text-small text-fg-secondary">Updates live when changed here or from chat.</p>
+            </section>
+        </div>
+    </section>
+
+    <section class="flex flex-col gap-3" aria-labelledby="session-resets-heading">
+        <h2 class="text-h2" id="session-resets-heading">Session resets</h2>
+        <div class="grid gap-3 md:grid-cols-2">
+            {% call quick_action("play", "Entrance sounds", "Let configured entrance sounds play again this session.",
+                                 "reset-entrance-sounds") %}
+            {{ button("Reset session", attrs={"data-dialog-open": "reset-entrance-sounds-dialog", "aria-haspopup": "dialog"}) }}
+            {% endcall %}
+            {% call quick_action("user", "Automatic shoutouts", "Allow configured shoutouts to trigger again this session.",
+                                 "reset-automatic-shoutouts") %}
+            {{ button("Reset session", attrs={"data-dialog-open": "reset-automatic-shoutouts-dialog", "aria-haspopup": "dialog"}) }}
+            {% endcall %}
+        </div>
+    </section>
+
+    <section class="flex flex-col gap-3" aria-labelledby="sections-heading">
+        <h2 class="text-h2" id="sections-heading">All sections</h2>
+        <ul class="grid gap-3 md:grid-cols-2 xl:grid-cols-3" role="list">
+            {%- for section in sections %}
+            <li>
+                <a class="section-tile" href="{{ request.app.url_path_for(section.route_name) }}" data-testid="section-tile">
+                    <span class="min-w-0 flex-1 truncate">{{ section.label }}</span>
+                    <span class="font-mono text-small text-fg-secondary">
+                        <span{% if section.page == "pending_clips" %} data-pending-clips-count{% endif %}>{{ section.count }}</span> {{ section.unit }}
+                    </span>
+                    {{ icon("chevron", size="sm", class="flex-none -rotate-90 text-fg-secondary") }}
+                </a>
+            </li>
+            {%- endfor %}
+        </ul>
+    </section>
+</div>
+
+{{ confirm_dialog("reset-entrance-sounds-dialog", "Reset session?",
+                  "Anyone with an entrance sound can trigger it again this session. Your saved sounds won't change.",
+                  request.app.url_path_for("reset_entry_sounds_session") ~ "?return_to=overview", "Reset session",
+                  hx_attrs={"hx-swap": "none"}) }}
+{{ confirm_dialog("reset-automatic-shoutouts-dialog", "Reset session?",
+                  "Everyone with an automatic shoutout can get it again this session. Your saved shoutouts won't change.",
+                  request.app.url_path_for("reset_automatic_shoutouts_session") ~ "?return_to=overview", "Reset session",
+                  hx_attrs={"hx-swap": "none"}) }}
+{% endblock %}

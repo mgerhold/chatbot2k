@@ -13,7 +13,8 @@ from chatbot2k.app_state import AppState
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 
 
-def _get_timezone_and_locale(app_state: AppState) -> tuple[ZoneInfo, str]:
+def get_timezone_and_locale(app_state: AppState) -> tuple[ZoneInfo, str]:
+    """The configured time zone and locale (General Settings)."""
     timezone: Final = ZoneInfo(
         app_state.database.retrieve_configuration_setting_or_default(
             ConfigurationSettingKind.TIMEZONE,
@@ -28,13 +29,13 @@ def _get_timezone_and_locale(app_state: AppState) -> tuple[ZoneInfo, str]:
 
 
 def _get_current_time(app_state: AppState) -> str:
-    timezone, locale = _get_timezone_and_locale(app_state)
+    timezone, locale = get_timezone_and_locale(app_state)
     now: Final = datetime.now(timezone)
     return format_time(now, tzinfo=timezone, locale=locale)
 
 
 def _get_current_date(app_state: AppState) -> str:
-    timezone, locale = _get_timezone_and_locale(app_state)
+    timezone, locale = get_timezone_and_locale(app_state)
     now: Final = datetime.now(timezone)
     return format_date(now.date(), locale=locale)
 

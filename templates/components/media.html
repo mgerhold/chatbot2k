@@ -1,0 +1,76 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+
+{#- Clip player (Figma "Clip player"); behaviour in frontend/components/clip-player.js.
+
+    src:      URL of the clip.
+    label:    what is played, e.g. "!bonk" (used in the accessible button label "Play !bonk").
+    media:    "audio" or "video". Video clips show their first frame until they play (in compact players as a small
+              thumbnail next to the play button; it grows to the full width while the clip plays). Clicking the frame
+              plays the clip. While playing, there's a fullscreen button.
+    format:   optional format shown in the heading, e.g. "MP3".
+    compact:  only play/pause and the time (for dense list rows on mobile); no seek bar, no heading.
+    volume:   0.0–1.0. Applied to playback. With `volume_save_url`, a volume control (slider plus −/+) is shown and
+              every change is saved immediately (POST {"volume": 0.65} as JSON), with "Saved" / "not saved" feedback.
+    duration: optional duration in seconds, if known (otherwise it's shown after the first playback).
+    unsupported: the browser can't play this file type: shows a link to open the file instead. -#}
+{% macro clip_player(src, label="clip", media="audio", format=None, compact=False, volume=None, volume_save_url=None,
+                     duration=None, unsupported=False, id=None, class="") -%}
+{%- if unsupported -%}
+<div class="clip-player{% if compact %} clip-player-compact{% endif %}{% if class %} {{ class }}{% endif %}">
+    <a class="btn btn-secondary" href="{{ src }}" target="_blank" rel="noopener">{{ icon("external") }}<span>Open file</span></a>
+</div>
+{%- else -%}
+<div class="clip-player{% if compact %} clip-player-compact{% endif %}{% if class %} {{ class }}{% endif %}"
+     data-clip-player data-src="{{ src }}" data-media="{{ media }}" data-label="{{ label }}"
+     {%- if id %} id="{{ id }}"{% endif %}
+     {%- if volume is not none %} data-volume="{{ volume }}"{% endif %}
+     {%- if duration %} data-duration="{{ duration }}"{% endif %}
+     {%- if compact %} data-time-compact{% endif %}>
+    {%- if not compact and (media == "video" or volume_save_url) %}
+    <div class="clip-player-heading">
+        <span>{{ "Video" if media == "video" else "Audio" }}</span>
+        {%- if format %}<span>{{ format }}</span>{% endif %}
+    </div>
+    {%- endif %}
+    {%- if media == "video" %}
+    <div class="clip-player-video" data-clip-video-slot>
+        <div class="clip-player-poster" data-clip-poster aria-hidden="true"></div>
+        {{ button("Fullscreen", variant="icon", icon="expand", icon_only=True, attrs={"data-clip-fullscreen": ""}) }}
+    </div>
+    {%- endif %}
+    <div class="clip-player-transport">
+        <button type="button" class="btn btn-icon" data-clip-toggle aria-pressed="false" aria-label="Play {{ label }}">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#play"></use></svg>
+        </button>
+        {%- if not compact %}
+        <input type="range" class="range flex-1 min-w-0" min="0" max="0" step="0.01" value="0" disabled
+               data-clip-seek aria-label="Position in {{ label }}">
+        {%- endif %}
+        <span class="clip-player-time" data-clip-time>{{ "–:––" if compact else "0:00 / –:––" }}</span>
+    </div>
+    {%- if volume_save_url %}
+    {{ volume_control(volume if volume is not none else 1.0, save_url=volume_save_url, label=label) }}
+    {%- endif %}
+</div>
+{%- endif -%}
+{%- endmacro %}
+
+{#- Volume control (0–100 %): slider plus −/+ buttons in steps of 5 %. Used inside an admin clip player. -#}
+{% macro volume_control(volume, save_url=None, label="clip") -%}
+{%- set percent = (volume * 100) | round | int -%}
+{%- set id = "volume-" ~ (label | replace("!", "") | replace(" ", "-")) -%}
+<div class="volume-control" data-volume-control{% if save_url %} data-save-url="{{ save_url }}"{% endif %}>
+    <div class="volume-control-header">
+        <label for="{{ id }}">Volume</label>
+        <span class="volume-control-value" data-volume-value aria-hidden="true">{{ percent }}%</span>
+    </div>
+    {{ button("Decrease volume", variant="secondary", icon="minus", icon_only=True, attrs={"data-volume-step": "-5"}) }}
+    <input type="range" class="range" id="{{ id }}" min="0" max="100" step="1" value="{{ percent }}"
+           data-volume-input aria-valuetext="{{ percent }}%" style="--range-fill: {{ percent }}%">
+    {{ button("Increase volume", variant="secondary", icon="plus", icon_only=True, attrs={"data-volume-step": "5"}) }}
+    <p class="volume-control-status" data-volume-status role="status" aria-live="polite" hidden>
+        {{ icon("check", size="sm") }}<span data-volume-status-text></span>
+    </p>
+</div>
+{%- endmacro %}

@@ -1,0 +1,12 @@
+{% from "components/lists.html" import record %}
+{#- The constants as record cards. `oob`: replaces the list's content out of band (after adding, saving or
+    deleting a constant). -#}
+<div id="constant-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
+    {%- for constant in constants %}
+    {% call record(request.app.url_path_for("constant_editor", constant_name=constant.name), "Edit {%s}" % constant.name,
+                   search=constant.name ~ " " ~ constant.text, testid="constant") %}
+    <code class="command-chip">{{ "{" ~ constant.name ~ "}" }}</code>
+    <p class="mt-2 line-clamp-2 break-words text-small text-fg-secondary">{{ constant.text }}</p>
+    {% endcall %}
+    {%- endfor %}
+</div>

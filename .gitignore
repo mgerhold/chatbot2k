@@ -19,3 +19,4 @@ storage/
 .coverage
 data/
 node_modules/
+test-results/

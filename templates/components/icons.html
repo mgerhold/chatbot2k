@@ -1,0 +1,6 @@
+{#- Outline icons from static/icons.svg (Figma component "Icon / Outline").
+    Decorative by default (hidden from screen readers); pass `label` when the icon carries meaning on its own. -#}
+{% macro icon(name, size="md", class="", label=None) -%}
+<svg class="icon{% if size == 'sm' %} icon-sm{% elif size == 'xs' %} icon-xs{% endif %}{% if class %} {{ class }}{% endif %}"
+     {% if label %}role="img" aria-label="{{ label }}"{% else %}aria-hidden="true"{% endif %}><use href="/static/icons.svg#{{ name }}"></use></svg>
+{%- endmacro %}

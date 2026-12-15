@@ -1,0 +1,20 @@
+{% from "components/lists.html" import record %}
+{% from "components/badges.html" import avatar %}
+{#- The live notifications as record cards. `oob`: replaces the list's content out of band (after a change). -#}
+<div id="live-notification-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
+    {%- for channel in channels %}
+    {% call record(request.app.url_path_for("live_notification_editor", channel_id=channel.notification_channel_id),
+                   "Edit the live notifications for " ~ channel.broadcaster_name,
+                   search=channel.broadcaster_name ~ " " ~ channel.target_channel ~ " " ~ channel.text_template,
+                   testid="live-notification") %}
+    <div class="flex min-w-0 items-center gap-3">
+        {{ avatar(channel.broadcaster_profile_image_url or None, size=32) }}
+        <div class="min-w-0">
+            <p class="truncate font-semibold">{{ channel.broadcaster_name }}</p>
+            <p class="truncate text-small text-fg-secondary">to #{{ channel.target_channel }}</p>
+        </div>
+    </div>
+    <p class="mt-2 line-clamp-2 break-words text-small text-fg-secondary">{{ channel.text_template }}</p>
+    {% endcall %}
+    {%- endfor %}
+</div>

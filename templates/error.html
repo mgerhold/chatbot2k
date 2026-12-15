@@ -1,83 +1,43 @@
 {% extends "base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
 
-{% block title %}Error - {{ bot_name }}{% endblock %}
+{%- set titles = {
+    400: "That didn't work",
+    401: "Please sign in",
+    403: "No access",
+    404: "Page not found",
+    405: "That didn't work",
+    413: "That file is too large",
+    422: "That didn't work",
+    500: "Something went wrong",
+    503: "Temporarily unavailable",
+} -%}
+{%- set title = titles.get(status_code, "Something went wrong" if status_code >= 500 else "That didn't work") -%}
+
+{% block title %}{{ title }} — {{ bot_name }}{% endblock %}
 
 {% block content %}
-<section class="content-section">
-    <div class="error-container">
-        <div class="error-icon">⚠️</div>
-        <h2 class="error-title">{{ error_detail }}</h2>
-        <div class="error-actions">
-            <a href="javascript:history.back()" class="button">Go Back</a>
-            <a href="/" class="button button-primary">Go to Home</a>
+<div class="flex min-h-[50vh] items-center justify-center">
+    <section class="card flex w-full max-w-md flex-col items-center gap-4 px-6 py-8 text-center" aria-labelledby="error-heading"
+             data-testid="error-page">
+        <span class="flex size-12 items-center justify-center rounded-full bg-raised text-warning">{{ icon("alert") }}</span>
+        <div class="flex flex-col gap-2">
+            <p class="eyebrow">Error {{ status_code }}</p>
+            <h1 class="text-h1" id="error-heading">{{ title }}</h1>
+            {%- if error_detail and error_detail != title %}
+            <p class="text-fg-secondary break-words" data-testid="error-detail">{{ error_detail }}</p>
+            {%- endif %}
+            {%- if status_code == 404 %}
+            <p class="text-fg-secondary">The link may be broken, or the page may have moved.</p>
+            {%- elif status_code >= 500 %}
+            <p class="text-fg-secondary">This is a problem on our side. Try again in a moment.</p>
+            {%- endif %}
         </div>
-    </div>
-</section>
-
-<style>
-    .content-section {
-        padding: 2rem 1rem;
-        max-width: 800px;
-        margin: 0 auto;
-    }
-
-    .error-container {
-        text-align: center;
-        padding: 3rem 2rem;
-        background: rgba(255, 255, 255, 0.05);
-        border-radius: 8px;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-    }
-
-    .error-icon {
-        font-size: 4rem;
-        margin-bottom: 1rem;
-    }
-
-    .error-title {
-        font-size: 1.5rem;
-        margin-bottom: 1rem;
-        color: var(--accent);
-    }
-
-    .error-message {
-        font-size: 1rem;
-        margin-bottom: 2rem;
-        color: rgba(255, 255, 255, 0.8);
-        line-height: 1.6;
-    }
-
-    .error-actions {
-        display: flex;
-        gap: 1rem;
-        justify-content: center;
-        flex-wrap: wrap;
-    }
-
-    .button {
-        padding: 0.75rem 1.5rem;
-        border-radius: 4px;
-        text-decoration: none;
-        font-weight: 500;
-        transition: all 0.2s;
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        background: rgba(255, 255, 255, 0.05);
-        color: white;
-        display: inline-block;
-    }
-
-    .button:hover {
-        background: rgba(255, 255, 255, 0.1);
-        border-color: rgba(255, 255, 255, 0.3);
-    }
-
-    .button-primary {
-        background: var(--accent);
-        border-color: var(--accent);
-    }
-
-    .button-primary:hover {
-        opacity: 0.9;
-    }
-</style>
+        <div class="grid w-full gap-2 sm:grid-cols-2">
+            {{ button("Go back", attrs={"data-history-back": "", "hidden": True}) }}
+            {{ button("Go to home", variant="primary", href="/") }}
+        </div>
+    </section>
+</div>
 {% endblock %}

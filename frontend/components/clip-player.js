@@ -1,0 +1,418 @@
+// Clip player (markup: `clip_player` in templates/components/media.html).
+//
+// - One shared media element plays every clip on the page, so only one clip plays at a time and lists of 100+
+//   clips don't create 100+ media elements. Video clips get the shared element moved into their preview slot.
+// - The volume goes through the Web Audio API (a GainNode). Setting `HTMLMediaElement.volume` has no effect on
+//   iPhones, so the browser's own volume control can't be used for the per-clip volume.
+// - Video clips show their first frame until they play: a muted preview <video> per clip, created only when the
+//   player comes near the viewport (it loads just the start of the file). Clicking it plays the clip. Its metadata
+//   also tells the duration.
+// - Otherwise, the duration is only known after a clip has been loaded once; until then the player shows "–:––".
+// - An admin player can contain a volume control (`[data-volume-control]`). With `data-save-url`, every change is
+//   saved right away (debounced) and the result is shown next to the slider.
+
+let media = null;
+let audioContext = null;
+let gainNode = null;
+let activePlayer = null;
+const wideScreen = window.matchMedia("(width >= 64rem)");
+
+function formatTime(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) {
+        return "–:––";
+    }
+    const whole = Math.floor(seconds);
+    return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+function getMedia() {
+    if (!media) {
+        media = document.createElement("video");
+        media.preload = "metadata";
+        media.playsInline = true;
+        media.setAttribute("playsinline", "");
+        media.addEventListener("timeupdate", render);
+        media.addEventListener("durationchange", render);
+        media.addEventListener("loadedmetadata", () => {
+            if (activePlayer) {
+                activePlayer.dataset.duration = String(media.duration);
+            }
+            render();
+        });
+        media.addEventListener("play", render);
+        media.addEventListener("pause", render);
+        media.addEventListener("ended", () => {
+            media.currentTime = 0;
+            render();
+        });
+        media.addEventListener("error", () => {
+            if (activePlayer) {
+                activePlayer.dataset.state = "error";
+                setTime(activePlayer, "Can't play this clip");
+            }
+            render();
+        });
+        // Not displayed until a video clip plays; audio clips play from this element while it's detached.
+        media.hidden = true;
+        document.body.append(media);
+    }
+    return media;
+}
+
+// Routing the element through the Web Audio API requires a user gesture, so this runs on the first click on play.
+function ensureAudioGraph() {
+    if (audioContext) {
+        return;
+    }
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) {
+        return;
+    }
+    audioContext = new AudioContextClass();
+    const source = audioContext.createMediaElementSource(getMedia());
+    gainNode = audioContext.createGain();
+    source.connect(gainNode).connect(audioContext.destination);
+}
+
+function volumeOf(player) {
+    const volume = Number(player.dataset.volume ?? 1);
+    return Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
+}
+
+function applyVolume() {
+    if (!activePlayer) {
+        return;
+    }
+    const volume = volumeOf(activePlayer);
+    if (gainNode) {
+        gainNode.gain.value = volume;
+    } else {
+        // Fallback without Web Audio (works everywhere except on iPhones).
+        getMedia().volume = volume;
+    }
+}
+
+function setTime(player, text) {
+    const time = player.querySelector("[data-clip-time]");
+    if (time) {
+        time.textContent = text;
+    }
+}
+
+function renderPlayer(player) {
+    const isActive = player === activePlayer;
+    const element = getMedia();
+    const playing = isActive && !element.paused && !element.ended;
+    const toggle = player.querySelector("[data-clip-toggle]");
+    if (toggle) {
+        toggle.setAttribute("aria-pressed", String(playing));
+        toggle.setAttribute("aria-label", `${playing ? "Pause" : "Play"} ${player.dataset.label || "clip"}`);
+        toggle.querySelector("use")?.setAttribute("href", `/static/icons.svg#${playing ? "pause" : "play"}`);
+    }
+    if (player.dataset.state === "error" && isActive) {
+        return;
+    }
+    const duration = isActive && Number.isFinite(element.duration) ? element.duration : Number(player.dataset.duration);
+    const current = isActive ? element.currentTime : 0;
+    const seek = player.querySelector("[data-clip-seek]");
+    if (seek) {
+        seek.max = Number.isFinite(duration) && duration > 0 ? String(duration) : "0";
+        seek.disabled = !(Number.isFinite(duration) && duration > 0);
+        if (document.activeElement !== seek || !isActive) {
+            seek.value = String(current);
+        }
+        const fill = Number.isFinite(duration) && duration > 0 ? (current / duration) * 100 : 0;
+        seek.style.setProperty("--range-fill", `${fill}%`);
+        seek.setAttribute("aria-valuetext", `${formatTime(current)} of ${formatTime(duration)}`);
+    }
+    // Rows of the soundboard libraries show only one time on mobile, where they have no seek bar either.
+    const compact =
+        player.hasAttribute("data-time-compact") || (player.classList.contains("clip-player-row") && !wideScreen.matches);
+    if (compact) {
+        setTime(player, playing || current > 0 ? formatTime(current) : formatTime(duration));
+    } else {
+        setTime(player, `${formatTime(current)} / ${formatTime(duration)}`);
+    }
+}
+
+function render() {
+    if (activePlayer) {
+        if (!activePlayer.isConnected) {
+            // The player was removed (e.g. by an htmx swap): stop playback.
+            getMedia().pause();
+            activePlayer = null;
+            return;
+        }
+        if (!getMedia().paused) {
+            activePlayer.dataset.active = "";
+        }
+        renderPlayer(activePlayer);
+    }
+}
+
+function deactivate(player) {
+    delete player.dataset.active;
+    if (player.dataset.state === "error") {
+        delete player.dataset.state;
+    }
+    renderPlayer(player);
+}
+
+function activate(player) {
+    const element = getMedia();
+    if (activePlayer && activePlayer !== player) {
+        element.pause();
+        deactivate(activePlayer);
+    }
+    activePlayer = player;
+    player.dataset.active = "";
+    if (element.dataset.src !== player.dataset.src) {
+        element.dataset.src = player.dataset.src;
+        element.src = player.dataset.src;
+    }
+    const slot = player.querySelector("[data-clip-video-slot]");
+    if (player.dataset.media === "video" && slot) {
+        element.hidden = false;
+        slot.prepend(element);
+    } else {
+        element.hidden = true;
+        if (element.parentElement !== document.body) {
+            document.body.append(element);
+        }
+    }
+    applyVolume();
+}
+
+async function toggle(player) {
+    const element = getMedia();
+    if (player === activePlayer && !element.paused) {
+        element.pause();
+        return;
+    }
+    ensureAudioGraph();
+    activate(player);
+    try {
+        if (audioContext?.state === "suspended") {
+            await audioContext.resume();
+        }
+        await element.play();
+    } catch (error) {
+        if (error?.name !== "AbortError") {
+            player.dataset.state = "error";
+            setTime(player, "Can't play this clip");
+        }
+    }
+    render();
+}
+
+/** Stops playback if the playing clip is inside `root` (e.g. its card is about to be removed or hidden). */
+export function stopClipsIn(root) {
+    if (!activePlayer || !root.contains(activePlayer)) {
+        return;
+    }
+    const element = getMedia();
+    element.pause();
+    element.hidden = true;
+    document.body.append(element);
+    const player = activePlayer;
+    activePlayer = null;
+    deactivate(player);
+}
+
+// --- First frame of video clips ------------------------------------------------------------------------------------
+
+function loadPoster(poster) {
+    const player = poster.closest("[data-clip-player]");
+    if (!player || poster.querySelector("video")) {
+        return;
+    }
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute("playsinline", "");
+    video.preload = "metadata";
+    video.disablePictureInPicture = true;
+    video.tabIndex = -1;
+    video.addEventListener("loadedmetadata", () => {
+        if (Number.isFinite(video.duration) && !player.dataset.duration) {
+            player.dataset.duration = String(video.duration);
+            renderPlayer(player);
+        }
+    });
+    // The media fragment makes browsers (Safari in particular) show the first frame instead of an empty box.
+    video.src = `${player.dataset.src}#t=0.001`;
+    poster.append(video);
+}
+
+const posterObserver =
+    "IntersectionObserver" in window
+        ? new IntersectionObserver(
+              (entries) => {
+                  for (const entry of entries) {
+                      if (entry.isIntersecting) {
+                          posterObserver.unobserve(entry.target);
+                          loadPoster(entry.target);
+                      }
+                  }
+              },
+              { rootMargin: "300px" },
+          )
+        : null;
+
+// --- Volume control ---------------------------------------------------------------------------------------------
+
+const saveTimers = new WeakMap();
+
+function setVolumeStatus(control, state, text) {
+    const status = control.querySelector("[data-volume-status]");
+    if (!status) {
+        return;
+    }
+    status.dataset.state = state;
+    status.querySelector("[data-volume-status-text]").textContent = text;
+    status.querySelector("use")?.setAttribute("href", `/static/icons.svg#${state === "saved" ? "check" : state === "error" ? "alert" : "spin"}`);
+    status.querySelector(".icon")?.classList.toggle("icon-spin", state === "saving");
+    status.hidden = false;
+}
+
+async function saveVolume(control, volume) {
+    const url = control.dataset.saveUrl;
+    if (!url) {
+        return;
+    }
+    setVolumeStatus(control, "saving", "Saving…");
+    try {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ volume }),
+        });
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        setVolumeStatus(control, "saved", "Saved");
+        // E.g. the clip's row in the library plays with the new volume as well.
+        const src = control.closest("[data-clip-player]")?.dataset.src;
+        for (const player of document.querySelectorAll("[data-clip-player]")) {
+            if (src && player.dataset.src === src) {
+                player.dataset.volume = String(volume);
+            }
+        }
+    } catch {
+        setVolumeStatus(control, "error", "Volume not saved. Try adjusting it again.");
+    }
+}
+
+function setVolume(control, percent, { save = true } = {}) {
+    const clamped = Math.min(100, Math.max(0, Math.round(percent)));
+    const input = control.querySelector("[data-volume-input]");
+    input.value = String(clamped);
+    input.style.setProperty("--range-fill", `${clamped}%`);
+    input.setAttribute("aria-valuetext", `${clamped}%`);
+    control.querySelector("[data-volume-value]").textContent = `${clamped}%`;
+
+    const player = control.closest("[data-clip-player]");
+    if (player) {
+        player.dataset.volume = String(clamped / 100);
+        if (player === activePlayer) {
+            applyVolume();
+        }
+    }
+    if (save) {
+        window.clearTimeout(saveTimers.get(control));
+        saveTimers.set(
+            control,
+            window.setTimeout(() => saveVolume(control, clamped / 100), 400),
+        );
+    }
+}
+
+// --- Initialisation ---------------------------------------------------------------------------------------------
+
+export function initClipPlayers() {
+    document.addEventListener("click", (event) => {
+        const toggleButton = event.target.closest("[data-clip-toggle]");
+        if (toggleButton) {
+            const player = toggleButton.closest("[data-clip-player]");
+            if (player) {
+                toggle(player);
+            }
+            return;
+        }
+        const poster = event.target.closest("[data-clip-poster]");
+        if (poster) {
+            const player = poster.closest("[data-clip-player]");
+            if (player) {
+                toggle(player);
+            }
+            return;
+        }
+        const fullscreenButton = event.target.closest("[data-clip-fullscreen]");
+        if (fullscreenButton) {
+            const element = getMedia();
+            if (element.requestFullscreen) {
+                element.requestFullscreen().catch(() => {});
+            } else if (element.webkitEnterFullscreen) {
+                element.webkitEnterFullscreen();
+            }
+            return;
+        }
+        const stepButton = event.target.closest("[data-volume-step]");
+        if (stepButton) {
+            const control = stepButton.closest("[data-volume-control]");
+            const input = control?.querySelector("[data-volume-input]");
+            if (input) {
+                setVolume(control, Number(input.value) + Number(stepButton.dataset.volumeStep));
+            }
+        }
+    });
+
+    // Content that htmx replaces mustn't keep playing (a detached media element would go on playing).
+    document.body.addEventListener("htmx:beforeSwap", (event) => {
+        if (event.detail.target instanceof Element) {
+            stopClipsIn(event.detail.target);
+        }
+    });
+
+    wideScreen.addEventListener("change", () => {
+        for (const player of document.querySelectorAll(".clip-player-row")) {
+            renderPlayer(player);
+        }
+    });
+
+    document.addEventListener("input", (event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLInputElement)) {
+            return;
+        }
+        if (target.matches("[data-clip-seek]")) {
+            const player = target.closest("[data-clip-player]");
+            if (player && player === activePlayer) {
+                getMedia().currentTime = Number(target.value);
+            }
+            target.style.setProperty("--range-fill", `${(Number(target.value) / Number(target.max || 1)) * 100}%`);
+        } else if (target.matches("[data-volume-input]")) {
+            setVolume(target.closest("[data-volume-control]"), Number(target.value));
+        }
+    });
+}
+
+/** Initialises players inside freshly inserted content. */
+export function initClipPlayerContent(root) {
+    for (const player of root.querySelectorAll("[data-clip-player]")) {
+        renderPlayer(player);
+    }
+    for (const poster of root.querySelectorAll("[data-clip-poster]")) {
+        if (posterObserver) {
+            posterObserver.observe(poster);
+        } else {
+            loadPoster(poster);
+        }
+    }
+    for (const control of root.querySelectorAll("[data-volume-control]")) {
+        const input = control.querySelector("[data-volume-input]");
+        if (input) {
+            setVolume(control, Number(input.value), { save: false });
+        }
+    }
+}

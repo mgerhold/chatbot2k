@@ -16,11 +16,13 @@ from fastapi import HTTPException
 from fastapi import Request
 from fastapi.routing import APIRouter
 from pydantic import BaseModel
+from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.responses import StreamingResponse
 from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
+from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
 from chatbot2k.dependencies import get_app_state
@@ -39,7 +41,13 @@ from chatbot2k.types.template_contexts import SortOrder
 from chatbot2k.types.template_contexts import SoundboardCommand
 from chatbot2k.types.template_contexts import SoundboardSortBy
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.htmx import Toast
+from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import is_htmx_request
+from chatbot2k.utils.htmx import trigger_toast
 from chatbot2k.utils.markdown import markdown_to_sanitized_html
+from chatbot2k.utils.soundboard import format_upload_date
+from chatbot2k.utils.soundboard import get_clip_media
 from chatbot2k.utils.soundboard import get_soundboard_clip_uploaded_at
 from chatbot2k.utils.soundboard import sort_order_to_reverse
 from chatbot2k.utils.sse import sse_encode
@@ -88,17 +96,8 @@ async def _fetch_script_source(
         return None
 
 
-@router.get("/", name="main_page")
-async def show_main_page(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    common_context: Annotated[CommonContext, Depends(get_common_context)],
-    section: MainPageSection = MainPageSection.COMMANDS,
-    sort_by: SoundboardSortBy = SoundboardSortBy.NAME,
-    order: SortOrder = SortOrder.ASC,
-) -> Response:
-    commands: Final = sorted(
+def _commands(app_state: AppState) -> list[Command]:
+    return sorted(
         (
             Command(
                 aliases=handler.usages,
@@ -110,89 +109,110 @@ async def show_main_page(
         ),
         key=lambda x: x.aliases[0],
     )
-    # Fetch script commands and their source code (from URL if needed).
-    script_commands_data: Final[list[ScriptCommandData]] = []
-    for handler in app_state.command_handlers:
-        if not isinstance(handler, ScriptCommandHandler):
-            continue
-        script = app_state.database.get_script(handler.name)
-        if script is None:
-            logger.error(f"Script command handler '{handler.name}' has no associated script in the database.")
-            continue
-        script_commands_data.append(
-            ScriptCommandData(
-                command=handler.name,
-                aliases=handler.usages,
-                source_code=(
-                    await _fetch_script_source(script.source_code, app_state)
-                    if _looks_like_url(script.source_code)
-                    else script.source_code
-                ),
-                source_code_url=script.source_code if _looks_like_url(script.source_code) else None,
-            )
-        )
 
-    script_commands: Final = sorted(script_commands_data, key=lambda x: x.aliases[0])
-    constants: Final = sorted(
-        (
-            Constant(
-                name=constant.name,
-                text=constant.text,
-            )
-            for constant in app_state.database.get_constants()
-        ),
+
+async def _script_command_data(
+    app_state: AppState,
+    handler: ScriptCommandHandler,
+) -> Optional[ScriptCommandData]:
+    """The script behind a script command, with its source code (fetched from its URL unless cached)."""
+    script: Final = app_state.database.get_script(handler.name)
+    if script is None:
+        logger.error(f"Script command handler '{handler.name}' has no associated script in the database.")
+        return None
+    is_url: Final = _looks_like_url(script.source_code)
+    return ScriptCommandData(
+        command=handler.name,
+        aliases=handler.usages,
+        source_code=await _fetch_script_source(script.source_code, app_state) if is_url else script.source_code,
+        source_code_url=script.source_code if is_url else None,
+    )
+
+
+async def _script_commands(app_state: AppState) -> list[ScriptCommandData]:
+    script_commands: Final[list[ScriptCommandData]] = []
+    for handler in app_state.command_handlers:
+        if isinstance(handler, ScriptCommandHandler):
+            data = await _script_command_data(app_state, handler)
+            if data is not None:
+                script_commands.append(data)
+    return sorted(script_commands, key=lambda x: x.aliases[0])
+
+
+def _constants(app_state: AppState) -> list[Constant]:
+    return sorted(
+        (Constant(name=constant.name, text=constant.text) for constant in app_state.database.get_constants()),
         key=lambda x: x.name,
     )
-    unsorted_soundboard_commands: Final = [
-        SoundboardCommand(
-            command=handler.name,  # Not used in template.
-            aliases=handler.usages,
-            clip_url=handler.clip_url,
-            uploader_twitch_login=handler.uploader_twitch_login,
-            uploader_twitch_display_name=handler.uploader_twitch_display_name,
-            volume=handler.volume,
-            uploaded_at=get_soundboard_clip_uploaded_at(Path(handler.clip_url).name),
+
+
+def _dictionary_entries(app_state: AppState) -> list[DictionaryEntry]:
+    return sorted(
+        (
+            DictionaryEntry(word=word, explanation=markdown_to_sanitized_html(explanation))
+            for word, explanation in app_state.dictionary.as_dict().items()
+        ),
+        key=lambda x: x.word.lower(),
+    )
+
+
+def _soundboard_commands(app_state: AppState, sort_by: SoundboardSortBy, order: SortOrder) -> list[SoundboardCommand]:
+    timezone, locale = get_timezone_and_locale(app_state)
+    unsorted_soundboard_commands: Final[list[SoundboardCommand]] = []
+    for handler in app_state.command_handlers:
+        if not isinstance(handler, ClipHandler):
+            continue
+        filename = Path(handler.clip_url).name
+        uploaded_at = get_soundboard_clip_uploaded_at(filename)
+        clip_media = get_clip_media(filename)
+        unsorted_soundboard_commands.append(
+            SoundboardCommand(
+                command=handler.name,
+                aliases=handler.usages,
+                clip_url=handler.clip_url,
+                uploader_twitch_login=handler.uploader_twitch_login,
+                uploader_twitch_display_name=handler.uploader_twitch_display_name,
+                volume=handler.volume,
+                uploaded_at=uploaded_at,
+                uploaded_at_display=format_upload_date(uploaded_at, timezone, locale),
+                media=clip_media.media,
+                format=clip_media.format,
+                playable=clip_media.playable,
+            )
         )
-        for handler in app_state.command_handlers
-        if isinstance(handler, ClipHandler)
-    ]
 
     reverse: Final = sort_order_to_reverse(order)
-    soundboard_commands: list[SoundboardCommand]
     match sort_by:
         case SoundboardSortBy.NAME:
-            soundboard_commands = sorted(
-                unsorted_soundboard_commands,
-                key=lambda cmd: cmd.aliases[0].lower(),
-                reverse=reverse,
-            )
+            return sorted(unsorted_soundboard_commands, key=lambda cmd: cmd.aliases[0].lower(), reverse=reverse)
         case SoundboardSortBy.DATE:
-            soundboard_commands = sorted(
+            return sorted(
                 unsorted_soundboard_commands,
                 key=lambda cmd: cmd.uploaded_at or datetime.min.replace(tzinfo=UTC),
                 reverse=reverse,
             )
 
-    # Turn dictionary mapping into rows and sanitize description as Markdown
-    raw_dict: Final = app_state.dictionary.as_dict()  # {word: explanation}
-    dictionary_entries: Final = sorted(
-        (
-            DictionaryEntry(
-                word=word,
-                explanation=markdown_to_sanitized_html(expl),
-            )
-            for word, expl in raw_dict.items()
-        ),
-        key=lambda x: x.word.lower(),
-    )
 
+@router.get("/", name="main_page")
+async def show_main_page(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    section: MainPageSection = MainPageSection.COMMANDS,
+    sort_by: SoundboardSortBy = SoundboardSortBy.NAME,
+    order: SortOrder = SortOrder.ASC,
+) -> Response:
+    """The public reference page. Each section is its own page (`?section=`); only the shown one is loaded."""
     context: Final = MainPageContext(
         **common_context.model_dump(),
-        commands=commands,
-        dictionary_entries=dictionary_entries,
-        constants=constants,
-        script_commands=script_commands,
-        soundboard_commands=soundboard_commands,
+        commands=_commands(app_state) if section == MainPageSection.COMMANDS else [],
+        dictionary_entries=_dictionary_entries(app_state) if section == MainPageSection.DICTIONARY else [],
+        constants=_constants(app_state) if section == MainPageSection.CONSTANTS else [],
+        script_commands=await _script_commands(app_state) if section == MainPageSection.SCRIPTS else [],
+        soundboard_commands=(
+            _soundboard_commands(app_state, sort_by, order) if section == MainPageSection.SOUNDBOARD else []
+        ),
         active_section=section,
         sort_by=sort_by,
         order=order,
@@ -289,10 +309,15 @@ async def soundboard_events(
 
 @router.post("/api/refresh-source-code/{script_name:path}", name="refresh_source_code")
 async def refresh_script_source_code(
+    request: Request,
     script_name: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
     _: Annotated[UserInfo, Depends(get_broadcaster_user)],  # Require broadcaster permissions.
-) -> None:
+) -> Response:
+    """Fetches a script's source code from its URL again. With htmx, the answer is the script's card: with the new
+    source, or with the saved source and an error. Without htmx, redirects to the Scripts section."""
     normalized_name: Final = script_name.removeprefix("!").lower()
     handler: Final = next(
         (command for command in app_state.command_handlers if command.name.lower() == normalized_name),
@@ -316,8 +341,25 @@ async def refresh_script_source_code(
         app_state=app_state,
         force_refresh=True,
     )
-    if fetched_source is None:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to fetch source code for script command '{script_name}'.",
-        )
+
+    if not is_htmx_request(request):
+        if fetched_source is None:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to fetch source code for script command '{script_name}'.",
+            )
+        return RedirectResponse(f"{request.url_for('main_page')}?section=scripts", status_code=303)
+
+    script_data: Final = await _script_command_data(app_state, handler)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="partials/script_card.html",
+        context={
+            **common_context.model_dump(),
+            "script": script_data.model_dump() if script_data is not None else None,
+            "refresh_failed": fetched_source is None,
+        },
+    )
+    if fetched_source is not None:
+        trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"!{handler.name} refreshed."))
+    return response

@@ -1,562 +1,210 @@
 {% extends "base.html" %}
-{% from "_macros.html" import avatar_header, commands_table, dictionary_table, constants_table %}
+{% from "components/icons.html" import icon %}
+{% from "components/badges.html" import command_chip, permission_badge %}
+{% from "components/feedback.html" import empty_state, alert %}
 
 {% block title %}{{ bot_name }} Commands & Dictionary{% endblock %}
 
-{# Enable the 3rd, 4th, and 5th tabs with the same selected styling/behavior as the others #}
-{% block head_extra %}
-<style>
-    /* Show the Constants panel when its radio is checked */
-    #tab-constants:checked ~ .tab-panels #panel-constants { display: block; }
-    /* Apply the "selected" look to the Constants tab label */
-    #tab-constants:checked ~ .tablist #label-constants {
-      opacity: 1;
-      box-shadow: 0 -1px 0 var(--accent) inset, 0 2px 12px rgba(0,0,0,0.35);
-      background: linear-gradient(180deg, #101a33, #0b1322);
-    }
+{%- set sections = [
+    ("commands", "Commands"),
+    ("constants", "Constants"),
+    ("scripts", "Scripts"),
+    ("dictionary", "Dictionary"),
+    ("soundboard", "Soundboard"),
+] -%}
+{%- set main_page_url = request.app.url_path_for("main_page") -%}
 
-    /* Show the Scripts panel when its radio is checked */
-    #tab-scripts:checked ~ .tab-panels #panel-scripts { display: block; }
-    /* Apply the "selected" look to the Scripts tab label */
-    #tab-scripts:checked ~ .tablist #label-scripts {
-      opacity: 1;
-      box-shadow: 0 -1px 0 var(--accent) inset, 0 2px 12px rgba(0,0,0,0.35);
-      background: linear-gradient(180deg, #101a33, #0b1322);
-    }
+{#- Section heading with an optional count on the right ("3 commands"), updated by frontend/components/library.js. -#}
+{% macro section_header(title, description, count=None, noun=None, noun_plural=None) -%}
+<div class="flex flex-col gap-1">
+    <div class="flex items-baseline justify-between gap-3">
+        <h2 class="text-h1" id="section-heading">{{ title }}</h2>
+        {%- if count is not none %}
+        <span class="flex-none font-mono text-small text-fg-secondary" data-library-count>{{ count }} {{ noun if count == 1 else noun_plural }}</span>
+        {%- endif %}
+    </div>
+    <p class="text-fg-secondary">{{ description }}</p>
+</div>
+{%- endmacro %}
 
-    /* Show the Soundboard panel when its radio is checked */
-    #tab-soundboard:checked ~ .tab-panels #panel-soundboard { display: block; }
-    /* Apply the "selected" look to the Soundboard tab label */
-    #tab-soundboard:checked ~ .tablist #label-soundboard {
-      opacity: 1;
-      box-shadow: 0 -1px 0 var(--accent) inset, 0 2px 12px rgba(0,0,0,0.35);
-      background: linear-gradient(180deg, #101a33, #0b1322);
-    }
+{% macro search_field(id, label) -%}
+<div class="relative flex-1">
+    {{ icon("search", class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-muted") }}
+    <label class="sr-only" for="{{ id }}">{{ label }}</label>
+    <input class="input pl-10" type="search" id="{{ id }}" placeholder="{{ label }}" autocomplete="off" data-library-search>
+</div>
+{%- endmacro %}
 
-    /* CodeMirror 6 styling */
-    .cm-editor {
-      width: 100%;
-      border: 1px solid #333;
-      border-radius: 4px;
-      font-size: 14px;
-      display: block;
-      position: relative;
-      contain: size layout style paint;
-      /* height is set dynamically by JavaScript */
-    }
-
-    .cm-scroller {
-      overflow-y: auto !important;
-      overflow-x: auto !important;
-      width: 100% !important;
-      max-width: 100% !important;
-    }
-
-    .cm-content {
-      white-space: pre !important;
-      word-wrap: normal !important;
-      width: max-content !important;
-    }
-
-    .cm-line {
-      white-space: pre !important;
-    }
-
-    .script-editor-container {
-      margin: 10px 0;
-      width: 100%;
-      display: block;
-      position: relative;
-    }
-
-    /* Prevent table container from scrolling horizontally for scripts table */
-    #panel-scripts .table-container {
-      overflow-x: hidden !important;
-      overflow-y: auto;
-    }
-
-    .scripts.data-table {
-      table-layout: auto;
-      width: 100%;
-    }
-
-    .scripts td {
-      vertical-align: top;
-    }
-
-    .scripts td:first-child {
-      width: 1px;
-      white-space: nowrap;
-    }
-
-    .scripts .source-code-cell {
-      width: 99%;
-    }
-
-    .script-data {
-      display: none;
-    }
-    /* Soundboard table styling to prevent overflow */
-    #panel-soundboard .table-container {
-        overflow: auto;
-    }
-
-    #panel-soundboard .data-table {
-        width: 100%;
-    }
-
-    #panel-soundboard .data-table td:nth-child(2) {
-        max-width: 400px;
-    }
-
-    #panel-soundboard .data-table .sort-link {
-        color: inherit;
-        text-decoration: none;
-        display: inline-flex;
-        align-items: center;
-        gap: 0.35rem;
-    }
-
-    #panel-soundboard .data-table .sort-link:hover {
-        color: var(--accent);
-    }
-
-    #panel-soundboard .sort-indicator {
-        font-size: 0.75rem;
-    }
-
-    .soundboard-status-indicator {
-        position: relative;
-        display: inline-flex;
-        align-items: center;
-        margin-left: 0.4rem;
-        vertical-align: middle;
-    }
-
-    .status-dot {
-        display: inline-block;
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-    }
-
-    .status-dot.enabled {
-        background: #22c55e;
-        box-shadow: 0 0 4px rgba(34, 197, 94, 0.7);
-    }
-
-    .status-dot.disabled {
-        background: #ef4444;
-        box-shadow: 0 0 4px rgba(239, 68, 68, 0.7);
-    }
-
-    .status-tooltip {
-        position: absolute;
-        bottom: 100%;
-        left: 50%;
-        transform: translateX(-50%);
-        margin-bottom: 6px;
-        padding: 0.35rem 0.6rem;
-        background: rgba(15, 23, 42, 0.95);
-        color: #fff;
-        font-size: 0.75rem;
-        font-weight: 500;
-        white-space: nowrap;
-        border-radius: 4px;
-        opacity: 0;
-        visibility: hidden;
-        pointer-events: none;
-        transition: none;
-        z-index: 20;
-    }
-
-    .soundboard-status-indicator:hover .status-tooltip,
-    .soundboard-status-indicator:focus .status-tooltip,
-    .soundboard-status-indicator:focus-within .status-tooltip {
-        opacity: 1;
-        visibility: visible;
-    }
-
-    #panel-soundboard .data-table audio,
-    #panel-soundboard .data-table video {
-        max-width: 100%;
-        height: auto;
-        display: inline-block;
-        min-height: 32px;
-    }
-
-    #panel-soundboard .data-table audio {
-        min-width: 200px;
-    }
-
-    #panel-soundboard .sb-preview {
-        max-height: 200px;
-    }
-
-    /* Source URL container with refresh button */
-    .source-url-container {
-        margin-top: 8px;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-
-    .btn-refresh-source {
-        background: none;
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        color: var(--accent, #4a9eff);
-        cursor: pointer;
-        padding: 4px 8px;
-        border-radius: 4px;
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        font-size: 13px;
-        transition: all 0.2s ease;
-    }
-
-    .btn-refresh-source:hover {
-        background: rgba(74, 158, 255, 0.1);
-        border-color: var(--accent, #4a9eff);
-    }
-
-    .btn-refresh-source:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-    }
-
-    .btn-refresh-source svg {
-        transition: transform 0.3s ease;
-    }
-
-    .btn-refresh-source.refreshing svg {
-        animation: spin 1s linear infinite;
-    }
-
-    @keyframes spin {
-        from { transform: rotate(0deg); }
-        to { transform: rotate(360deg); }
-    }
-</style>
-{% endblock %}
-
-{% block header %}
-{{ avatar_header(bot_name, bot_name ~ " — Overview", "All available commands and the built-in dictionary.") }}
-{% endblock %}
+{% macro sort_link(key, label_asc, label_desc, default_order) -%}
+{%- set active = sort_by == key -%}
+{%- set next_order = ("desc" if order == "asc" else "asc") if active else default_order -%}
+<a class="btn {{ 'btn-primary' if active else 'btn-secondary' }}"
+   href="{{ main_page_url }}?section=soundboard&amp;sort_by={{ key }}&amp;order={{ next_order }}"
+   {%- if active %} aria-current="true"{% endif %}>{{ (label_asc if order == "asc" else label_desc) if active else (label_asc if default_order == "asc" else label_desc) }}</a>
+{%- endmacro %}
 
 {% block content %}
-<section class="tabs" aria-label="Sections">
-    <input class="tab-radio" type="radio" name="section" id="tab-commands" {% if active_section == 'commands' %}checked{% endif %}>
-    <input class="tab-radio" type="radio" name="section" id="tab-constants" {% if active_section == 'constants' %}checked{% endif %}>
-    <input class="tab-radio" type="radio" name="section" id="tab-scripts" {% if active_section == 'scripts' %}checked{% endif %}>
-    <input class="tab-radio" type="radio" name="section" id="tab-dictionary" {% if active_section == 'dictionary' %}checked{% endif %}>
-    <input class="tab-radio" type="radio" name="section" id="tab-soundboard" {% if active_section == 'soundboard' %}checked{% endif %}>
+<div class="flex flex-col gap-6">
+    <header class="flex items-start gap-4">
+        <img src="/static/avatar.png" alt="" class="mt-7 size-12 flex-none rounded-md" width="48" height="48">
+        <div class="flex min-w-0 flex-col gap-1">
+            <p class="eyebrow">Bot reference</p>
+            <h1 class="text-h1 lg:text-display break-words">{{ bot_name }} — Overview</h1>
+            <p class="text-fg-secondary">All available commands and the built-in dictionary.</p>
+        </div>
+    </header>
 
-    <div class="tablist" role="tablist" aria-label="Sections">
-        <label class="tab" for="tab-commands" id="label-commands" role="tab"
-               aria-controls="panel-commands">Commands</label>
-        <label class="tab" for="tab-constants" id="label-constants" role="tab" aria-controls="panel-constants">Constants</label>
-        <label class="tab" for="tab-scripts" id="label-scripts" role="tab" aria-controls="panel-scripts">Scripts</label>
-        <label class="tab" for="tab-dictionary" id="label-dictionary" role="tab" aria-controls="panel-dictionary">Dictionary</label>
-        <label class="tab" for="tab-soundboard" id="label-soundboard" role="tab" aria-controls="panel-soundboard">
-            Soundboard
-            <span class="soundboard-status-indicator" tabindex="0">
-                <span class="status-dot {{ 'enabled' if is_soundboard_enabled else 'disabled' }}" aria-hidden="true"></span>
-                <span class="status-tooltip" role="tooltip">
-                    Soundboard is currently {{ 'enabled' if is_soundboard_enabled else 'disabled' }}
-                </span>
+    <nav class="section-tabs" aria-label="Sections">
+        {%- for key, label in sections %}
+        <a class="section-tab" href="{{ main_page_url }}?section={{ key }}"{% if active_section == key %} aria-current="page"{% endif %}>
+            <span>{{ label }}</span>
+            {%- if key == "soundboard" %}
+            <span class="soundboard-live-status" data-soundboard-live-status data-state="{{ 'on' if is_soundboard_enabled else 'off' }}"
+                  data-events-url="{{ request.app.url_path_for('soundboard_events') }}" data-testid="soundboard-live-status">
+                {{ icon("wave", size="sm") }}<span data-soundboard-live-status-text>{{ "Enabled on stream" if is_soundboard_enabled else "Disabled on stream" }}</span>
             </span>
-        </label>
+            {%- endif %}
+        </a>
+        {%- endfor %}
+    </nav>
+
+    <hr class="border-divider">
+
+    {%- if active_section == "commands" %}
+    <div class="grid gap-8 lg:grid-cols-[minmax(0,1fr)_280px]">
+        <section class="flex min-w-0 flex-col gap-4" aria-labelledby="section-heading" data-library data-noun="command" data-noun-plural="commands">
+            {{ section_header("Commands", "Look up chat commands and who can run them.", commands | length, "command", "commands") }}
+            {%- if commands %}
+            {{ search_field("command-search", "Search commands") }}
+            <ul class="flex flex-col gap-3" role="list" data-library-items>
+                {%- for command in commands %}
+                <li class="card flex flex-col gap-3" data-library-item data-testid="command"
+                    data-search="{{ (command.aliases | join(' ') ~ ' ' ~ (command.description | striptags)) | lower }}">
+                    <div class="flex items-start gap-3">
+                        <div class="flex min-w-0 flex-1 flex-wrap gap-1">{% for alias in command.aliases %}{{ command_chip(alias) }}{% endfor %}</div>
+                        <span class="flex-none">{{ permission_badge(command.required_permission_level) }}</span>
+                    </div>
+                    <div class="prose-inline">{{ command.description | safe }}</div>
+                </li>
+                {%- endfor %}
+            </ul>
+            <div data-library-no-results hidden>
+                {{ empty_state("No matching commands", "No command matches your search. Try another word.", icon_name="search") }}
+            </div>
+            {%- else %}
+            {{ empty_state("No commands yet", "Commands appear here once they are set up.", icon_name="code") }}
+            {%- endif %}
+        </section>
+        <aside class="card flex h-fit flex-col gap-3" aria-labelledby="permissions-heading">
+            <h2 class="text-h3" id="permissions-heading">Permissions</h2>
+            <dl class="flex flex-col gap-3">
+                {%- for level, text in [("User", "Available to everyone."), ("Moderator", "Reserved for channel moderators."),
+                                       ("Administrator", "Reserved for the broadcaster.")] %}
+                <div class="flex flex-col items-start gap-1">
+                    <dt>{{ permission_badge(level) }}</dt>
+                    <dd class="text-small text-fg-secondary">{{ text }}</dd>
+                </div>
+                {%- endfor %}
+            </dl>
+        </aside>
     </div>
 
-    <div class="tab-panels">
-        <!-- Commands panel -->
-        <section id="panel-commands" class="tab-panel" role="tabpanel" aria-labelledby="label-commands">
-            <h2 id="commands-heading" class="sr-only">Commands</h2>
-            {{ commands_table(commands) }}
-        </section>
+    {%- elif active_section == "constants" %}
+    <section class="flex flex-col gap-4" aria-labelledby="section-heading">
+        {{ section_header("Constants", "Find shared values used by the bot.") }}
+        {%- if constants %}
+        <ul class="grid gap-3 md:grid-cols-2" role="list">
+            {%- for constant in constants %}
+            <li class="card flex min-w-0 flex-col gap-1" data-testid="constant">
+                <p class="font-mono text-small text-accent break-all">{{ constant.name }}</p>
+                <p class="break-words">{{ constant.text }}</p>
+            </li>
+            {%- endfor %}
+        </ul>
+        {%- else %}
+        {{ empty_state("No constants yet", "Constants appear here once the broadcaster adds them.", icon_name="code") }}
+        {%- endif %}
+    </section>
 
-        <!-- Constants panel -->
-        <section id="panel-constants" class="tab-panel" role="tabpanel" aria-labelledby="label-constants">
-            <h2 id="constants-heading" class="sr-only">Constants</h2>
-            {{ constants_table(constants) }}
+    {%- elif active_section == "scripts" %}
+    <div class="grid gap-8 lg:grid-cols-[minmax(0,1fr)_280px]">
+        <section class="flex min-w-0 flex-col gap-4" aria-labelledby="section-heading">
+            {{ section_header("Scripts", "Browse the code behind script commands, written in the bot's own scripting language.") }}
+            {%- for script in script_commands %}
+            {% include "partials/script_card.html" %}
+            {%- else %}
+            {{ empty_state("No scripts yet", "Script commands appear here once they are set up.", icon_name="code") }}
+            {%- endfor %}
         </section>
+        <aside class="card flex h-fit flex-col gap-2" aria-labelledby="script-sources-heading">
+            <h2 class="text-h3" id="script-sources-heading">Script sources</h2>
+            <p class="text-small text-fg-secondary">
+                {%- if is_broadcaster %}Refresh pulls the latest version from the source URL. {% endif -%}
+                The scripts shown here are read-only.</p>
+        </aside>
+    </div>
 
-        <!-- Scripts panel -->
-        <section id="panel-scripts" class="tab-panel" role="tabpanel" aria-labelledby="label-scripts">
-            <h2 id="scripts-heading" class="sr-only">Scripts</h2>
-            <div class="table-container" role="region" aria-labelledby="scripts-heading" tabindex="0">
-                <table class="scripts data-table">
-                    <caption class="sr-only">Script commands</caption>
-                    <thead>
+    {%- elif active_section == "dictionary" %}
+    <section class="flex flex-col gap-4" aria-labelledby="section-heading">
+        {{ section_header("Dictionary", "Look up community terms and abbreviations.") }}
+        {%- if dictionary_entries %}
+        <dl class="grid gap-3 md:grid-cols-2">
+            {%- for entry in dictionary_entries %}
+            <div class="card flex min-w-0 flex-col gap-1" data-testid="dictionary-entry">
+                <dt class="font-mono text-small text-accent break-all">{{ entry.word }}</dt>
+                <dd class="prose-inline">{{ entry.explanation | safe }}</dd>
+            </div>
+            {%- endfor %}
+        </dl>
+        {%- else %}
+        {{ empty_state("No dictionary entries yet", "Terms appear here once they are added.", icon_name="inbox") }}
+        {%- endif %}
+    </section>
+
+    {%- elif active_section == "soundboard" %}
+    <section class="flex flex-col gap-4" aria-labelledby="section-heading" data-library data-noun="clip" data-noun-plural="clips">
+        {{ section_header("Soundboard", "Preview the clips that viewers trigger from chat.", soundboard_commands | length, "clip", "clips") }}
+        <div data-soundboard-disabled-note{% if is_soundboard_enabled %} hidden{% endif %}>
+            {{ alert("The soundboard is off on stream", "Clips don't play on stream right now. You can still preview them here.") }}
+        </div>
+        {%- if soundboard_commands %}
+        <div class="flex flex-col gap-3 lg:flex-row lg:items-center">
+            {{ search_field("clip-search", "Search clips") }}
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="text-small text-fg-secondary">Sort by</span>
+                {{ sort_link("name", "Name A–Z", "Name Z–A", "asc") }}
+                {{ sort_link("date", "Oldest first", "Newest first", "desc") }}
+            </div>
+        </div>
+        <div class="clip-table-wrapper" data-library-table>
+            <table class="clip-table">
+                <caption class="sr-only">Soundboard clips</caption>
+                <thead>
                     <tr>
                         <th scope="col">Command</th>
-                        <th scope="col">Source Code</th>
+                        <th scope="col">Uploaded by</th>
+                        <th scope="col">Preview</th>
+                        <th scope="col">Uploaded</th>
+                        <th scope="col"><span class="sr-only">Open</span></th>
                     </tr>
-                    </thead>
-                    <tbody>
-                    {% for script in script_commands %}
-                    <tr>
-                        <td class="mono">
-                            {% for alias in script.aliases %}
-                            <code>{{ alias | e }}</code><br/>
-                            {% endfor %}
-                        </td>
-                        <td class="source-code-cell">
-                            <div class="script-editor-container" data-script-command="{{ script.command | e }}"></div>
-                            {% if script.source_code %}
-                            <script class="script-data" type="application/json" data-command="{{ script.command | e }}">{{ script.source_code | tojson }}</script>
-                            {% endif %}
-                            {% if script.source_code_url %}
-                            <div class="source-url-container">
-                                Pulled from: <a href="{{ script.source_code_url }}" target="_blank" rel="noopener noreferrer">{{ script.source_code_url }}</a>
-                                {% if is_broadcaster %}
-                                <button 
-                                    class="btn-refresh-source" 
-                                    data-script-name="{{ script.command | e }}"
-                                    title="Refresh source code from URL"
-                                    aria-label="Refresh source code for {{ script.command | e }}">
-                                    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                                        <path d="M8 3a5 5 0 1 0 4.546 2.914.5.5 0 0 1 .908-.417A6 6 0 1 1 8 2v1z"/>
-                                        <path d="M8 4.466V.534a.25.25 0 0 1 .41-.192l2.36 1.966c.12.1.12.284 0 .384L8.41 4.658A.25.25 0 0 1 8 4.466z"/>
-                                    </svg>
-                                    Refresh
-                                </button>
-                                {% endif %}
-                            </div>
-                            {% endif %}
-                        </td>
-                    </tr>
-                    {% else %}
-                    <tr>
-                        <td colspan="2" class="empty">No script commands available.</td>
-                    </tr>
-                    {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-        <!-- Dictionary panel -->
-        <section id="panel-dictionary" class="tab-panel" role="tabpanel" aria-labelledby="label-dictionary">
-            <h2 id="dictionary-heading" class="sr-only">Dictionary</h2>
-            {{ dictionary_table(dictionary_entries) }}
-        </section>
-
-        <!-- Soundboard panel -->
-        <section id="panel-soundboard" class="tab-panel" role="tabpanel" aria-labelledby="label-soundboard">
-            <h2 id="soundboard-heading" class="sr-only">Soundboard</h2>
-            <div class="table-container" role="region" aria-labelledby="soundboard-heading" tabindex="0">
-                <table class="data-table">
-                    <caption class="sr-only">Soundboard commands</caption>
-                    <thead>
-                    <tr>
-                        <th scope="col">
-                            <a class="sort-link" href="{{ request.app.url_path_for('main_page') }}?section=soundboard&amp;sort_by=name&amp;order={{ 'desc' if (sort_by == 'name' and order == 'asc') else 'asc' }}">
-                                Command
-                                {% if sort_by == 'name' %}<span class="sort-indicator">{{ '▲' if order == 'asc' else '▼' }}</span>{% endif %}
-                            </a>
-                        </th>
-                        <th scope="col">Clip</th>
-                        <th scope="col">Uploader</th>
-                        <th scope="col">
-                            <a class="sort-link" href="{{ request.app.url_path_for('main_page') }}?section=soundboard&amp;sort_by=date&amp;order={{ 'desc' if (sort_by == 'date' and order == 'asc') else 'asc' }}">
-                                Uploaded
-                                {% if sort_by == 'date' %}<span class="sort-indicator">{{ '▲' if order == 'asc' else '▼' }}</span>{% endif %}
-                            </a>
-                        </th>
-                    </tr>
-                    </thead>
-                    <tbody>
-                    {% for sb in soundboard_commands %}
-                    {% set lower = (sb.clip_url|lower) %}
-                    {% set base = lower.split('?')[0] %}
-                    <tr>
-                        <td class="mono">
-                            {% for alias in sb.aliases %}
-                            <code>{{ alias | e }}</code><br/>
-                            {% endfor %}
-                        </td>
-                        <td>
-                            {% if base.endswith('.mp3') %}
-                            <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/mpeg" data-volume="{{ sb.volume }}">
-                                Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                            </audio>
-                            {% elif base.endswith('.wav') %}
-                            <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/wav" data-volume="{{ sb.volume }}">
-                                Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                            </audio>
-                            {% elif base.endswith('.ogg') or base.endswith('.opus') %}
-                            <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/ogg" data-volume="{{ sb.volume }}">
-                                Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                            </audio>
-                            {% elif base.endswith('.flac') %}
-                            <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/flac" data-volume="{{ sb.volume }}">
-                                Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                            </audio>
-                            {% elif base.endswith('.aac') %}
-                            <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/aac" data-volume="{{ sb.volume }}">
-                                Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                            </audio>
-                            {% elif base.endswith('.m4a') %}
-                            <audio controls preload="metadata" src="{{ sb.clip_url }}" type="audio/mp4" data-volume="{{ sb.volume }}">
-                                Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                            </audio>
-                            {% elif base.endswith('.mp4') or base.endswith('.m4v') %}
-                            <video controls preload="metadata" playsinline class="sb-preview" src="{{ sb.clip_url }}" type="video/mp4" data-volume="{{ sb.volume }}">
-                                Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                            </video>
-                            {% elif base.endswith('.webm') %}
-                            <video controls preload="metadata" playsinline class="sb-preview" src="{{ sb.clip_url }}" type="video/webm" data-volume="{{ sb.volume }}">
-                                Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                            </video>
-                            {% elif base.endswith('.mov') %}
-                            <video controls preload="metadata" playsinline class="sb-preview" src="{{ sb.clip_url }}" type="video/quicktime" data-volume="{{ sb.volume }}">
-                                Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                            </video>
-                            {% elif base.endswith('.mkv') %}
-                            <video controls preload="metadata" playsinline class="sb-preview" src="{{ sb.clip_url }}" type="video/x-matroska" data-volume="{{ sb.volume }}">
-                                Your browser can't play this clip. <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open</a>.
-                            </video>
-                            {% else %}
-                            <a href="{{ sb.clip_url }}" target="_blank" rel="noopener noreferrer">Open clip</a>
-                            {% endif %}
-                        </td>
-                        <td>
-                            {% if sb.uploader_twitch_login and sb.uploader_twitch_display_name %}
-                            <a href="https://twitch.tv/{{ sb.uploader_twitch_login }}" target="_blank" rel="noopener noreferrer">
-                                {{ sb.uploader_twitch_display_name }}
-                            </a>
-                            {% else %}
-                            <span style="color: var(--muted);">—</span>
-                            {% endif %}
-                        </td>
-                        <td>
-                            {% if sb.uploaded_at %}
-                            {{ sb.uploaded_at.strftime('%Y-%m-%d %H:%M') }}
-                            {% else %}
-                            <span style="color: var(--muted);">—</span>
-                            {% endif %}
-                        </td>
-                    </tr>
-                    {% else %}
-                    <tr>
-                        <td colspan="4" class="empty">No soundboard commands available.</td>
-                    </tr>
-                    {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-        </section>
-    </div>
-</section>
-
-<!-- CodeMirror 6 -->
-<script type="module">
-  import { wireScriptsTab } from "/static/js/scripts_tab.bundle.js";
-  document.addEventListener("DOMContentLoaded", wireScriptsTab);
-</script>
-
-<!-- Refresh source code buttons -->
-<script>
-  document.addEventListener("DOMContentLoaded", () => {
-    // Set the initial volume of all audio/video elements based on the data-volume
-    // attribute (users can still change it afterwards)
-    const mediaElements = document.querySelectorAll('audio[data-volume], video[data-volume]');
-    mediaElements.forEach(element => {
-      const volumeValue = parseFloat(element.getAttribute('data-volume'));
-      if (!isNaN(volumeValue) && volumeValue >= 0.0 && volumeValue <= 1.0) {
-        element.volume = volumeValue;
-      }
-    });
-
-    // Add click handlers to all refresh buttons
-    document.querySelectorAll(".btn-refresh-source").forEach(button => {
-      button.addEventListener("click", async (e) => {
-        e.preventDefault();
-        const scriptName = button.dataset.scriptName;
-        
-        // Disable button and add spinning animation
-        button.disabled = true;
-        button.classList.add("refreshing");
-        
-        try {
-          const response = await fetch(`/api/refresh-source-code/${encodeURIComponent(scriptName)}`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json"
-            }
-          });
-          
-          if (response.ok) {
-            // Success - reload the page to show updated source code
-            window.location.reload();
-          } else {
-            // Handle error
-            const errorText = await response.text();
-            let errorMessage = "Failed to refresh source code";
-            try {
-              const errorJson = JSON.parse(errorText);
-              errorMessage = errorJson.detail || errorMessage;
-            } catch {
-              // Keep default error message
-            }
-            alert(errorMessage);
-            button.disabled = false;
-            button.classList.remove("refreshing");
-          }
-        } catch (error) {
-          console.error("Error refreshing source code:", error);
-          alert("Network error while refreshing source code");
-          button.disabled = false;
-          button.classList.remove("refreshing");
-        }
-      });
-    });
-  });
-</script>
-
-<!-- Live-updating soundboard status indicator -->
-<script>
-  document.addEventListener("DOMContentLoaded", () => {
-    const dot = document.querySelector(".soundboard-status-indicator .status-dot");
-    const tooltip = document.querySelector(".soundboard-status-indicator .status-tooltip");
-    if (!dot || !tooltip) {
-      return;
-    }
-
-    function applyState(isEnabled) {
-      dot.className = "status-dot " + (isEnabled ? "enabled" : "disabled");
-      tooltip.textContent = "Soundboard is currently " + (isEnabled ? "enabled" : "disabled");
-    }
-
-    let eventSource = null;
-    const RECONNECT_DELAY = 5000; // 5 seconds
-
-    function connect() {
-      if (eventSource) {
-        try { eventSource.close(); } catch {}
-        eventSource = null;
-      }
-
-      eventSource = new EventSource("{{ request.app.url_path_for('soundboard_events') }}");
-
-      eventSource.onmessage = (ev) => {
-        try {
-          const data = JSON.parse(ev.data);
-          if (data && typeof data.is_enabled === "boolean") {
-            applyState(data.is_enabled);
-          }
-        } catch {}
-      };
-
-      eventSource.onerror = () => {
-        eventSource.close();
-        setTimeout(connect, RECONNECT_DELAY);
-      };
-    }
-
-    connect();
-  });
-</script>
+                </thead>
+                <tbody data-library-items>
+                    {%- for clip in soundboard_commands %}
+                    {% with public = True %}{% include "partials/soundboard_clip_row.html" %}{% endwith %}
+                    {%- endfor %}
+                </tbody>
+            </table>
+        </div>
+        <div data-library-no-results hidden>
+            {{ empty_state("No matching clips", "No clip matches your search. Try another name or uploader.", icon_name="search") }}
+        </div>
+        {%- else %}
+        {{ empty_state("No clips yet", "Clips appear here once the broadcaster adds them.", icon_name="volume") }}
+        {%- endif %}
+    </section>
+    {%- endif %}
+</div>
+{%- if active_section == "scripts" and script_commands %}
+<script type="module" src="{{ asset_url('js/scripts_tab.bundle.js') }}"></script>
+{%- endif %}
 {% endblock %}

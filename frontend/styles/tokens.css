@@ -1,0 +1,153 @@
+/*
+ * Design tokens of the chatbot2k design system (source: the Figma variables "chatbot2k · Theme",
+ * "chatbot2k · Dimensions" and "chatbot2k · Motion", and the "chatbot2k / …" text and effect styles).
+ *
+ * The semantic colors switch with the `data-theme` attribute on <html>. Tailwind utilities reference them
+ * through `@theme inline`, e.g. `bg-surface`, `text-fg-muted`, `border-divider`.
+ */
+
+:root,
+[data-theme="dark"] {
+    color-scheme: dark;
+    --cb-background: #121018;
+    --cb-surface: #1b1724;
+    --cb-raised: #262030;
+    --cb-border: #7b718b;
+    --cb-divider: #383042;
+    --cb-fg: #f7f3fd;
+    --cb-fg-secondary: #d1c7df;
+    --cb-fg-muted: #b4a9c4;
+    --cb-accent: #ca9bff;
+    --cb-accent-hover: #e0bdff;
+    --cb-accent-pressed: #b47bfa;
+    --cb-on-accent: #211038;
+    --cb-focus: #e0b2ff;
+    --cb-success: #a8e9bd;
+    --cb-warning: #f7ce8b;
+    --cb-danger: #ffaca7;
+    --cb-info: #afcbff;
+    --cb-danger-surface: #542b2b;
+    --cb-scrim: rgb(8 6 12 / 0.7);
+}
+
+[data-theme="light"] {
+    color-scheme: light;
+    --cb-background: #f6f3fb;
+    --cb-surface: #ffffff;
+    --cb-raised: #ede7f7;
+    --cb-border: #7f738d;
+    --cb-divider: #dcd2ea;
+    --cb-fg: #201830;
+    --cb-fg-secondary: #443750;
+    --cb-fg-muted: #5f526e;
+    --cb-accent: #6a1bcd;
+    --cb-accent-hover: #5c14b6;
+    --cb-accent-pressed: #470d96;
+    --cb-on-accent: #ffffff;
+    --cb-focus: #7422d7;
+    --cb-success: #22613b;
+    --cb-warning: #795008;
+    --cb-danger: #a1282a;
+    --cb-info: #254f98;
+    --cb-danger-surface: #fde8e6;
+    --cb-scrim: rgb(32 24 48 / 0.45);
+}
+
+:root {
+    /* Motion. All durations are 0 with reduced motion (Figma mode "Reduced"). */
+    --cb-duration-fast: 120ms;
+    --cb-duration-standard: 200ms;
+    --cb-duration-slow: 320ms;
+    --cb-ease-exit: cubic-bezier(0, 0, 0.58, 1);
+
+    /* Layout. */
+    --cb-target: 44px;
+    --cb-app-bar-height: 64px;
+    --cb-bottom-nav-height: 72px;
+    /* Height of the on-screen keyboard (set by dialog.js on iOS, where the layout viewport doesn't shrink). */
+    --cb-keyboard-inset: 0px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :root {
+        --cb-duration-fast: 0ms;
+        --cb-duration-standard: 0ms;
+        --cb-duration-slow: 0ms;
+    }
+}
+
+@theme inline {
+    /* Only semantic colors: no raw palette utilities in templates. */
+    --color-*: initial;
+    --color-transparent: transparent;
+    --color-current: currentColor;
+    --color-black: #000;
+    --color-background: var(--cb-background);
+    --color-surface: var(--cb-surface);
+    --color-raised: var(--cb-raised);
+    --color-border: var(--cb-border);
+    --color-divider: var(--cb-divider);
+    --color-fg: var(--cb-fg);
+    --color-fg-secondary: var(--cb-fg-secondary);
+    --color-fg-muted: var(--cb-fg-muted);
+    --color-accent: var(--cb-accent);
+    --color-accent-hover: var(--cb-accent-hover);
+    --color-accent-pressed: var(--cb-accent-pressed);
+    --color-on-accent: var(--cb-on-accent);
+    --color-focus: var(--cb-focus);
+    --color-success: var(--cb-success);
+    --color-warning: var(--cb-warning);
+    --color-danger: var(--cb-danger);
+    --color-info: var(--cb-info);
+    --color-danger-surface: var(--cb-danger-surface);
+}
+
+@theme {
+    --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    /* Type scale (Figma text styles). */
+    --text-*: initial;
+    --text-display: 3.25rem;
+    --text-display--line-height: 3.5rem;
+    --text-display--letter-spacing: -0.03em;
+    --text-display--font-weight: 700;
+    --text-h1: 2.25rem;
+    --text-h1--line-height: 2.5rem;
+    --text-h1--letter-spacing: -0.03em;
+    --text-h1--font-weight: 700;
+    --text-h2: 1.625rem;
+    --text-h2--line-height: 2rem;
+    --text-h2--letter-spacing: -0.03em;
+    --text-h2--font-weight: 700;
+    --text-h3: 1.25rem;
+    --text-h3--line-height: 1.75rem;
+    --text-h3--font-weight: 600;
+    --text-body: 1rem;
+    --text-body--line-height: 1.5rem;
+    --text-small: 0.875rem;
+    --text-small--line-height: 1.25rem;
+    --text-caption: 0.75rem;
+    --text-caption--line-height: 1rem;
+    --text-code: 0.8125rem;
+    --text-code--line-height: 1.25rem;
+
+    /* Radii: 4 / 8 / 12 / 16 / 24 / pill. */
+    --radius-*: initial;
+    --radius-xs: 4px;
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --radius-lg: 16px;
+    --radius-xl: 24px;
+    --radius-full: 9999px;
+
+    /* Elevation (Figma effect styles "Raised" and "Overlay"). */
+    --shadow-raised: 0 4px 12px rgb(0 0 0 / 0.18);
+    --shadow-overlay: 0 16px 40px rgb(0 0 0 / 0.28);
+
+    /* Breakpoints: 360 base, 768 tablet, 1024 desktop. */
+    --breakpoint-sm: 40rem;
+    --breakpoint-md: 48rem;
+    --breakpoint-lg: 64rem;
+    --breakpoint-xl: 80rem;
+}

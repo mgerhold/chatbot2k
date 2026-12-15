@@ -1,11 +1,14 @@
 import logging
+from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
 from typing import Annotated
+from typing import Any
 from typing import Final
 from typing import Literal
+from typing import NamedTuple
+from typing import Optional
 from typing import Self
-from typing import cast
 from typing import final
 from uuid import uuid4
 
@@ -24,24 +27,29 @@ from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
 from chatbot2k.broadcasters.utils import render_broadcast_message
+from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import TwitchUserVariants
+from chatbot2k.database.tables import PendingSoundboardClip
+from chatbot2k.database.tables import SoundboardCommand as DbSoundboardCommand
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.routes import admin_components
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import AdminAutomaticShoutoutsContext
 from chatbot2k.types.template_contexts import AdminBroadcastsContext
 from chatbot2k.types.template_contexts import AdminConstantsContext
-from chatbot2k.types.template_contexts import AdminContext
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminEntranceSoundsContext
 from chatbot2k.types.template_contexts import AdminEventActionsContext
 from chatbot2k.types.template_contexts import AdminGeneralSettingsContext
 from chatbot2k.types.template_contexts import AdminLiveNotificationsContext
+from chatbot2k.types.template_contexts import AdminOverviewContext
 from chatbot2k.types.template_contexts import AdminPendingClipsContext
+from chatbot2k.types.template_contexts import AdminSectionSummary
 from chatbot2k.types.template_contexts import AdminSoundboardContext
 from chatbot2k.types.template_contexts import AutomaticShoutout
 from chatbot2k.types.template_contexts import Broadcast
@@ -53,23 +61,41 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import Constant
 from chatbot2k.types.template_contexts import EntranceSound
 from chatbot2k.types.template_contexts import LiveNotificationChannel
-from chatbot2k.types.template_contexts import PendingClip
 from chatbot2k.types.template_contexts import RaidEventAction
 from chatbot2k.types.template_contexts import RaidEventUserInfo
+from chatbot2k.types.template_contexts import SettingField
+from chatbot2k.types.template_contexts import SettingsGroup
 from chatbot2k.types.template_contexts import SortOrder
 from chatbot2k.types.template_contexts import SoundboardCommand
 from chatbot2k.types.template_contexts import SoundboardSortBy
 from chatbot2k.types.user_info import UserInfo
-from chatbot2k.utils.command_aliases import get_aliases
+from chatbot2k.utils.command_names import command_name_pattern_error
+from chatbot2k.utils.command_names import next_free_command_name
+from chatbot2k.utils.command_names import normalize_command_name
 from chatbot2k.utils.discord import get_available_discord_text_channels
+from chatbot2k.utils.htmx import COMMAND_NAMES_CHANGED_EVENT
+from chatbot2k.utils.htmx import HX_RESWAP_HEADER
+from chatbot2k.utils.htmx import HX_RETARGET_HEADER
+from chatbot2k.utils.htmx import PENDING_CLIPS_CHANGED_EVENT
+from chatbot2k.utils.htmx import Toast
+from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import close_dialogs
+from chatbot2k.utils.htmx import is_htmx_request
+from chatbot2k.utils.htmx import trigger_event
+from chatbot2k.utils.htmx import trigger_toast
 from chatbot2k.utils.markdown import markdown_to_sanitized_html
+from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPTED_FORMATS
 from chatbot2k.utils.mime_types import get_file_extension_by_mime_type
 from chatbot2k.utils.mime_types import read_uploaded_clip
 from chatbot2k.utils.notifications import notify_user
+from chatbot2k.utils.soundboard import format_upload_date
+from chatbot2k.utils.soundboard import get_clip_media
 from chatbot2k.utils.soundboard import get_soundboard_clip_uploaded_at
 from chatbot2k.utils.soundboard import sort_order_to_reverse
+from chatbot2k.utils.soundboard import to_pending_clip
 from chatbot2k.utils.time_and_locale import get_common_locales
 from chatbot2k.utils.time_and_locale import get_common_timezones
+from chatbot2k.utils.twitch import TwitchUserInfo
 from chatbot2k.utils.twitch import get_twitch_user_by_login
 from chatbot2k.utils.twitch import get_twitch_user_info_by_ids
 from chatbot2k.utils.twitch import get_twitch_user_info_by_logins
@@ -78,10 +104,342 @@ router: Final = APIRouter(prefix="/admin", dependencies=[Depends(get_broadcaster
 
 logger: Final = logging.getLogger(__name__)
 
+# region Overview
+
+# The settings on the General Settings page (shown as its count on the overview).
+_GENERAL_SETTINGS: Final = (
+    ConfigurationSettingKind.BOT_NAME,
+    ConfigurationSettingKind.AUTHOR_NAME,
+    ConfigurationSettingKind.TIMEZONE,
+    ConfigurationSettingKind.LOCALE,
+    ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS,
+    ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER,
+    ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT,
+    ConfigurationSettingKind.DICTIONARY_TWITCH_COOLDOWN_SECONDS,
+    ConfigurationSettingKind.DICTIONARY_DISCORD_COOLDOWN_MESSAGES,
+)
+
+
+def _section_summary(
+    page: AdminDashboardActivePage,
+    label: str,
+    route_name: str,
+    count: int,
+    singular: str,
+    plural: str,
+) -> AdminSectionSummary:
+    return AdminSectionSummary(
+        page=page,
+        label=label,
+        route_name=route_name,
+        count=count,
+        unit=singular if count == 1 else plural,
+    )
+
+
+def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> list[AdminSectionSummary]:
+    database: Final = app_state.database
+    return [
+        _section_summary(
+            AdminDashboardActivePage.GENERAL_SETTINGS,
+            "General Settings",
+            "admin_general_settings",
+            len(_GENERAL_SETTINGS),
+            "setting",
+            "settings",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.CONSTANTS,
+            "Constants",
+            "admin_constants",
+            len(database.get_constants()),
+            "constant",
+            "constants",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.BROADCASTS,
+            "Broadcasts",
+            "admin_broadcasts",
+            len(database.get_broadcasts()),
+            "message",
+            "messages",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.LIVE_NOTIFICATIONS,
+            "Live Notifications",
+            "admin_live_notifications",
+            len(database.get_live_notification_channels()),
+            "rule",
+            "rules",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.SOUNDBOARD,
+            "Soundboard",
+            "admin_soundboard",
+            len(database.get_soundboard_commands()),
+            "clip",
+            "clips",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.PENDING_CLIPS,
+            "Pending Clips",
+            "admin_pending_clips",
+            pending_clips_count,
+            "pending",
+            "pending",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.ENTRANCE_SOUNDS,
+            "Entrance Sounds",
+            "admin_entrance_sounds",
+            len(database.get_all_entry_sounds()),
+            "sound",
+            "sounds",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.AUTOMATIC_SHOUTOUTS,
+            "Automatic Shoutouts",
+            "admin_automatic_shoutouts",
+            len(database.get_all_automatic_shoutouts()),
+            "user",
+            "users",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.EVENT_ACTIONS,
+            "Event Actions",
+            "admin_event_actions",
+            len(database.get_raid_event_actions()),
+            "action",
+            "actions",
+        ),
+    ]
+
+
+@router.get("/", name="admin_overview")
+async def admin_overview(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """Landing page of the admin area: live controls, session resets and a count per section."""
+    context: Final = AdminOverviewContext(
+        **common_context.model_dump(),
+        active_page=AdminDashboardActivePage.OVERVIEW,
+        sections=_admin_section_summaries(app_state, common_context.pending_clips_count),
+        is_soundboard_enabled=app_state.is_soundboard_enabled,
+    )
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/overview.html",
+        context=context.model_dump(),
+    )
+
+
+def _session_reset_response(
+    request: Request,
+    *,
+    section_route: str,
+    return_to: Optional[str],
+    message: str,
+) -> Response:
+    """The answer to a session reset. With htmx: closes the confirmation dialog and shows a toast. Without:
+    redirects back to the page the reset came from (the overview or the section's own page)."""
+    if not is_htmx_request(request):
+        target: Final = "admin_overview" if return_to == "overview" else section_route
+        return RedirectResponse(request.url_for(target), status_code=303)
+    response: Final = Response(status_code=200)
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
+
+
+# endregion
+
 # region General Settings
 
 
-@router.get("/", name="admin_general_settings")
+@final
+@dataclass(frozen=True)
+class _SettingSpec:
+    kind: ConfigurationSettingKind
+    name: str
+    label: str
+    help: str
+    input: Literal["text", "number", "timezone", "locale"] = "text"
+    minimum: Optional[int] = None
+    unit: Optional[str] = None
+    default: str = ""
+
+
+_SETTINGS_GROUPS: Final[tuple[tuple[str, str, tuple[_SettingSpec, ...]], ...]] = (
+    (
+        "Identity",
+        "How the bot appears across the site.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.BOT_NAME, "bot_name", "Bot name", "Shown in the header and page titles."
+            ),
+            _SettingSpec(
+                ConfigurationSettingKind.AUTHOR_NAME,
+                "author_name",
+                "Author name",
+                "Your name or the name of the bot's creator, shown in the footer.",
+            ),
+        ),
+    ),
+    (
+        "Localization",
+        "How dates, times and numbers are shown.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.TIMEZONE,
+                "timezone",
+                "Time zone",
+                "Type to search, e.g. Berlin.",
+                input="timezone",
+            ),
+            _SettingSpec(
+                ConfigurationSettingKind.LOCALE,
+                "locale",
+                "Locale",
+                "The language and region for formatting dates, numbers and messages.",
+                input="locale",
+            ),
+        ),
+    ),
+    (
+        "Soundboard limits",
+        "How many suggested clips can wait for your review.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS,
+                "max_pending_soundboard_clips",
+                "Pending clips in total",
+                "Viewers can't suggest more clips while this many are waiting.",
+                input="number",
+                minimum=1,
+                unit="clips",
+                default="10",
+            ),
+            _SettingSpec(
+                ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER,
+                "max_pending_soundboard_clips_per_user",
+                "Pending clips per viewer",
+                "How many clips one viewer can have waiting at the same time.",
+                input="number",
+                minimum=1,
+                unit="clips",
+                default="2",
+            ),
+        ),
+    ),
+    (
+        "Scripting",
+        "Limits for script commands.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT,
+                "script_execution_timeout",
+                "Time limit per script",
+                "A script that runs longer is stopped.",
+                input="number",
+                minimum=1,
+                unit="seconds",
+                default="30",
+            ),
+        ),
+    ),
+    (
+        "Dictionary",
+        "How often a word can be explained again.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.DICTIONARY_TWITCH_COOLDOWN_SECONDS,
+                "dictionary_twitch_cooldown_seconds",
+                "Cooldown on Twitch",
+                "How long a word stays on cooldown after it was explained in the Twitch chat.",
+                input="number",
+                minimum=0,
+                unit="seconds",
+                default="60",
+            ),
+            _SettingSpec(
+                ConfigurationSettingKind.DICTIONARY_DISCORD_COOLDOWN_MESSAGES,
+                "dictionary_discord_cooldown_messages",
+                "Cooldown on Discord",
+                "How many messages must pass in a Discord channel before a word is explained there again.",
+                input="number",
+                minimum=0,
+                unit="messages",
+                default="20",
+            ),
+        ),
+    ),
+)
+_SETTING_SPECS: Final = tuple(spec for _, _, specs in _SETTINGS_GROUPS for spec in specs)
+
+
+def _validate_setting(spec: _SettingSpec, value: str) -> Optional[str]:
+    """Why `value` can't be stored for `spec`, if it can't."""
+    match spec.input:
+        case "text":
+            return None if value else f"Enter the {spec.label.lower()}."
+        case "timezone":
+            return None if value in get_common_timezones() else "Choose a time zone from the list, e.g. Europe/Berlin."
+        case "locale":
+            return None if value in dict(get_common_locales()) else "Choose a locale from the list."
+        case "number":
+            minimum: Final = spec.minimum or 0
+            if not value.isdigit() or int(value) < minimum:
+                return f"Enter a whole number of at least {minimum}."
+            return None
+
+
+def _general_settings_response(
+    request: Request,
+    templates: Jinja2Templates,
+    common_context: CommonContext,
+    values: dict[str, str],
+    *,
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The page, or with htmx only its form (with inline errors, 422)."""
+    groups: Final = [
+        SettingsGroup(
+            title=title,
+            description=description,
+            fields=[
+                SettingField(
+                    name=spec.name,
+                    label=spec.label,
+                    help=spec.help,
+                    input=spec.input,
+                    value=values.get(spec.name, ""),
+                    error=(errors or {}).get(spec.name),
+                    minimum=spec.minimum,
+                    unit=spec.unit,
+                )
+                for spec in specs
+            ],
+        )
+        for title, description, specs in _SETTINGS_GROUPS
+    ]
+    context: Final = AdminGeneralSettingsContext(
+        **common_context.model_dump(),
+        active_page=AdminDashboardActivePage.GENERAL_SETTINGS,
+        groups=groups,
+        available_timezones=get_common_timezones(),
+        available_locales=get_common_locales(),
+    )
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/general_settings_form.html" if is_htmx_request(request) else "admin/general_settings.html",
+        context=context.model_dump(),
+        status_code=422 if errors else 200,
+    )
+
+
+@router.get("/general-settings", name="admin_general_settings")
 async def admin_general_settings(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -89,191 +447,106 @@ async def admin_general_settings(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     """Admin dashboard general settings page - only accessible to the broadcaster."""
-    bot_name: Final = app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.BOT_NAME)
-    author_name: Final = app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.AUTHOR_NAME)
-    timezone: Final = app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.TIMEZONE)
-    locale: Final = app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.LOCALE)
-    max_pending_soundboard_clips: Final = app_state.database.retrieve_configuration_setting(
-        ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS
-    )
-    max_pending_soundboard_clips_per_user: Final = app_state.database.retrieve_configuration_setting(
-        ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER
-    )
-    current_script_execution_timeout_string: Final = app_state.database.retrieve_configuration_setting_or_raise(
-        ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT,
-    )
-    dictionary_twitch_cooldown_seconds: Final = app_state.database.retrieve_configuration_setting(
-        ConfigurationSettingKind.DICTIONARY_TWITCH_COOLDOWN_SECONDS
-    )
-    dictionary_discord_cooldown_messages: Final = app_state.database.retrieve_configuration_setting(
-        ConfigurationSettingKind.DICTIONARY_DISCORD_COOLDOWN_MESSAGES
-    )
-
-    if (
-        not current_script_execution_timeout_string
-        or not current_script_execution_timeout_string.isdigit()
-        or int(current_script_execution_timeout_string) < 1
-    ):
-        raise HTTPException(status_code=500, detail="Invalid script execution timeout configuration")
-
-    context: Final = AdminGeneralSettingsContext(
-        **common_context.model_dump(),
-        active_page=AdminDashboardActivePage.GENERAL_SETTINGS,
-        current_bot_name=bot_name,
-        current_author_name=author_name,
-        current_timezone=timezone,
-        current_locale=locale,
-        current_max_pending_soundboard_clips=max_pending_soundboard_clips,
-        current_max_pending_soundboard_clips_per_user=max_pending_soundboard_clips_per_user,
-        current_script_execution_timeout=int(current_script_execution_timeout_string),
-        current_dictionary_twitch_cooldown_seconds=dictionary_twitch_cooldown_seconds,
-        current_dictionary_discord_cooldown_messages=dictionary_discord_cooldown_messages,
-        available_timezones=get_common_timezones(),
-        available_locales=get_common_locales(),
-    )
-
-    return templates.TemplateResponse(
-        request=request,
-        name="admin/general_settings.html",
-        context=context.model_dump(),
-    )
+    values: Final = {
+        spec.name: app_state.database.retrieve_configuration_setting_or_default(spec.kind, spec.default)
+        for spec in _SETTING_SPECS
+    }
+    return _general_settings_response(request, templates, common_context, values)
 
 
-@router.post("/", name="update_general_settings")
+@router.post("/general-settings", name="update_general_settings")
 async def update_general_settings(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    bot_name: Annotated[str, Form()],
-    author_name: Annotated[str, Form()],
-    timezone: Annotated[str, Form()],
-    locale: Annotated[str, Form()],
-    max_pending_soundboard_clips: Annotated[str, Form()],
-    max_pending_soundboard_clips_per_user: Annotated[str, Form()],
-    script_execution_timeout: Annotated[str, Form()],
-    dictionary_twitch_cooldown_seconds: Annotated[str, Form()],
-    dictionary_discord_cooldown_messages: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
-    """Update general settings."""
-    if not bot_name.strip():
-        raise HTTPException(status_code=400, detail="Bot name cannot be empty")
-    if not author_name.strip():
-        raise HTTPException(status_code=400, detail="Author name cannot be empty")
-    if not timezone.strip():
-        raise HTTPException(status_code=400, detail="Timezone cannot be empty")
-    if not locale.strip():
-        raise HTTPException(status_code=400, detail="Locale cannot be empty")
+    """Update the general settings. Nothing is stored unless every value is valid; problems are shown next to
+    their fields (422)."""
+    form: Final = await request.form()
+    values: Final = {spec.name: str(form.get(spec.name, "")).strip() for spec in _SETTING_SPECS}
+    errors: Final = {
+        spec.name: error for spec in _SETTING_SPECS if (error := _validate_setting(spec, values[spec.name])) is not None
+    }
+    if errors:
+        return _general_settings_response(request, templates, common_context, values, errors=errors)
 
-    # Validate max_pending_soundboard_clips is a non-negative integer.
-    try:
-        max_clips: Final = int(max_pending_soundboard_clips.strip())
-        if max_clips < 0:
-            raise HTTPException(
-                status_code=400,
-                detail="Max pending soundboard clips must be a non-negative integer",
-            )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Max pending soundboard clips must be a non-negative integer",
-        ) from e
+    for spec in _SETTING_SPECS:
+        value = values[spec.name]
+        app_state.database.store_configuration_setting(spec.kind, str(int(value)) if spec.input == "number" else value)
 
-    # Validate max_pending_soundboard_clips_per_user is a non-negative integer.
-    try:
-        max_clips_per_user: Final = int(max_pending_soundboard_clips_per_user.strip())
-        if max_clips_per_user < 0:
-            raise HTTPException(
-                status_code=400,
-                detail="Max pending soundboard clips per user must be a non-negative integer",
-            )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Max pending soundboard clips per user must be a non-negative integer",
-        ) from e
-
-    # Validate script_execution_timeout is a positive integer.
-    try:
-        timeout_seconds: Final = int(script_execution_timeout.strip())
-        if timeout_seconds < 1:
-            raise HTTPException(status_code=400, detail="Script execution timeout must be a positive integer")
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Script execution timeout must be a positive integer",
-        ) from e
-
-    # Validate dictionary_twitch_cooldown_seconds is a non-negative integer.
-    try:
-        twitch_cooldown_seconds: Final = int(dictionary_twitch_cooldown_seconds.strip())
-        if twitch_cooldown_seconds < 0:
-            raise HTTPException(
-                status_code=400,
-                detail="Twitch dictionary cooldown must be a non-negative integer",
-            )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Twitch dictionary cooldown must be a non-negative integer",
-        ) from e
-
-    # Validate dictionary_discord_cooldown_messages is a non-negative integer.
-    try:
-        discord_cooldown_messages: Final = int(dictionary_discord_cooldown_messages.strip())
-        if discord_cooldown_messages < 0:
-            raise HTTPException(
-                status_code=400,
-                detail="Discord dictionary cooldown must be a non-negative integer",
-            )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Discord dictionary cooldown must be a non-negative integer",
-        ) from e
-
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.BOT_NAME,
-        bot_name.strip(),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.AUTHOR_NAME,
-        author_name.strip(),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.TIMEZONE,
-        timezone.strip(),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.LOCALE,
-        locale.strip(),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS,
-        str(max_clips),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER,
-        str(max_clips_per_user),
-    )
-
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT,
-        str(timeout_seconds),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.DICTIONARY_TWITCH_COOLDOWN_SECONDS,
-        str(twitch_cooldown_seconds),
-    )
-    app_state.database.store_configuration_setting(
-        ConfigurationSettingKind.DICTIONARY_DISCORD_COOLDOWN_MESSAGES,
-        str(discord_cooldown_messages),
-    )
-
-    return RedirectResponse(request.url_for("admin_general_settings"), status_code=303)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_general_settings"), status_code=303)
+    response: Final = _general_settings_response(request, templates, common_context, values)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message="Settings saved."))
 
 
 # endregion
 
 # region Constants
+
+
+def _constants(app_state: AppState) -> list[Constant]:
+    return sorted(
+        (Constant(name=constant.name, text=constant.text) for constant in app_state.database.get_constants()),
+        key=lambda constant: constant.name.lower(),
+    )
+
+
+def _find_constant(app_state: AppState, name: str) -> Optional[Constant]:
+    return next((constant for constant in _constants(app_state) if constant.name == name), None)
+
+
+def _validate_constant(app_state: AppState, name: str, text: str, *, old_name: Optional[str] = None) -> dict[str, str]:
+    """Inline errors of the constant form: {"name" | "text": message}."""
+    errors: Final[dict[str, str]] = {}
+    if not name:
+        errors["name"] = "Enter a name."
+    elif any(character.isspace() or character in "{}" for character in name):
+        errors["name"] = "Use a name without spaces or braces, e.g. DISCORD_LINK."
+    elif name != old_name and _find_constant(app_state, name) is not None:
+        errors["name"] = f"{{{name}}} already exists. Choose another name."
+    if not text.strip():
+        errors["text"] = "Enter the text."
+    return errors
+
+
+def _constant_editor_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    constant: Optional[Constant],
+    name_value: str = "",
+    text_value: str = "",
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The edit sheet's content: adding (`constant=None`) or editing a constant, with inline errors (422)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/constant_editor.html",
+        context={
+            "constant": None if constant is None else constant.model_dump(),
+            "name_value": name_value if errors else (constant.name if constant else ""),
+            "text_value": text_value if errors else (constant.text if constant else ""),
+            "errors": errors or {},
+        },
+        status_code=422 if errors else 200,
+    )
+
+
+def _constant_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    """After a change: the list (out of band), closing the sheet, and a toast."""
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/constant_list.html",
+        context={"constants": [constant.model_dump() for constant in _constants(app_state)], "oob": True},
+    )
+    # The sheet closes; its content stays as it is while it does.
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
 
 
 @router.get("/constants", name="admin_constants")
@@ -283,25 +556,11 @@ async def admin_constants(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
-    admin_context: Final = AdminContext(
+    context: Final = AdminConstantsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.CONSTANTS,
+        constants=_constants(app_state),
     )
-    constants: Final = sorted(
-        (
-            Constant(
-                name=constant.name,
-                text=constant.text,
-            )
-            for constant in app_state.database.get_constants()
-        ),
-        key=lambda c: c.name,
-    )
-    context: Final = AdminConstantsContext(
-        **admin_context.model_dump(),
-        constants=constants,
-    )
-
     return templates.TemplateResponse(
         request=request,
         name="admin/constants.html",
@@ -309,65 +568,99 @@ async def admin_constants(
     )
 
 
+@router.get("/constants/new", name="new_constant_editor")
+async def new_constant_editor(
+    request: Request,
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the sheet for adding a constant (loaded with htmx)."""
+    return _constant_editor_response(request, templates, constant=None)
+
+
+@router.get("/constants/{constant_name}/edit", name="constant_editor")
+async def constant_editor(
+    request: Request,
+    constant_name: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of a constant (loaded with htmx)."""
+    constant: Final = _find_constant(app_state, constant_name)
+    if constant is None:
+        raise HTTPException(status_code=404, detail=f"{{{constant_name}}} doesn't exist anymore.")
+    return _constant_editor_response(request, templates, constant=constant)
+
+
 @router.post("/constants/add", name="add_constant")
 async def add_constant(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    constant_name: Annotated[str, Form()],
-    constant_text: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    constant_name: Annotated[str, Form()] = "",
+    constant_text: Annotated[str, Form()] = "",
 ) -> Response:
-    """Add a new constant."""
-    try:
-        app_state.database.add_constant(name=constant_name, text=constant_text)
-        logger.info(f"Added constant: {constant_name}")
-    except ValueError as e:
-        logger.error(f"Failed to add constant: {e}")
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_constants"),
-        status_code=303,
-    )
+    """Add a constant. With htmx, problems come back in the sheet (422); without, as an error page."""
+    name: Final = constant_name.strip()
+    errors: Final = _validate_constant(app_state, name, constant_text)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _constant_editor_response(
+            request, templates, constant=None, name_value=name, text_value=constant_text, errors=errors
+        )
+    app_state.database.add_constant(name=name, text=constant_text)
+    logger.info(f"Added constant: {name}")
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_constants"), status_code=303)
+    return _constant_list_response(request, app_state, templates, f"{{{name}}} added.")
 
 
 @router.post("/constants/{old_constant_name}/update", name="update_constant")
 async def update_constant(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     old_constant_name: str,
-    constant_name: Annotated[str, Form()],
-    constant_text: Annotated[str, Form()],
+    constant_name: Annotated[str, Form()] = "",
+    constant_text: Annotated[str, Form()] = "",
 ) -> Response:
-    """Update an existing constant."""
-    try:
-        app_state.database.remove_constant(name=old_constant_name)
-        app_state.database.add_constant(name=constant_name, text=constant_text)
-        logger.info(f"Renamed constant: {old_constant_name} -> {constant_name}")
-    except (ValueError, KeyError) as e:
-        logger.error(f"Failed to update constant: {e}")
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_constants"),
-        status_code=303,
-    )
+    """Change a constant's name and text. The new values are checked before anything is changed."""
+    constant: Final = _find_constant(app_state, old_constant_name)
+    if constant is None:
+        raise HTTPException(status_code=404, detail=f"{{{old_constant_name}}} doesn't exist anymore.")
+    name: Final = constant_name.strip()
+    errors: Final = _validate_constant(app_state, name, constant_text, old_name=constant.name)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _constant_editor_response(
+            request, templates, constant=constant, name_value=name, text_value=constant_text, errors=errors
+        )
+    app_state.database.remove_constant(name=constant.name)
+    app_state.database.add_constant(name=name, text=constant_text)
+    logger.info(f"Updated constant: {constant.name} -> {name}")
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_constants"), status_code=303)
+    renamed: Final = f"Renamed to {{{name}}}." if name != constant.name else f"{{{name}}} saved."
+    return _constant_list_response(request, app_state, templates, renamed)
 
 
 @router.post("/constants/{constant_name}/delete", name="delete_constant")
 async def delete_constant(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     constant_name: str,
 ) -> Response:
     """Delete a constant."""
     try:
         app_state.database.remove_constant(name=constant_name)
-        logger.info(f"Deleted constant: {constant_name}")
     except KeyError as e:
-        logger.error(f"Failed to delete constant: {e}")
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_constants"),
-        status_code=303,
-    )
+        raise HTTPException(status_code=404, detail=f"{{{constant_name}}} doesn't exist anymore.") from e
+    logger.info(f"Deleted constant: {constant_name}")
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_constants"), status_code=303)
+    return _constant_list_response(request, app_state, templates, f"{{{constant_name}}} deleted.")
 
 
 # endregion
@@ -385,18 +678,26 @@ class _BroadcastPreview(BaseModel):
         return cls(text=text, html=markdown_to_sanitized_html(text))
 
 
-@router.get("/broadcasts", name="admin_broadcasts")
-async def admin_broadcasts(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    common_context: Annotated[CommonContext, Depends(get_common_context)],
-) -> Response:
-    """Admin dashboard page for managing broadcasts."""
-    admin_context: Final = AdminContext(
-        **common_context.model_dump(),
-        active_page=AdminDashboardActivePage.BROADCASTS,
-    )
+_INTERVAL_UNITS: Final = {"seconds": 1, "minutes": 60, "hours": 60 * 60}
+
+
+def _split_interval(seconds: int) -> tuple[int, str]:
+    """The interval in the largest unit that divides it, e.g. 1800 -> (30, "minutes")."""
+    for unit, factor in reversed(_INTERVAL_UNITS.items()):
+        if seconds % factor == 0:
+            return seconds // factor, unit
+    return seconds, "seconds"
+
+
+def format_interval(seconds: int) -> str:
+    """E.g. "every 30 min", "every 1 h 30 min", "every 45 s"."""
+    hours, rest = divmod(seconds, 60 * 60)
+    minutes, rest_seconds = divmod(rest, 60)
+    parts: Final = [f"{value} {unit}" for value, unit in ((hours, "h"), (minutes, "min"), (rest_seconds, "s")) if value]
+    return "every " + " ".join(parts or ["0 s"])
+
+
+def _broadcasts(app_state: AppState) -> list[Broadcast]:
     broadcasts: Final[list[Broadcast]] = []
     for broadcast in app_state.database.get_broadcasts():
         if broadcast.id is None:
@@ -406,20 +707,114 @@ async def admin_broadcasts(
             Broadcast(
                 id=broadcast.id,
                 interval_seconds=broadcast.interval_seconds,
+                interval_display=format_interval(broadcast.interval_seconds),
                 message=broadcast.message,
                 preview=preview.text,
                 preview_html=preview.html,
                 alias_command=broadcast.alias_command,
             )
         )
-    broadcasts.sort(key=lambda b: b.id)
-    static_commands: Final = sorted([f"!{cmd.name}" for cmd in app_state.database.get_static_commands()])
-    context: Final = AdminBroadcastsContext(
-        **admin_context.model_dump(),
-        broadcasts=broadcasts,
-        static_commands=static_commands,
+    return sorted(broadcasts, key=lambda broadcast: broadcast.id)
+
+
+def _find_broadcast(app_state: AppState, broadcast_id: int) -> Broadcast:
+    broadcast: Final = next((b for b in _broadcasts(app_state) if b.id == broadcast_id), None)
+    if broadcast is None:
+        raise HTTPException(status_code=404, detail="This broadcast doesn't exist anymore.")
+    return broadcast
+
+
+def _static_command_names(app_state: AppState) -> list[str]:
+    return sorted(f"!{command.name}" for command in app_state.database.get_static_commands())
+
+
+class _BroadcastForm(NamedTuple):
+    interval_amount: str
+    interval_unit: str
+    message: str
+    alias_command: str
+
+
+def _validate_broadcast(app_state: AppState, form: _BroadcastForm) -> tuple[dict[str, str], int, Optional[str]]:
+    """Inline errors ({"interval" | "message" | "alias_command": message}), the interval in seconds and the alias."""
+    errors: Final[dict[str, str]] = {}
+    amount: Final = form.interval_amount.strip()
+    factor: Final = _INTERVAL_UNITS.get(form.interval_unit)
+    if not amount.isdigit() or int(amount) < 1 or factor is None:
+        errors["interval"] = "Enter a whole number of at least 1."
+    if not form.message.strip():
+        errors["message"] = "Enter the message."
+    alias: Final = form.alias_command.strip() or None
+    if alias is not None and alias not in _static_command_names(app_state):
+        errors["alias_command"] = "Choose a command from the list."
+    seconds: Final = int(amount) * factor if not errors.get("interval") and factor is not None else 0
+    return errors, seconds, alias
+
+
+def _broadcast_editor_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    *,
+    broadcast: Optional[Broadcast],
+    form: Optional[_BroadcastForm] = None,
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The broadcast sheet: adding (`broadcast=None`) or editing, with inline errors (422)."""
+    if form is None:
+        amount, unit = _split_interval(broadcast.interval_seconds) if broadcast is not None else (30, "minutes")
+        form = _BroadcastForm(
+            interval_amount=str(amount),
+            interval_unit=unit,
+            message=broadcast.message if broadcast is not None else "",
+            alias_command=(broadcast.alias_command or "") if broadcast is not None else "",
+        )
+    preview: Final = _BroadcastPreview.render(form.message, app_state)
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/broadcast_editor.html",
+        context={
+            "broadcast": None if broadcast is None else broadcast.model_dump(),
+            "form": form._asdict(),
+            "errors": errors or {},
+            "preview": preview.model_dump(),
+            "static_commands": _static_command_names(app_state),
+        },
+        status_code=422 if errors else 200,
     )
 
+
+async def _broadcast_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    """After a change: the broadcasters restart, the list is replaced (out of band), the sheet closes, a toast."""
+    await app_state.reload_broadcasters()
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_broadcasts"), status_code=303)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/broadcast_list.html",
+        context={"broadcasts": [broadcast.model_dump() for broadcast in _broadcasts(app_state)], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
+
+
+@router.get("/broadcasts", name="admin_broadcasts")
+async def admin_broadcasts(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """Admin dashboard page for managing broadcasts."""
+    context: Final = AdminBroadcastsContext(
+        **common_context.model_dump(),
+        active_page=AdminDashboardActivePage.BROADCASTS,
+        broadcasts=_broadcasts(app_state),
+        static_commands=_static_command_names(app_state),
+    )
     return templates.TemplateResponse(
         request=request,
         name="admin/broadcasts.html",
@@ -440,114 +835,195 @@ async def preview_broadcast(
     return _BroadcastPreview.render(request_data.message, app_state)
 
 
+@router.get("/broadcasts/new", name="new_broadcast_editor")
+async def new_broadcast_editor(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the sheet for adding a broadcast (loaded with htmx)."""
+    return _broadcast_editor_response(request, app_state, templates, broadcast=None)
+
+
+@router.get("/broadcasts/{broadcast_id}/edit", name="broadcast_editor")
+async def broadcast_editor(
+    request: Request,
+    broadcast_id: int,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of a broadcast (loaded with htmx)."""
+    return _broadcast_editor_response(request, app_state, templates, broadcast=_find_broadcast(app_state, broadcast_id))
+
+
 @router.post("/broadcasts/add", name="add_broadcast")
 async def add_broadcast(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    interval_seconds: Annotated[int, Form()],
-    message: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    interval_amount: Annotated[str, Form()] = "",
+    interval_unit: Annotated[str, Form()] = "minutes",
+    message: Annotated[str, Form()] = "",
     alias_command: Annotated[str, Form()] = "",
-    enable_alias: Annotated[str, Form()] = "",
 ) -> Response:
-    """Add a new broadcast."""
-    try:
-        if interval_seconds < 1:
-            raise HTTPException(status_code=400, detail="Interval must be at least 1 second")
-
-        # Only set alias_command if checkbox is enabled and a command is selected.
-        final_alias_command: Final = alias_command.strip() if enable_alias and alias_command.strip() else None
-
-        if final_alias_command is not None and (
-            not final_alias_command.startswith("!")
-            or not any(
-                final_alias_command.removeprefix("!") == command.name
-                for command in app_state.database.get_static_commands()
-            )
-        ):
-            raise HTTPException(status_code=400, detail="Invalid alias command selected")
-
-        app_state.database.add_broadcast(
-            interval_seconds=interval_seconds,
-            message=message,
-            alias_command=final_alias_command,
-        )
-        logger.info(f"Added broadcast with interval {interval_seconds}s")
-    except ValueError as e:
-        logger.error(f"Failed to add broadcast: {e}")
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    await app_state.reload_broadcasters()
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_broadcasts"),
-        status_code=303,
-    )
+    """Add a broadcast. Problems come back in the sheet (422) with htmx, as an error page without."""
+    form: Final = _BroadcastForm(interval_amount, interval_unit, message, alias_command)
+    errors, seconds, alias = _validate_broadcast(app_state, form)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _broadcast_editor_response(request, app_state, templates, broadcast=None, form=form, errors=errors)
+    app_state.database.add_broadcast(interval_seconds=seconds, message=message, alias_command=alias)
+    logger.info(f"Added broadcast with interval {seconds}s")
+    return await _broadcast_list_response(request, app_state, templates, "Broadcast added.")
 
 
 @router.post("/broadcasts/{broadcast_id}/update", name="update_broadcast")
 async def update_broadcast(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     broadcast_id: int,
-    interval_seconds: Annotated[int, Form()],
-    message: Annotated[str, Form()],
+    interval_amount: Annotated[str, Form()] = "",
+    interval_unit: Annotated[str, Form()] = "minutes",
+    message: Annotated[str, Form()] = "",
     alias_command: Annotated[str, Form()] = "",
 ) -> Response:
-    """Update an existing broadcast."""
-    try:
-        if interval_seconds < 1:
-            raise HTTPException(status_code=400, detail="Interval must be at least 1 second")
-
-        # Empty string means no alias.
-        final_alias_command = alias_command.strip() if alias_command.strip() else None
-
-        if final_alias_command is not None and (
-            not final_alias_command.startswith("!")
-            or not any(
-                final_alias_command.removeprefix("!") == command.name
-                for command in app_state.database.get_static_commands()
-            )
-        ):
-            raise HTTPException(status_code=400, detail="Invalid alias command selected")
-
-        app_state.database.update_broadcast(
-            id_=broadcast_id,
-            interval_seconds=interval_seconds,
-            message=message,
-            alias_command=final_alias_command,
-        )
-        logger.info(f"Updated broadcast {broadcast_id}")
-    except (ValueError, KeyError) as e:
-        logger.error(f"Failed to update broadcast: {e}")
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    await app_state.reload_broadcasters()
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_broadcasts"),
-        status_code=303,
+    """Update a broadcast."""
+    broadcast: Final = _find_broadcast(app_state, broadcast_id)
+    form: Final = _BroadcastForm(interval_amount, interval_unit, message, alias_command)
+    errors, seconds, alias = _validate_broadcast(app_state, form)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _broadcast_editor_response(request, app_state, templates, broadcast=broadcast, form=form, errors=errors)
+    app_state.database.update_broadcast(
+        id_=broadcast_id, interval_seconds=seconds, message=message, alias_command=alias
     )
+    logger.info(f"Updated broadcast {broadcast_id}")
+    return await _broadcast_list_response(request, app_state, templates, "Broadcast saved.")
 
 
 @router.post("/broadcasts/{broadcast_id}/delete", name="delete_broadcast")
 async def delete_broadcast(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     broadcast_id: int,
 ) -> Response:
     """Delete a broadcast."""
     try:
         app_state.database.remove_broadcast(id_=broadcast_id)
-        logger.info(f"Deleted broadcast {broadcast_id}")
     except KeyError as e:
-        logger.error(f"Failed to delete broadcast: {e}")
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    await app_state.reload_broadcasters()
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_broadcasts"),
-        status_code=303,
-    )
+        raise HTTPException(status_code=404, detail="This broadcast doesn't exist anymore.") from e
+    logger.info(f"Deleted broadcast {broadcast_id}")
+    return await _broadcast_list_response(request, app_state, templates, "Broadcast deleted.")
 
 
 # endregion
 
 # region Live Notifications
+
+
+async def _live_notification_channels(app_state: AppState) -> list[LiveNotificationChannel]:
+    entries: Final = app_state.database.get_live_notification_channels()
+    users: Final = await get_twitch_user_info_by_ids(
+        user_ids=[entry.broadcaster_id for entry in entries], app_state=app_state
+    )
+    channels: Final[list[LiveNotificationChannel]] = []
+    for entry in entries:
+        if entry.id is None:
+            continue
+        user = users.get(entry.broadcaster_id)
+        channels.append(
+            LiveNotificationChannel(
+                notification_channel_id=entry.id,
+                # If Twitch doesn't know the user (anymore), show the ID instead of failing.
+                broadcaster_name=user.display_name if user is not None else entry.broadcaster_id,
+                broadcaster_id=entry.broadcaster_id,
+                broadcaster_profile_image_url=user.profile_image_url if user is not None else "",
+                broadcaster_twitch_url=f"https://twitch.tv/{user.login}" if user is not None else "",
+                text_template=entry.text_template,
+                target_channel=entry.target_channel,
+            )
+        )
+    return sorted(channels, key=lambda channel: channel.broadcaster_name.lower())
+
+
+async def _find_live_notification_channel(app_state: AppState, channel_id: int) -> LiveNotificationChannel:
+    channel: Final = next(
+        (c for c in await _live_notification_channels(app_state) if c.notification_channel_id == channel_id), None
+    )
+    if channel is None:
+        raise HTTPException(status_code=404, detail="This live notification doesn't exist anymore.")
+    return channel
+
+
+_DEFAULT_LIVE_NOTIFICATION_TEMPLATE: Final = "{broadcaster} is live now! https://twitch.tv/{broadcaster}"
+
+
+def _validate_live_notification(
+    text_template: str, target_channel: str, discord_text_channels: Optional[list[str]]
+) -> dict[str, str]:
+    errors: Final[dict[str, str]] = {}
+    if not target_channel.strip():
+        errors["target_channel"] = "Choose a channel." if discord_text_channels else "Enter a channel name."
+    elif discord_text_channels and target_channel not in discord_text_channels:
+        errors["target_channel"] = "Choose a channel from the list."
+    if not text_template.strip():
+        errors["text_template"] = "Enter the message."
+    return errors
+
+
+async def _live_notification_editor_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    *,
+    channel: Optional[LiveNotificationChannel],
+    values: Optional[dict[str, str]] = None,
+    errors: Optional[dict[str, str]] = None,
+    discord_text_channels: Optional[list[str]] = None,
+) -> Response:
+    """The live notification sheet: adding (`channel=None`) or editing, with inline errors (422)."""
+    if values is None:
+        values = {
+            "broadcaster_name": "",
+            "target_channel": channel.target_channel if channel is not None else "",
+            "text_template": channel.text_template if channel is not None else _DEFAULT_LIVE_NOTIFICATION_TEMPLATE,
+        }
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/live_notification_editor.html",
+        context={
+            "channel": None if channel is None else channel.model_dump(),
+            "values": values,
+            "errors": errors or {},
+            "discord_text_channels": (
+                discord_text_channels
+                if discord_text_channels is not None
+                else await get_available_discord_text_channels(app_state)
+            ),
+        },
+        status_code=422 if errors else 200,
+    )
+
+
+async def _live_notification_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    app_state.monitored_channels_changed.set()
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_live_notifications"), status_code=303)
+    channels: Final = await _live_notification_channels(app_state)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/live_notification_list.html",
+        context={"channels": [channel.model_dump() for channel in channels], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
 
 
 @router.get("/live-notifications", name="admin_live_notifications")
@@ -558,35 +1034,12 @@ async def admin_live_notifications(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     """Admin dashboard page for managing live notifications."""
-    database_entries: Final = app_state.database.get_live_notification_channels()
-    user_info_by_id: Final = await get_twitch_user_info_by_ids(
-        user_ids=[entry.broadcaster_id for entry in database_entries],
-        app_state=app_state,
-    )
-    channels: Final = sorted(
-        (
-            LiveNotificationChannel(
-                notification_channel_id=cast(int, channel.id),  # This can never be `None` here.
-                broadcaster_name=user_info_by_id[channel.broadcaster_id].display_name,
-                broadcaster_id=channel.broadcaster_id,
-                broadcaster_profile_image_url=user_info_by_id[channel.broadcaster_id].profile_image_url,
-                broadcaster_twitch_url=f"https://twitch.tv/{user_info_by_id[channel.broadcaster_id].login}",
-                text_template=channel.text_template,
-                target_channel=channel.target_channel,
-            )
-            for channel in database_entries
-        ),
-        key=lambda entry: entry.broadcaster_name,
-    )
-    discord_text_channels: Final = await get_available_discord_text_channels(app_state)
-
     context: Final = AdminLiveNotificationsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.LIVE_NOTIFICATIONS,
-        channels=channels,
-        discord_text_channels=discord_text_channels,
+        channels=await _live_notification_channels(app_state),
+        discord_text_channels=None,  # Loaded with the edit sheet.
     )
-
     return templates.TemplateResponse(
         request=request,
         name="admin/live_notifications.html",
@@ -594,28 +1047,70 @@ async def admin_live_notifications(
     )
 
 
+@router.get("/live-notifications/new", name="new_live_notification_editor")
+async def new_live_notification_editor(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the sheet for adding a live notification (loaded with htmx)."""
+    return await _live_notification_editor_response(request, app_state, templates, channel=None)
+
+
+@router.get("/live-notifications/{channel_id}/edit", name="live_notification_editor")
+async def live_notification_editor(
+    request: Request,
+    channel_id: int,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of a live notification (loaded with htmx)."""
+    channel: Final = await _find_live_notification_channel(app_state, channel_id)
+    return await _live_notification_editor_response(request, app_state, templates, channel=channel)
+
+
 @router.post("/live-notifications/add", name="add_live_notification_channel")
 async def add_live_notification_channel(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    broadcaster_name: Annotated[str, Form()],
-    text_template: Annotated[str, Form()],
-    target_channel: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    broadcaster_name: Annotated[str, Form()] = "",
+    text_template: Annotated[str, Form()] = "",
+    target_channel: Annotated[str, Form()] = "",
 ) -> Response:
-    """Add a new live notification channel."""
-    broadcaster: Final = await get_twitch_user_by_login(broadcaster_name.lower(), app_state)
-    if broadcaster is None:
-        raise HTTPException(status_code=400, detail="Broadcaster not found")
-    try:
-        app_state.database.add_live_notification_channel(
-            broadcaster_id=broadcaster.id,
-            text_template=text_template,
-            target_channel=target_channel,
+    """Add a live notification. Problems come back in the sheet (422) with htmx, as an error page without."""
+    discord_text_channels: Final = await get_available_discord_text_channels(app_state)
+    errors: Final = _validate_live_notification(text_template, target_channel, discord_text_channels)
+    login: Final = broadcaster_name.strip().removeprefix("@").lower()
+    broadcaster: Final = await get_twitch_user_by_login(login, app_state) if login else None
+    if not login:
+        errors["broadcaster_name"] = "Enter a Twitch username."
+    elif broadcaster is None:
+        errors["broadcaster_name"] = "User not found."
+    elif any(entry.broadcaster_id == broadcaster.id for entry in app_state.database.get_live_notification_channels()):
+        errors["broadcaster_name"] = f"Live notifications for {broadcaster.display_name} are already set up."
+    if errors or broadcaster is None:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return await _live_notification_editor_response(
+            request,
+            app_state,
+            templates,
+            channel=None,
+            values={
+                "broadcaster_name": broadcaster_name,
+                "text_template": text_template,
+                "target_channel": target_channel,
+            },
+            errors=errors,
+            discord_text_channels=discord_text_channels,
         )
-        app_state.monitored_channels_changed.set()
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return RedirectResponse(request.url_for("admin_live_notifications"), status_code=303)
+    app_state.database.add_live_notification_channel(
+        broadcaster_id=broadcaster.id, text_template=text_template, target_channel=target_channel
+    )
+    return await _live_notification_list_response(
+        request, app_state, templates, f"Live notifications for {broadcaster.display_name} added."
+    )
 
 
 @router.post("/live-notifications/update/{channel_id}", name="update_live_notification_channel")
@@ -623,20 +1118,32 @@ async def update_live_notification_channel(
     request: Request,
     channel_id: int,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    text_template: Annotated[str, Form()],
-    target_channel: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    text_template: Annotated[str, Form()] = "",
+    target_channel: Annotated[str, Form()] = "",
 ) -> Response:
-    """Update an existing live notification channel."""
-    try:
-        app_state.database.update_live_notification_channel(
-            id_=channel_id,
-            text_template=text_template,
-            target_channel=target_channel,
+    """Change a live notification's channel and message."""
+    channel: Final = await _find_live_notification_channel(app_state, channel_id)
+    discord_text_channels: Final = await get_available_discord_text_channels(app_state)
+    errors: Final = _validate_live_notification(text_template, target_channel, discord_text_channels)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return await _live_notification_editor_response(
+            request,
+            app_state,
+            templates,
+            channel=channel,
+            values={"broadcaster_name": "", "text_template": text_template, "target_channel": target_channel},
+            errors=errors,
+            discord_text_channels=discord_text_channels,
         )
-        app_state.monitored_channels_changed.set()
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    return RedirectResponse(request.url_for("admin_live_notifications"), status_code=303)
+    app_state.database.update_live_notification_channel(
+        id_=channel_id, text_template=text_template, target_channel=target_channel
+    )
+    return await _live_notification_list_response(
+        request, app_state, templates, f"Live notifications for {channel.broadcaster_name} saved."
+    )
 
 
 @router.post("/live-notifications/delete/{channel_id}", name="delete_live_notification_channel")
@@ -644,24 +1151,49 @@ async def delete_live_notification_channel(
     request: Request,
     channel_id: int,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
-    """Delete a live notification channel."""
-    channels: Final = app_state.database.get_live_notification_channels()
-    channel = next((c for c in channels if c.id == channel_id), None)
-    if channel is None:
-        raise HTTPException(status_code=404, detail="Channel not found")
-
-    try:
-        app_state.database.remove_live_notification_channel(broadcaster_id=channel.broadcaster_id)
-        app_state.monitored_channels_changed.set()
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    return RedirectResponse(request.url_for("admin_live_notifications"), status_code=303)
+    """Delete a live notification."""
+    channel: Final = await _find_live_notification_channel(app_state, channel_id)
+    app_state.database.remove_live_notification_channel(broadcaster_id=channel.broadcaster_id)
+    return await _live_notification_list_response(
+        request, app_state, templates, f"Live notifications for {channel.broadcaster_name} deleted."
+    )
 
 
 # endregion
 
 # region Soundboard
+
+
+def _to_soundboard_command(app_state: AppState, command: DbSoundboardCommand) -> SoundboardCommand:
+    timezone, locale = get_timezone_and_locale(app_state)
+    uploaded_at: Final = get_soundboard_clip_uploaded_at(command.filename)
+    clip_media: Final = get_clip_media(command.filename)
+    return SoundboardCommand(
+        command=command.name,
+        aliases=[],  # Not shown in the admin area.
+        clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{command.filename}",
+        uploader_twitch_login=command.uploader_twitch_login,
+        uploader_twitch_display_name=command.uploader_twitch_display_name,
+        volume=command.volume,
+        uploaded_at=uploaded_at,
+        uploaded_at_display=format_upload_date(uploaded_at, timezone, locale),
+        media=clip_media.media,
+        format=clip_media.format,
+        playable=clip_media.playable,
+    )
+
+
+def _find_soundboard_command(app_state: AppState, command_name: str) -> Optional[DbSoundboardCommand]:
+    return next(
+        (
+            command
+            for command in app_state.database.get_soundboard_commands()
+            if command.name.lower() == command_name.lower()
+        ),
+        None,
+    )
 
 
 @router.get("/soundboard", name="admin_soundboard")
@@ -674,18 +1206,8 @@ async def admin_soundboard(
     order: SortOrder = SortOrder.ASC,
 ) -> Response:
     """Admin dashboard page for viewing soundboard clips."""
-    db_commands = app_state.database.get_soundboard_commands()
     unsorted_soundboard_commands: Final = [
-        SoundboardCommand(
-            command=cmd.name,
-            aliases=list(get_aliases(cmd.regular_expression)),  # Not used in template.
-            clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{cmd.filename}",
-            uploader_twitch_login=cmd.uploader_twitch_login,
-            uploader_twitch_display_name=cmd.uploader_twitch_display_name,
-            volume=cmd.volume,
-            uploaded_at=get_soundboard_clip_uploaded_at(cmd.filename),
-        )
-        for cmd in db_commands
+        _to_soundboard_command(app_state, command) for command in app_state.database.get_soundboard_commands()
     ]
 
     reverse: Final = sort_order_to_reverse(order)
@@ -704,12 +1226,11 @@ async def admin_soundboard(
                 reverse=reverse,
             )
 
-    existing_commands: Final = [command.name.lower() for command in app_state.command_handlers]
     context: Final = AdminSoundboardContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.SOUNDBOARD,
         soundboard_commands=soundboard_commands,
-        existing_commands=existing_commands,
+        existing_commands=_existing_command_names(app_state),
         sort_by=sort_by,
         order=order,
         is_soundboard_enabled=app_state.is_soundboard_enabled,
@@ -722,43 +1243,98 @@ async def admin_soundboard(
     )
 
 
+@router.get("/soundboard/edit/{command_name}", name="soundboard_clip_editor")
+async def soundboard_clip_editor(
+    request: Request,
+    command_name: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of a soundboard clip (loaded with htmx)."""
+    command: Final = _find_soundboard_command(app_state, command_name)
+    if command is None:
+        raise HTTPException(status_code=404, detail=f"!{command_name} doesn't exist anymore.")
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/soundboard_editor.html",
+        context={"clip": _to_soundboard_command(app_state, command).model_dump()},
+    )
+
+
+_UPLOAD_FORM_VARIANTS: Final = frozenset({"inline", "sheet"})
+
+
+def _upload_form_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    variant: str,
+    command_name: str = "",
+    errors: Optional[dict[str, str]] = None,
+    status_code: int = 200,
+) -> Response:
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/soundboard_upload_form.html",
+        context={
+            "variant": variant if variant in _UPLOAD_FORM_VARIANTS else "inline",
+            "command_value": command_name,
+            "errors": errors or {},
+        },
+        status_code=status_code,
+    )
+
+
 @router.post("/soundboard/upload", name="upload_soundboard_clip")
 async def upload_soundboard_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     current_user: Annotated[UserInfo, Depends(get_broadcaster_user)],
-    command_name: Annotated[str, Form()],
-    file: Annotated[UploadFile, File()],
+    command_name: Annotated[str, Form()] = "",
+    file: Annotated[Optional[UploadFile], File()] = None,
+    variant: Annotated[str, Form()] = "inline",
 ) -> Response:
-    """Upload a new soundboard clip."""
-    command_name = command_name.strip().lstrip("!")
+    """Upload a new soundboard clip. With htmx, the form comes back with inline errors (422), or empty with the
+    new clip added to the library."""
+    command_name = normalize_command_name(command_name)
+    htmx: Final = is_htmx_request(request)
+    errors: Final[dict[str, str]] = {}
+
     if not command_name:
-        raise HTTPException(status_code=400, detail="Command name cannot be empty")
+        errors["command_name"] = "Enter a command name."
+    elif (pattern_error := command_name_pattern_error(command_name)) is not None:
+        errors["command_name"] = pattern_error
+    elif command_name.lower() in _existing_command_names(app_state):
+        errors["command_name"] = f"!{command_name} already exists. Choose another name."
+    contents: Optional[bytes] = None
+    detected_extension: Optional[str] = None
+    if file is None or not file.filename:
+        errors["file"] = "Choose an audio or video file."
+    elif not errors:
+        # Only read the file if the name is fine (the browser has to send it again anyway).
+        try:
+            contents = await read_uploaded_clip(file)
+        except HTTPException as e:
+            errors["file"] = str(e.detail)
+        else:
+            detected_extension = await get_file_extension_by_mime_type(contents)
+            if detected_extension is None:
+                errors["file"] = f"Unsupported file format. Use {CLIP_UPLOAD_ACCEPTED_FORMATS}."
 
-    if command_name.lower() in (command.name.lower() for command in app_state.command_handlers):
-        raise HTTPException(status_code=400, detail=f"Command '!{command_name}' already exists")
-
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="No file uploaded")
-
-    contents: Final = await read_uploaded_clip(file)
-
-    detected_extension: Final = await get_file_extension_by_mime_type(contents)
-    if detected_extension is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported file format.",
+    if errors or contents is None or detected_extension is None:
+        if not htmx:
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()) or "Invalid upload")
+        return _upload_form_response(
+            request, templates, variant=variant, command_name=command_name, errors=errors, status_code=422
         )
 
     unique_filename: Final = f"{uuid4()}{detected_extension}"
     file_path: Final = SOUNDBOARD_FILES_DIRECTORY / unique_filename
-
     SOUNDBOARD_FILES_DIRECTORY.mkdir(parents=True, exist_ok=True)
-
     try:
-        with open(file_path, "wb") as f:
-            f.write(contents)
-    except Exception as e:
+        file_path.write_bytes(contents)
+    except OSError as e:
         raise HTTPException(status_code=500, detail=f"Failed to save file: {e}") from e
 
     try:
@@ -772,11 +1348,40 @@ async def upload_soundboard_clip(
     except ValueError as e:
         # If database insertion fails, clean up the file.
         file_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        if not htmx:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return _upload_form_response(
+            request,
+            templates,
+            variant=variant,
+            command_name=command_name,
+            errors={"command_name": str(e)},
+            status_code=422,
+        )
 
     app_state.reload_command_handlers()
 
-    return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+    if not htmx:
+        return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+
+    command: Final = _find_soundboard_command(app_state, command_name)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/soundboard_upload_form.html",
+        context={
+            "variant": variant if variant in _UPLOAD_FORM_VARIANTS else "inline",
+            "command_value": "",
+            "errors": {},
+            # Added to the top of the library.
+            "new_clip": _to_soundboard_command(app_state, command).model_dump() if command is not None else None,
+        },
+    )
+    trigger_event(response, COMMAND_NAMES_CHANGED_EVENT, {"added": [command_name.lower()], "removed": []})
+    close_dialogs(response)
+    return trigger_toast(
+        response,
+        Toast(kind=ToastKind.SUCCESS, title=f"!{command_name} uploaded", message="It's on the soundboard now."),
+    )
 
 
 @router.post("/soundboard/update/{old_command_name}", name="update_soundboard_command")
@@ -784,33 +1389,63 @@ async def update_soundboard_command(
     request: Request,
     old_command_name: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    command_name: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    command_name: Annotated[str, Form()] = "",
 ) -> Response:
-    """Update a soundboard command name."""
-    new_command_name = command_name.strip().lower().replace("!", "")
+    """Rename a soundboard command. With htmx, the edit sheet comes back for the new name (or with the error, 422),
+    and the clip's row in the library is replaced."""
+    command: Final = _find_soundboard_command(app_state, old_command_name)
+    if command is None:
+        raise HTTPException(status_code=404, detail=f"!{old_command_name} doesn't exist anymore.")
+    old_clip: Final = _to_soundboard_command(app_state, command)
 
+    new_command_name: Final = normalize_command_name(command_name).lower()
+    error: Optional[str] = None
     if not new_command_name:
-        raise HTTPException(status_code=400, detail="Command name cannot be empty")
-
-    # Check if we're just changing case or if it's actually the same.
-    if new_command_name.lower() == old_command_name.lower():
-        # Just a case change or no change, allow it.
-        try:
-            app_state.database.update_soundboard_command_name(old_name=old_command_name, new_name=new_command_name)
-        except (ValueError, KeyError) as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
+        error = "Enter a command name."
+    elif (pattern_error := command_name_pattern_error(new_command_name)) is not None:
+        error = pattern_error
+    elif new_command_name != command.name.lower() and new_command_name in _existing_command_names(app_state):
+        error = f"!{new_command_name} already exists. Choose another name."
     else:
-        # Different command name, check for duplicates.
         try:
-            app_state.database.update_soundboard_command_name(old_name=old_command_name, new_name=new_command_name)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e)) from e
-        except KeyError as e:
-            raise HTTPException(status_code=404, detail=str(e)) from e
+            app_state.database.update_soundboard_command_name(old_name=command.name, new_name=new_command_name)
+        except (ValueError, KeyError) as e:
+            error = str(e)
+
+    if error is not None:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=error)
+        return templates.TemplateResponse(
+            request=request,
+            name="admin/partials/soundboard_editor.html",
+            context={"clip": old_clip.model_dump(), "name_value": new_command_name, "rename_error": error},
+            status_code=422,
+        )
 
     app_state.reload_command_handlers()
 
-    return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+
+    renamed: Final = _find_soundboard_command(app_state, new_command_name)
+    if renamed is None:
+        raise HTTPException(status_code=500, detail="The renamed clip is missing.")
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/soundboard_editor.html",
+        context={
+            "clip": _to_soundboard_command(app_state, renamed).model_dump(),
+            # Replaces the clip's row in the library.
+            "replace_row_id": old_clip.dom_id,
+        },
+    )
+    trigger_event(
+        response,
+        COMMAND_NAMES_CHANGED_EVENT,
+        {"added": [new_command_name], "removed": [command.name.lower()]},
+    )
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"Renamed to !{new_command_name}."))
 
 
 @final
@@ -851,12 +1486,15 @@ async def delete_soundboard_clip(
     command_name: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> Response:
-    """Delete a soundboard clip."""
-    soundboard_commands: Final = app_state.database.get_soundboard_commands()
-    command = next((c for c in soundboard_commands if c.name.lower() == command_name.lower()), None)
+    """Delete a soundboard clip. With htmx, the answer is empty (it replaces the clip's row)."""
+    command: Final = _find_soundboard_command(app_state, command_name)
 
     if command is None:
-        raise HTTPException(status_code=404, detail="Soundboard command not found")
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=404, detail="Soundboard command not found")
+        response = Response(status_code=200)
+        close_dialogs(response)
+        return trigger_toast(response, Toast(kind=ToastKind.INFO, message=f"!{command_name} was already deleted."))
 
     file_path: Final = SOUNDBOARD_FILES_DIRECTORY / command.filename
     try:
@@ -869,7 +1507,12 @@ async def delete_soundboard_clip(
 
     app_state.reload_command_handlers()
 
-    return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
+    response = Response(status_code=200)
+    trigger_event(response, COMMAND_NAMES_CHANGED_EVENT, {"added": [], "removed": [command.name.lower()]})
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"!{command.name} deleted."))
 
 
 @final
@@ -892,6 +1535,19 @@ async def set_soundboard_enabled(
 # region Pending Clips
 
 
+# Matches the limit of the rejection reason field.
+MAX_REJECTION_REASON_LENGTH: Final = 500
+
+
+def _existing_command_names(app_state: AppState) -> list[str]:
+    """Names of all commands (lowercase, without "!"). A clip can't be approved under one of these names."""
+    return sorted({command.name.lower() for command in app_state.command_handlers})
+
+
+def _get_pending_clip(app_state: AppState, clip_id: int) -> Optional[PendingSoundboardClip]:
+    return next((clip for clip in app_state.database.get_all_pending_soundboard_clips() if clip.id == clip_id), None)
+
+
 @router.get("/pending-clips", name="admin_pending_clips")
 async def admin_pending_clips(
     request: Request,
@@ -900,29 +1556,18 @@ async def admin_pending_clips(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     """Admin dashboard page for reviewing pending soundboard clips."""
-    all_pending_clips: Final = app_state.database.get_all_pending_soundboard_clips()
-
-    pending_clips: Final = sorted(
-        [
-            PendingClip(
-                id=clip.id,
-                command=clip.name,
-                clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{clip.filename}",
-                may_persist_uploader_info=clip.may_persist_uploader_info,
-                uploader_twitch_login=clip.uploader_twitch_login,
-                uploader_twitch_display_name=clip.uploader_twitch_display_name,
-            )
-            for clip in all_pending_clips
-            if clip.id is not None
-        ],
-        key=lambda c: c.command,
-    )
+    # Oldest first: the queue is reviewed in the order the clips were suggested.
+    pending_clips: Final = [
+        to_pending_clip(clip)
+        for clip in sorted(app_state.database.get_all_pending_soundboard_clips(), key=lambda clip: clip.id or 0)
+        if clip.id is not None
+    ]
 
     context: Final = AdminPendingClipsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.PENDING_CLIPS,
         pending_clips=pending_clips,
-        existing_commands=[command.name.lower() for command in app_state.command_handlers],
+        existing_commands=_existing_command_names(app_state),
     )
 
     return templates.TemplateResponse(
@@ -932,43 +1577,120 @@ async def admin_pending_clips(
     )
 
 
+def _pending_clip_reviewed_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    *,
+    toast: Toast,
+    approved_command: Optional[str] = None,
+) -> Response:
+    """The htmx answer once a clip has left the queue: removes its card (or shows the empty state if it was the last
+    one), shows `toast` and updates the pending clips counts on the page."""
+    remaining_count: Final = len(app_state.database.get_all_pending_soundboard_clips())
+    response: Response
+    if remaining_count == 0:
+        response = templates.TemplateResponse(request=request, name="admin/partials/pending_clips_empty.html")
+        response.headers[HX_RETARGET_HEADER] = "#pending-clips-queue"
+        response.headers[HX_RESWAP_HEADER] = "outerHTML"
+    else:
+        # The empty answer replaces the clip's card.
+        response = Response(status_code=200)
+    trigger_event(response, PENDING_CLIPS_CHANGED_EVENT, {"count": remaining_count})
+    if approved_command is not None:
+        trigger_event(response, COMMAND_NAMES_CHANGED_EVENT, {"added": [approved_command], "removed": []})
+    close_dialogs(response)
+    return trigger_toast(response, toast)
+
+
+def _approve_failed_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    *,
+    pending_clip: PendingSoundboardClip,
+    command_name: str,
+    message: str,
+) -> Response:
+    """The clip's card again, with the reason above it and the name the broadcaster typed (status 422)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/pending_clip_card.html",
+        context={
+            "clip": to_pending_clip(pending_clip).model_dump(),
+            "command_value": command_name,
+            "approve_error": message,
+            "suggested_name": next_free_command_name(command_name, _existing_command_names(app_state))
+            if command_name
+            else None,
+            "existing_commands": _existing_command_names(app_state),
+        },
+        status_code=422,
+    )
+
+
+def _clip_already_reviewed(request: Request, app_state: AppState, templates: Jinja2Templates) -> Response:
+    if not is_htmx_request(request):
+        raise HTTPException(status_code=404, detail="Pending clip not found")
+    # E.g. reviewed in another tab: remove it here as well instead of showing an error.
+    return _pending_clip_reviewed_response(
+        request,
+        app_state,
+        templates,
+        toast=Toast(kind=ToastKind.INFO, message="This clip was already reviewed."),
+    )
+
+
 @router.post("/pending-clips/approve/{clip_id}", name="approve_pending_clip")
 async def approve_pending_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     clip_id: int,
-    command_name: Annotated[str, Form()],
+    command_name: Annotated[str, Form()] = "",
 ) -> Response:
     """Approve a pending soundboard clip and add it to the soundboard."""
-    all_pending_clips: Final = app_state.database.get_all_pending_soundboard_clips()
-    pending_clip = next((clip for clip in all_pending_clips if clip.id == clip_id), None)
-
+    pending_clip: Final = _get_pending_clip(app_state, clip_id)
     if pending_clip is None:
-        raise HTTPException(status_code=404, detail="Pending clip not found")
+        return _clip_already_reviewed(request, app_state, templates)
 
-    command_name = command_name.strip().lstrip("!")
+    command_name = normalize_command_name(command_name)
+    error: Optional[str] = None
     if not command_name:
-        raise HTTPException(status_code=400, detail="Command name cannot be empty")
+        error = "Enter a command name."
+    elif (pattern_error := command_name_pattern_error(command_name)) is not None:
+        error = pattern_error
+    elif command_name.lower() in _existing_command_names(app_state):
+        error = f"!{command_name} already exists. Choose another name."
+    else:
+        try:
+            app_state.database.add_soundboard_command(
+                name=command_name,
+                filename=pending_clip.filename,
+                uploader_twitch_id=(
+                    pending_clip.uploader_twitch_id if pending_clip.may_persist_uploader_info else None
+                ),
+                uploader_twitch_login=(
+                    pending_clip.uploader_twitch_login if pending_clip.may_persist_uploader_info else None
+                ),
+                uploader_twitch_display_name=(
+                    pending_clip.uploader_twitch_display_name if pending_clip.may_persist_uploader_info else None
+                ),
+            )
+        except ValueError as e:
+            error = str(e)
 
-    if command_name.lower() in (command.name.lower() for command in app_state.command_handlers):
-        raise HTTPException(status_code=400, detail=f"Command '!{command_name}' already exists")
-
-    # Add to soundboard commands.
-    try:
-        app_state.database.add_soundboard_command(
-            name=command_name,
-            filename=pending_clip.filename,
-            uploader_twitch_id=(pending_clip.uploader_twitch_id if pending_clip.may_persist_uploader_info else None),
-            uploader_twitch_login=(
-                pending_clip.uploader_twitch_login if pending_clip.may_persist_uploader_info else None
-            ),
-            uploader_twitch_display_name=(
-                pending_clip.uploader_twitch_display_name if pending_clip.may_persist_uploader_info else None
-            ),
+    if error is not None:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=error)
+        return _approve_failed_response(
+            request,
+            app_state,
+            templates,
+            pending_clip=pending_clip,
+            command_name=command_name,
+            message=error,
         )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
 
     try:
         app_state.database.remove_pending_soundboard_clip(id_=clip_id)
@@ -998,7 +1720,15 @@ async def approve_pending_clip(
         app_state=app_state,
     )
 
-    return RedirectResponse(request.url_for("admin_pending_clips"), status_code=303)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_pending_clips"), status_code=303)
+    return _pending_clip_reviewed_response(
+        request,
+        app_state,
+        templates,
+        toast=Toast(kind=ToastKind.SUCCESS, title=f"!{command_name} approved", message="It's on the soundboard now."),
+        approved_command=command_name.lower(),
+    )
 
 
 @router.post("/pending-clips/reject/{clip_id}", name="reject_pending_clip")
@@ -1007,16 +1737,14 @@ async def reject_pending_clip(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     clip_id: int,
-    reason: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form(max_length=MAX_REJECTION_REASON_LENGTH)] = "",
 ) -> Response:
     """Reject and delete a pending soundboard clip."""
-    all_pending_clips: Final = app_state.database.get_all_pending_soundboard_clips()
-    pending_clip = next((clip for clip in all_pending_clips if clip.id == clip_id), None)
-
+    pending_clip: Final = _get_pending_clip(app_state, clip_id)
     if pending_clip is None:
-        raise HTTPException(status_code=404, detail="Pending clip not found")
+        return _clip_already_reviewed(request, app_state, templates)
 
-    rejection_reason: Final = reason.strip() if reason else None
+    rejection_reason: Final = reason.strip() or None
 
     await notify_user(
         twitch_user_id=pending_clip.uploader_twitch_id,
@@ -1044,12 +1772,128 @@ async def reject_pending_clip(
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
 
-    return RedirectResponse(request.url_for("admin_pending_clips"), status_code=303)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_pending_clips"), status_code=303)
+    return _pending_clip_reviewed_response(
+        request,
+        app_state,
+        templates,
+        toast=Toast(
+            kind=ToastKind.SUCCESS,
+            title=f"!{pending_clip.name} rejected",
+            message="The uploader was notified." if pending_clip.uploader_twitch_id else "The clip was deleted.",
+        ),
+    )
 
 
 # endregion
 
 # region Entrance Sounds
+
+
+async def _entrance_sounds(app_state: AppState) -> list[EntranceSound]:
+    entries: Final = app_state.database.get_all_entry_sounds()
+    users: Final = await get_twitch_user_info_by_ids(
+        user_ids=[entry.twitch_user_id for entry in entries], app_state=app_state
+    )
+    sounds: Final[list[EntranceSound]] = []
+    for entry in entries:
+        user = users.get(entry.twitch_user_id)
+        clip_media = get_clip_media(entry.filename)
+        sounds.append(
+            EntranceSound(
+                twitch_user_id=entry.twitch_user_id,
+                # If Twitch doesn't know the user (anymore), show the ID instead of failing.
+                twitch_display_name=user.display_name if user is not None else entry.twitch_user_id,
+                twitch_profile_image_url=user.profile_image_url if user is not None else "",
+                twitch_url=f"https://twitch.tv/{user.login}" if user is not None else "",
+                clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{entry.filename}",
+                media=clip_media.media,
+                format=clip_media.format,
+                playable=clip_media.playable,
+            )
+        )
+    return sorted(sounds, key=lambda sound: sound.twitch_display_name.lower())
+
+
+async def _find_entrance_sound(app_state: AppState, twitch_user_id: str) -> EntranceSound:
+    sound: Final = next(
+        (s for s in await _entrance_sounds(app_state) if s.twitch_user_id == twitch_user_id),
+        None,
+    )
+    if sound is None:
+        raise HTTPException(status_code=404, detail="This entrance sound doesn't exist anymore.")
+    return sound
+
+
+async def _read_clip_upload(file: Optional[UploadFile]) -> tuple[bytes, str] | str:
+    """The uploaded clip's content and file extension, or the error to show next to the file field."""
+    if file is None or not file.filename:
+        return "Choose an audio or video file."
+    try:
+        contents: Final = await read_uploaded_clip(file)
+    except HTTPException as e:
+        return str(e.detail)
+    extension: Final = await get_file_extension_by_mime_type(contents)
+    if extension is None:
+        return f"Unsupported file format. Use {CLIP_UPLOAD_ACCEPTED_FORMATS}."
+    return contents, extension
+
+
+def _save_clip_file(contents: bytes, extension: str) -> str:
+    """Stores a clip in the soundboard files directory and returns its (unique) file name."""
+    filename: Final = f"{uuid4()}{extension}"
+    SOUNDBOARD_FILES_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    try:
+        (SOUNDBOARD_FILES_DIRECTORY / filename).write_bytes(contents)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Failed to save file: {e}") from e
+    return filename
+
+
+def _delete_clip_file(filename: str) -> None:
+    file_path: Final = SOUNDBOARD_FILES_DIRECTORY / filename
+    try:
+        file_path.unlink(missing_ok=True)
+    except OSError as e:
+        logger.exception(f"Failed to delete file {file_path}: {e}")
+
+
+def _entrance_sound_editor_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    sound: Optional[EntranceSound],
+    username: str = "",
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The entrance sound sheet: adding (`sound=None`) or replacing/deleting, with inline errors (422)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/entrance_sound_editor.html",
+        context={
+            "sound": None if sound is None else sound.model_dump(),
+            "username": username,
+            "errors": errors or {},
+        },
+        status_code=422 if errors else 200,
+    )
+
+
+async def _entrance_sound_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_entrance_sounds"), status_code=303)
+    sounds: Final = await _entrance_sounds(app_state)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/entrance_sound_list.html",
+        context={"entrance_sounds": [sound.model_dump() for sound in sounds], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
 
 
 @router.get("/entrance-sounds", name="admin_entrance_sounds")
@@ -1059,36 +1903,11 @@ async def admin_entrance_sounds(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
-    entry_sounds: Final = app_state.database.get_all_entry_sounds()
-    users_by_id: Final = await get_twitch_user_info_by_ids(
-        user_ids=[entrance_sound.twitch_user_id for entrance_sound in entry_sounds],
-        app_state=app_state,
-    )
-
-    entrance_sounds: Final = sorted(
-        (
-            EntranceSound(
-                twitch_user_id=entrance_sound.twitch_user_id,
-                twitch_display_name=users_by_id[entrance_sound.twitch_user_id].display_name,
-                twitch_profile_image_url=users_by_id[entrance_sound.twitch_user_id].profile_image_url,
-                twitch_url=f"https://twitch.tv/{users_by_id[entrance_sound.twitch_user_id].login}",
-                clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{entrance_sound.filename}",
-            )
-            for entrance_sound in entry_sounds
-        ),
-        key=lambda entry: entry.twitch_display_name,
-    )
-
-    admin_context: Final = AdminContext(
+    context: Final = AdminEntranceSoundsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.ENTRANCE_SOUNDS,
+        entrance_sounds=await _entrance_sounds(app_state),
     )
-
-    context: Final = AdminEntranceSoundsContext(
-        **admin_context.model_dump(),
-        entrance_sounds=entrance_sounds,
-    )
-
     return templates.TemplateResponse(
         request=request,
         name="admin/entrance_sounds.html",
@@ -1096,10 +1915,33 @@ async def admin_entrance_sounds(
     )
 
 
+@router.get("/entrance-sounds/new", name="new_entrance_sound_editor")
+async def new_entrance_sound_editor(
+    request: Request,
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the sheet for adding an entrance sound (loaded with htmx)."""
+    return _entrance_sound_editor_response(request, templates, sound=None)
+
+
+@router.get("/entrance-sounds/{twitch_user_id}/edit", name="entrance_sound_editor")
+async def entrance_sound_editor(
+    request: Request,
+    twitch_user_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of an entrance sound (loaded with htmx)."""
+    sound: Final = await _find_entrance_sound(app_state, twitch_user_id)
+    return _entrance_sound_editor_response(request, templates, sound=sound)
+
+
 @final
 class _ValidateTwitchUserSuccessResponse(BaseModel):
     valid: Literal[True] = True
     user_id: str
+    login: str
+    display_name: str
     profile_image_url: str
 
 
@@ -1115,8 +1957,8 @@ async def validate_twitch_user(
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> _ValidateTwitchUserSuccessResponse | _ValidateTwitchUserErrorResponse:
     """Validate a Twitch username and return user ID if found."""
-    login: Final = username.lower()
-    users: Final = await get_twitch_user_info_by_logins([login], app_state)
+    login: Final = username.strip().removeprefix("@").lower()
+    users: Final = await get_twitch_user_info_by_logins([login], app_state) if login else {}
     if len(users) != 1:
         return _ValidateTwitchUserErrorResponse(
             valid=False,
@@ -1126,49 +1968,88 @@ async def validate_twitch_user(
     return _ValidateTwitchUserSuccessResponse(
         valid=True,
         user_id=user.id,
+        login=user.login,
+        display_name=user.display_name,
         profile_image_url=user.profile_image_url,
     )
+
+
+async def _lookup_twitch_user(username: str, app_state: AppState) -> tuple[Optional[TwitchUserInfo], Optional[str]]:
+    """The Twitch user with this name, or the error to show next to the username field."""
+    login: Final = username.strip().removeprefix("@").lower()
+    if not login:
+        return None, "Enter a Twitch username."
+    user: Final = await get_twitch_user_by_login(login, app_state)
+    if user is None:
+        return None, "User not found."
+    return user, None
 
 
 @router.post("/entrance-sounds/upload", name="upload_entrance_sound")
 async def upload_entrance_sound(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    twitch_user_id: Annotated[str, Form()],
-    file: Annotated[UploadFile, File()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    twitch_username: Annotated[str, Form()] = "",
+    file: Annotated[Optional[UploadFile], File()] = None,
 ) -> Response:
-    """Upload a new entrance sound for a user."""
-    contents: Final = await read_uploaded_clip(file)
-
-    detected_extension: Final = await get_file_extension_by_mime_type(contents)
-    if detected_extension is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported file format.",
+    """Add an entrance sound. Problems come back in the sheet (422) with htmx, as an error page without."""
+    errors: Final[dict[str, str]] = {}
+    user, user_error = await _lookup_twitch_user(twitch_username, app_state)
+    if user_error is not None:
+        errors["twitch_username"] = user_error
+    elif user is not None and app_state.database.get_entrance_sound_by_twitch_user_id(twitch_user_id=user.id):
+        errors["twitch_username"] = f"{user.display_name} already has an entrance sound. Edit it to replace the file."
+    clip: Final = await _read_clip_upload(file) if not errors else None
+    if isinstance(clip, str):
+        errors["file"] = clip
+    if errors or user is None or clip is None or isinstance(clip, str):
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()) or "Invalid upload")
+        return _entrance_sound_editor_response(
+            request, templates, sound=None, username=twitch_username, errors=errors or {"file": "Upload failed."}
         )
 
-    unique_filename: Final = f"{uuid4()}{detected_extension}"
-    file_path: Final = SOUNDBOARD_FILES_DIRECTORY / unique_filename
-
-    SOUNDBOARD_FILES_DIRECTORY.mkdir(parents=True, exist_ok=True)
-
+    filename: Final = _save_clip_file(*clip)
     try:
-        with open(file_path, "wb") as f:
-            f.write(contents)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save file: {e}") from e
-
-    try:
-        app_state.database.add_entrance_sound(
-            twitch_user_id=twitch_user_id,
-            filename=unique_filename,
-        )
+        app_state.database.add_entrance_sound(twitch_user_id=user.id, filename=filename)
     except ValueError as e:
-        # If database insertion fails, clean up the file.
-        file_path.unlink(missing_ok=True)
+        _delete_clip_file(filename)
         raise HTTPException(status_code=400, detail=str(e)) from e
+    return await _entrance_sound_list_response(
+        request, app_state, templates, f"Entrance sound for {user.display_name} added."
+    )
 
-    return RedirectResponse(request.url_for("admin_entrance_sounds"), status_code=303)
+
+@router.post("/entrance-sounds/{twitch_user_id}/replace", name="replace_entrance_sound")
+async def replace_entrance_sound(
+    request: Request,
+    twitch_user_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    file: Annotated[Optional[UploadFile], File()] = None,
+) -> Response:
+    """Replace the file of an entrance sound."""
+    sound: Final = await _find_entrance_sound(app_state, twitch_user_id)
+    clip: Final = await _read_clip_upload(file)
+    if isinstance(clip, str):
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=clip)
+        return _entrance_sound_editor_response(request, templates, sound=sound, errors={"file": clip})
+
+    old_entry: Final = app_state.database.get_entrance_sound_by_twitch_user_id(twitch_user_id=twitch_user_id)
+    filename: Final = _save_clip_file(*clip)
+    try:
+        app_state.database.delete_entrance_sound(twitch_user_id=twitch_user_id)
+        app_state.database.add_entrance_sound(twitch_user_id=twitch_user_id, filename=filename)
+    except (KeyError, ValueError) as e:
+        _delete_clip_file(filename)
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if old_entry is not None:
+        _delete_clip_file(old_entry.filename)
+    return await _entrance_sound_list_response(
+        request, app_state, templates, f"Entrance sound for {sound.twitch_display_name} replaced."
+    )
 
 
 @router.post("/entrance-sounds/{twitch_user_id}/delete", name="delete_entrance_sound")
@@ -1176,41 +2057,101 @@ async def delete_entrance_sound(
     request: Request,
     twitch_user_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
-    """Delete an entrance sound for a specific user."""
-    entrance_sound: Final = app_state.database.get_entrance_sound_by_twitch_user_id(twitch_user_id=twitch_user_id)
-    if entrance_sound is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Failed to delete entrance sound because it does not exist.",
-        )
-    file_path: Final = SOUNDBOARD_FILES_DIRECTORY / entrance_sound.filename
-    try:
-        file_path.unlink(missing_ok=True)
-    except Exception as e:
-        logger.exception(f"Warning: Failed to delete file {file_path}: {e}")
-
+    """Delete an entrance sound and its file."""
+    sound: Final = await _find_entrance_sound(app_state, twitch_user_id)
+    entry: Final = app_state.database.get_entrance_sound_by_twitch_user_id(twitch_user_id=twitch_user_id)
     try:
         app_state.database.delete_entrance_sound(twitch_user_id=twitch_user_id)
-    except Exception as e:
-        logger.exception(f"Failed to delete entrance sound from database: {e}")
-        raise HTTPException(status_code=500, detail="Failed to delete entrance sound from database") from e
-
-    return RedirectResponse(request.url_for("admin_entrance_sounds"), status_code=303)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail="This entrance sound doesn't exist anymore.") from e
+    if entry is not None:
+        _delete_clip_file(entry.filename)
+    return await _entrance_sound_list_response(
+        request, app_state, templates, f"Entrance sound for {sound.twitch_display_name} deleted."
+    )
 
 
 @router.post("/entrance-sounds/reset-session", name="reset_entry_sounds_session")
 async def reset_entry_sounds_session(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    return_to: Optional[str] = None,
 ) -> Response:
     app_state.entrance_sound_handler.reset_entrance_sounds_session()
-    return RedirectResponse(request.url_for("admin_entrance_sounds"), status_code=303)
+    return _session_reset_response(
+        request,
+        section_route="admin_entrance_sounds",
+        return_to=return_to,
+        message="Entrance sounds can play again this session.",
+    )
 
 
 # endregion
 
 # region Automatic Shoutouts
+
+
+async def _automatic_shoutouts(app_state: AppState) -> list[AutomaticShoutout]:
+    entries: Final = app_state.database.get_all_automatic_shoutouts()
+    users: Final = await get_twitch_user_info_by_ids(
+        user_ids=[entry.twitch_user_id for entry in entries], app_state=app_state
+    )
+    shoutouts: Final[list[AutomaticShoutout]] = []
+    for entry in entries:
+        user = users.get(entry.twitch_user_id)
+        shoutouts.append(
+            AutomaticShoutout(
+                twitch_user_id=entry.twitch_user_id,
+                # If Twitch doesn't know the user (anymore), show the ID instead of failing.
+                twitch_display_name=user.display_name if user is not None else entry.twitch_user_id,
+                twitch_profile_image_url=user.profile_image_url if user is not None else "",
+                twitch_url=f"https://twitch.tv/{user.login}" if user is not None else "",
+            )
+        )
+    return sorted(shoutouts, key=lambda shoutout: shoutout.twitch_display_name.lower())
+
+
+async def _find_automatic_shoutout(app_state: AppState, twitch_user_id: str) -> AutomaticShoutout:
+    shoutout: Final = next(
+        (s for s in await _automatic_shoutouts(app_state) if s.twitch_user_id == twitch_user_id),
+        None,
+    )
+    if shoutout is None:
+        raise HTTPException(status_code=404, detail="This automatic shoutout doesn't exist anymore.")
+    return shoutout
+
+
+def _automatic_shoutout_editor_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    username: str = "",
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/automatic_shoutout_editor.html",
+        context={"username": username, "errors": errors or {}},
+        status_code=422 if errors else 200,
+    )
+
+
+async def _automatic_shoutout_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_automatic_shoutouts"), status_code=303)
+    shoutouts: Final = await _automatic_shoutouts(app_state)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/automatic_shoutout_list.html",
+        context={"automatic_shoutouts": [shoutout.model_dump() for shoutout in shoutouts], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
 
 
 @router.get("/automatic-shoutouts", name="admin_automatic_shoutouts")
@@ -1221,35 +2162,11 @@ async def admin_automatic_shoutouts(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     """Admin dashboard page for managing users who receive automatic shoutouts."""
-    configured_shoutouts: Final = app_state.database.get_all_automatic_shoutouts()
-    users_by_id: Final = await get_twitch_user_info_by_ids(
-        user_ids=[shoutout.twitch_user_id for shoutout in configured_shoutouts],
-        app_state=app_state,
-    )
-
-    automatic_shoutouts: Final = sorted(
-        (
-            AutomaticShoutout(
-                twitch_user_id=shoutout.twitch_user_id,
-                twitch_display_name=users_by_id[shoutout.twitch_user_id].display_name,
-                twitch_profile_image_url=users_by_id[shoutout.twitch_user_id].profile_image_url,
-                twitch_url=f"https://twitch.tv/{users_by_id[shoutout.twitch_user_id].login}",
-            )
-            for shoutout in configured_shoutouts
-        ),
-        key=lambda entry: entry.twitch_display_name,
-    )
-
-    admin_context: Final = AdminContext(
+    context: Final = AdminAutomaticShoutoutsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.AUTOMATIC_SHOUTOUTS,
+        automatic_shoutouts=await _automatic_shoutouts(app_state),
     )
-
-    context: Final = AdminAutomaticShoutoutsContext(
-        **admin_context.model_dump(),
-        automatic_shoutouts=automatic_shoutouts,
-    )
-
     return templates.TemplateResponse(
         request=request,
         name="admin/automatic_shoutouts.html",
@@ -1257,19 +2174,56 @@ async def admin_automatic_shoutouts(
     )
 
 
+@router.get("/automatic-shoutouts/new", name="new_automatic_shoutout_editor")
+async def new_automatic_shoutout_editor(
+    request: Request,
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the sheet for adding an automatic shoutout (loaded with htmx)."""
+    return _automatic_shoutout_editor_response(request, templates)
+
+
+@router.get("/automatic-shoutouts/{twitch_user_id}/remove", name="automatic_shoutout_remove_dialog")
+async def automatic_shoutout_remove_dialog(
+    request: Request,
+    twitch_user_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the confirmation for removing an automatic shoutout (loaded with htmx)."""
+    shoutout: Final = await _find_automatic_shoutout(app_state, twitch_user_id)
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/automatic_shoutout_remove.html",
+        context={"shoutout": shoutout.model_dump()},
+    )
+
+
 @router.post("/automatic-shoutouts/add", name="add_automatic_shoutout")
 async def add_automatic_shoutout(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    twitch_user_id: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    twitch_username: Annotated[str, Form()] = "",
 ) -> Response:
     """Add a Twitch user to receive automatic shoutouts."""
+    user, error = await _lookup_twitch_user(twitch_username, app_state)
+    if user is not None and app_state.database.get_automatic_shoutout_by_twitch_user_id(twitch_user_id=user.id):
+        error = f"{user.display_name} already gets automatic shoutouts."
+    if error is not None or user is None:
+        error = error or "User not found."
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=error)
+        return _automatic_shoutout_editor_response(
+            request, templates, username=twitch_username, errors={"twitch_username": error}
+        )
     try:
-        app_state.database.add_automatic_shoutout(twitch_user_id=twitch_user_id)
+        app_state.database.add_automatic_shoutout(twitch_user_id=user.id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-
-    return RedirectResponse(request.url_for("admin_automatic_shoutouts"), status_code=303)
+    return await _automatic_shoutout_list_response(
+        request, app_state, templates, f"{user.display_name} gets automatic shoutouts now."
+    )
 
 
 @router.post("/automatic-shoutouts/{twitch_user_id}/delete", name="delete_automatic_shoutout")
@@ -1277,28 +2231,169 @@ async def delete_automatic_shoutout(
     request: Request,
     twitch_user_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
     """Remove a Twitch user from receiving automatic shoutouts."""
+    shoutout: Final = await _find_automatic_shoutout(app_state, twitch_user_id)
     try:
         app_state.database.delete_automatic_shoutout(twitch_user_id=twitch_user_id)
     except KeyError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-
-    return RedirectResponse(request.url_for("admin_automatic_shoutouts"), status_code=303)
+        raise HTTPException(status_code=404, detail="This automatic shoutout doesn't exist anymore.") from e
+    return await _automatic_shoutout_list_response(
+        request, app_state, templates, f"{shoutout.twitch_display_name} won't get automatic shoutouts anymore."
+    )
 
 
 @router.post("/automatic-shoutouts/reset-session", name="reset_automatic_shoutouts_session")
 async def reset_automatic_shoutouts_session(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    return_to: Optional[str] = None,
 ) -> Response:
     app_state.automatic_shoutout_handler.reset_automatic_shoutouts_session()
-    return RedirectResponse(request.url_for("admin_automatic_shoutouts"), status_code=303)
+    return _session_reset_response(
+        request,
+        section_route="admin_automatic_shoutouts",
+        return_to=return_to,
+        message="Automatic shoutouts can trigger again this session.",
+    )
 
 
 # endregion
 
 # region Event Actions
+
+
+async def _event_actions(app_state: AppState) -> list[RaidEventAction]:
+    """The raid event actions: the general one (for all raiders) first, then by streamer name."""
+    entries: Final = app_state.database.get_raid_event_actions()
+    users: Final = await get_twitch_user_info_by_ids(
+        user_ids=[entry.twitch_user_id for entry in entries if entry.twitch_user_id is not None],
+        app_state=app_state,
+    )
+    actions: Final[list[RaidEventAction]] = []
+    for entry in entries:
+        if entry.id is None:
+            continue
+        user_info: Optional[RaidEventUserInfo] = None
+        if entry.twitch_user_id is not None:
+            user = users.get(entry.twitch_user_id)
+            # If Twitch doesn't know the user (anymore), show the ID instead of failing.
+            user_info = RaidEventUserInfo(
+                twitch_user_id=entry.twitch_user_id,
+                twitch_user_login=user.login if user is not None else entry.twitch_user_id,
+                twitch_display_name=user.display_name if user is not None else entry.twitch_user_id,
+                twitch_profile_image_url=user.profile_image_url if user is not None else "",
+                twitch_url=f"https://twitch.tv/{user.login}" if user is not None else "",
+            )
+        actions.append(
+            RaidEventAction(
+                id=entry.id,
+                twitch_user_info=user_info,
+                chat_message_to_send=entry.chat_message_to_send,
+                soundboard_clip_to_play=entry.soundboard_clip_to_play,
+                should_shoutout=entry.should_shoutout,
+            )
+        )
+    return sorted(
+        actions,
+        key=lambda action: (
+            not action.is_general_entry,
+            "" if action.twitch_user_info is None else action.twitch_user_info.twitch_display_name.lower(),
+        ),
+    )
+
+
+async def _find_event_action(app_state: AppState, action_id: int) -> RaidEventAction:
+    action: Final = next((a for a in await _event_actions(app_state) if a.id == action_id), None)
+    if action is None:
+        raise HTTPException(status_code=404, detail="This event action doesn't exist anymore.")
+    return action
+
+
+def _event_action_name(action: RaidEventAction) -> str:
+    return "all raiders" if action.twitch_user_info is None else action.twitch_user_info.twitch_display_name
+
+
+def _soundboard_clip_names(app_state: AppState) -> list[str]:
+    return sorted((command.name for command in app_state.database.get_soundboard_commands()), key=str.lower)
+
+
+@final
+class _EventActionForm(NamedTuple):
+    chat_message: Optional[str]
+    soundboard_clip: Optional[str]
+    should_shoutout: bool
+
+
+def _validate_event_action(
+    app_state: AppState, chat_message: str, soundboard_clip: str, should_shoutout: str
+) -> tuple[_EventActionForm, dict[str, str]]:
+    errors: Final[dict[str, str]] = {}
+    clip_name: Final = soundboard_clip.strip().removeprefix("!").strip()
+    clip_names: Final = _soundboard_clip_names(app_state)
+    clip: Optional[str] = None
+    if clip_name:
+        clip = next((name for name in clip_names if name.lower() == clip_name.lower()), None)
+        if clip is None:
+            errors["soundboard_clip"] = f"There's no clip called !{clip_name}."
+    form: Final = _EventActionForm(
+        chat_message=chat_message.strip() or None,
+        soundboard_clip=clip,
+        should_shoutout=should_shoutout == "on",
+    )
+    if not clip_name and form.chat_message is None and not form.should_shoutout:
+        errors["actions"] = "Choose at least one action: a chat message, a clip or a shoutout."
+    return form, errors
+
+
+def _event_action_editor_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    *,
+    action: Optional[RaidEventAction],
+    entry_type: Literal["general", "specific"],
+    values: Optional[dict[str, Any]] = None,
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The event action sheet: adding (`action=None`, for all raiders or one streamer) or editing, with inline
+    errors (422)."""
+    if values is None:
+        values = {
+            "twitch_username": "",
+            "chat_message": (action.chat_message_to_send or "") if action is not None else "",
+            "soundboard_clip": (action.soundboard_clip_to_play or "") if action is not None else "",
+            "should_shoutout": action.should_shoutout if action is not None else False,
+        }
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/event_action_editor.html",
+        context={
+            "action": None if action is None else action.model_dump(),
+            "entry_type": entry_type,
+            "values": values,
+            "errors": errors or {},
+            "soundboard_clips": _soundboard_clip_names(app_state),
+        },
+        status_code=422 if errors else 200,
+    )
+
+
+async def _event_action_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_event_actions"), status_code=303)
+    actions: Final = await _event_actions(app_state)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/event_action_list.html",
+        context={"raid_event_actions": [action.model_dump() for action in actions], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
 
 
 @router.get("/event-actions", name="admin_event_actions")
@@ -1309,55 +2404,14 @@ async def admin_event_actions(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     """Admin dashboard page for managing event actions (raid events)."""
-    database_entries: Final = app_state.database.get_raid_event_actions()
-
-    # Get Twitch user info for all non-general entries.
-    user_ids: Final = [entry.twitch_user_id for entry in database_entries if entry.twitch_user_id is not None]
-    user_info_by_id: Final = await get_twitch_user_info_by_ids(
-        user_ids=user_ids,
-        app_state=app_state,
-    )
-
-    # Build raid event actions list.
-    raid_event_actions: Final = sorted(
-        (
-            RaidEventAction(
-                id=cast(int, entry.id),
-                twitch_user_info=None
-                if entry.twitch_user_id is None
-                else RaidEventUserInfo(
-                    twitch_user_id=entry.twitch_user_id,
-                    twitch_user_login=user_info_by_id[entry.twitch_user_id].login,
-                    twitch_display_name=user_info_by_id[entry.twitch_user_id].display_name,
-                    twitch_profile_image_url=user_info_by_id[entry.twitch_user_id].profile_image_url,
-                    twitch_url=f"https://twitch.tv/{user_info_by_id[entry.twitch_user_id].login}",
-                ),
-                chat_message_to_send=entry.chat_message_to_send,
-                soundboard_clip_to_play=entry.soundboard_clip_to_play,
-                should_shoutout=entry.should_shoutout,
-            )
-            for entry in database_entries
-        ),
-        key=lambda entry: (
-            not entry.is_general_entry,
-            "" if entry.twitch_user_info is None else entry.twitch_user_info.twitch_display_name,
-        ),
-    )
-
-    # Get all soundboard commands for the dropdown.
-    soundboard_commands: Final = sorted([f"!{cmd.name}" for cmd in app_state.database.get_soundboard_commands()])
-
-    # Check if a general entry already exists.
-    has_general_entry: Final = any(action.is_general_entry for action in raid_event_actions)
-
+    actions: Final = await _event_actions(app_state)
     context: Final = AdminEventActionsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.EVENT_ACTIONS,
-        raid_event_actions=raid_event_actions,
-        soundboard_commands=soundboard_commands,
-        has_general_entry=has_general_entry,
+        raid_event_actions=actions,
+        soundboard_commands=[f"!{name}" for name in _soundboard_clip_names(app_state)],
+        has_general_entry=any(action.is_general_entry for action in actions),
     )
-
     return templates.TemplateResponse(
         request=request,
         name="admin/event_actions.html",
@@ -1365,55 +2419,87 @@ async def admin_event_actions(
     )
 
 
+@router.get("/event-actions/new", name="new_event_action_editor")
+async def new_event_action_editor(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    entry_type: Literal["general", "specific"] = "specific",
+) -> Response:
+    """The content of the sheet for adding an event action (loaded with htmx)."""
+    return _event_action_editor_response(request, app_state, templates, action=None, entry_type=entry_type)
+
+
+@router.get("/event-actions/{action_id}/edit", name="event_action_editor")
+async def event_action_editor(
+    request: Request,
+    action_id: int,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of an event action (loaded with htmx)."""
+    action: Final = await _find_event_action(app_state, action_id)
+    return _event_action_editor_response(
+        request,
+        app_state,
+        templates,
+        action=action,
+        entry_type="general" if action.is_general_entry else "specific",
+    )
+
+
 @router.post("/event-actions/add", name="add_event_action")
 async def add_event_action(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     entry_type: Annotated[Literal["general", "specific"], Form()],
-    twitch_user_id: Annotated[str, Form()] = "",
+    twitch_username: Annotated[str, Form()] = "",
     chat_message: Annotated[str, Form()] = "",
     soundboard_clip: Annotated[str, Form()] = "",
     should_shoutout: Annotated[str, Form()] = "",
 ) -> Response:
-    """Add a new raid event action."""
-    if entry_type not in ("general", "specific"):
-        raise HTTPException(status_code=400, detail="Invalid entry type")
-
-    # For general entries, check if one already exists.
+    """Add a raid event action for all raiders or one streamer. Problems come back in the sheet (422) with htmx,
+    as an error page without."""
+    form, errors = _validate_event_action(app_state, chat_message, soundboard_clip, should_shoutout)
+    target: str | Literal[TwitchUserVariants.ALL_USERS] = TwitchUserVariants.ALL_USERS
+    name = "all raiders"
     if entry_type == "general":
-        general_raid_event_action: Final = app_state.database.get_general_raid_event_action()
-        if general_raid_event_action is not None:
-            raise HTTPException(status_code=400, detail="A general raid action already exists")
-        target_user_id = TwitchUserVariants.ALL_USERS
+        if app_state.database.get_general_raid_event_action() is not None:
+            errors["actions"] = "There already is an action for all raiders. Edit it instead."
     else:
-        if not twitch_user_id.strip():
-            raise HTTPException(status_code=400, detail="Twitch user ID is required for specific entries")
-        target_user_id = twitch_user_id.strip()
-        if any(action.twitch_user_id == target_user_id for action in app_state.database.get_raid_event_actions()):
-            raise HTTPException(status_code=400, detail="An event action for this streamer already exists")
-
-    # Validate that at least one action is specified
-    chat_msg: Final = chat_message.strip() if chat_message.strip() else None
-    soundboard: Final = soundboard_clip.strip().removeprefix("!") if soundboard_clip.strip().removeprefix("!") else None
-    shoutout: Final = should_shoutout == "on"
-
-    if chat_msg is None and soundboard is None and not shoutout:
-        raise HTTPException(
-            status_code=400,
-            detail="At least one action must be specified (chat message, soundboard clip, or shoutout)",
+        user, user_error = await _lookup_twitch_user(twitch_username, app_state)
+        if user is None:
+            errors["twitch_username"] = user_error or "User not found."
+        elif any(action.twitch_user_id == user.id for action in app_state.database.get_raid_event_actions()):
+            errors["twitch_username"] = f"There already is an action for {user.display_name}. Edit it instead."
+        else:
+            target = user.id
+            name = user.display_name
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _event_action_editor_response(
+            request,
+            app_state,
+            templates,
+            action=None,
+            entry_type=entry_type,
+            values={
+                "twitch_username": twitch_username,
+                "chat_message": chat_message,
+                "soundboard_clip": soundboard_clip,
+                "should_shoutout": should_shoutout == "on",
+            },
+            errors=errors,
         )
-
-    try:
-        app_state.database.add_raid_event_action(
-            twitch_user_id=target_user_id,
-            chat_message_to_send=chat_msg,
-            soundboard_clip_to_play=soundboard,
-            should_shoutout=shoutout,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-
-    return RedirectResponse(request.url_for("admin_event_actions"), status_code=303)
+    app_state.database.add_raid_event_action(
+        twitch_user_id=target,
+        chat_message_to_send=form.chat_message,
+        soundboard_clip_to_play=form.soundboard_clip,
+        should_shoutout=form.should_shoutout,
+    )
+    return await _event_action_list_response(request, app_state, templates, f"Raid action for {name} added.")
 
 
 @router.post("/event-actions/update/{action_id}", name="update_event_action")
@@ -1421,42 +2507,42 @@ async def update_event_action(
     request: Request,
     action_id: int,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     chat_message: Annotated[str, Form()] = "",
     soundboard_clip: Annotated[str, Form()] = "",
     should_shoutout: Annotated[str, Form()] = "",
 ) -> Response:
-    """Update an existing raid event action."""
-    existing_action: Final = app_state.database.get_raid_event_action_by_id(id_=action_id)
-
-    if existing_action is None:
-        raise HTTPException(status_code=404, detail="Event action not found")
-
-    target_user_id: Final = (
-        TwitchUserVariants.ALL_USERS if existing_action.twitch_user_id is None else existing_action.twitch_user_id
+    """Change what happens when a streamer (or anyone) raids."""
+    action: Final = await _find_event_action(app_state, action_id)
+    form, errors = _validate_event_action(app_state, chat_message, soundboard_clip, should_shoutout)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _event_action_editor_response(
+            request,
+            app_state,
+            templates,
+            action=action,
+            entry_type="general" if action.is_general_entry else "specific",
+            values={
+                "twitch_username": "",
+                "chat_message": chat_message,
+                "soundboard_clip": soundboard_clip,
+                "should_shoutout": should_shoutout == "on",
+            },
+            errors=errors,
+        )
+    app_state.database.update_raid_event_action(
+        twitch_user_id=(
+            TwitchUserVariants.ALL_USERS if action.twitch_user_info is None else action.twitch_user_info.twitch_user_id
+        ),
+        chat_message_to_send=form.chat_message,
+        soundboard_clip_to_play=form.soundboard_clip,
+        should_shoutout=form.should_shoutout,
     )
-
-    # Validate that at least one action is specified
-    chat_msg: Final = chat_message.strip() if chat_message.strip() else None
-    soundboard: Final = soundboard_clip.strip().removeprefix("!") if soundboard_clip.strip().removeprefix("!") else None
-    shoutout: Final = should_shoutout == "on"
-
-    if chat_msg is None and soundboard is None and not shoutout:
-        raise HTTPException(
-            status_code=400,
-            detail="At least one action must be specified (chat message, soundboard clip, or shoutout)",
-        )
-
-    try:
-        app_state.database.update_raid_event_action(
-            twitch_user_id=target_user_id,
-            chat_message_to_send=chat_msg,
-            soundboard_clip_to_play=soundboard,
-            should_shoutout=shoutout,
-        )
-    except (ValueError, KeyError) as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-
-    return RedirectResponse(request.url_for("admin_event_actions"), status_code=303)
+    return await _event_action_list_response(
+        request, app_state, templates, f"Raid action for {_event_action_name(action)} saved."
+    )
 
 
 @router.post("/event-actions/delete/{action_id}", name="delete_event_action")
@@ -1464,23 +2550,26 @@ async def delete_event_action(
     request: Request,
     action_id: int,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
     """Delete a raid event action."""
-    existing_action: Final = app_state.database.get_raid_event_action_by_id(id_=action_id)
-
-    if existing_action is None:
-        raise HTTPException(status_code=404, detail="Event action not found")
-
-    target_user_id: Final = (
-        TwitchUserVariants.ALL_USERS if existing_action.twitch_user_id is None else existing_action.twitch_user_id
-    )
-
+    action: Final = await _find_event_action(app_state, action_id)
     try:
-        app_state.database.delete_raid_event_action(twitch_user_id=target_user_id)
+        app_state.database.delete_raid_event_action(
+            twitch_user_id=(
+                TwitchUserVariants.ALL_USERS
+                if action.twitch_user_info is None
+                else action.twitch_user_info.twitch_user_id
+            )
+        )
     except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-
-    return RedirectResponse(request.url_for("admin_event_actions"), status_code=303)
+        raise HTTPException(status_code=404, detail="This event action doesn't exist anymore.") from e
+    return await _event_action_list_response(
+        request, app_state, templates, f"Raid action for {_event_action_name(action)} deleted."
+    )
 
 
 # endregion
+
+# The component review page of the redesign (only for the broadcaster, like every admin page).
+router.include_router(admin_components.router)

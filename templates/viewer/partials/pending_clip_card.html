@@ -1,0 +1,48 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import checkbox %}
+{% from "components/media.html" import clip_player %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- One of the viewer's pending clips. Saving replaces the card via htmx (with an inline error and status 422 if the
+    name can't be used); deleting asks first and then updates the list, the counters and the form out of band.
+
+    clip:              PendingClip
+    clip_error:        why the name can't be used
+    name_value:        the name in the field (default: the clip's)
+    keep_name_visible: the checkbox's state (default: the clip's) -#}
+{%- set card_id = "viewer-clip-%d" % clip.id -%}
+{%- set error = clip_error if clip_error is defined else None -%}
+{%- set name = name_value if name_value is defined and name_value is not none else clip.command -%}
+{%- set visible = keep_name_visible if keep_name_visible is defined and keep_name_visible is not none else clip.may_persist_uploader_info -%}
+{%- set update_url = request.app.url_path_for("update_pending_soundboard_clip", clip_id=clip.id) -%}
+<article id="{{ card_id }}" class="card flex flex-col gap-4" data-testid="viewer-pending-clip"
+         aria-label="Pending clip !{{ clip.command }}">
+    <form method="post" action="{{ update_url }}" class="flex flex-col gap-4"
+          hx-post="{{ update_url }}" hx-target="#{{ card_id }}" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+        <div class="field">
+            <label class="field-label" for="{{ card_id }}-name">Command name</label>
+            <input class="input input-mono" type="text" id="{{ card_id }}-name" name="command_name" value="{{ name }}" required
+                   autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="100"
+                   {%- if error %} aria-invalid="true" aria-describedby="{{ card_id }}-name-message"{% endif %}>
+            {%- if error %}
+            <p class="field-message field-message-error" id="{{ card_id }}-name-message">{{ icon("alert", size="sm") }}<span>{{ error }}</span></p>
+            {%- endif %}
+        </div>
+
+        {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
+                       unsupported=not clip.playable) }}
+
+        {{ checkbox("may_persist_uploader_info", "Keep my name visible after approval", checked=visible,
+                    id=card_id ~ "-visible") }}
+
+        <div class="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+            {{ button("Delete", attrs={"data-dialog-open": card_id ~ "-delete", "aria-haspopup": "dialog"}) }}
+            {{ button("Save", variant="primary", type="submit", icon="check") }}
+        </div>
+    </form>
+
+    {{ confirm_dialog(card_id ~ "-delete", "Delete clip?",
+                      "Delete your suggestion !%s? The broadcaster won't see it anymore." % clip.command,
+                      request.app.url_path_for("delete_pending_soundboard_clip", clip_id=clip.id), "Delete clip",
+                      hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}
+</article>

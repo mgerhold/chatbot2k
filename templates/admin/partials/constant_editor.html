@@ -1,0 +1,40 @@
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import text_field, textarea_field %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- Content of the constant sheet (#record-editor-panel): adding (`constant` is none) or editing a constant.
+    Saving replaces this content with inline errors (422), or closes the sheet and updates the list. -#}
+{%- set editing = constant is not none -%}
+{%- set action = request.app.url_path_for("update_constant", old_constant_name=constant.name) if editing
+                 else request.app.url_path_for("add_constant") -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title break-all" id="record-editor-title">{{ "Edit {" ~ constant.name ~ "}" if editing else "Add constant" }}</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="constant-editor">
+    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
+        <p class="text-fg-secondary">
+            {%- if editing %}Update the details, then save when you're ready.
+            {%- else %}A text you can reuse in commands and broadcasts.{% endif %}</p>
+        {{ text_field("constant_name", "Name", value=name_value, id="constant-name", mono=True, required=True,
+                      help="Write it as {NAME} in commands and broadcasts.", error=errors.get("name"),
+                      placeholder="e.g. DISCORD_LINK",
+                      attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false", "maxlength": "100"}) }}
+        {{ textarea_field("constant_text", "Text", value=text_value, id="constant-text", rows=4, required=True,
+                          error=errors.get("text"), placeholder="e.g. https://discord.gg/…") }}
+        <div class="dialog-actions">
+            {%- if editing %}
+            {{ button("Delete", variant="danger", class="mr-auto", attrs={"data-dialog-open": "constant-delete", "aria-haspopup": "dialog"}) }}
+            {%- endif %}
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {{ button("Save constant" if editing else "Add constant", variant="primary", type="submit") }}
+        </div>
+    </form>
+</div>
+{%- if editing %}
+{{ confirm_dialog("constant-delete", "Delete {%s}?" % constant.name,
+                  "Commands and broadcasts that use it will show {%s} as it is. This can't be undone." % constant.name,
+                  request.app.url_path_for("delete_constant", constant_name=constant.name), "Delete",
+                  hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}
+{%- endif %}

@@ -1,10 +1,14 @@
+import hashlib
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 from typing import Optional
 from typing import final
+from urllib.parse import quote
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
+from pydantic import computed_field
 
 from chatbot2k.types.user_info import UserInfo
 
@@ -28,6 +32,7 @@ class ErrorContext(CommonContext):
     model_config = ConfigDict(frozen=True)
 
     error_detail: str
+    status_code: int = 500
 
 
 @final
@@ -71,6 +76,12 @@ class ScriptCommandData(BaseModel):
     source_code: Optional[str]
     source_code_url: Optional[str]
 
+    @computed_field
+    @property
+    def dom_id(self) -> str:
+        """A stable HTML id for the script's card (command names may contain characters ids can't)."""
+        return "script-" + hashlib.sha256(self.command.lower().encode()).hexdigest()[:12]
+
 
 @final
 class SoundboardCommand(BaseModel):
@@ -83,6 +94,26 @@ class SoundboardCommand(BaseModel):
     uploader_twitch_display_name: Optional[str]
     volume: float
     uploaded_at: Optional[datetime] = None
+    # Upload date in the configured locale, e.g. "17 Jun 2026".
+    uploaded_at_display: Optional[str] = None
+    # How the clip player shows the file (see `get_clip_media()`).
+    media: Literal["audio", "video"] = "audio"
+    format: str = ""
+    playable: bool = True
+
+    @computed_field
+    @property
+    def dom_id(self) -> str:
+        """A stable HTML id for the clip's row (command names can contain characters that aren't valid in CSS
+        selectors)."""
+        return "clip-" + hashlib.sha256(self.command.lower().encode()).hexdigest()[:12]
+
+    @computed_field
+    @property
+    def url_name(self) -> str:
+        """The command name as a URL path segment. Names can be regular expressions, e.g. "bonk(s|ed)?", and a "?"
+        or "#" would otherwise end the path."""
+        return quote(self.command, safe="")
 
 
 @final
@@ -123,6 +154,7 @@ class MainPageContext(CommonContext):
 
 @final
 class AdminDashboardActivePage(StrEnum):
+    OVERVIEW = "overview"
     GENERAL_SETTINGS = "general_settings"
     CONSTANTS = "constants"
     BROADCASTS = "broadcasts"
@@ -132,6 +164,7 @@ class AdminDashboardActivePage(StrEnum):
     ENTRANCE_SOUNDS = "entrance_sounds"
     AUTOMATIC_SHOUTOUTS = "automatic_shoutouts"
     EVENT_ACTIONS = "event_actions"
+    COMPONENTS = "components"
 
 
 class AdminContext(CommonContext):
@@ -141,18 +174,35 @@ class AdminContext(CommonContext):
 
 
 @final
+class SettingField(BaseModel):
+    """One field of the General Settings form."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str  # The form field's name.
+    label: str
+    help: str
+    input: Literal["text", "number", "timezone", "locale"]
+    value: str
+    error: Optional[str] = None
+    minimum: Optional[int] = None
+    unit: Optional[str] = None  # Shown after number fields, e.g. "seconds".
+
+
+@final
+class SettingsGroup(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    title: str
+    description: str
+    fields: list[SettingField]
+
+
+@final
 class AdminGeneralSettingsContext(AdminContext):
     model_config = ConfigDict(frozen=True)
 
-    current_bot_name: Optional[str]
-    current_author_name: Optional[str]
-    current_timezone: Optional[str]
-    current_locale: Optional[str]
-    current_max_pending_soundboard_clips: Optional[str]
-    current_max_pending_soundboard_clips_per_user: Optional[str]
-    current_script_execution_timeout: int
-    current_dictionary_twitch_cooldown_seconds: Optional[str]
-    current_dictionary_discord_cooldown_messages: Optional[str]
+    groups: list[SettingsGroup]
     available_timezones: list[str]
     available_locales: list[tuple[str, str]]
 
@@ -170,6 +220,7 @@ class Broadcast(BaseModel):
 
     id: int
     interval_seconds: int
+    interval_display: str  # E.g. "every 30 min".
     message: str
     preview: str  # The rendered message (e.g. with constants replaced).
     preview_html: str  # The rendered message, formatted as Markdown (sanitized HTML).
@@ -206,6 +257,27 @@ class AdminLiveNotificationsContext(AdminContext):
 
 
 @final
+class AdminSectionSummary(BaseModel):
+    """One admin section on the overview: its name, link and how many entries it has (e.g. 3 "clips")."""
+
+    model_config = ConfigDict(frozen=True)
+
+    page: AdminDashboardActivePage
+    label: str
+    route_name: str
+    count: int
+    unit: str
+
+
+@final
+class AdminOverviewContext(AdminContext):
+    model_config = ConfigDict(frozen=True)
+
+    sections: list[AdminSectionSummary]
+    is_soundboard_enabled: bool
+
+
+@final
 class AdminSoundboardContext(AdminContext):
     model_config = ConfigDict(frozen=True)
 
@@ -226,6 +298,10 @@ class PendingClip(BaseModel):
     may_persist_uploader_info: bool
     uploader_twitch_login: str
     uploader_twitch_display_name: str
+    # "audio" or "video", e.g. "MP3", and whether browsers can play the file (see `get_clip_media()`).
+    media: Literal["audio", "video"]
+    format: str
+    playable: bool
 
 
 @final
@@ -245,6 +321,10 @@ class EntranceSound(BaseModel):
     twitch_profile_image_url: str
     twitch_url: str
     clip_url: str
+    # How the clip player shows the file (see `get_clip_media()`).
+    media: Literal["audio", "video"] = "audio"
+    format: str = ""
+    playable: bool = True
 
 
 @final
@@ -292,6 +372,9 @@ class Notification(BaseModel):
     twitch_user_id: str
     message: str
     sent_at: datetime
+    # The full date and time (configured time zone and locale) and how long ago, e.g. "3 hours ago".
+    sent_at_display: str
+    sent_ago: str
     has_been_read: bool
 
 
@@ -303,12 +386,26 @@ class ViewerNotificationsContext(ViewerContext):
 
 
 @final
+class ProfileNotice(BaseModel):
+    """A message at the top of the profile page, e.g. "Check your inbox"."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tone: Literal["info", "success", "warning", "danger"]
+    title: str
+    text: Optional[str] = None
+
+
+@final
 class ViewerProfileContext(ViewerContext):
     model_config = ConfigDict(frozen=True)
 
     email: Optional[str]
     email_is_verified: bool
-    message: Optional[str]
+    notice: Optional[ProfileNotice] = None
+    # After an invalid submission: what was entered, and why it can't be used.
+    email_value: Optional[str] = None
+    email_error: Optional[str] = None
 
 
 @final

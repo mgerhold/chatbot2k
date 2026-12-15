@@ -42,3 +42,107 @@ jobs:
 
       - name: Run tests (pytest)
         run: uv run pytest -v --cov=src/ --cov-branch --cov-report=term-missing:skip-covered
+
+  frontend:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build frontend assets
+        run: npm run build
+
+      - name: Check committed assets are up to date
+        run: |
+          if [ -n "$(git status --porcelain -- static)" ]; then
+            echo "::error::The committed files in static/ differ from a fresh 'npm run build'. Run 'npm run build' and commit the result."
+            git status --short -- static
+            git diff --stat -- static
+            exit 1
+          fi
+
+  e2e:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          uv --version
+
+      - name: Cache uv wheel/download cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'uv.lock', 'requirements*.txt') }}
+          restore-keys: |
+            uv-${{ runner.os }}-
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          uv sync --frozen
+          npm ci
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+
+      - name: Run end-to-end tests
+        run: uv run pytest src/e2e -v --tracing retain-on-failure --output test-results
+
+      - name: Upload traces of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: test-results/
+          retention-days: 7
+
+  docker:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Build the Docker image (as the release workflow does)
+        run: docker build -t chatbot2k-ci .
+
+      - name: Check the image's frontend assets match the committed ones
+        run: |
+          for file in static/css/app.css static/js/app.bundle.js; do
+            committed="$(sha256sum "$file" | cut -d' ' -f1)"
+            built="$(docker run --rm --entrypoint sha256sum chatbot2k-ci "/app/$file" | cut -d' ' -f1)"
+            if [ "$committed" != "$built" ]; then
+              echo "::error::$file in the Docker image differs from the committed file."
+              exit 1
+            fi
+          done
+
+      - name: Check the app can be imported in the image
+        run: docker run --rm --entrypoint uv chatbot2k-ci run --no-sync python -c "import chatbot2k.main"

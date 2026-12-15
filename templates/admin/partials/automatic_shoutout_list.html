@@ -1,0 +1,23 @@
+{% from "components/icons.html" import icon %}
+{% from "components/badges.html" import avatar %}
+{#- The streamers with automatic shoutouts. Nothing to edit, so each card has a remove button that loads the
+    confirmation into the record editor. `oob`: replaces the list's content out of band (after a change). -#}
+<div id="automatic-shoutout-list" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
+    {%- for shoutout in automatic_shoutouts %}
+    <article class="record items-center" data-library-item data-search="{{ shoutout.twitch_display_name | lower }}" data-testid="automatic-shoutout">
+        <div class="flex min-w-0 flex-1 items-center gap-3">
+            {{ avatar(shoutout.twitch_profile_image_url or None, size=32) }}
+            {%- if shoutout.twitch_url %}
+            <a class="link truncate font-semibold" href="{{ shoutout.twitch_url }}" target="_blank" rel="noopener">{{ shoutout.twitch_display_name }}</a>
+            {%- else %}
+            <span class="truncate font-semibold">{{ shoutout.twitch_display_name }}</span>
+            {%- endif %}
+        </div>
+        <button type="button" class="btn btn-icon btn-icon-only flex-none"
+                hx-get="{{ request.app.url_path_for('automatic_shoutout_remove_dialog', twitch_user_id=shoutout.twitch_user_id) }}"
+                hx-target="#record-editor-panel" hx-swap="innerHTML" data-dialog-open="record-editor" aria-haspopup="dialog">
+            {{ icon("x") }}<span class="sr-only">Remove {{ shoutout.twitch_display_name }}</span>
+        </button>
+    </article>
+    {%- endfor %}
+</div>

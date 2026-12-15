@@ -33,10 +33,23 @@ The project is written in **Python 3.13+** and uses [Astral's uv](https://docs.a
 
 ### Setup
 
+The tools (uv and Node.js 20 or newer) come with the Nix dev shell: with [direnv](https://direnv.net/), run
+`direnv allow` once and the shell loads whenever you enter the directory. Without direnv, use `nix develop`. Without
+Nix, install uv and Node.js 20+ yourself.
+
 Install dependencies:
 
 ```bash
 uv sync
+npm ci
+```
+
+The web interface's CSS and JavaScript are built from `frontend/` into `static/` (the built files are committed).
+After changing templates or files in `frontend/`, rebuild them, or keep a watcher running:
+
+```bash
+npm run build
+npm run dev
 ```
 
 Run the bot locally with hot-reloading:
@@ -64,6 +77,17 @@ Check code quality without making changes:
 ```bash
 uv run check
 ```
+
+The end-to-end tests in `src/e2e/` drive the web interface in a real browser (Chromium via Playwright), at a phone
+and a desktop width, and check every page with axe-core. They need `npm ci` (for axe-core) and, once, the browser:
+
+```bash
+uv run playwright install chromium
+uv run pytest src/e2e
+```
+
+Add `--headed --slowmo 300` to watch them, or `--tracing retain-on-failure` to get a trace of failed tests in
+`test-results/` (open it with `uv run playwright show-trace <trace.zip>`).
 
 ### Database Migrations
 

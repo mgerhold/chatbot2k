@@ -1,0 +1,27 @@
+{% from "components/icons.html" import icon %}
+{#- One notification (viewer/notifications.html). htmx replaces the card after "Mark as read/unread"; deleting is
+    handled by frontend/components/notifications.js (with an "Undo" toast). Messages are stored as escaped HTML. -#}
+{%- set toggle_url = request.app.url_path_for("mark_notifications_as_unread" if notification.has_been_read else "mark_notifications_as_read",
+                                               notification_id=notification.id) -%}
+{%- set delete_url = request.app.url_path_for("delete_notification", notification_id=notification.id) -%}
+<li id="notification-{{ notification.id }}" class="card notification-card flex flex-col gap-3" data-notification
+    data-read="{{ 'true' if notification.has_been_read else 'false' }}" data-testid="notification">
+    <div class="flex items-start gap-3">
+        <span class="notification-dot" aria-hidden="true"></span>
+        <div class="min-w-0 flex-1">
+            <p class="sr-only">{{ "Read" if notification.has_been_read else "Unread" }}</p>
+            <div class="notification-message prose-inline">{{ notification.message | safe }}</div>
+        </div>
+    </div>
+    <div class="-my-1 flex flex-wrap items-center gap-2 pl-[22px]">
+        <time class="mr-auto text-small text-fg-muted" datetime="{{ notification.sent_at.isoformat() }}"
+              title="{{ notification.sent_at_display }}" data-relative-time>{{ notification.sent_ago }}</time>
+        <form method="post" action="{{ toggle_url }}" hx-post="{{ toggle_url }}" hx-target="#notification-{{ notification.id }}"
+              hx-swap="outerHTML" hx-disabled-elt="find button">
+            <button type="submit" class="btn btn-ghost">{{ "Mark as unread" if notification.has_been_read else "Mark as read" }}</button>
+        </form>
+        <form method="post" action="{{ delete_url }}" data-notification-delete>
+            <button type="submit" class="btn btn-ghost btn-icon-only">{{ icon("x") }}<span class="sr-only">Delete notification</span></button>
+        </form>
+    </div>
+</li>
