@@ -4,7 +4,8 @@
 {% from "components/badges.html" import pill, command_chip %}
 {% from "components/feedback.html" import alert %}
 {% from "components/lists.html" import list, list_row %}
-{% from "components/overlays.html" import confirm_dialog %}
+{% from "components/overlays.html" import confirm_dialog, dialog %}
+{% from "components/forms.html" import text_field %}
 
 {#- Everything stored about the viewer (see chatbot2k/personal_data.py), as a download, and deletable. Every delete
     asks for confirmation and comes back to this page with a notice. -#}
@@ -35,11 +36,26 @@
             {{ button("Delete everything", variant="danger",
                       attrs={"data-dialog-open": "delete-everything", "aria-haspopup": "dialog"}) }}
         </div>
-        {{ confirm_dialog("delete-everything", "Delete everything?",
-                          "Your email address, notifications and clip suggestions are deleted, and your name is removed "
-                          ~ "from approved clips. Entries the broadcaster set up for you are deleted, too, and the "
-                          ~ "broadcaster is told about it. You're logged out on every device. This can't be undone.",
-                          request.app.url_path_for("privacy_delete_everything"), "Delete everything", htmx=False) }}
+        {#- Stronger than the other confirmations: the viewer types their Twitch name (frontend/components/confirm-text.js
+            enables the button; the server checks it, too). -#}
+        {% call dialog("delete-everything", "Delete everything?", reset_on_close=True) %}
+        {%- set action = request.app.url_path_for("privacy_delete_everything") %}
+        <form method="post" action="{{ action }}" class="flex flex-col gap-4" novalidate
+              data-confirm-text="{{ data.twitch_login }}">
+            <p class="text-fg-secondary">
+                Your email address, notifications and clip suggestions are deleted, and your name is removed from
+                approved clips. Entries the broadcaster set up for you are deleted, too, and the broadcaster is told
+                about it. You're logged out on every device. <strong class="text-fg">This can't be undone.</strong>
+            </p>
+            {{ text_field("confirm_login", "Type " ~ data.twitch_login ~ " to confirm", id="delete-everything-login",
+                          mono=True, attrs={"autocomplete": "off", "autocapitalize": "none", "spellcheck": "false",
+                                            "data-confirm-input": ""}) }}
+            <div class="dialog-actions">
+                {{ button("Cancel", variant="secondary", attrs={"data-dialog-close": ""}) }}
+                {{ button("Delete everything", variant="danger", type="submit", attrs={"data-confirm-submit": ""}) }}
+            </div>
+        </form>
+        {% endcall %}
     </header>
 
     {%- if notice %}
@@ -84,7 +100,11 @@
         {%- set count = data.notifications | length %}
         {%- if count %}
         <div class="flex flex-wrap items-center justify-between gap-3">
-            <p class="text-fg-secondary">{{ count }} notification{{ "" if count == 1 else "s" }}, e.g. about the clips you suggested.</p>
+            <p class="text-fg-secondary">
+                {{ count }} notification{{ "" if count == 1 else "s" }}, e.g. about the clips you suggested
+                {%- if dates.oldest_notification == dates.newest_notification %}, from {{ dates.newest_notification }}
+                {%- else %}, from {{ dates.oldest_notification }} to {{ dates.newest_notification }}{% endif %}.
+            </p>
             <div class="flex flex-wrap gap-2">
                 {{ button("View", href=request.app.url_path_for("viewer_dashboard_notifications")) }}
                 {{ delete_entry("delete-notifications", "Delete all notifications?", "This can't be undone.",
@@ -107,7 +127,9 @@
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="flex min-w-0 flex-col items-start gap-1">
                     {{ command_chip(clip.command) }}
-                    <span class="text-small text-fg-secondary">Waiting for review</span>
+                    <span class="text-small text-fg-secondary">
+                        {%- if clip.id in dates.pending_clips %}Uploaded {{ dates.pending_clips[clip.id] }} · {% endif %}Waiting for review
+                    </span>
                 </div>
                 {{ delete_entry("delete-clip-" ~ clip.id, "Delete " ~ clip.command ~ "?",
                                 "The suggestion and its file are deleted. This can't be undone.",
@@ -131,7 +153,12 @@
             {%- for clip in data.credited_clips %}
             {% call list_row() %}
             <div class="flex flex-wrap items-center justify-between gap-3">
-                {{ command_chip(clip.command) }}
+                <div class="flex min-w-0 flex-col items-start gap-1">
+                    {{ command_chip(clip.command) }}
+                    {%- if clip.command in dates.credited_clips %}
+                    <span class="text-small text-fg-secondary">Uploaded {{ dates.credited_clips[clip.command] }}</span>
+                    {%- endif %}
+                </div>
                 {{ delete_entry("remove-credit-" ~ loop.index, "Remove your name from " ~ clip.command ~ "?",
                                 "The clip stays on the soundboard, without your name. This can't be undone.",
                                 request.app.url_path_for("privacy_remove_clip_credit") ~ "?" ~ {"command": clip.command} | urlencode,
@@ -158,7 +185,10 @@
             <div class="flex flex-wrap items-center justify-between gap-3" data-testid="entry-entrance-sound">
                 <div class="flex min-w-0 flex-col gap-1">
                     <span class="font-medium">Entrance sound</span>
-                    <span class="text-small text-fg-secondary">Plays when you chat for the first time in a stream.</span>
+                    <span class="text-small text-fg-secondary">
+                        Plays when you chat for the first time in a stream.
+                        {%- if dates.entrance_sound %} Added {{ dates.entrance_sound }}.{% endif %}
+                    </span>
                 </div>
                 {{ delete_entry("delete-entrance-sound", "Delete your entrance sound?",
                                 "The broadcaster is told about it. This can't be undone.",
@@ -229,6 +259,9 @@
                 Custom chat commands can store values, e.g. counters, that mention your name. They can't be assigned to
                 you automatically, so ask the broadcaster if you want them removed.
             </li>
+            {%- for text in kept_after_deletion %}
+            <li>{{ text }}</li>
+            {%- endfor %}
         </ul>
     </section>
 </div>

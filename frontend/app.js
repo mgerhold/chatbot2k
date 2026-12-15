@@ -10,6 +10,7 @@ import htmx from "htmx.org";
 import { initBroadcastPreviewContent } from "./components/broadcast-preview.js";
 import { initClipPlayerContent, initClipPlayers } from "./components/clip-player.js";
 import { initCommandNameChecks, initCommandNameContent } from "./components/command-name.js";
+import { initConfirmTexts } from "./components/confirm-text.js";
 import { initDialogContent, initDialogs } from "./components/dialog.js";
 import { initFileInputs } from "./components/file-input.js";
 import { initLibraryContent } from "./components/library.js";
@@ -44,6 +45,7 @@ window.chatbot2k = { showToast, setNotificationCounts };
 
 document.addEventListener("DOMContentLoaded", () => {
     initDialogs();
+    initConfirmTexts();
     initClipPlayers();
     initFileInputs();
     initReviewQueues();

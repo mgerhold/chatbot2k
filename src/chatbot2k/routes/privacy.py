@@ -10,6 +10,7 @@ from typing import final
 
 from fastapi import APIRouter
 from fastapi import Depends
+from fastapi import Form
 from fastapi import Query
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
@@ -17,11 +18,14 @@ from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
+from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.personal_data import KEPT_AFTER_DELETION
 from chatbot2k.personal_data import BroadcasterEntry
+from chatbot2k.personal_data import PersonalData
 from chatbot2k.personal_data import collect_personal_data
 from chatbot2k.personal_data import delete_broadcaster_entry
 from chatbot2k.personal_data import delete_email
@@ -34,6 +38,7 @@ from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import BroadcasterEntriesDeletedContext
 from chatbot2k.types.template_contexts import BroadcasterEntriesDeletedEmailContext
 from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.template_contexts import PrivacyPageDates
 from chatbot2k.types.template_contexts import ProfileNotice
 from chatbot2k.types.template_contexts import ViewerDashboardActivePage
 from chatbot2k.types.template_contexts import ViewerPrivacyContext
@@ -41,6 +46,7 @@ from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.auth import resolve_broadcaster_id
 from chatbot2k.utils.auth import revoke_and_delete_twitch_tokens
 from chatbot2k.utils.notifications import notify_user
+from chatbot2k.utils.soundboard import format_upload_date
 
 # Included by the viewer router (/viewer), so every page with the viewer navigation can link to it.
 router: Final = APIRouter(prefix="/privacy", dependencies=[Depends(get_authenticated_user)])
@@ -58,6 +64,7 @@ class PrivacyMessage(StrEnum):
     CREDIT_REMOVED = "credit_removed"
     ENTRY_DELETED = "entry_deleted"
     ALREADY_GONE = "already_gone"
+    NOT_CONFIRMED = "not_confirmed"
 
 
 def _notice(message: PrivacyMessage) -> ProfileNotice:
@@ -82,6 +89,12 @@ def _notice(message: PrivacyMessage) -> ProfileNotice:
             )
         case PrivacyMessage.ALREADY_GONE:
             return ProfileNotice(tone="info", title="This was already deleted")
+        case PrivacyMessage.NOT_CONFIRMED:
+            return ProfileNotice(
+                tone="warning",
+                title="Nothing was deleted",
+                text="To delete everything, type your Twitch name in the confirmation.",
+            )
 
 
 def _privacy_url(request: Request, message: PrivacyMessage) -> str:
@@ -101,13 +114,41 @@ async def viewer_privacy(
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
     message: Annotated[Optional[PrivacyMessage], Query()] = None,
 ) -> Response:
+    data: Final = collect_personal_data(app_state.database, current_user)
     context: Final = ViewerPrivacyContext(
         **common_context.model_dump(),
         active_page=ViewerDashboardActivePage.PRIVACY,
-        data=collect_personal_data(app_state.database, current_user),
+        data=data,
+        dates=_dates(app_state, data),
+        kept_after_deletion=list(KEPT_AFTER_DELETION),
         notice=None if message is None else _notice(message),
     )
     return templates.TemplateResponse(request=request, name="viewer/privacy.html", context=context.model_dump())
+
+
+def _dates(app_state: AppState, data: PersonalData) -> PrivacyPageDates:
+    """The dates shown on the page (in the configured time zone and locale)."""
+    timezone, locale = get_timezone_and_locale(app_state)
+    sent_at: Final = sorted(notification.sent_at for notification in data.notifications)
+    return PrivacyPageDates(
+        pending_clips={
+            clip.id: date
+            for clip in data.pending_clips
+            if (date := format_upload_date(clip.uploaded_at, timezone, locale)) is not None
+        },
+        credited_clips={
+            clip.command: date
+            for clip in data.credited_clips
+            if (date := format_upload_date(clip.uploaded_at, timezone, locale)) is not None
+        },
+        entrance_sound=(
+            None
+            if data.entrance_sound is None
+            else format_upload_date(data.entrance_sound.uploaded_at, timezone, locale)
+        ),
+        oldest_notification=format_upload_date(sent_at[0], timezone, locale) if sent_at else None,
+        newest_notification=format_upload_date(sent_at[-1], timezone, locale) if sent_at else None,
+    )
 
 
 @router.get("/export", name="export_personal_data")
@@ -191,8 +232,12 @@ async def privacy_delete_everything(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    confirm_login: Annotated[str, Form()] = "",
 ) -> Response:
-    """Delete everything stored about the user and log them out (on every device)."""
+    """Delete everything stored about the user and log them out (on every device), if they typed their Twitch login
+    name to confirm (the page's script only enables the button then; this is the check without it)."""
+    if confirm_login.strip().lower() != current_user.login.lower():
+        return _back(request, PrivacyMessage.NOT_CONFIRMED)
     deleted_entries: Final = delete_personal_data(app_state.database, current_user.id)
     app_state.reload_command_handlers()
     # Finding out who the broadcaster is needs the user's Twitch tokens, so they are deleted last.

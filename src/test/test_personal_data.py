@@ -127,6 +127,9 @@ def test_collects_everything_and_only_the_users_data(database: Database, clips: 
     )
     assert [notification.message for notification in data.notifications] == ["Hello"]
     assert [clip.command for clip in data.pending_clips] == ["!pending7"]
+    assert data.pending_clips[0].uploaded_at is not None
+    assert data.credited_clips[0].uploaded_at is None  # Its file doesn't exist.
+    assert data.entrance_sound is not None and data.entrance_sound.uploaded_at is not None
     assert [clip.command for clip in data.credited_clips] == ["!approved7"]
     assert data.entrance_sound is not None and data.entrance_sound.filename == "entrance-7.mp3"
     assert data.automatic_shoutout

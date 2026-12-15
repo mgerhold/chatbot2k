@@ -48,11 +48,18 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
 # Columns that look like user data, but aren't, with the reason.
 NOT_PERSONAL_DATA_COLUMNS: Final[dict[str, str]] = {}
 
+# Data about a user that is deliberately kept after "Delete everything", with the reason. Shown on the privacy page.
+KEPT_AFTER_DELETION: Final = (
+    "When you delete something the broadcaster set up for you, the broadcaster gets a notification with your Twitch "
+    + "name and user ID, so they know not to set it up again. It stays in the broadcaster's notifications.",
+)
+
 _NOTES: Final = (
     "Twitch login tokens aren't part of this export because they are secrets. They are deleted when you log out.",
     "Uploaded clip files aren't part of this export, only their file names.",
     "Chat messages aren't stored. The server log records the Twitch user ID of every login.",
     "Custom commands can store values that mention your name. Ask the broadcaster if you want them removed.",
+    *KEPT_AFTER_DELETION,
 )
 
 
@@ -113,6 +120,8 @@ class PendingClipData(BaseModel):
     command: str
     filename: str
     name_visible: bool
+    # The clip file's last change, as the upload time (`None` if the file is missing).
+    uploaded_at: Optional[datetime]
 
 
 @final
@@ -120,6 +129,7 @@ class CreditedClipData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     command: str
+    uploaded_at: Optional[datetime]
 
 
 @final
@@ -127,6 +137,7 @@ class EntranceSoundData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     filename: str
+    uploaded_at: Optional[datetime]
 
 
 @final
@@ -226,15 +237,23 @@ def collect_personal_data(database: Database, user: UserInfo) -> PersonalData:
                 command=f"!{clip.name}",
                 filename=clip.filename,
                 name_visible=clip.may_persist_uploader_info,
+                uploaded_at=_uploaded_at(clip.filename),
             )
             for clip in database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id=user_id)
             if clip.id is not None
         ],
         credited_clips=[
-            CreditedClipData(command=f"!{command.name}")
+            CreditedClipData(command=f"!{command.name}", uploaded_at=_uploaded_at(command.filename))
             for command in database.get_soundboard_commands_by_uploader(twitch_user_id=user_id)
         ],
-        entrance_sound=None if entrance_sound is None else EntranceSoundData(filename=entrance_sound.filename),
+        entrance_sound=(
+            None
+            if entrance_sound is None
+            else EntranceSoundData(
+                filename=entrance_sound.filename,
+                uploaded_at=_uploaded_at(entrance_sound.filename),
+            )
+        ),
         automatic_shoutout=database.get_automatic_shoutout_by_twitch_user_id(twitch_user_id=user_id) is not None,
         raid_action=(
             None
@@ -342,6 +361,15 @@ def delete_personal_data(database: Database, user_id: str) -> list[BroadcasterEn
 def _as_utc(timestamp: datetime) -> datetime:
     """SQLite returns the stored UTC timestamps without a time zone."""
     return timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp
+
+
+def _uploaded_at(filename: str) -> Optional[datetime]:
+    """The clip file's last change, as its upload time (like `get_soundboard_clip_uploaded_at`, which can't be
+    imported here: its module imports the template contexts, which import this module)."""
+    try:
+        return datetime.fromtimestamp((SOUNDBOARD_FILES_DIRECTORY / filename).stat().st_mtime, tz=UTC)
+    except OSError:
+        return None
 
 
 def _delete_file(filename: str) -> None:

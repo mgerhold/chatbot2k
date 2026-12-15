@@ -411,10 +411,28 @@ class ViewerProfileContext(ViewerContext):
 
 
 @final
+class PrivacyPageDates(BaseModel):
+    """Dates on the privacy page, e.g. "Jun 14, 2026". Only for entries that have one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # By clip ID.
+    pending_clips: dict[int, str]
+    # By command, e.g. "!yeet".
+    credited_clips: dict[str, str]
+    entrance_sound: Optional[str]
+    oldest_notification: Optional[str]
+    newest_notification: Optional[str]
+
+
+@final
 class ViewerPrivacyContext(ViewerContext):
     model_config = ConfigDict(frozen=True)
 
     data: PersonalData
+    dates: PrivacyPageDates
+    # What is kept after deleting (see `KEPT_AFTER_DELETION`).
+    kept_after_deletion: list[str]
     notice: Optional[ProfileNotice] = None
 
 
