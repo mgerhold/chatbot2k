@@ -122,3 +122,27 @@ jobs:
           name: playwright-traces
           path: test-results/
           retention-days: 7
+
+  docker:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Build the Docker image (as the release workflow does)
+        run: docker build -t chatbot2k-ci .
+
+      - name: Check the image's frontend assets match the committed ones
+        run: |
+          for file in static/css/app.css static/js/app.bundle.js; do
+            committed="$(sha256sum "$file" | cut -d' ' -f1)"
+            built="$(docker run --rm --entrypoint sha256sum chatbot2k-ci "/app/$file" | cut -d' ' -f1)"
+            if [ "$committed" != "$built" ]; then
+              echo "::error::$file in the Docker image differs from the committed file."
+              exit 1
+            fi
+          done
+
+      - name: Check the app can be imported in the image
+        run: docker run --rm --entrypoint uv chatbot2k-ci run --no-sync python -c "import chatbot2k.main"

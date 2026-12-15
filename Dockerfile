@@ -7,8 +7,6 @@ COPY frontend ./frontend
 COPY scripts ./scripts
 # Tailwind scans the templates for the CSS classes in use.
 COPY templates ./templates
-# The old stylesheet is bundled into app.css until the redesign is complete (see #257).
-COPY static/style.css ./static/style.css
 RUN mkdir -p static/js static/css static/fonts && npm run build
 
 # Stage 2: Final runtime image
