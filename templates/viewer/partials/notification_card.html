@@ -12,16 +12,16 @@
             <p class="sr-only">{{ "Read" if notification.has_been_read else "Unread" }}</p>
             <div class="notification-message prose-inline">{{ notification.message | safe }}</div>
         </div>
+        <form method="post" action="{{ delete_url }}" class="-mt-2 -mr-2 flex-none" data-notification-delete>
+            <button type="submit" class="btn btn-ghost btn-icon-only">{{ icon("x") }}<span class="sr-only">Delete notification</span></button>
+        </form>
     </div>
-    <div class="-my-1 flex flex-wrap items-center gap-2 pl-[22px]">
+    <div class="-my-1 -mr-2 flex flex-wrap items-center gap-2 pl-[22px]">
         <time class="mr-auto text-small text-fg-muted" datetime="{{ notification.sent_at.isoformat() }}"
               title="{{ notification.sent_at_display }}" data-relative-time>{{ notification.sent_ago }}</time>
         <form method="post" action="{{ toggle_url }}" hx-post="{{ toggle_url }}" hx-target="#notification-{{ notification.id }}"
               hx-swap="outerHTML" hx-disabled-elt="find button">
             <button type="submit" class="btn btn-ghost">{{ "Mark as unread" if notification.has_been_read else "Mark as read" }}</button>
-        </form>
-        <form method="post" action="{{ delete_url }}" data-notification-delete>
-            <button type="submit" class="btn btn-ghost btn-icon-only">{{ icon("x") }}<span class="sr-only">Delete notification</span></button>
         </form>
     </div>
 </li>

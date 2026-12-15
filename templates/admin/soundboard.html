@@ -11,7 +11,7 @@
 {%- macro sort_link(key, label_asc, label_desc, default_order) -%}
 {%- set active = sort_by == key -%}
 {%- set next_order = ("desc" if order == "asc" else "asc") if active else default_order -%}
-<a class="btn {{ 'btn-primary' if active else 'btn-secondary' }}"
+<a class="btn {{ 'btn-primary' if active else 'btn-secondary' }} flex-1 px-3 text-small lg:flex-none lg:px-4 lg:text-body"
    href="{{ request.app.url_path_for('admin_soundboard') }}?sort_by={{ key }}&amp;order={{ next_order }}"
    {%- if active %} aria-current="true"{% endif %}>{{ (label_asc if order == "asc" else label_desc) if active else (label_asc if default_order == "asc" else label_desc) }}</a>
 {%- endmacro -%}
@@ -61,8 +61,10 @@
             </div>
             <div class="flex flex-wrap items-center gap-2">
                 <span class="text-small text-fg-secondary">Sort by</span>
-                {{ sort_link("name", "Name A–Z", "Name Z–A", "asc") }}
-                {{ sort_link("date", "Oldest first", "Newest first", "desc") }}
+                <div class="flex flex-1 gap-2 lg:flex-none">
+                    {{ sort_link("name", "Name A–Z", "Name Z–A", "asc") }}
+                    {{ sort_link("date", "Oldest first", "Newest first", "desc") }}
+                </div>
             </div>
         </div>
 
