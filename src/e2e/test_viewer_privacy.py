@@ -83,8 +83,16 @@ def test_delete_everything(page: Page, data: E2EData) -> None:
     page.get_by_role("button", name="Delete everything").click()
     dialog = page.get_by_role("dialog", name="Delete everything?")
     expect(dialog).to_be_visible()
+    confirm = dialog.get_by_role("button", name="Delete everything")
+    expect(confirm).to_be_disabled()
     assert_accessible(page)
-    dialog.get_by_role("button", name="Delete everything").click()
+
+    name = dialog.get_by_label(f"Type {BROADCASTER.login} to confirm")
+    name.fill("someone else")
+    expect(confirm).to_be_disabled()
+    name.fill(BROADCASTER.login.upper())
+    expect(confirm).to_be_enabled()
+    confirm.click()
 
     expect(page.get_by_role("heading", name="Your data has been deleted")).to_be_visible()
     assert_accessible(page)
@@ -92,3 +100,17 @@ def test_delete_everything(page: Page, data: E2EData) -> None:
     assert data.database.get_notifications(twitch_user_id=BROADCASTER.id) == []
     assert data.database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id=BROADCASTER.id) == []
     assert data.database.get_entrance_sound_by_twitch_user_id(twitch_user_id=BROADCASTER.id) is None
+
+
+def test_delete_everything_dialog_starts_over_when_reopened(page: Page, data: E2EData) -> None:
+    page.goto("/viewer/privacy")
+    page.get_by_role("button", name="Delete everything").click()
+    dialog = page.get_by_role("dialog", name="Delete everything?")
+    dialog.get_by_label(f"Type {BROADCASTER.login} to confirm").fill(BROADCASTER.login)
+    expect(dialog.get_by_role("button", name="Delete everything")).to_be_enabled()
+
+    dialog.get_by_role("button", name="Cancel").click()
+    page.get_by_role("button", name="Delete everything").click()
+
+    expect(dialog.get_by_label(f"Type {BROADCASTER.login} to confirm")).to_have_value("")
+    expect(dialog.get_by_role("button", name="Delete everything")).to_be_disabled()

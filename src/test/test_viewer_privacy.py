@@ -277,7 +277,7 @@ def test_delete_everything(
         twitch_user_id=_VIEWER.id, chat_message_to_send="Hi", soundboard_clip_to_play=None, should_shoutout=False
     )
 
-    response = client.post("/viewer/privacy/delete-everything")
+    response = client.post("/viewer/privacy/delete-everything", data={"confirm_login": " VIEWER "})
 
     assert response.status_code == 200
     assert "Your data has been deleted" in _section(response.text, "data-deleted")
@@ -293,6 +293,32 @@ def test_delete_everything(
 
 
 def test_delete_everything_without_broadcaster_entries_tells_nobody(client: TestClient, database: Database) -> None:
-    client.post("/viewer/privacy/delete-everything")
+    client.post("/viewer/privacy/delete-everything", data={"confirm_login": " VIEWER "})
 
     assert _broadcaster_notifications(database) == []
+
+
+def test_delete_everything_needs_the_twitch_name(client: TestClient, database: Database, revoked: list[str]) -> None:
+    database.upsert_user_profile(twitch_user_id=_VIEWER.id, email="me@example.com")
+
+    for typed in ({}, {"confirm_login": ""}, {"confirm_login": "someone"}):
+        response = client.post("/viewer/privacy/delete-everything", data=typed)
+
+        assert response.status_code == 303
+        assert response.headers["location"].endswith("?message=not_confirmed")
+    assert database.get_user_profile(twitch_user_id=_VIEWER.id) is not None
+    assert database.get_twitch_token_set(user_id=_VIEWER.id) is not None
+    assert revoked == []
+    assert "Nothing was deleted" in _text(client.get("/viewer/privacy?message=not_confirmed").text)
+
+
+def test_page_shows_dates(client: TestClient, database: Database, clips: Path) -> None:
+    _add_pending_clip(database, clips)
+    database.add_notification(twitch_user_id=_VIEWER.id, message="Old", sent_at=datetime(2026, 1, 2, 12, tzinfo=UTC))
+    database.add_notification(twitch_user_id=_VIEWER.id, message="New", sent_at=datetime(2026, 3, 4, 12, tzinfo=UTC))
+
+    html = _text(client.get("/viewer/privacy").text)
+
+    assert "from Jan 2, 2026 to Mar 4, 2026." in _section(html, "privacy-notifications")
+    assert "Uploaded " in _section(html, "privacy-pending-clips")
+    assert "the broadcaster gets a notification with your Twitch name" in _section(html, "privacy-not-listed")
