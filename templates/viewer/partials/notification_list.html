@@ -1,0 +1,12 @@
+{% from "components/feedback.html" import empty_state %}
+{#- The notifications, newest first (or the empty state). Also the answer to "Mark all as read". -#}
+<div id="notification-list" class="flex flex-col gap-3" data-notification-list>
+    <ul class="flex flex-col gap-3" role="list" data-notification-items{% if not notifications %} hidden{% endif %}>
+        {%- for notification in notifications %}
+        {% include "viewer/partials/notification_card.html" %}
+        {%- endfor %}
+    </ul>
+    <div data-notifications-empty{% if notifications %} hidden{% endif %}>
+        {{ empty_state("No notifications", "You'll find updates about your clip suggestions here.", icon_name="bell") }}
+    </div>
+</div>

@@ -4,6 +4,9 @@ import io
 import json
 import wave
 from dataclasses import dataclass
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
 from pathlib import Path
 from typing import Final
 from typing import final
@@ -11,6 +14,7 @@ from typing import final
 from playwright.sync_api import Page
 
 from chatbot2k.database.engine import Database
+from e2e.server import BROADCASTER
 
 REPOSITORY_ROOT: Final = Path(__file__).resolve().parents[2]
 _WAIT_FOR_ANIMATIONS: Final = """
@@ -72,6 +76,17 @@ class E2EData:
             uploader_twitch_login=uploader.lower() if uploader else None,
             uploader_twitch_display_name=uploader,
         )
+
+    def add_notification(self, message: str, *, hours_ago: float = 1, read: bool = False) -> None:
+        """A notification for the signed-in user (the broadcaster)."""
+        self.database.add_notification(
+            twitch_user_id=BROADCASTER.id,
+            message=message,
+            sent_at=datetime.now(UTC) - timedelta(hours=hours_ago),
+        )
+        if read:
+            newest = self.database.get_notifications(twitch_user_id=BROADCASTER.id)[0]
+            self.database.mark_notification_as_read(notification_id=newest.id or 0)
 
     def add_pending_clip(self, name: str, *, uploader: str = "Viewer") -> None:
         self.database.add_pending_soundboard_clip(

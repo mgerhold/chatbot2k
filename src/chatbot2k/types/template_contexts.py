@@ -341,6 +341,9 @@ class Notification(BaseModel):
     twitch_user_id: str
     message: str
     sent_at: datetime
+    # The full date and time (configured time zone and locale) and how long ago, e.g. "3 hours ago".
+    sent_at_display: str
+    sent_ago: str
     has_been_read: bool
 
 
