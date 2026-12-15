@@ -1,5 +1,5 @@
 {% from "components/icons.html" import icon %}
-{% from "components/badges.html" import avatar, count_badge, notification_badge %}
+{% from "components/badges.html" import avatar, count_badge, notification_badge, pending_clips_badge %}
 
 {#- App bar (Figma "Top app bar"): brand, notification bell with badge, account menu or login button. -#}
 {% macro app_bar() -%}
@@ -49,7 +49,7 @@
         <a class="menu-item" href="{{ request.app.url_path_for('viewer_dashboard') }}">{{ icon("user") }}<span>Viewer area</span></a>
         {%- if is_broadcaster %}
         <a class="menu-item" href="{{ request.app.url_path_for('admin_general_settings') }}">{{ icon("settings") }}<span>Admin</span>
-            {%- if pending_clips_count > 0 %}<span class="ml-auto">{{ count_badge(pending_clips_count, label="%d pending clips" % pending_clips_count) }}</span>{% endif %}</a>
+            <span class="ml-auto">{{ pending_clips_badge(pending_clips_count) }}</span></a>
         {%- endif %}
         <a class="menu-item menu-item-danger" href="/auth/twitch/logout">{{ icon("x") }}<span>Log out</span></a>
     </div>
@@ -57,10 +57,10 @@
 {%- endmacro %}
 
 {#- Sidebar item (desktop navigation). -#}
-{% macro nav_item(href, label, icon_name, active=False, badge=None, badge_attrs={}) -%}
+{% macro nav_item(href, label, icon_name, active=False, badge=None, badge_attrs={}, badge_html=None) -%}
 <a class="nav-item" href="{{ href }}"{% if active %} aria-current="page"{% endif %}>
     {{ icon(icon_name) }}<span>{{ label }}</span>
-    {%- if badge %}{{ count_badge(badge, label="%d pending" % badge, attrs=badge_attrs) }}{% endif %}
+    {%- if badge_html %}{{ badge_html }}{% elif badge %}{{ count_badge(badge, label="%d pending" % badge, attrs=badge_attrs) }}{% endif %}
 </a>
 {%- endmacro %}
 

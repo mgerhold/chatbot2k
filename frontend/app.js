@@ -10,6 +10,7 @@ import htmx from "htmx.org";
 import { initClipPlayerContent, initClipPlayers } from "./components/clip-player.js";
 import { initDialogContent, initDialogs } from "./components/dialog.js";
 import { initFileInputs } from "./components/file-input.js";
+import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
 import { showInitialToasts, showToast } from "./components/toast.js";
 
 window.htmx = htmx;
@@ -53,6 +54,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initDialogs();
     initClipPlayers();
     initFileInputs();
+    initReviewQueues();
 
     document.body.addEventListener("toast", (event) => showToast(event.detail));
 
@@ -72,4 +74,5 @@ document.addEventListener("DOMContentLoaded", () => {
 htmx.onLoad((root) => {
     initDialogContent(root);
     initClipPlayerContent(root);
+    initReviewQueueContent(root);
 });

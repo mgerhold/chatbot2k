@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Annotated
 from typing import Final
 from typing import Literal
+from typing import Optional
 from typing import Self
 from typing import cast
 from typing import final
@@ -27,6 +28,7 @@ from chatbot2k.broadcasters.utils import render_broadcast_message
 from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import TwitchUserVariants
+from chatbot2k.database.tables import PendingSoundboardClip
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
@@ -54,7 +56,6 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import Constant
 from chatbot2k.types.template_contexts import EntranceSound
 from chatbot2k.types.template_contexts import LiveNotificationChannel
-from chatbot2k.types.template_contexts import PendingClip
 from chatbot2k.types.template_contexts import RaidEventAction
 from chatbot2k.types.template_contexts import RaidEventUserInfo
 from chatbot2k.types.template_contexts import SortOrder
@@ -62,13 +63,25 @@ from chatbot2k.types.template_contexts import SoundboardCommand
 from chatbot2k.types.template_contexts import SoundboardSortBy
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.command_aliases import get_aliases
+from chatbot2k.utils.command_names import next_free_command_name
+from chatbot2k.utils.command_names import normalize_command_name
 from chatbot2k.utils.discord import get_available_discord_text_channels
+from chatbot2k.utils.htmx import HX_RESWAP_HEADER
+from chatbot2k.utils.htmx import HX_RETARGET_HEADER
+from chatbot2k.utils.htmx import PENDING_CLIPS_CHANGED_EVENT
+from chatbot2k.utils.htmx import Toast
+from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import close_dialogs
+from chatbot2k.utils.htmx import is_htmx_request
+from chatbot2k.utils.htmx import trigger_event
+from chatbot2k.utils.htmx import trigger_toast
 from chatbot2k.utils.markdown import markdown_to_sanitized_html
 from chatbot2k.utils.mime_types import get_file_extension_by_mime_type
 from chatbot2k.utils.mime_types import read_uploaded_clip
 from chatbot2k.utils.notifications import notify_user
 from chatbot2k.utils.soundboard import get_soundboard_clip_uploaded_at
 from chatbot2k.utils.soundboard import sort_order_to_reverse
+from chatbot2k.utils.soundboard import to_pending_clip
 from chatbot2k.utils.time_and_locale import get_common_locales
 from chatbot2k.utils.time_and_locale import get_common_timezones
 from chatbot2k.utils.twitch import get_twitch_user_by_login
@@ -893,6 +906,19 @@ async def set_soundboard_enabled(
 # region Pending Clips
 
 
+# Matches the limit of the rejection reason field.
+MAX_REJECTION_REASON_LENGTH: Final = 500
+
+
+def _existing_command_names(app_state: AppState) -> list[str]:
+    """Names of all commands (lowercase, without "!"). A clip can't be approved under one of these names."""
+    return sorted({command.name.lower() for command in app_state.command_handlers})
+
+
+def _get_pending_clip(app_state: AppState, clip_id: int) -> Optional[PendingSoundboardClip]:
+    return next((clip for clip in app_state.database.get_all_pending_soundboard_clips() if clip.id == clip_id), None)
+
+
 @router.get("/pending-clips", name="admin_pending_clips")
 async def admin_pending_clips(
     request: Request,
@@ -901,29 +927,18 @@ async def admin_pending_clips(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     """Admin dashboard page for reviewing pending soundboard clips."""
-    all_pending_clips: Final = app_state.database.get_all_pending_soundboard_clips()
-
-    pending_clips: Final = sorted(
-        [
-            PendingClip(
-                id=clip.id,
-                command=clip.name,
-                clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{clip.filename}",
-                may_persist_uploader_info=clip.may_persist_uploader_info,
-                uploader_twitch_login=clip.uploader_twitch_login,
-                uploader_twitch_display_name=clip.uploader_twitch_display_name,
-            )
-            for clip in all_pending_clips
-            if clip.id is not None
-        ],
-        key=lambda c: c.command,
-    )
+    # Oldest first: the queue is reviewed in the order the clips were suggested.
+    pending_clips: Final = [
+        to_pending_clip(clip)
+        for clip in sorted(app_state.database.get_all_pending_soundboard_clips(), key=lambda clip: clip.id or 0)
+        if clip.id is not None
+    ]
 
     context: Final = AdminPendingClipsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.PENDING_CLIPS,
         pending_clips=pending_clips,
-        existing_commands=[command.name.lower() for command in app_state.command_handlers],
+        existing_commands=_existing_command_names(app_state),
     )
 
     return templates.TemplateResponse(
@@ -933,43 +948,120 @@ async def admin_pending_clips(
     )
 
 
+def _pending_clip_reviewed_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    *,
+    toast: Toast,
+    approved_command: Optional[str] = None,
+) -> Response:
+    """The htmx answer once a clip has left the queue: removes its card (or shows the empty state if it was the last
+    one), shows `toast` and updates the pending clips counts on the page."""
+    remaining_count: Final = len(app_state.database.get_all_pending_soundboard_clips())
+    response: Response
+    if remaining_count == 0:
+        response = templates.TemplateResponse(request=request, name="admin/partials/pending_clips_empty.html")
+        response.headers[HX_RETARGET_HEADER] = "#pending-clips-queue"
+        response.headers[HX_RESWAP_HEADER] = "outerHTML"
+    else:
+        # The empty answer replaces the clip's card.
+        response = Response(status_code=200)
+    trigger_event(
+        response,
+        PENDING_CLIPS_CHANGED_EVENT,
+        {"count": remaining_count, "approvedCommand": approved_command},
+    )
+    close_dialogs(response)
+    return trigger_toast(response, toast)
+
+
+def _approve_failed_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    *,
+    pending_clip: PendingSoundboardClip,
+    command_name: str,
+    message: str,
+) -> Response:
+    """The clip's card again, with the reason above it and the name the broadcaster typed (status 422)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/pending_clip_card.html",
+        context={
+            "clip": to_pending_clip(pending_clip).model_dump(),
+            "command_value": command_name,
+            "approve_error": message,
+            "suggested_name": next_free_command_name(command_name, _existing_command_names(app_state))
+            if command_name
+            else None,
+            "existing_commands": _existing_command_names(app_state),
+        },
+        status_code=422,
+    )
+
+
+def _clip_already_reviewed(request: Request, app_state: AppState, templates: Jinja2Templates) -> Response:
+    if not is_htmx_request(request):
+        raise HTTPException(status_code=404, detail="Pending clip not found")
+    # E.g. reviewed in another tab: remove it here as well instead of showing an error.
+    return _pending_clip_reviewed_response(
+        request,
+        app_state,
+        templates,
+        toast=Toast(kind=ToastKind.INFO, message="This clip was already reviewed."),
+    )
+
+
 @router.post("/pending-clips/approve/{clip_id}", name="approve_pending_clip")
 async def approve_pending_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     clip_id: int,
-    command_name: Annotated[str, Form()],
+    command_name: Annotated[str, Form()] = "",
 ) -> Response:
     """Approve a pending soundboard clip and add it to the soundboard."""
-    all_pending_clips: Final = app_state.database.get_all_pending_soundboard_clips()
-    pending_clip = next((clip for clip in all_pending_clips if clip.id == clip_id), None)
-
+    pending_clip: Final = _get_pending_clip(app_state, clip_id)
     if pending_clip is None:
-        raise HTTPException(status_code=404, detail="Pending clip not found")
+        return _clip_already_reviewed(request, app_state, templates)
 
-    command_name = command_name.strip().lstrip("!")
+    command_name = normalize_command_name(command_name)
+    error: Optional[str] = None
     if not command_name:
-        raise HTTPException(status_code=400, detail="Command name cannot be empty")
+        error = "Enter a command name."
+    elif command_name.lower() in _existing_command_names(app_state):
+        error = f"!{command_name} already exists. Choose another name."
+    else:
+        try:
+            app_state.database.add_soundboard_command(
+                name=command_name,
+                filename=pending_clip.filename,
+                uploader_twitch_id=(
+                    pending_clip.uploader_twitch_id if pending_clip.may_persist_uploader_info else None
+                ),
+                uploader_twitch_login=(
+                    pending_clip.uploader_twitch_login if pending_clip.may_persist_uploader_info else None
+                ),
+                uploader_twitch_display_name=(
+                    pending_clip.uploader_twitch_display_name if pending_clip.may_persist_uploader_info else None
+                ),
+            )
+        except ValueError as e:
+            error = str(e)
 
-    if command_name.lower() in (command.name.lower() for command in app_state.command_handlers):
-        raise HTTPException(status_code=400, detail=f"Command '!{command_name}' already exists")
-
-    # Add to soundboard commands.
-    try:
-        app_state.database.add_soundboard_command(
-            name=command_name,
-            filename=pending_clip.filename,
-            uploader_twitch_id=(pending_clip.uploader_twitch_id if pending_clip.may_persist_uploader_info else None),
-            uploader_twitch_login=(
-                pending_clip.uploader_twitch_login if pending_clip.may_persist_uploader_info else None
-            ),
-            uploader_twitch_display_name=(
-                pending_clip.uploader_twitch_display_name if pending_clip.may_persist_uploader_info else None
-            ),
+    if error is not None:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=error)
+        return _approve_failed_response(
+            request,
+            app_state,
+            templates,
+            pending_clip=pending_clip,
+            command_name=command_name,
+            message=error,
         )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
 
     try:
         app_state.database.remove_pending_soundboard_clip(id_=clip_id)
@@ -999,7 +1091,15 @@ async def approve_pending_clip(
         app_state=app_state,
     )
 
-    return RedirectResponse(request.url_for("admin_pending_clips"), status_code=303)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_pending_clips"), status_code=303)
+    return _pending_clip_reviewed_response(
+        request,
+        app_state,
+        templates,
+        toast=Toast(kind=ToastKind.SUCCESS, title=f"!{command_name} approved", message="It's on the soundboard now."),
+        approved_command=command_name.lower(),
+    )
 
 
 @router.post("/pending-clips/reject/{clip_id}", name="reject_pending_clip")
@@ -1008,16 +1108,14 @@ async def reject_pending_clip(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     clip_id: int,
-    reason: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form(max_length=MAX_REJECTION_REASON_LENGTH)] = "",
 ) -> Response:
     """Reject and delete a pending soundboard clip."""
-    all_pending_clips: Final = app_state.database.get_all_pending_soundboard_clips()
-    pending_clip = next((clip for clip in all_pending_clips if clip.id == clip_id), None)
-
+    pending_clip: Final = _get_pending_clip(app_state, clip_id)
     if pending_clip is None:
-        raise HTTPException(status_code=404, detail="Pending clip not found")
+        return _clip_already_reviewed(request, app_state, templates)
 
-    rejection_reason: Final = reason.strip() if reason else None
+    rejection_reason: Final = reason.strip() or None
 
     await notify_user(
         twitch_user_id=pending_clip.uploader_twitch_id,
@@ -1045,7 +1143,18 @@ async def reject_pending_clip(
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
 
-    return RedirectResponse(request.url_for("admin_pending_clips"), status_code=303)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_pending_clips"), status_code=303)
+    return _pending_clip_reviewed_response(
+        request,
+        app_state,
+        templates,
+        toast=Toast(
+            kind=ToastKind.SUCCESS,
+            title=f"!{pending_clip.name} rejected",
+            message="The uploader was notified." if pending_clip.uploader_twitch_id else "The clip was deleted.",
+        ),
+    )
 
 
 # endregion

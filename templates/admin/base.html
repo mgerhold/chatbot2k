@@ -2,6 +2,7 @@
 {% from "components/icons.html" import icon %}
 {% from "components/navigation.html" import nav_item, bottom_nav_item with context %}
 {% from "components/overlays.html" import dialog %}
+{% from "components/badges.html" import pending_clips_badge %}
 
 {#- Admin layout: sidebar from 1024 px; below that a bottom navigation with the live tools (Queue, Soundboard)
     and "More", which opens a full-screen menu with all sections and the account links. -#}
@@ -38,7 +39,7 @@
 {% macro section_links() -%}
 {%- for key, label, route, icon_name in admin_sections %}
 {{ nav_item(request.app.url_path_for(route), label, icon_name, active=(active_page == key),
-            badge=(pending_clips_count if key == "pending_clips" and pending_clips_count > 0 else None)) }}
+            badge_html=(pending_clips_badge(pending_clips_count) if key == "pending_clips" else None)) }}
 {%- endfor %}
 {%- endmacro %}
 
@@ -63,7 +64,7 @@
 <nav class="bottom-nav" aria-label="Admin">
     {{ bottom_nav_item("Queue", "queue", href=request.app.url_path_for("admin_pending_clips"),
                        active=(active_page == "pending_clips"),
-                       badge=(pending_clips_count if pending_clips_count > 0 else None)) }}
+                       badge_html=pending_clips_badge(pending_clips_count)) }}
     {{ bottom_nav_item("Soundboard", "volume", href=request.app.url_path_for("admin_soundboard"),
                        active=(active_page == "soundboard")) }}
     {{ bottom_nav_item("More", "menu", attrs={"data-dialog-open": "admin-more", "aria-expanded": "false",

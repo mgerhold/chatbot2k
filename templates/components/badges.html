@@ -14,6 +14,14 @@
       data-notification-badge aria-hidden="true"{% if count == 0 %} hidden{% endif %}>{{ count }}</span>
 {%- endmacro %}
 
+{#- Number of pending clips in the navigation. Always rendered (hidden at 0), so the page can update it after a
+    clip was reviewed (`pendingClipsChanged` event, frontend/components/review-queue.js). -#}
+{% macro pending_clips_badge(count) -%}
+<span class="count-badge" data-pending-clips-badge{% if count == 0 %} hidden{% endif %}>
+    <span aria-hidden="true" data-pending-clips-count>{{ count }}</span><span class="sr-only"><span data-pending-clips-count>{{ count }}</span> pending</span>
+</span>
+{%- endmacro %}
+
 {#- Small rounded label. tone: None | accent | info | warning | success | danger -#}
 {% macro pill(text, tone=None, icon_name=None) -%}
 <span class="pill{% if tone %} pill-{{ tone }}{% endif %}">{% if icon_name %}{{ icon(icon_name, size="xs") }}{% endif %}{{ text }}</span>

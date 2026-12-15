@@ -199,6 +199,20 @@ async function toggle(player) {
     render();
 }
 
+/** Stops playback if the playing clip is inside `root` (e.g. its card is about to be removed or hidden). */
+export function stopClipsIn(root) {
+    if (!activePlayer || !root.contains(activePlayer)) {
+        return;
+    }
+    const element = getMedia();
+    element.pause();
+    element.hidden = true;
+    document.body.append(element);
+    const player = activePlayer;
+    activePlayer = null;
+    deactivate(player);
+}
+
 // --- Volume control ---------------------------------------------------------------------------------------------
 
 const saveTimers = new WeakMap();
@@ -289,6 +303,13 @@ export function initClipPlayers() {
             if (input) {
                 setVolume(control, Number(input.value) + Number(stepButton.dataset.volumeStep));
             }
+        }
+    });
+
+    // Content that htmx replaces mustn't keep playing (a detached media element would go on playing).
+    document.body.addEventListener("htmx:beforeSwap", (event) => {
+        if (event.detail.target instanceof Element) {
+            stopClipsIn(event.detail.target);
         }
     });
 

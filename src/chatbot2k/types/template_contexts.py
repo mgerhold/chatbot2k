@@ -1,5 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 from typing import Optional
 from typing import final
 
@@ -227,6 +228,10 @@ class PendingClip(BaseModel):
     may_persist_uploader_info: bool
     uploader_twitch_login: str
     uploader_twitch_display_name: str
+    # "audio" or "video", e.g. "MP3", and whether browsers can play the file (see `get_clip_media()`).
+    media: Literal["audio", "video"]
+    format: str
+    playable: bool
 
 
 @final
