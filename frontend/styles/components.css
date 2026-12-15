@@ -74,6 +74,7 @@
     }
 
     .card {
+        padding: 16px;
         background: var(--cb-surface);
         border: 1px solid var(--cb-divider);
         border-radius: var(--radius-md);
@@ -606,8 +607,9 @@
     }
 
     .pill-accent {
-        background: color-mix(in oklab, var(--cb-accent) 22%, var(--cb-surface));
-        color: var(--cb-fg);
+        background: var(--cb-accent);
+        color: var(--cb-on-accent);
+        font-weight: 500;
     }
 
     .pill-info {

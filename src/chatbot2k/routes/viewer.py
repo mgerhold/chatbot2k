@@ -24,7 +24,6 @@ from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
-from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
@@ -38,7 +37,6 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import NewPendingClipContext
 from chatbot2k.types.template_contexts import NewPendingClipEmailContext
 from chatbot2k.types.template_contexts import Notification
-from chatbot2k.types.template_contexts import PendingClip
 from chatbot2k.types.template_contexts import VerifyEmailContext
 from chatbot2k.types.template_contexts import ViewerContext
 from chatbot2k.types.template_contexts import ViewerDashboardActivePage
@@ -51,6 +49,7 @@ from chatbot2k.utils.email import send_email
 from chatbot2k.utils.mime_types import get_file_extension_by_mime_type
 from chatbot2k.utils.mime_types import read_uploaded_clip
 from chatbot2k.utils.notifications import notify_user
+from chatbot2k.utils.soundboard import to_pending_clip
 
 router: Final = APIRouter(prefix="/viewer", dependencies=[Depends(get_authenticated_user)])
 
@@ -365,14 +364,7 @@ async def viewer_soundboard(
 
     pending_clips: Final = sorted(
         (
-            PendingClip(
-                id=clip.id,
-                command=clip.name,
-                clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{clip.filename}",
-                may_persist_uploader_info=clip.may_persist_uploader_info,
-                uploader_twitch_login=clip.uploader_twitch_login,
-                uploader_twitch_display_name=clip.uploader_twitch_display_name,
-            )
+            to_pending_clip(clip)
             for clip in user_pending_clips
             if clip.id is not None  # Should never happen, but needed to satisfy the type checker.
         ),

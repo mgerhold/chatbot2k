@@ -26,9 +26,13 @@ HX_REQUEST_HEADER: Final = "HX-Request"
 HX_TRIGGER_HEADER: Final = "HX-Trigger"
 HX_RESWAP_HEADER: Final = "HX-Reswap"
 HX_REDIRECT_HEADER: Final = "HX-Redirect"
+HX_RETARGET_HEADER: Final = "HX-Retarget"
 
 # Event that closes all open dialogs and sheets (handled in frontend/components/dialog.js).
 CLOSE_DIALOGS_EVENT: Final = "closeDialogs"
+# Event with the new number of pending clips ({"count": 3, "approvedCommand": "bonk2" or null}); updates the badges
+# and the review queue (frontend/components/review-queue.js).
+PENDING_CLIPS_CHANGED_EVENT: Final = "pendingClipsChanged"
 
 
 class ToastKind(StrEnum):

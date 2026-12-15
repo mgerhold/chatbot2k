@@ -1,0 +1,65 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/badges.html" import privacy_badge, user_chip %}
+{% from "components/feedback.html" import alert %}
+{% from "components/media.html" import clip_player %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- One pending clip (Figma "review card"). Approve and Reject replace this card via htmx: with nothing on success,
+    or with the card again (status 422) and the reason above it when approving failed.
+
+    clip:           PendingClip
+    command_value:  the name in the field (default: the suggested one)
+    approve_error:  why approving failed
+    suggested_name: a free name to offer when approving failed because the name is taken
+    existing_commands: names that are taken (for the warning rendered by the server) -#}
+{%- set card_id = "pending-clip-%d" % clip.id -%}
+{%- set name_value = command_value if command_value is defined and command_value is not none else clip.command -%}
+{%- set name_taken = name_value | lower in existing_commands -%}
+{%- set approve_url = request.app.url_path_for("approve_pending_clip", clip_id=clip.id) -%}
+<article id="{{ card_id }}" class="card flex flex-col gap-4" data-review-item data-testid="pending-clip"
+         aria-labelledby="{{ card_id }}-name-label">
+    {%- if approve_error is defined and approve_error %}
+    {{ alert("Approval failed", approve_error, tone="danger", urgent=True) }}
+    {%- endif %}
+    <form method="post" action="{{ approve_url }}" class="flex flex-col gap-4"
+          hx-post="{{ approve_url }}" hx-target="#{{ card_id }}" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]"
+          data-approve-form>
+        <div class="field">
+            <label class="field-label" id="{{ card_id }}-name-label" for="{{ card_id }}-name">Suggested command</label>
+            <input class="input" type="text" id="{{ card_id }}-name" name="command_name" value="{{ name_value }}" required
+                   autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="100"
+                   aria-describedby="{{ card_id }}-name-message"
+                   {%- if name_taken %} data-state="warning"{% endif %} data-command-name-input>
+            <p class="field-message field-message-warning" id="{{ card_id }}-name-message" data-name-warning
+               aria-live="polite"{% if not name_taken %} hidden{% endif %}>
+                {{ icon("alert", size="sm") }}<span>A command with this name already exists!</span>
+            </p>
+            <div{% if not (name_taken and suggested_name is defined and suggested_name) %} hidden{% endif %} data-name-suggestion-wrapper>
+                <button type="button" class="btn btn-secondary mt-1" data-name-suggestion
+                        data-name="{{ suggested_name if suggested_name is defined and suggested_name else '' }}">
+                    <span>Use !<span data-name-suggestion-text>{{ suggested_name if suggested_name is defined and suggested_name else "" }}</span></span>
+                </button>
+            </div>
+        </div>
+
+        {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
+                       unsupported=not clip.playable) }}
+
+        <div class="flex flex-col items-start gap-2">
+            {{ user_chip(clip.uploader_twitch_display_name, login=clip.uploader_twitch_login) }}
+            {{ privacy_badge(clip.may_persist_uploader_info) }}
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+            {{ button("Reject", attrs={"data-dialog-open": card_id ~ "-reject", "aria-haspopup": "dialog"}) }}
+            {{ button("Approve", variant="primary", type="submit", attrs={"data-approve-button": ""}) }}
+        </div>
+    </form>
+
+    {{ confirm_dialog(card_id ~ "-reject", "Reject clip?", "Reject the clip with command !%s? It will be deleted." % clip.command,
+                      request.app.url_path_for("reject_pending_clip", clip_id=clip.id), "Reject clip",
+                      reason={"name": "reason", "label": "Rejection reason", "hint": "This message will be sent to the uploader.",
+                              "max_length": 500, "placeholder": "Tell the viewer why…"},
+                      hx_attrs={"hx-target": "#" ~ card_id, "hx-swap": "outerHTML",
+                                "hx-disabled-elt": "find button[type=submit]"}) }}
+</article>
