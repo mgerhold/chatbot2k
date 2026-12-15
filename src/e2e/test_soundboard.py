@@ -1,0 +1,117 @@
+"""End-to-end tests for the admin soundboard (/admin/soundboard)."""
+
+from playwright.sync_api import Locator
+from playwright.sync_api import Page
+from playwright.sync_api import expect
+
+from e2e.helpers import E2EData
+from e2e.helpers import Viewport
+from e2e.helpers import assert_accessible
+from e2e.helpers import silent_wav
+
+
+def _command_names(data: E2EData) -> list[str]:
+    return sorted(command.name for command in data.database.get_soundboard_commands())
+
+
+def _visible_rows(page: Page) -> Locator:
+    return page.locator("[data-testid=soundboard-clip]:visible")
+
+
+def _upload_form(page: Page, viewport: Viewport) -> Locator:
+    """The inline upload form on desktop; on phones, the upload sheet (opened first)."""
+    if viewport.is_mobile:
+        page.get_by_role("button", name="Upload clip").click()
+        return page.locator("#upload-sheet-form")
+    return page.locator("#upload-inline-form")
+
+
+def _open_editor(page: Page, command: str) -> Locator:
+    page.get_by_role("button", name=f"Edit !{command}").click()
+    editor = page.get_by_test_id("clip-editor")
+    expect(editor.get_by_label("Command name")).to_have_value(command)
+    return editor
+
+
+def test_search_filters_the_library(page: Page, data: E2EData) -> None:
+    data.add_clip("airhorn", uploader="NightOwl")
+    data.add_clip("bonk")
+    data.add_clip("gong")
+    page.goto("/admin/soundboard")
+    assert_accessible(page)
+    search = page.get_by_role("searchbox", name="Search clips")
+
+    expect(_visible_rows(page)).to_have_count(3)
+    search.fill("bo")
+    expect(_visible_rows(page)).to_have_count(1)
+    search.fill("nightowl")
+    expect(_visible_rows(page)).to_have_count(1)
+    expect(_visible_rows(page)).to_contain_text("!airhorn")
+    search.fill("zzz")
+    expect(_visible_rows(page)).to_have_count(0)
+    expect(page.locator("[data-library-no-results]")).to_be_visible()
+
+
+def test_upload_adds_the_clip(page: Page, viewport: Viewport, data: E2EData) -> None:
+    data.add_clip("bonk")
+    page.goto("/admin/soundboard")
+    form = _upload_form(page, viewport)
+
+    form.get_by_label("Command name").fill("!airhorn")
+    form.locator("input[type=file]").set_input_files(
+        files=[{"name": "airhorn.wav", "mimeType": "audio/wav", "buffer": silent_wav()}]
+    )
+    form.get_by_role("button", name="Upload clip").click()
+
+    expect(page.get_by_role("status").filter(has_text="!airhorn uploaded")).to_be_visible()
+    expect(_visible_rows(page).first).to_contain_text("!airhorn")
+    expect(page.locator("[data-clip-count]")).to_have_text("2 clips")
+    assert _command_names(data) == ["airhorn", "bonk"]
+
+
+def test_upload_with_a_taken_name_is_blocked(page: Page, viewport: Viewport, data: E2EData) -> None:
+    data.add_clip("bonk")
+    page.goto("/admin/soundboard")
+    form = _upload_form(page, viewport)
+
+    form.get_by_label("Command name").fill("BONK")
+    expect(form.get_by_text("A command with this name already exists!")).to_be_visible()
+    expect(form.get_by_role("button", name="Upload clip")).to_be_disabled()
+
+
+def test_rename_updates_the_row(page: Page, data: E2EData) -> None:
+    data.add_clip("bonk")
+    data.add_clip("gong")
+    page.goto("/admin/soundboard")
+    editor = _open_editor(page, "bonk")
+    name = editor.get_by_label("Command name")
+    save = editor.get_by_role("button", name="Save name")
+
+    name.fill("gong")
+    expect(save).to_be_disabled()
+    name.fill("bonkers")
+    save.click()
+
+    expect(page.get_by_role("status").filter(has_text="Renamed to !bonkers.")).to_be_visible()
+    expect(page.get_by_role("button", name="Edit !bonkers")).to_be_attached()
+    expect(page.get_by_role("button", name="Edit !bonk", exact=True)).to_have_count(0)
+    assert _command_names(data) == ["bonkers", "gong"]
+
+
+def test_delete_asks_for_confirmation(page: Page, data: E2EData) -> None:
+    data.add_clip("bonk")
+    data.add_clip("gong")
+    page.goto("/admin/soundboard")
+    editor = _open_editor(page, "bonk")
+
+    editor.get_by_role("button", name="Delete clip").click()
+    dialog = page.get_by_role("dialog", name="Delete !bonk?")
+    expect(dialog).to_be_visible()
+    assert_accessible(page)
+    dialog.get_by_role("button", name="Delete clip").click()
+
+    expect(page.get_by_role("status").filter(has_text="!bonk deleted.")).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(_visible_rows(page)).to_have_count(1)
+    expect(page.locator("[data-clip-count]")).to_have_text("1 clip")
+    assert _command_names(data) == ["gong"]

@@ -78,6 +78,17 @@ Check code quality without making changes:
 uv run check
 ```
 
+The end-to-end tests in `src/e2e/` drive the web interface in a real browser (Chromium via Playwright), at a phone
+and a desktop width, and check every page with axe-core. They need `npm ci` (for axe-core) and, once, the browser:
+
+```bash
+uv run playwright install chromium
+uv run pytest src/e2e
+```
+
+Add `--headed --slowmo 300` to watch them, or `--tracing retain-on-failure` to get a trace of failed tests in
+`test-results/` (open it with `uv run playwright show-trace <trace.zip>`).
+
 ### Database Migrations
 
 The project uses Alembic for database migrations:

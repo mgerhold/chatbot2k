@@ -42,6 +42,7 @@
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.3.5",
+    "axe-core": "^4.14.1",
     "esbuild": "^0.27.2",
     "tailwindcss": "^4.3.5"
   },
