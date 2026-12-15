@@ -13,6 +13,7 @@ from chatbot2k.routes import commands as commands_routes
 from chatbot2k.types.permission_level import PermissionLevel
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
+from e2e.helpers import assert_video_plays_in_row
 from e2e.server import E2EAppState
 
 _SCRIPT_URL = "https://gist.example.com/giveaway.js"
@@ -154,3 +155,19 @@ def test_soundboard_section(page: Page, e2e_state: E2EAppState, data: E2EData) -
     expect(note).to_be_visible()
     rows.get_by_role("button", name="Play !airhorn").click()
     expect(rows.get_by_role("button", name="Pause !airhorn")).to_be_visible()
+
+
+def test_soundboard_video_clip_shows_its_picture(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
+    data.add_clip("bonk")
+    data.add_clip("dance", video=True)
+    e2e_state.is_signed_in = False
+    page.goto("/?section=soundboard")
+    video_row = page.locator("[data-testid=soundboard-clip]:visible", has_text="!dance")
+    audio_row = page.locator("[data-testid=soundboard-clip]:visible", has_text="!bonk")
+    assert_video_plays_in_row(page, video_row, "!dance")
+
+    # An audio clip has no picture.
+    audio_row.get_by_role("button", name="Play !bonk").click()
+    expect(audio_row.get_by_role("button", name="Pause !bonk")).to_be_visible()
+    expect(audio_row.locator("video")).to_have_count(0)
+    expect(video_row.locator("video")).to_have_count(0)

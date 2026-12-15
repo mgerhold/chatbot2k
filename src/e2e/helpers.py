@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Final
 from typing import final
 
+from playwright.sync_api import Locator
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
@@ -27,6 +28,8 @@ _WAIT_FOR_ANIMATIONS: Final = """
     )
 """
 _AXE_SCRIPT: Final = REPOSITORY_ROOT / "node_modules" / "axe-core" / "axe.min.js"
+# A one-second 160×90 WebM video (VP8 + Opus) with a test pattern and a tone, made with ffmpeg.
+_TEST_VIDEO: Final = Path(__file__).resolve().parent / "assets" / "test-video.webm"
 
 
 @final
@@ -75,15 +78,20 @@ class E2EData:
         self.database: Final = database
         self._clips_directory: Final = clips_directory
 
-    def _clip_file(self, name: str) -> str:
-        filename: Final = f"{name}.wav"
-        (self._clips_directory / filename).write_bytes(silent_wav())
+    def _clip_file(self, name: str, *, video: bool = False) -> str:
+        if video:
+            filename = f"{name}.webm"
+            (self._clips_directory / filename).write_bytes(_TEST_VIDEO.read_bytes())
+        else:
+            filename = f"{name}.wav"
+            (self._clips_directory / filename).write_bytes(silent_wav())
         return filename
 
-    def add_clip(self, name: str, *, uploader: str | None = None) -> None:
+    def add_clip(self, name: str, *, uploader: str | None = None, video: bool = False) -> None:
+        """A soundboard clip: a short silent WAV file, or with `video`, a one-second WebM video."""
         self.database.add_soundboard_command(
             name=name,
-            filename=self._clip_file(name),
+            filename=self._clip_file(name, video=video),
             uploader_twitch_id="2" if uploader else None,
             uploader_twitch_login=uploader.lower() if uploader else None,
             uploader_twitch_display_name=uploader,
@@ -138,3 +146,19 @@ def dismiss_toasts(page: Page) -> None:
     for button in region.get_by_role("button", name="Dismiss").all():
         button.click()
     expect(region.locator(".toast")).to_have_count(0)
+
+
+def assert_video_plays_in_row(page: Page, row: Locator, label: str) -> None:
+    """Plays a video clip from its soundboard row: the picture appears inside the row and fits into it."""
+    expect(row.locator("video")).to_have_count(0)
+    row.get_by_role("button", name=f"Play {label}").click()
+    video = row.locator("video")
+    expect(video).to_be_visible()
+    expect(row.get_by_role("button", name="Fullscreen")).to_be_visible()
+    page.wait_for_function("() => document.querySelector('video').currentTime > 0")
+    video_box = video.bounding_box()
+    row_box = row.bounding_box()
+    assert video_box is not None and row_box is not None
+    assert video_box["width"] > 100
+    assert row_box["x"] <= video_box["x"] and video_box["x"] + video_box["width"] <= row_box["x"] + row_box["width"]
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
