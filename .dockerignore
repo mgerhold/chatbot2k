@@ -2,3 +2,5 @@
 static/js/scripts_tab.bundle.js
 storage/
 .env
+# The TTS lab and its downloads (tools/tts-lab/models etc.) are not part of the bot.
+tools/

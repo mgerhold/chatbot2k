@@ -5,7 +5,9 @@ import asyncio
 import socket
 import threading
 import time
+from collections.abc import AsyncGenerator
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Final
@@ -27,13 +29,16 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.routes import admin
 from chatbot2k.routes import auth
 from chatbot2k.routes import commands
 from chatbot2k.routes import imprint
 from chatbot2k.routes import login
+from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
+from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 
@@ -79,6 +84,11 @@ class E2EAppState:
         # Chat messages the routes send (e.g. "New clip suggested!").
         self.command_queue: asyncio.Queue[object] = asyncio.Queue()
         self.translations_manager: Final = SimpleNamespace(get_translation=str)
+        # The connected overlays and the TTS audio they can fetch.
+        self.overlay_event_queues: Final[dict[UUID, asyncio.Queue[OverlayEvent]]] = {}
+        self.tts_audio_store = TtsAudioStore()
+        # The server's event loop, for handing events to the overlay from the test thread.
+        self.server_loop: Optional[asyncio.AbstractEventLoop] = None
 
     def reset(self, database: Database) -> None:
         self.database = database
@@ -90,6 +100,14 @@ class E2EAppState:
         self.is_signed_in = True
         self.command_queue = asyncio.Queue()
         self.discord_text_channels = ["general", "stream-alerts"]
+        self.tts_audio_store = TtsAudioStore()
+
+    def send_to_overlays(self, event: OverlayEvent) -> None:
+        """Sends an event to every connected overlay. Called from the test thread, not the server's."""
+        if self.server_loop is None:
+            raise AssertionError("The server isn't running.")
+        for queue in self.overlay_event_queues.values():
+            self.server_loop.call_soon_threadsafe(queue.put_nowait, event)
 
     @property
     def is_soundboard_enabled(self) -> bool:
@@ -124,13 +142,19 @@ class E2EAppState:
 
 
 def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: Path) -> FastAPI:
-    app: Final = FastAPI()
+    @asynccontextmanager
+    async def _lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        app_state.server_loop = asyncio.get_running_loop()
+        yield
+
+    app: Final = FastAPI(lifespan=_lifespan)
     app.include_router(admin.router)
     app.include_router(viewer.router)
     app.include_router(commands.router)
     app.include_router(auth.router)
     app.include_router(login.router)
     app.include_router(imprint.router)
+    app.include_router(overlay.router)
     app.mount("/static/soundboard", StaticFiles(directory=clips_directory), name="clips")
     app.mount("/static", StaticFiles(directory=static_directory), name="static")
     app.dependency_overrides[get_app_state] = lambda: app_state

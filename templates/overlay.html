@@ -123,6 +123,39 @@
         el.addEventListener("pause", () => { if (el.ended) dispose(); });
       }
 
+      // ---- Text-to-speech: played one after another, never overlapping ----
+      // The server already paces TTS audio; this queue additionally absorbs network delays.
+      const ttsQueue = [];
+      let ttsPlaying = false;
+
+      function enqueueTts(url, volume) {
+        ttsQueue.push({ url, volume });
+        if (!ttsPlaying) playNextTts();
+      }
+
+      function playNextTts() {
+        const next = ttsQueue.shift();
+        if (!next) {
+          ttsPlaying = false;
+          return;
+        }
+        ttsPlaying = true;
+        const el = new Audio(next.url);
+        el.preload = "auto";
+        el.volume = Math.max(0.0, Math.min(1.0, next.volume));
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          try { el.pause(); el.removeAttribute("src"); el.load(); } catch {}
+          playNextTts();
+        };
+        el.addEventListener("ended", finish);
+        el.addEventListener("error", finish);
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.catch === "function") playPromise.catch(finish);
+      }
+
       // ---- SSE hookup with auto-reconnect ----
       let eventSource = null;
       const RECONNECT_DELAY = 5000; // 5 seconds
@@ -142,7 +175,9 @@
         eventSource.onmessage = (ev) => {
           try {
             const data = JSON.parse(ev.data);
-            if (data && typeof data.clip_url === "string" && data.clip_url.length) {
+            if (data && typeof data.tts_audio_url === "string" && data.tts_audio_url.length) {
+              enqueueTts(data.tts_audio_url, typeof data.volume === "number" ? data.volume : 1.0);
+            } else if (data && typeof data.clip_url === "string" && data.clip_url.length) {
               const volume = typeof data.volume === "number" ? data.volume : 1.0;
               playClip(data.clip_url, volume);
             }
