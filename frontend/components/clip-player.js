@@ -4,7 +4,10 @@
 //   clips don't create 100+ media elements. Video clips get the shared element moved into their preview slot.
 // - The volume goes through the Web Audio API (a GainNode). Setting `HTMLMediaElement.volume` has no effect on
 //   iPhones, so the browser's own volume control can't be used for the per-clip volume.
-// - The duration is only known after a clip has been loaded once; until then the player shows "–:––".
+// - Video clips show their first frame until they play: a muted preview <video> per clip, created only when the
+//   player comes near the viewport (it loads just the start of the file). Clicking it plays the clip. Its metadata
+//   also tells the duration.
+// - Otherwise, the duration is only known after a clip has been loaded once; until then the player shows "–:––".
 // - An admin player can contain a volume control (`[data-volume-control]`). With `data-save-url`, every change is
 //   saved right away (debounced) and the result is shown next to the slider.
 
@@ -12,6 +15,7 @@ let media = null;
 let audioContext = null;
 let gainNode = null;
 let activePlayer = null;
+const wideScreen = window.matchMedia("(width >= 64rem)");
 
 function formatTime(seconds) {
     if (!Number.isFinite(seconds) || seconds < 0) {
@@ -121,7 +125,9 @@ function renderPlayer(player) {
         seek.style.setProperty("--range-fill", `${fill}%`);
         seek.setAttribute("aria-valuetext", `${formatTime(current)} of ${formatTime(duration)}`);
     }
-    const compact = player.hasAttribute("data-time-compact");
+    // Rows of the soundboard libraries show only one time on mobile, where they have no seek bar either.
+    const compact =
+        player.hasAttribute("data-time-compact") || (player.classList.contains("clip-player-row") && !wideScreen.matches);
     if (compact) {
         setTime(player, playing || current > 0 ? formatTime(current) : formatTime(duration));
     } else {
@@ -213,6 +219,46 @@ export function stopClipsIn(root) {
     deactivate(player);
 }
 
+// --- First frame of video clips ------------------------------------------------------------------------------------
+
+function loadPoster(poster) {
+    const player = poster.closest("[data-clip-player]");
+    if (!player || poster.querySelector("video")) {
+        return;
+    }
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute("playsinline", "");
+    video.preload = "metadata";
+    video.disablePictureInPicture = true;
+    video.tabIndex = -1;
+    video.addEventListener("loadedmetadata", () => {
+        if (Number.isFinite(video.duration) && !player.dataset.duration) {
+            player.dataset.duration = String(video.duration);
+            renderPlayer(player);
+        }
+    });
+    // The media fragment makes browsers (Safari in particular) show the first frame instead of an empty box.
+    video.src = `${player.dataset.src}#t=0.001`;
+    poster.append(video);
+}
+
+const posterObserver =
+    "IntersectionObserver" in window
+        ? new IntersectionObserver(
+              (entries) => {
+                  for (const entry of entries) {
+                      if (entry.isIntersecting) {
+                          posterObserver.unobserve(entry.target);
+                          loadPoster(entry.target);
+                      }
+                  }
+              },
+              { rootMargin: "300px" },
+          )
+        : null;
+
 // --- Volume control ---------------------------------------------------------------------------------------------
 
 const saveTimers = new WeakMap();
@@ -293,6 +339,14 @@ export function initClipPlayers() {
             }
             return;
         }
+        const poster = event.target.closest("[data-clip-poster]");
+        if (poster) {
+            const player = poster.closest("[data-clip-player]");
+            if (player) {
+                toggle(player);
+            }
+            return;
+        }
         const fullscreenButton = event.target.closest("[data-clip-fullscreen]");
         if (fullscreenButton) {
             const element = getMedia();
@@ -320,6 +374,12 @@ export function initClipPlayers() {
         }
     });
 
+    wideScreen.addEventListener("change", () => {
+        for (const player of document.querySelectorAll(".clip-player-row")) {
+            renderPlayer(player);
+        }
+    });
+
     document.addEventListener("input", (event) => {
         const target = event.target;
         if (!(target instanceof HTMLInputElement)) {
@@ -341,6 +401,13 @@ export function initClipPlayers() {
 export function initClipPlayerContent(root) {
     for (const player of root.querySelectorAll("[data-clip-player]")) {
         renderPlayer(player);
+    }
+    for (const poster of root.querySelectorAll("[data-clip-poster]")) {
+        if (posterObserver) {
+            posterObserver.observe(poster);
+        } else {
+            loadPoster(poster);
+        }
     }
     for (const control of root.querySelectorAll("[data-volume-control]")) {
         const input = control.querySelector("[data-volume-input]");

@@ -1379,29 +1379,64 @@
         white-space: nowrap;
     }
 
+    /* Video clips: the first frame (a muted preview `<video>` that clip-player.js adds once the player is near the
+       viewport) until the clip plays; then the page's shared media element takes its place. */
     .clip-player-video {
         position: relative;
-        display: none;
         overflow: hidden;
         border-radius: var(--radius-sm);
         background: #000;
         aspect-ratio: 16 / 9;
     }
 
-    .clip-player[data-media="video"][data-active] .clip-player-video {
-        display: block;
-    }
-
     .clip-player-video video {
+        display: block;
         width: 100%;
         height: 100%;
         object-fit: contain;
+    }
+
+    .clip-player-poster {
+        width: 100%;
+        height: 100%;
+        cursor: pointer;
+    }
+
+    .clip-player[data-active] .clip-player-poster,
+    .clip-player:not([data-active]) [data-clip-fullscreen] {
+        display: none;
     }
 
     .clip-player-video .btn {
         position: absolute;
         right: 8px;
         bottom: 8px;
+    }
+
+    /* Compact players (dense lists): the first frame is a small thumbnail in front of the play button. While the clip
+       plays, the picture takes the whole width below the controls, so the play button stays where it was. */
+    .clip-player-compact[data-media="video"] {
+        flex-flow: row wrap;
+        align-items: center;
+        column-gap: 12px;
+    }
+
+    .clip-player-compact .clip-player-transport {
+        flex: 1 1 0;
+    }
+
+    .clip-player-compact .clip-player-video {
+        flex: none;
+        width: 64px;
+    }
+
+    .clip-player-compact[data-media="video"][data-active] {
+        width: 100%;
+    }
+
+    .clip-player-compact[data-active] .clip-player-video {
+        order: 1;
+        width: 100%;
     }
 
     .clip-player[data-state="error"] .clip-player-time {
@@ -1554,10 +1589,10 @@
         display: none;
     }
 
-    /* A playing video clip: the picture appears below the play button, so the button doesn't move away from the
-       pointer. On mobile, the preview then takes the whole width of the row and the date moves to its own line. */
-    .clip-player-row .clip-player-video {
-        order: 1;
+    /* On mobile, the thumbnail of a video clip is smaller (there's little room next to the date), and a playing video
+       clip (see .clip-player-compact) takes the whole width of the row: the date moves to its own line. */
+    .clip-player-row:not([data-active]) .clip-player-video {
+        width: 48px;
     }
 
     .clip-row:has(.clip-player[data-media="video"][data-active]) {
@@ -1616,6 +1651,10 @@
 
         .clip-player-row [data-clip-seek] {
             display: block;
+        }
+
+        .clip-player-row:not([data-active]) .clip-player-video {
+            width: 64px;
         }
     }
 

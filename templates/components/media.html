@@ -5,7 +5,9 @@
 
     src:      URL of the clip.
     label:    what is played, e.g. "!bonk" (used in the accessible button label "Play !bonk").
-    media:    "audio" or "video". Video clips show a preview area while playing, with a fullscreen button.
+    media:    "audio" or "video". Video clips show their first frame until they play (in compact players as a small
+              thumbnail next to the play button; it grows to the full width while the clip plays). Clicking the frame
+              plays the clip. While playing, there's a fullscreen button.
     format:   optional format shown in the heading, e.g. "MP3".
     compact:  only play/pause and the time (for dense list rows on mobile); no seek bar, no heading.
     volume:   0.0–1.0. Applied to playback. With `volume_save_url`, a volume control (slider plus −/+) is shown and
@@ -31,8 +33,9 @@
         {%- if format %}<span>{{ format }}</span>{% endif %}
     </div>
     {%- endif %}
-    {%- if media == "video" and not compact %}
+    {%- if media == "video" %}
     <div class="clip-player-video" data-clip-video-slot>
+        <div class="clip-player-poster" data-clip-poster aria-hidden="true"></div>
         {{ button("Fullscreen", variant="icon", icon="expand", icon_only=True, attrs={"data-clip-fullscreen": ""}) }}
     </div>
     {%- endif %}

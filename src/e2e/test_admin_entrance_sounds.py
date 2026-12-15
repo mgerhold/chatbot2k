@@ -5,6 +5,7 @@ from playwright.sync_api import expect
 
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
+from e2e.helpers import expect_first_frame
 from e2e.helpers import silent_wav
 from e2e.server import E2EAppState
 
@@ -64,3 +65,18 @@ def test_reset_session_asks_first(page: Page, data: E2EData, e2e_state: E2EAppSt
     expect(page.get_by_role("status").filter(has_text="Entrance sounds can play again")).to_be_visible()
     expect(dialog).to_be_hidden()
     assert e2e_state.entrance_sound_handler.calls == ["reset_entrance_sounds_session"]
+
+
+def test_video_entrance_sound_shows_a_thumbnail(page: Page, data: E2EData) -> None:
+    data.add_entrance_sound("100", video=True)
+    page.goto("/admin/entrance-sounds")
+    player = page.get_by_test_id("entrance-sound").locator("[data-clip-player]")
+    expect_first_frame(player)
+    assert_accessible(page)
+
+    # While it plays, the picture takes the whole width of the card.
+    player.get_by_role("button", name="Play entrance sound of CoolViewer42").click()
+    video = player.locator("[data-clip-video-slot] > video")
+    expect(video).to_be_visible()
+    box = video.bounding_box()
+    assert box is not None and box["width"] > 200

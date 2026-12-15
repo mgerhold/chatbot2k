@@ -5,6 +5,7 @@ from playwright.sync_api import expect
 
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
+from e2e.helpers import expect_first_frame
 
 
 def _command_names(data: E2EData) -> list[str]:
@@ -80,3 +81,10 @@ def test_focus_review_shows_one_clip_at_a_time(page: Page, data: E2EData) -> Non
     expect(page.get_by_test_id("pending-clip")).to_have_count(2)
     expect(visible_cards).to_have_count(1)
     expect(visible_cards.get_by_label("Suggested command")).to_have_value("wow")
+
+
+def test_video_clip_shows_its_first_frame(page: Page, data: E2EData) -> None:
+    data.add_pending_clip("dance", video=True)
+    page.goto("/admin/pending-clips")
+    expect_first_frame(page.locator("[data-clip-player]"))
+    assert_accessible(page)

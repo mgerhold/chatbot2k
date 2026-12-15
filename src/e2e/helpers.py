@@ -97,6 +97,12 @@ class E2EData:
             uploader_twitch_display_name=uploader,
         )
 
+    def add_entrance_sound(self, twitch_user_id: str, *, video: bool = False) -> None:
+        """An entrance sound of one of the `TWITCH_USERS` (by ID)."""
+        self.database.add_entrance_sound(
+            twitch_user_id=twitch_user_id, filename=self._clip_file(f"entrance-{twitch_user_id}", video=video)
+        )
+
     def add_notification(self, message: str, *, hours_ago: float = 1, read: bool = False) -> None:
         """A notification for the signed-in user (the broadcaster)."""
         self.database.add_notification(
@@ -108,11 +114,11 @@ class E2EData:
             newest = self.database.get_notifications(twitch_user_id=BROADCASTER.id)[0]
             self.database.mark_notification_as_read(notification_id=newest.id or 0)
 
-    def add_pending_clip(self, name: str, *, uploader: str = "Viewer", own: bool = False) -> None:
+    def add_pending_clip(self, name: str, *, uploader: str = "Viewer", own: bool = False, video: bool = False) -> None:
         """A clip waiting for review; with `own`, suggested by the signed-in user (on the viewer's pages)."""
         self.database.add_pending_soundboard_clip(
             name=name,
-            filename=self._clip_file(f"pending-{name}"),
+            filename=self._clip_file(f"pending-{name}", video=video),
             uploader_twitch_id=BROADCASTER.id if own else "2",
             uploader_twitch_login=BROADCASTER.login if own else uploader.lower(),
             uploader_twitch_display_name=BROADCASTER.display_name if own else uploader,
@@ -148,14 +154,33 @@ def dismiss_toasts(page: Page) -> None:
     expect(region.locator(".toast")).to_have_count(0)
 
 
+_WAIT_FOR_FIRST_FRAME: Final = """
+video => new Promise((resolve) => video.readyState >= 2 ? resolve() : video.addEventListener("loadeddata", resolve))
+"""
+_WAIT_FOR_PLAYBACK: Final = """
+video => new Promise((resolve) => video.currentTime > 0 ? resolve() : video.addEventListener("timeupdate", resolve))
+"""
+
+
+def expect_first_frame(player: Locator) -> None:
+    """A video clip's player shows the first frame of the video before it plays (and knows its duration)."""
+    poster = player.locator("[data-clip-poster] video")
+    expect(poster).to_be_visible()
+    poster.evaluate(_WAIT_FOR_FIRST_FRAME)
+    expect(player.get_by_role("button", name="Fullscreen")).to_be_hidden()
+    expect(player.locator("[data-clip-time]")).to_contain_text("0:01")
+
+
 def assert_video_plays_in_row(page: Page, row: Locator, label: str) -> None:
-    """Plays a video clip from its soundboard row: the picture appears inside the row and fits into it."""
-    expect(row.locator("video")).to_have_count(0)
+    """Plays a video clip from its soundboard row: the first frame is shown before, and the picture appears inside the
+    row and fits into it."""
+    expect_first_frame(row)
     row.get_by_role("button", name=f"Play {label}").click()
-    video = row.locator("video")
+    video = row.locator("[data-clip-video-slot] > video")
     expect(video).to_be_visible()
+    expect(row.locator("[data-clip-poster]")).to_be_hidden()
     expect(row.get_by_role("button", name="Fullscreen")).to_be_visible()
-    page.wait_for_function("() => document.querySelector('video').currentTime > 0")
+    video.evaluate(_WAIT_FOR_PLAYBACK)
     video_box = video.bounding_box()
     row_box = row.bounding_box()
     assert video_box is not None and row_box is not None
