@@ -42,3 +42,31 @@ jobs:
 
       - name: Run tests (pytest)
         run: uv run pytest -v --cov=src/ --cov-branch --cov-report=term-missing:skip-covered
+
+  frontend:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build frontend assets
+        run: npm run build
+
+      - name: Check committed assets are up to date
+        run: |
+          if [ -n "$(git status --porcelain -- static)" ]; then
+            echo "::error::The committed files in static/ differ from a fresh 'npm run build'. Run 'npm run build' and commit the result."
+            git status --short -- static
+            git diff --stat -- static
+            exit 1
+          fi
