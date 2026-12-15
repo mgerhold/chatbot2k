@@ -42,7 +42,6 @@ from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import AdminAutomaticShoutoutsContext
 from chatbot2k.types.template_contexts import AdminBroadcastsContext
 from chatbot2k.types.template_contexts import AdminConstantsContext
-from chatbot2k.types.template_contexts import AdminContext
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminEntranceSoundsContext
 from chatbot2k.types.template_contexts import AdminEventActionsContext
@@ -95,6 +94,7 @@ from chatbot2k.utils.soundboard import sort_order_to_reverse
 from chatbot2k.utils.soundboard import to_pending_clip
 from chatbot2k.utils.time_and_locale import get_common_locales
 from chatbot2k.utils.time_and_locale import get_common_timezones
+from chatbot2k.utils.twitch import TwitchUserInfo
 from chatbot2k.utils.twitch import get_twitch_user_by_login
 from chatbot2k.utils.twitch import get_twitch_user_info_by_ids
 from chatbot2k.utils.twitch import get_twitch_user_info_by_logins
@@ -1784,6 +1784,111 @@ async def reject_pending_clip(
 # region Entrance Sounds
 
 
+async def _entrance_sounds(app_state: AppState) -> list[EntranceSound]:
+    entries: Final = app_state.database.get_all_entry_sounds()
+    users: Final = await get_twitch_user_info_by_ids(
+        user_ids=[entry.twitch_user_id for entry in entries], app_state=app_state
+    )
+    sounds: Final[list[EntranceSound]] = []
+    for entry in entries:
+        user = users.get(entry.twitch_user_id)
+        clip_media = get_clip_media(entry.filename)
+        sounds.append(
+            EntranceSound(
+                twitch_user_id=entry.twitch_user_id,
+                # If Twitch doesn't know the user (anymore), show the ID instead of failing.
+                twitch_display_name=user.display_name if user is not None else entry.twitch_user_id,
+                twitch_profile_image_url=user.profile_image_url if user is not None else "",
+                twitch_url=f"https://twitch.tv/{user.login}" if user is not None else "",
+                clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{entry.filename}",
+                media=clip_media.media,
+                format=clip_media.format,
+                playable=clip_media.playable,
+            )
+        )
+    return sorted(sounds, key=lambda sound: sound.twitch_display_name.lower())
+
+
+async def _find_entrance_sound(app_state: AppState, twitch_user_id: str) -> EntranceSound:
+    sound: Final = next(
+        (s for s in await _entrance_sounds(app_state) if s.twitch_user_id == twitch_user_id),
+        None,
+    )
+    if sound is None:
+        raise HTTPException(status_code=404, detail="This entrance sound doesn't exist anymore.")
+    return sound
+
+
+async def _read_clip_upload(file: Optional[UploadFile]) -> tuple[bytes, str] | str:
+    """The uploaded clip's content and file extension, or the error to show next to the file field."""
+    if file is None or not file.filename:
+        return "Choose an audio or video file."
+    try:
+        contents: Final = await read_uploaded_clip(file)
+    except HTTPException as e:
+        return str(e.detail)
+    extension: Final = await get_file_extension_by_mime_type(contents)
+    if extension is None:
+        return f"Unsupported file format. Use {CLIP_UPLOAD_ACCEPTED_FORMATS}."
+    return contents, extension
+
+
+def _save_clip_file(contents: bytes, extension: str) -> str:
+    """Stores a clip in the soundboard files directory and returns its (unique) file name."""
+    filename: Final = f"{uuid4()}{extension}"
+    SOUNDBOARD_FILES_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    try:
+        (SOUNDBOARD_FILES_DIRECTORY / filename).write_bytes(contents)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Failed to save file: {e}") from e
+    return filename
+
+
+def _delete_clip_file(filename: str) -> None:
+    file_path: Final = SOUNDBOARD_FILES_DIRECTORY / filename
+    try:
+        file_path.unlink(missing_ok=True)
+    except OSError as e:
+        logger.exception(f"Failed to delete file {file_path}: {e}")
+
+
+def _entrance_sound_editor_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    sound: Optional[EntranceSound],
+    username: str = "",
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The entrance sound sheet: adding (`sound=None`) or replacing/deleting, with inline errors (422)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/entrance_sound_editor.html",
+        context={
+            "sound": None if sound is None else sound.model_dump(),
+            "username": username,
+            "errors": errors or {},
+        },
+        status_code=422 if errors else 200,
+    )
+
+
+async def _entrance_sound_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_entrance_sounds"), status_code=303)
+    sounds: Final = await _entrance_sounds(app_state)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/entrance_sound_list.html",
+        context={"entrance_sounds": [sound.model_dump() for sound in sounds], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
+
+
 @router.get("/entrance-sounds", name="admin_entrance_sounds")
 async def admin_entrance_sounds(
     request: Request,
@@ -1791,41 +1896,37 @@ async def admin_entrance_sounds(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
-    entry_sounds: Final = app_state.database.get_all_entry_sounds()
-    users_by_id: Final = await get_twitch_user_info_by_ids(
-        user_ids=[entrance_sound.twitch_user_id for entrance_sound in entry_sounds],
-        app_state=app_state,
-    )
-
-    entrance_sounds: Final = sorted(
-        (
-            EntranceSound(
-                twitch_user_id=entrance_sound.twitch_user_id,
-                twitch_display_name=users_by_id[entrance_sound.twitch_user_id].display_name,
-                twitch_profile_image_url=users_by_id[entrance_sound.twitch_user_id].profile_image_url,
-                twitch_url=f"https://twitch.tv/{users_by_id[entrance_sound.twitch_user_id].login}",
-                clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{entrance_sound.filename}",
-            )
-            for entrance_sound in entry_sounds
-        ),
-        key=lambda entry: entry.twitch_display_name,
-    )
-
-    admin_context: Final = AdminContext(
+    context: Final = AdminEntranceSoundsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.ENTRANCE_SOUNDS,
+        entrance_sounds=await _entrance_sounds(app_state),
     )
-
-    context: Final = AdminEntranceSoundsContext(
-        **admin_context.model_dump(),
-        entrance_sounds=entrance_sounds,
-    )
-
     return templates.TemplateResponse(
         request=request,
         name="admin/entrance_sounds.html",
         context=context.model_dump(),
     )
+
+
+@router.get("/entrance-sounds/new", name="new_entrance_sound_editor")
+async def new_entrance_sound_editor(
+    request: Request,
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the sheet for adding an entrance sound (loaded with htmx)."""
+    return _entrance_sound_editor_response(request, templates, sound=None)
+
+
+@router.get("/entrance-sounds/{twitch_user_id}/edit", name="entrance_sound_editor")
+async def entrance_sound_editor(
+    request: Request,
+    twitch_user_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of an entrance sound (loaded with htmx)."""
+    sound: Final = await _find_entrance_sound(app_state, twitch_user_id)
+    return _entrance_sound_editor_response(request, templates, sound=sound)
 
 
 @final
@@ -1866,45 +1967,82 @@ async def validate_twitch_user(
     )
 
 
+async def _lookup_twitch_user(username: str, app_state: AppState) -> tuple[Optional[TwitchUserInfo], Optional[str]]:
+    """The Twitch user with this name, or the error to show next to the username field."""
+    login: Final = username.strip().removeprefix("@").lower()
+    if not login:
+        return None, "Enter a Twitch username."
+    user: Final = await get_twitch_user_by_login(login, app_state)
+    if user is None:
+        return None, "User not found."
+    return user, None
+
+
 @router.post("/entrance-sounds/upload", name="upload_entrance_sound")
 async def upload_entrance_sound(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    twitch_user_id: Annotated[str, Form()],
-    file: Annotated[UploadFile, File()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    twitch_username: Annotated[str, Form()] = "",
+    file: Annotated[Optional[UploadFile], File()] = None,
 ) -> Response:
-    """Upload a new entrance sound for a user."""
-    contents: Final = await read_uploaded_clip(file)
-
-    detected_extension: Final = await get_file_extension_by_mime_type(contents)
-    if detected_extension is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported file format.",
+    """Add an entrance sound. Problems come back in the sheet (422) with htmx, as an error page without."""
+    errors: Final[dict[str, str]] = {}
+    user, user_error = await _lookup_twitch_user(twitch_username, app_state)
+    if user_error is not None:
+        errors["twitch_username"] = user_error
+    elif user is not None and app_state.database.get_entrance_sound_by_twitch_user_id(twitch_user_id=user.id):
+        errors["twitch_username"] = f"{user.display_name} already has an entrance sound. Edit it to replace the file."
+    clip: Final = await _read_clip_upload(file) if not errors else None
+    if isinstance(clip, str):
+        errors["file"] = clip
+    if errors or user is None or clip is None or isinstance(clip, str):
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()) or "Invalid upload")
+        return _entrance_sound_editor_response(
+            request, templates, sound=None, username=twitch_username, errors=errors or {"file": "Upload failed."}
         )
 
-    unique_filename: Final = f"{uuid4()}{detected_extension}"
-    file_path: Final = SOUNDBOARD_FILES_DIRECTORY / unique_filename
-
-    SOUNDBOARD_FILES_DIRECTORY.mkdir(parents=True, exist_ok=True)
-
+    filename: Final = _save_clip_file(*clip)
     try:
-        with open(file_path, "wb") as f:
-            f.write(contents)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save file: {e}") from e
-
-    try:
-        app_state.database.add_entrance_sound(
-            twitch_user_id=twitch_user_id,
-            filename=unique_filename,
-        )
+        app_state.database.add_entrance_sound(twitch_user_id=user.id, filename=filename)
     except ValueError as e:
-        # If database insertion fails, clean up the file.
-        file_path.unlink(missing_ok=True)
+        _delete_clip_file(filename)
         raise HTTPException(status_code=400, detail=str(e)) from e
+    return await _entrance_sound_list_response(
+        request, app_state, templates, f"Entrance sound for {user.display_name} added."
+    )
 
-    return RedirectResponse(request.url_for("admin_entrance_sounds"), status_code=303)
+
+@router.post("/entrance-sounds/{twitch_user_id}/replace", name="replace_entrance_sound")
+async def replace_entrance_sound(
+    request: Request,
+    twitch_user_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    file: Annotated[Optional[UploadFile], File()] = None,
+) -> Response:
+    """Replace the file of an entrance sound."""
+    sound: Final = await _find_entrance_sound(app_state, twitch_user_id)
+    clip: Final = await _read_clip_upload(file)
+    if isinstance(clip, str):
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=clip)
+        return _entrance_sound_editor_response(request, templates, sound=sound, errors={"file": clip})
+
+    old_entry: Final = app_state.database.get_entrance_sound_by_twitch_user_id(twitch_user_id=twitch_user_id)
+    filename: Final = _save_clip_file(*clip)
+    try:
+        app_state.database.delete_entrance_sound(twitch_user_id=twitch_user_id)
+        app_state.database.add_entrance_sound(twitch_user_id=twitch_user_id, filename=filename)
+    except (KeyError, ValueError) as e:
+        _delete_clip_file(filename)
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if old_entry is not None:
+        _delete_clip_file(old_entry.filename)
+    return await _entrance_sound_list_response(
+        request, app_state, templates, f"Entrance sound for {sound.twitch_display_name} replaced."
+    )
 
 
 @router.post("/entrance-sounds/{twitch_user_id}/delete", name="delete_entrance_sound")
@@ -1912,27 +2050,20 @@ async def delete_entrance_sound(
     request: Request,
     twitch_user_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
-    """Delete an entrance sound for a specific user."""
-    entrance_sound: Final = app_state.database.get_entrance_sound_by_twitch_user_id(twitch_user_id=twitch_user_id)
-    if entrance_sound is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Failed to delete entrance sound because it does not exist.",
-        )
-    file_path: Final = SOUNDBOARD_FILES_DIRECTORY / entrance_sound.filename
-    try:
-        file_path.unlink(missing_ok=True)
-    except Exception as e:
-        logger.exception(f"Warning: Failed to delete file {file_path}: {e}")
-
+    """Delete an entrance sound and its file."""
+    sound: Final = await _find_entrance_sound(app_state, twitch_user_id)
+    entry: Final = app_state.database.get_entrance_sound_by_twitch_user_id(twitch_user_id=twitch_user_id)
     try:
         app_state.database.delete_entrance_sound(twitch_user_id=twitch_user_id)
-    except Exception as e:
-        logger.exception(f"Failed to delete entrance sound from database: {e}")
-        raise HTTPException(status_code=500, detail="Failed to delete entrance sound from database") from e
-
-    return RedirectResponse(request.url_for("admin_entrance_sounds"), status_code=303)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail="This entrance sound doesn't exist anymore.") from e
+    if entry is not None:
+        _delete_clip_file(entry.filename)
+    return await _entrance_sound_list_response(
+        request, app_state, templates, f"Entrance sound for {sound.twitch_display_name} deleted."
+    )
 
 
 @router.post("/entrance-sounds/reset-session", name="reset_entry_sounds_session")
@@ -1955,6 +2086,67 @@ async def reset_entry_sounds_session(
 # region Automatic Shoutouts
 
 
+async def _automatic_shoutouts(app_state: AppState) -> list[AutomaticShoutout]:
+    entries: Final = app_state.database.get_all_automatic_shoutouts()
+    users: Final = await get_twitch_user_info_by_ids(
+        user_ids=[entry.twitch_user_id for entry in entries], app_state=app_state
+    )
+    shoutouts: Final[list[AutomaticShoutout]] = []
+    for entry in entries:
+        user = users.get(entry.twitch_user_id)
+        shoutouts.append(
+            AutomaticShoutout(
+                twitch_user_id=entry.twitch_user_id,
+                # If Twitch doesn't know the user (anymore), show the ID instead of failing.
+                twitch_display_name=user.display_name if user is not None else entry.twitch_user_id,
+                twitch_profile_image_url=user.profile_image_url if user is not None else "",
+                twitch_url=f"https://twitch.tv/{user.login}" if user is not None else "",
+            )
+        )
+    return sorted(shoutouts, key=lambda shoutout: shoutout.twitch_display_name.lower())
+
+
+async def _find_automatic_shoutout(app_state: AppState, twitch_user_id: str) -> AutomaticShoutout:
+    shoutout: Final = next(
+        (s for s in await _automatic_shoutouts(app_state) if s.twitch_user_id == twitch_user_id),
+        None,
+    )
+    if shoutout is None:
+        raise HTTPException(status_code=404, detail="This automatic shoutout doesn't exist anymore.")
+    return shoutout
+
+
+def _automatic_shoutout_editor_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    username: str = "",
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/automatic_shoutout_editor.html",
+        context={"username": username, "errors": errors or {}},
+        status_code=422 if errors else 200,
+    )
+
+
+async def _automatic_shoutout_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_automatic_shoutouts"), status_code=303)
+    shoutouts: Final = await _automatic_shoutouts(app_state)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/automatic_shoutout_list.html",
+        context={"automatic_shoutouts": [shoutout.model_dump() for shoutout in shoutouts], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
+
+
 @router.get("/automatic-shoutouts", name="admin_automatic_shoutouts")
 async def admin_automatic_shoutouts(
     request: Request,
@@ -1963,35 +2155,11 @@ async def admin_automatic_shoutouts(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     """Admin dashboard page for managing users who receive automatic shoutouts."""
-    configured_shoutouts: Final = app_state.database.get_all_automatic_shoutouts()
-    users_by_id: Final = await get_twitch_user_info_by_ids(
-        user_ids=[shoutout.twitch_user_id for shoutout in configured_shoutouts],
-        app_state=app_state,
-    )
-
-    automatic_shoutouts: Final = sorted(
-        (
-            AutomaticShoutout(
-                twitch_user_id=shoutout.twitch_user_id,
-                twitch_display_name=users_by_id[shoutout.twitch_user_id].display_name,
-                twitch_profile_image_url=users_by_id[shoutout.twitch_user_id].profile_image_url,
-                twitch_url=f"https://twitch.tv/{users_by_id[shoutout.twitch_user_id].login}",
-            )
-            for shoutout in configured_shoutouts
-        ),
-        key=lambda entry: entry.twitch_display_name,
-    )
-
-    admin_context: Final = AdminContext(
+    context: Final = AdminAutomaticShoutoutsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.AUTOMATIC_SHOUTOUTS,
+        automatic_shoutouts=await _automatic_shoutouts(app_state),
     )
-
-    context: Final = AdminAutomaticShoutoutsContext(
-        **admin_context.model_dump(),
-        automatic_shoutouts=automatic_shoutouts,
-    )
-
     return templates.TemplateResponse(
         request=request,
         name="admin/automatic_shoutouts.html",
@@ -1999,19 +2167,56 @@ async def admin_automatic_shoutouts(
     )
 
 
+@router.get("/automatic-shoutouts/new", name="new_automatic_shoutout_editor")
+async def new_automatic_shoutout_editor(
+    request: Request,
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the sheet for adding an automatic shoutout (loaded with htmx)."""
+    return _automatic_shoutout_editor_response(request, templates)
+
+
+@router.get("/automatic-shoutouts/{twitch_user_id}/remove", name="automatic_shoutout_remove_dialog")
+async def automatic_shoutout_remove_dialog(
+    request: Request,
+    twitch_user_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the confirmation for removing an automatic shoutout (loaded with htmx)."""
+    shoutout: Final = await _find_automatic_shoutout(app_state, twitch_user_id)
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/automatic_shoutout_remove.html",
+        context={"shoutout": shoutout.model_dump()},
+    )
+
+
 @router.post("/automatic-shoutouts/add", name="add_automatic_shoutout")
 async def add_automatic_shoutout(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    twitch_user_id: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    twitch_username: Annotated[str, Form()] = "",
 ) -> Response:
     """Add a Twitch user to receive automatic shoutouts."""
+    user, error = await _lookup_twitch_user(twitch_username, app_state)
+    if user is not None and app_state.database.get_automatic_shoutout_by_twitch_user_id(twitch_user_id=user.id):
+        error = f"{user.display_name} already gets automatic shoutouts."
+    if error is not None or user is None:
+        error = error or "User not found."
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=error)
+        return _automatic_shoutout_editor_response(
+            request, templates, username=twitch_username, errors={"twitch_username": error}
+        )
     try:
-        app_state.database.add_automatic_shoutout(twitch_user_id=twitch_user_id)
+        app_state.database.add_automatic_shoutout(twitch_user_id=user.id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-
-    return RedirectResponse(request.url_for("admin_automatic_shoutouts"), status_code=303)
+    return await _automatic_shoutout_list_response(
+        request, app_state, templates, f"{user.display_name} gets automatic shoutouts now."
+    )
 
 
 @router.post("/automatic-shoutouts/{twitch_user_id}/delete", name="delete_automatic_shoutout")
@@ -2019,14 +2224,17 @@ async def delete_automatic_shoutout(
     request: Request,
     twitch_user_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
     """Remove a Twitch user from receiving automatic shoutouts."""
+    shoutout: Final = await _find_automatic_shoutout(app_state, twitch_user_id)
     try:
         app_state.database.delete_automatic_shoutout(twitch_user_id=twitch_user_id)
     except KeyError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-
-    return RedirectResponse(request.url_for("admin_automatic_shoutouts"), status_code=303)
+        raise HTTPException(status_code=404, detail="This automatic shoutout doesn't exist anymore.") from e
+    return await _automatic_shoutout_list_response(
+        request, app_state, templates, f"{shoutout.twitch_display_name} won't get automatic shoutouts anymore."
+    )
 
 
 @router.post("/automatic-shoutouts/reset-session", name="reset_automatic_shoutouts_session")

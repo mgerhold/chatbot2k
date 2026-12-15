@@ -1,0 +1,18 @@
+{% from "components/buttons.html" import button %}
+{#- Content of the confirmation for removing an automatic shoutout (#record-editor-panel). -#}
+{%- set action = request.app.url_path_for("delete_automatic_shoutout", twitch_user_id=shoutout.twitch_user_id) -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title" id="record-editor-title">Remove {{ shoutout.twitch_display_name }}?</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="automatic-shoutout-remove">
+    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-swap="none"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4">
+        <p class="text-fg-secondary">{{ shoutout.twitch_display_name }} won't get automatic shoutouts anymore.</p>
+        <div class="dialog-actions">
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {{ button("Remove", variant="danger", type="submit") }}
+        </div>
+    </form>
+</div>

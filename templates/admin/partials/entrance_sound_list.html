@@ -1,0 +1,23 @@
+{% from "components/lists.html" import record %}
+{% from "components/badges.html" import avatar %}
+{% from "components/media.html" import clip_player %}
+{#- The entrance sounds as record cards with a compact player. `oob`: replaces the list's content out of band. -#}
+<div id="entrance-sound-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
+    {%- for sound in entrance_sounds %}
+    {% call record(request.app.url_path_for("entrance_sound_editor", twitch_user_id=sound.twitch_user_id),
+                   "Edit the entrance sound of " ~ sound.twitch_display_name,
+                   search=sound.twitch_display_name, testid="entrance-sound") %}
+    <div class="flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <div class="flex min-w-0 items-center gap-3">
+            {{ avatar(sound.twitch_profile_image_url or None, size=32) }}
+            <div class="min-w-0">
+                <p class="truncate font-semibold">{{ sound.twitch_display_name }}</p>
+                <p class="text-small text-fg-secondary">{{ sound.format or "Clip" }} · {{ "Video" if sound.media == "video" else "Audio" }}</p>
+            </div>
+        </div>
+        {{ clip_player(sound.clip_url, label="entrance sound of " ~ sound.twitch_display_name, media=sound.media,
+                       compact=True, unsupported=not sound.playable) }}
+    </div>
+    {% endcall %}
+    {%- endfor %}
+</div>

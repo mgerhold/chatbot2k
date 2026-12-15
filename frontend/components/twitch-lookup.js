@@ -105,8 +105,11 @@ function initTwitchLookup(field) {
         setFound(false);
         timer = setTimeout(check, DEBOUNCE_MS);
     });
-    // E.g. after the server sent the form back with an error: check the entered name again.
-    if (input.value.trim() !== "") {
+    if (status.dataset.state === "error") {
+        // The server rejected this name (e.g. "already set up"): its message stays until the name is changed.
+        setFound(false);
+    } else if (input.value.trim() !== "") {
+        // E.g. the server sent the form back because of another field: check the entered name again.
         check();
     } else {
         setFound(false);

@@ -313,6 +313,10 @@ class EntranceSound(BaseModel):
     twitch_profile_image_url: str
     twitch_url: str
     clip_url: str
+    # How the clip player shows the file (see `get_clip_media()`).
+    media: Literal["audio", "video"] = "audio"
+    format: str = ""
+    playable: bool = True
 
 
 @final
