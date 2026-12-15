@@ -17,6 +17,7 @@ import uvicorn
 from fastapi import FastAPI
 from starlette.staticfiles import StaticFiles
 
+from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
@@ -58,12 +59,21 @@ class E2EAppState:
         self.entrance_sound_handler = CallRecorder()
         self.automatic_shoutout_handler = CallRecorder()
         self._is_soundboard_enabled = True
+        # Command handlers besides the soundboard clips (e.g. regular and script commands on the public page).
+        self.extra_command_handlers: list[object] = []
+        self.dictionary_entries: dict[str, str] = {}
+        self.dictionary: Final = SimpleNamespace(as_dict=lambda: dict(self.dictionary_entries))
+        # False: the pages are shown to a guest (not signed in) instead of the broadcaster.
+        self.is_signed_in = True
 
     def reset(self, database: Database) -> None:
         self.database = database
         self.entrance_sound_handler = CallRecorder()
         self.automatic_shoutout_handler = CallRecorder()
         self._is_soundboard_enabled = True
+        self.extra_command_handlers = []
+        self.dictionary_entries = {}
+        self.is_signed_in = True
 
     @property
     def is_soundboard_enabled(self) -> bool:
@@ -76,8 +86,19 @@ class E2EAppState:
             queue.put_nowait(SoundboardStateEvent(is_enabled=value))
 
     @property
-    def command_handlers(self) -> list[SimpleNamespace]:
-        return [SimpleNamespace(name=command.name) for command in self.database.get_soundboard_commands()]
+    def command_handlers(self) -> list[object]:
+        clips: Final[list[object]] = [
+            ClipHandler(
+                self,  # type: ignore[arg-type]
+                name=command.name,
+                filename=command.filename,
+                volume=command.volume,
+                uploader_twitch_login=command.uploader_twitch_login,
+                uploader_twitch_display_name=command.uploader_twitch_display_name,
+            )
+            for command in self.database.get_soundboard_commands()
+        ]
+        return clips + self.extra_command_handlers
 
     def reload_command_handlers(self) -> None:
         pass
@@ -96,9 +117,9 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
         bot_name="TestBot",
         author_name="Tester",
         copyright_year=2026,
-        current_user=BROADCASTER,
+        current_user=BROADCASTER if app_state.is_signed_in else None,
         profile_image_url=None,
-        is_broadcaster=True,
+        is_broadcaster=app_state.is_signed_in,
         pending_clips_count=app_state.database.get_number_of_pending_soundboard_clips(),
         unread_notifications_count=0,
         total_notifications_count=0,

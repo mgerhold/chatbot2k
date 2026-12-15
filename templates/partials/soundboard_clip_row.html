@@ -1,12 +1,18 @@
 {% from "components/icons.html" import icon %}
 {% from "components/badges.html" import command_chip, user_chip %}
 {% from "components/media.html" import clip_player %}
-{#- One clip in the admin soundboard library: a table row on desktop, a two-line row on mobile (tapping it opens the
-    edit sheet). `oob`: htmx out-of-band swap (e.g. "outerHTML:#clip-…" after renaming). -#}
+{#- One clip in a soundboard library: a table row on desktop, a two-line row on mobile.
+    Admin (default): tapping the row on mobile opens the edit sheet. `oob`: htmx out-of-band swap
+    (e.g. "outerHTML:#clip-…" after renaming).
+    Public (`public` set): shows all aliases and links to the clip file instead of editing it. -#}
+{%- set public = public is defined and public -%}
 <tr id="{{ clip.dom_id }}" class="clip-row" data-clip-row data-testid="soundboard-clip"
-    data-search="{{ (clip.command ~ ' ' ~ (clip.uploader_twitch_display_name or ''))|lower }}"
+    data-search="{{ ((clip.aliases | join(' ') if public else clip.command) ~ ' ' ~ (clip.uploader_twitch_display_name or ''))|lower }}"
     {%- if oob is defined and oob %} hx-swap-oob="{{ oob }}"{% endif %}>
-    <td class="clip-row-command">{{ command_chip("!" ~ clip.command) }}</td>
+    <td class="clip-row-command">
+        {%- if public %}<span class="flex flex-wrap gap-1">{% for alias in clip.aliases %}{{ command_chip(alias) }}{% endfor %}</span>
+        {%- else %}{{ command_chip("!" ~ clip.command) }}{% endif -%}
+    </td>
     <td class="clip-row-uploader">
         {%- if clip.uploader_twitch_display_name %}{{ user_chip(clip.uploader_twitch_display_name, login=clip.uploader_twitch_login) }}
         {%- else %}{{ user_chip("", hidden=True) }}{% endif -%}
@@ -17,6 +23,11 @@
     </td>
     <td class="clip-row-date">{% if clip.uploaded_at %}<time datetime="{{ clip.uploaded_at.isoformat() }}">{{ clip.uploaded_at_display }}</time>{% endif %}</td>
     <td class="clip-row-more">
+        {%- if public %}
+        <a class="btn btn-ghost btn-icon-only" href="{{ clip.clip_url }}" target="_blank" rel="noopener">
+            {{ icon("external") }}<span class="sr-only">Open the {{ clip.aliases[0] if clip.aliases else "!" ~ clip.command }} clip in a new tab</span>
+        </a>
+        {%- else %}
         <button type="button" class="btn btn-ghost btn-icon-only clip-row-edit"
                 hx-get="{{ request.app.url_path_for('soundboard_clip_editor', command_name=clip.command) }}"
                 hx-target="#clip-editor-panel" hx-swap="innerHTML"
@@ -24,5 +35,6 @@
             {{ icon("more", class="hidden lg:block") }}{{ icon("chevron", class="-rotate-90 lg:hidden") }}
             <span class="sr-only">Edit !{{ clip.command }}</span>
         </button>
+        {%- endif %}
     </td>
 </tr>

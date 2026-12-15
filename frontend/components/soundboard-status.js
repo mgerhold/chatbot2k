@@ -1,4 +1,6 @@
-// Soundboard on/off switch (admin soundboard). The switch always shows the real state:
+// Soundboard on/off switch (admin soundboard and overview) and the live status text (public page).
+//
+// The switch always shows the real state:
 // - while a change is sent, it shows "Syncing…";
 // - if the change fails, it goes back and shows the error (and a toast);
 // - changes from elsewhere (the !soundboard chat command, other tabs) arrive via server-sent events.
@@ -74,5 +76,48 @@ function initSwitch(input) {
 export function initSoundboardSwitchContent(root) {
     for (const input of root.querySelectorAll("[data-soundboard-switch]")) {
         initSwitch(input);
+    }
+}
+
+// --- Live status text (public page, Soundboard tab) ---------------------------------------------------------------
+// `[data-soundboard-live-status]` shows "Enabled on stream" / "Disabled on stream" and follows the server-sent events;
+// `[data-soundboard-disabled-note]` elements are shown while the soundboard is disabled.
+
+function applyLiveStatus(status, enabled) {
+    status.dataset.state = enabled ? "on" : "off";
+    const text = status.querySelector("[data-soundboard-live-status-text]");
+    if (text) {
+        text.textContent = enabled ? "Enabled on stream" : "Disabled on stream";
+    }
+    for (const note of document.querySelectorAll("[data-soundboard-disabled-note]")) {
+        note.hidden = enabled;
+    }
+}
+
+function connectLiveStatus(status) {
+    const source = new EventSource(status.dataset.eventsUrl);
+    source.onmessage = (event) => {
+        try {
+            const data = JSON.parse(event.data);
+            if (typeof data?.is_enabled === "boolean") {
+                applyLiveStatus(status, data.is_enabled);
+            }
+        } catch {
+            // Ignore malformed messages.
+        }
+    };
+    source.onerror = () => {
+        source.close();
+        setTimeout(() => connectLiveStatus(status), RECONNECT_DELAY_MS);
+    };
+}
+
+export function initSoundboardLiveStatusContent(root) {
+    for (const status of root.querySelectorAll("[data-soundboard-live-status]")) {
+        if (status.dataset.liveStatusReady || !status.dataset.eventsUrl || !("EventSource" in window)) {
+            continue;
+        }
+        status.dataset.liveStatusReady = "";
+        connectLiveStatus(status);
     }
 }

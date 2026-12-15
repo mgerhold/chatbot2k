@@ -1,11 +1,24 @@
-// Admin soundboard library (templates/admin/soundboard.html): search, the "n clips" / "Showing n of m clips." texts,
-// the empty states, and resetting the edit sheet when it closes.
+// Searchable lists: the admin soundboard library and the public Commands and Soundboard sections.
 //
-// Rows are added (upload), replaced (rename) and removed (delete) by htmx; the texts follow automatically.
+// Markup: a `[data-library]` root (or `[data-clip-library]`) with
+// - items `[data-library-item]` / `[data-clip-row]` with a lower-case `data-search` text,
+// - a search input `[data-library-search]` / `[data-clip-search]`,
+// - optional: `[data-library-count]` ("3 clips"; nouns from `data-noun` / `data-noun-plural` on the root),
+//   `[data-library-summary]`, `[data-library-empty]`, `[data-library-no-results]`, `[data-library-controls]`,
+//   `[data-library-table]`.
+// In the admin soundboard, rows are added (upload), replaced (rename) and removed (delete) by htmx; the texts follow
+// automatically. Also resets the clip edit sheet when it closes.
+
+const ITEMS = "[data-library-item], [data-clip-row]";
+
+function nouns(library) {
+    const noun = library.dataset.noun ?? "clip";
+    return [noun, library.dataset.nounPlural ?? `${noun}s`];
+}
 
 function update(library) {
-    const rows = [...library.querySelectorAll("[data-clip-row]")];
-    const query = library.querySelector("[data-clip-search]")?.value.trim().toLowerCase() ?? "";
+    const rows = [...library.querySelectorAll(ITEMS)];
+    const query = library.querySelector("[data-library-search], [data-clip-search]")?.value.trim().toLowerCase() ?? "";
     let shown = 0;
     for (const row of rows) {
         const matches = query === "" || (row.dataset.search ?? "").includes(query);
@@ -26,14 +39,17 @@ function update(library) {
     set("[data-library-no-results]", total === 0 || shown !== 0);
     set("[data-library-summary]", total === 0);
 
-    const count = library.querySelector("[data-clip-count]");
+    const [singular, plural] = nouns(library);
+    const count = library.querySelector("[data-library-count], [data-clip-count]");
     if (count) {
-        count.textContent = `${total} ${total === 1 ? "clip" : "clips"}`;
+        count.textContent = `${total} ${total === 1 ? singular : plural}`;
     }
     const summary = library.querySelector("[data-library-summary]");
     if (summary) {
         summary.textContent =
-            shown === total ? `Showing all ${total} ${total === 1 ? "clip" : "clips"}.` : `Showing ${shown} of ${total} clips.`;
+            shown === total
+                ? `Showing all ${total} ${total === 1 ? singular : plural}.`
+                : `Showing ${shown} of ${total} ${plural}.`;
     }
 }
 
@@ -42,8 +58,10 @@ function initLibrary(library) {
         return;
     }
     library.dataset.libraryReady = "";
-    library.querySelector("[data-clip-search]")?.addEventListener("input", () => update(library));
-    const rows = library.querySelector("#clip-rows");
+    library
+        .querySelector("[data-library-search], [data-clip-search]")
+        ?.addEventListener("input", () => update(library));
+    const rows = library.querySelector("[data-library-items], #clip-rows");
     if (rows) {
         new MutationObserver(() => update(library)).observe(rows, { childList: true });
     }
@@ -66,8 +84,8 @@ function initClipEditor(editor) {
     });
 }
 
-export function initClipLibraryContent(root) {
-    for (const library of root.querySelectorAll("[data-clip-library]")) {
+export function initLibraryContent(root) {
+    for (const library of root.querySelectorAll("[data-library], [data-clip-library]")) {
         initLibrary(library);
     }
     for (const editor of root.querySelectorAll("[data-clip-editor]")) {
