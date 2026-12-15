@@ -1,0 +1,142 @@
+"""The web app as the end-to-end tests see it: the real routes, templates and static files, with a temporary database,
+a temporary clip directory and a signed-in broadcaster. Runs in a background thread of the test process."""
+
+import asyncio
+import socket
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Final
+from typing import Optional
+from typing import final
+from uuid import UUID
+
+import uvicorn
+from fastapi import FastAPI
+from starlette.staticfiles import StaticFiles
+
+from chatbot2k.database.engine import Database
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
+from chatbot2k.routes import admin
+from chatbot2k.routes import commands
+from chatbot2k.routes import viewer
+from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.user_info import UserInfo
+
+BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
+
+
+@final
+class CallRecorder:
+    """Stands in for a handler (e.g. the entrance sound handler) and records which of its methods were called."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __getattr__(self, name: str) -> Callable[..., None]:
+        def _record(*_args: object, **_kwargs: object) -> None:
+            self.calls.append(name)
+
+        return _record
+
+
+@final
+class E2EAppState:
+    """The parts of `AppState` that the web routes use. The tests swap the database for a fresh one per test."""
+
+    config: Final = SimpleNamespace(twitch_channel=BROADCASTER.login, smtp_settings=None)
+
+    def __init__(self, database: Database) -> None:
+        self.database = database
+        self.soundboard_state_event_queues: dict[UUID, asyncio.Queue[SoundboardStateEvent]] = {}
+        self.is_shutting_down: Final = asyncio.Event()
+        self.entrance_sound_handler = CallRecorder()
+        self.automatic_shoutout_handler = CallRecorder()
+        self._is_soundboard_enabled = True
+
+    def reset(self, database: Database) -> None:
+        self.database = database
+        self.entrance_sound_handler = CallRecorder()
+        self.automatic_shoutout_handler = CallRecorder()
+        self._is_soundboard_enabled = True
+
+    @property
+    def is_soundboard_enabled(self) -> bool:
+        return self._is_soundboard_enabled
+
+    @is_soundboard_enabled.setter
+    def is_soundboard_enabled(self, value: bool) -> None:
+        self._is_soundboard_enabled = value
+        for queue in self.soundboard_state_event_queues.values():
+            queue.put_nowait(SoundboardStateEvent(is_enabled=value))
+
+    @property
+    def command_handlers(self) -> list[SimpleNamespace]:
+        return [SimpleNamespace(name=command.name) for command in self.database.get_soundboard_commands()]
+
+    def reload_command_handlers(self) -> None:
+        pass
+
+
+def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: Path) -> FastAPI:
+    app: Final = FastAPI()
+    app.include_router(admin.router)
+    app.include_router(viewer.router)
+    app.include_router(commands.router)
+    app.mount("/static/soundboard", StaticFiles(directory=clips_directory), name="clips")
+    app.mount("/static", StaticFiles(directory=static_directory), name="static")
+    app.dependency_overrides[get_app_state] = lambda: app_state
+    app.dependency_overrides[get_broadcaster_user] = lambda: BROADCASTER
+    app.dependency_overrides[get_common_context] = lambda: CommonContext(
+        bot_name="TestBot",
+        author_name="Tester",
+        copyright_year=2026,
+        current_user=BROADCASTER,
+        profile_image_url=None,
+        is_broadcaster=True,
+        pending_clips_count=app_state.database.get_number_of_pending_soundboard_clips(),
+        unread_notifications_count=0,
+        total_notifications_count=0,
+    )
+    return app
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+@final
+class BackgroundServer:
+    def __init__(self, app: FastAPI) -> None:
+        self.port: Final = _free_port()
+        self.base_url: Final = f"http://127.0.0.1:{self.port}"
+        config: Final = uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=self.port,
+            log_level="warning",
+            timeout_graceful_shutdown=1,
+        )
+        self._server: Final = uvicorn.Server(config)
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._server.run, daemon=True)
+        self._thread.start()
+        deadline: Final = time.monotonic() + 10
+        while not self._server.started:
+            if time.monotonic() > deadline:
+                raise RuntimeError("The end-to-end test server didn't start within 10 seconds")
+            time.sleep(0.05)
+
+    def stop(self) -> None:
+        self._server.should_exit = True
+        if self._thread is not None:
+            self._thread.join(timeout=5)

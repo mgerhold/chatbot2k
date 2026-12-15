@@ -1,0 +1,102 @@
+"""Fixtures of the end-to-end tests: one app server for the whole run, a fresh database and clip directory per test,
+and a browser page per test at a phone and a desktop width (every test runs at both)."""
+
+import shutil
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Final
+
+# isort: split
+# Sets the environment variables the app needs before anything of `chatbot2k` is imported.
+import test.conftest  # noqa: F401  # pyright: ignore[reportUnusedImport]
+
+# isort: split
+
+import pytest
+from playwright.sync_api import Browser
+from playwright.sync_api import Page
+from sqlmodel import SQLModel
+
+from chatbot2k.database.engine import Database
+from chatbot2k.routes import admin
+from chatbot2k.routes import viewer
+from chatbot2k.utils import soundboard as soundboard_utils
+from e2e.helpers import DESKTOP
+from e2e.helpers import PHONE
+from e2e.helpers import REPOSITORY_ROOT
+from e2e.helpers import E2EData
+from e2e.helpers import Viewport
+from e2e.server import BackgroundServer
+from e2e.server import E2EAppState
+from e2e.server import create_app
+
+
+@pytest.fixture(scope="session")
+def e2e_clips_directory(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    directory: Final = tmp_path_factory.mktemp("clips")
+    with pytest.MonkeyPatch.context() as patch:
+        for module in (admin, viewer, soundboard_utils):
+            patch.setattr(module, "SOUNDBOARD_FILES_DIRECTORY", directory)
+        yield directory
+
+
+@pytest.fixture(scope="session")
+def e2e_state(tmp_path_factory: pytest.TempPathFactory) -> E2EAppState:
+    return E2EAppState(_create_database(tmp_path_factory.mktemp("db") / "initial.sqlite"))
+
+
+@pytest.fixture(scope="session")
+def e2e_server(e2e_state: E2EAppState, e2e_clips_directory: Path) -> Iterator[BackgroundServer]:
+    server: Final = BackgroundServer(create_app(e2e_state, e2e_clips_directory, REPOSITORY_ROOT / "static"))
+    server.start()
+    yield server
+    e2e_state.is_shutting_down.set()
+    server.stop()
+
+
+def _create_database(path: Path) -> Database:
+    database: Final = Database(path)
+    SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    return database
+
+
+@pytest.fixture
+def data(e2e_state: E2EAppState, e2e_clips_directory: Path, tmp_path: Path) -> E2EData:
+    """A fresh database and an empty clip directory for this test."""
+    for entry in e2e_clips_directory.iterdir():
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    e2e_state.reset(_create_database(tmp_path / "test.sqlite"))
+    return E2EData(e2e_state.database, e2e_clips_directory)
+
+
+@pytest.fixture(params=[PHONE, DESKTOP], ids=lambda viewport: viewport.name)
+def viewport(request: pytest.FixtureRequest) -> Viewport:
+    return request.param
+
+
+@pytest.fixture
+def base_url(e2e_server: BackgroundServer) -> str:
+    return e2e_server.base_url
+
+
+@pytest.fixture
+def page(browser: Browser, viewport: Viewport, base_url: str, data: E2EData) -> Iterator[Page]:
+    """A page at the test's viewport. Fails the test if the page logs an error or throws."""
+    del data  # Requested so that every test starts with an empty database.
+    context: Final = browser.new_context(
+        base_url=base_url,
+        viewport={"width": viewport.width, "height": viewport.height},
+        has_touch=viewport.is_mobile,
+        is_mobile=viewport.is_mobile,
+    )
+    context.set_default_timeout(5_000)
+    page: Final = context.new_page()
+    errors: Final[list[str]] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    yield page
+    context.close()
+    assert errors == [], f"The page logged errors: {errors}"
