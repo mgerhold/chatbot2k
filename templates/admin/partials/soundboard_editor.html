@@ -60,5 +60,5 @@
                             "hx-disabled-elt": "find button[type=submit]"}) }}
 
 {%- if replace_row_id is defined and replace_row_id %}
-<template>{% with oob = "outerHTML:#" ~ replace_row_id %}{% include "admin/partials/soundboard_clip_row.html" %}{% endwith %}</template>
+<template>{% with oob = "outerHTML:#" ~ replace_row_id %}{% include "partials/soundboard_clip_row.html" %}{% endwith %}</template>
 {%- endif %}

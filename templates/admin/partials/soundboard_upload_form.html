@@ -36,5 +36,5 @@
     </div>
 </form>
 {%- if new_clip is defined and new_clip %}
-<template><tbody hx-swap-oob="afterbegin:#clip-rows">{% with clip = new_clip %}{% include "admin/partials/soundboard_clip_row.html" %}{% endwith %}</tbody></template>
+<template><tbody hx-swap-oob="afterbegin:#clip-rows">{% with clip = new_clip %}{% include "partials/soundboard_clip_row.html" %}{% endwith %}</tbody></template>
 {%- endif %}

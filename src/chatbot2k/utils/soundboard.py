@@ -1,11 +1,13 @@
 from datetime import UTC
 from datetime import datetime
+from datetime import tzinfo
 from pathlib import PurePosixPath
 from typing import Final
 from typing import Literal
 from typing import Optional
 from typing import final
 
+from babel.dates import format_date
 from pydantic import BaseModel
 from pydantic import ConfigDict
 
@@ -23,6 +25,13 @@ def get_soundboard_clip_uploaded_at(filename: str) -> Optional[datetime]:
     except OSError:
         # The clip file is missing on disk even though the database row (or handler) exists.
         return None
+
+
+def format_upload_date(uploaded_at: Optional[datetime], timezone: tzinfo, locale: str) -> Optional[str]:
+    """A clip's upload date for display, e.g. "Jun 14, 2026" (in the configured time zone and locale)."""
+    if uploaded_at is None:
+        return None
+    return format_date(uploaded_at.astimezone(timezone), format="medium", locale=locale)
 
 
 def sort_order_to_reverse(order: SortOrder) -> bool:

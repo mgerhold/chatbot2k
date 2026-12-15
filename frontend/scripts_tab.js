@@ -1,98 +1,97 @@
+// Read-only code viewers for the Scripts section of the public page (templates/partials/script_card.html).
+// Built separately (static/js/scripts_tab.bundle.js) and only loaded there, because CodeMirror is large.
+//
+// Each `[data-code-viewer]` contains the source as JSON (`[data-code-viewer-source]`) and a plain <pre> that is shown
+// until (or if) CodeMirror loads. Cards replaced by htmx (after "Refresh") get a new viewer via `htmx:load`.
 import { EditorState } from "@codemirror/state";
-import { EditorView, keymap, highlightSpecialChars, drawSelection, highlightActiveLine, dropCursor, rectangularSelection, crosshairCursor, lineNumbers, highlightActiveLineGutter } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import {
+    EditorView,
+    keymap,
+    highlightSpecialChars,
+    drawSelection,
+    lineNumbers,
+} from "@codemirror/view";
+import { defaultKeymap } from "@codemirror/commands";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
-import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
-import { foldGutter, indentOnInput, syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldKeymap } from "@codemirror/language";
-import { lintKeymap } from "@codemirror/lint";
-import { oneDark } from "@codemirror/theme-one-dark";
+import { foldGutter, syntaxHighlighting, bracketMatching, foldKeymap } from "@codemirror/language";
+import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
 import { javascript } from "@codemirror/lang-javascript";
 
-// Build our own basic setup with v6 packages
-const basicSetup = [
-  lineNumbers(),
-  highlightActiveLineGutter(),
-  highlightSpecialChars(),
-  history(),
-  foldGutter(),
-  drawSelection(),
-  dropCursor(),
-  EditorState.allowMultipleSelections.of(true),
-  indentOnInput(),
-  syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-  bracketMatching(),
-  closeBrackets(),
-  autocompletion(),
-  rectangularSelection(),
-  crosshairCursor(),
-  highlightActiveLine(),
-  highlightSelectionMatches(),
-  keymap.of([
-    ...closeBracketsKeymap,
-    ...defaultKeymap,
-    ...searchKeymap,
-    ...historyKeymap,
-    ...foldKeymap,
-    ...completionKeymap,
-    ...lintKeymap
-  ])
-];
+const MAX_VISIBLE_LINES = 20;
 
-let initialized = false;
+// Colours from the design tokens (frontend/styles/tokens.css), so the viewer looks like the rest of the page.
+const theme = EditorView.theme(
+    {
+        "&": {
+            backgroundColor: "var(--cb-background)",
+            color: "var(--cb-fg)",
+            fontSize: "var(--text-small)",
+            borderRadius: "var(--radius-sm)",
+        },
+        "&.cm-focused": { outline: "2px solid var(--cb-focus)", outlineOffset: "2px" },
+        ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "20px" },
+        ".cm-content": { padding: "12px 0" },
+        ".cm-gutters": {
+            backgroundColor: "var(--cb-background)",
+            color: "var(--cb-fg-muted)",
+            border: "none",
+        },
+        ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
+            backgroundColor: "color-mix(in srgb, var(--cb-accent) 30%, transparent)",
+        },
+        ".cm-selectionMatch": { backgroundColor: "color-mix(in srgb, var(--cb-accent) 18%, transparent)" },
+    },
+    { dark: true },
+);
 
-export function initializeEditors() {
-  if (initialized) return;
-
-  for (const scriptEl of document.querySelectorAll(".script-data")) {
-    const sourceCode = JSON.parse(scriptEl.textContent);
-    const container = scriptEl.parentElement.querySelector(".script-editor-container");
-    if (!container) continue;
-
-    container.textContent = "";
-
-    // Calculate number of lines
-    const lineCount = sourceCode.split('\n').length;
-    const displayLines = Math.min(lineCount, 20);
-
-    // Calculate height: line height ~20px + padding/border + 1 extra line
-    const editorHeight = (displayLines + 1) * 20 + 10;
-
-    const state = EditorState.create({
-      doc: sourceCode,
-      extensions: [
-        basicSetup,
-        oneDark,
-        javascript(),
-        EditorView.editable.of(false),
-        EditorState.readOnly.of(true),
-      ],
-    });
-
-    const view = new EditorView({ state, parent: container });
-
-    // Set dynamic height on the editor and scroller
-    view.dom.style.height = `${editorHeight}px`;
-    view.dom.style.width = '100%';
-
-    const scroller = view.dom.querySelector('.cm-scroller');
-    if (scroller) {
-      scroller.style.height = `${editorHeight}px`;
-      scroller.style.maxHeight = `${editorHeight}px`;
-      scroller.style.width = '100%';
-      scroller.style.maxWidth = '100%';
+function createViewer(container) {
+    if (container.dataset.viewerReady) {
+        return;
     }
-  }
+    const sourceElement = container.querySelector("[data-code-viewer-source]");
+    const fallback = container.querySelector(".code-viewer-fallback");
+    if (!sourceElement || !fallback) {
+        return;
+    }
+    container.dataset.viewerReady = "";
 
-  initialized = true;
+    // A trailing newline would show as an extra, empty line.
+    const source = JSON.parse(sourceElement.textContent).replace(/\n$/, "");
+    const visibleLines = Math.min(source.split("\n").length, MAX_VISIBLE_LINES);
+    const view = new EditorView({
+        state: EditorState.create({
+            doc: source,
+            extensions: [
+                lineNumbers(),
+                foldGutter(),
+                highlightSpecialChars(),
+                drawSelection(),
+                syntaxHighlighting(oneDarkHighlightStyle),
+                bracketMatching(),
+                highlightSelectionMatches(),
+                keymap.of([...defaultKeymap, ...searchKeymap, ...foldKeymap]),
+                javascript(),
+                theme,
+                EditorState.readOnly.of(true),
+                EditorView.editable.of(false),
+                EditorView.contentAttributes.of({
+                    "aria-label": fallback.getAttribute("aria-label") ?? "Source code",
+                    tabindex: "0",
+                }),
+            ],
+        }),
+    });
+    // At most 20 lines are shown; longer scripts scroll inside the viewer.
+    view.dom.style.maxHeight = `${visibleLines * 20 + 24}px`;
+    view.scrollDOM.style.overflow = "auto";
+    fallback.replaceWith(view.dom);
 }
 
-export function wireScriptsTab() {
-  const scriptsTab = document.getElementById("tab-scripts");
-  if (!scriptsTab) return;
-
-  scriptsTab.addEventListener("change", () => {
-    if (scriptsTab.checked) setTimeout(initializeEditors, 0);
-  });
-
-  if (scriptsTab.checked) setTimeout(initializeEditors, 0);
+function initViewers(root) {
+    for (const container of root.querySelectorAll("[data-code-viewer]")) {
+        createViewer(container);
+    }
 }
+
+initViewers(document);
+document.addEventListener("htmx:load", (event) => initViewers(event.target));

@@ -74,6 +74,12 @@ class ScriptCommandData(BaseModel):
     source_code: Optional[str]
     source_code_url: Optional[str]
 
+    @computed_field
+    @property
+    def dom_id(self) -> str:
+        """A stable HTML id for the script's card (command names may contain characters ids can't)."""
+        return "script-" + hashlib.sha256(self.command.lower().encode()).hexdigest()[:12]
+
 
 @final
 class SoundboardCommand(BaseModel):

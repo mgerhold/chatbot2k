@@ -10,7 +10,6 @@ from typing import cast
 from typing import final
 from uuid import uuid4
 
-from babel.dates import format_date
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import File
@@ -85,6 +84,7 @@ from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPTED_FORMATS
 from chatbot2k.utils.mime_types import get_file_extension_by_mime_type
 from chatbot2k.utils.mime_types import read_uploaded_clip
 from chatbot2k.utils.notifications import notify_user
+from chatbot2k.utils.soundboard import format_upload_date
 from chatbot2k.utils.soundboard import get_clip_media
 from chatbot2k.utils.soundboard import get_soundboard_clip_uploaded_at
 from chatbot2k.utils.soundboard import sort_order_to_reverse
@@ -848,11 +848,7 @@ def _to_soundboard_command(app_state: AppState, command: DbSoundboardCommand) ->
         uploader_twitch_display_name=command.uploader_twitch_display_name,
         volume=command.volume,
         uploaded_at=uploaded_at,
-        uploaded_at_display=(
-            format_date(uploaded_at.astimezone(timezone), format="medium", locale=locale)
-            if uploaded_at is not None
-            else None
-        ),
+        uploaded_at_display=format_upload_date(uploaded_at, timezone, locale),
         media=clip_media.media,
         format=clip_media.format,
         playable=clip_media.playable,

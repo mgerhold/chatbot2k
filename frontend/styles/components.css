@@ -1452,4 +1452,143 @@
             display: block;
         }
     }
+
+    /* ------------------------------------------------------------------ Public page (commands.html) */
+
+    /* Section tabs: real links (each section is its own page); they wrap onto a second line on small screens. */
+    .section-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-self: flex-start;
+        max-width: 100%;
+        padding: 6px;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-md);
+        background: var(--cb-surface);
+    }
+
+    .section-tab {
+        display: inline-flex;
+        flex: 1 0 auto;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-height: 44px;
+        padding: 8px 6px;
+        font-size: var(--text-small);
+        border-radius: var(--radius-sm);
+        color: var(--cb-fg);
+        text-decoration: none;
+        transition: background-color var(--cb-duration-fast) var(--cb-ease-exit);
+    }
+
+    .section-tab:hover {
+        background: var(--cb-raised);
+    }
+
+    .section-tab[aria-current="page"] {
+        background: var(--cb-raised);
+        color: var(--cb-accent);
+    }
+
+    @media (width >= 48rem) {
+        .section-tab {
+            flex: none;
+            padding: 8px 10px;
+            font-size: var(--text-body);
+        }
+    }
+
+    /* "Enabled on stream" next to the Soundboard tab; follows the server-sent events (soundboard-status.js). */
+    .soundboard-live-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--cb-success);
+        font-size: var(--text-caption);
+    }
+
+    .soundboard-live-status .icon {
+        color: var(--cb-fg-secondary);
+    }
+
+    .soundboard-live-status[data-state="off"] {
+        color: var(--cb-fg-secondary);
+    }
+
+    /* Markdown descriptions (commands, dictionary): inline links and code only. */
+    .prose-inline {
+        overflow-wrap: anywhere;
+    }
+
+    .prose-inline a {
+        color: var(--cb-info);
+        font-weight: 600;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+    }
+
+    .prose-inline code {
+        color: var(--cb-accent);
+        font-family: var(--font-mono);
+    }
+
+    .prose-inline p + p {
+        margin-top: 8px;
+    }
+
+    .prose-inline ul,
+    .prose-inline ol {
+        margin: 4px 0 4px 20px;
+        list-style: revert;
+    }
+
+    /* Read-only code viewer (scripts_tab.js replaces the <pre> with CodeMirror). */
+    .code-viewer {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        min-width: 0;
+        padding: 0 0 12px;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-md);
+        background: var(--cb-background);
+        overflow: hidden;
+    }
+
+    .code-viewer-fallback {
+        max-height: calc(20 * 20px + 24px);
+        margin: 0;
+        padding: 12px;
+        overflow: auto;
+        font-family: var(--font-mono);
+        font-size: var(--text-small);
+        line-height: 20px;
+    }
+
+    .code-viewer-caption {
+        padding: 0 12px;
+        color: var(--cb-fg-muted);
+        font-size: var(--text-caption);
+    }
+
+    /* Refresh button of a script: "Refreshing…" with a spinner while the request runs. */
+    .script-refresh-spinner,
+    .script-refresh-busy {
+        display: none;
+    }
+
+    form.htmx-request .script-refresh-spinner {
+        display: block;
+        animation: cb-spin 0.9s linear infinite;
+    }
+
+    form.htmx-request .script-refresh-busy {
+        display: inline;
+    }
+
+    form.htmx-request .script-refresh-idle {
+        display: none;
+    }
 }
