@@ -7,15 +7,6 @@
 
 {% block body_class %}has-bottom-nav{% endblock %}
 
-{% block head_extra %}
-{#- Styles still used by the viewer pages that haven't been redesigned yet (#255). -#}
-<style>
-    .dashboard-header { margin-bottom: 2rem; }
-    .dashboard-header h1 { margin: 0 0 0.5rem 0; font-size: 2rem; font-weight: 700; line-height: 1.2; }
-    .dashboard-header p { margin: 0; color: var(--cb-fg-secondary); font-size: 1.1rem; }
-</style>
-{% endblock %}
-
 {% block page %}
 <div class="mx-auto flex w-full max-w-[1440px] flex-1">
     <aside class="hidden w-64 flex-none border-r border-divider lg:block">
