@@ -1,0 +1,149 @@
+{% from "components/icons.html" import icon %}
+
+{#- Form fields (Figma components "Field / …"). Every field has a visible label, optional help text and an
+    inline error (`error`) or warning (`warning`, e.g. "A command with this name already exists!"). The ids of the
+    help and message elements are linked to the control with aria-describedby. -#}
+
+{% macro _messages(id, help=None, error=None, warning=None) -%}
+{%- if help %}<p class="field-help" id="{{ id }}-help">{{ help }}</p>{% endif -%}
+{%- if error %}<p class="field-message field-message-error" id="{{ id }}-message">{{ icon("alert", size="sm") }}<span>{{ error }}</span></p>
+{%- elif warning %}<p class="field-message field-message-warning" id="{{ id }}-message">{{ icon("alert", size="sm") }}<span>{{ warning }}</span></p>{% endif -%}
+{%- endmacro %}
+
+{% macro _describedby(id, help=None, error=None, warning=None) -%}
+{%- set ids = [] -%}
+{%- if help %}{% set _ = ids.append(id ~ "-help") %}{% endif -%}
+{%- if error or warning %}{% set _ = ids.append(id ~ "-message") %}{% endif -%}
+{%- if ids %} aria-describedby="{{ ids | join(' ') }}"{% endif -%}
+{%- endmacro %}
+
+{% macro _label(id, label, optional=False) -%}
+<label class="field-label" for="{{ id }}">{{ label }}{% if optional %} <span class="field-optional">(optional)</span>{% endif %}</label>
+{%- endmacro %}
+
+{#- Single-line input: text, email, number, search, url, … -#}
+{% macro text_field(name, label, value="", type="text", id=None, help=None, error=None, warning=None, required=False,
+                    optional=False, placeholder=None, disabled=False, mono=False, class="", attrs={}) -%}
+{%- set id = id or "field-" ~ name -%}
+<div class="field{% if class %} {{ class }}{% endif %}">
+    {{ _label(id, label, optional) }}
+    <input class="input{% if mono %} input-mono{% endif %}" type="{{ type }}" id="{{ id }}" name="{{ name }}"
+           value="{{ value if value is not none else '' }}"
+           {%- if placeholder %} placeholder="{{ placeholder }}"{% endif %}
+           {%- if required %} required{% endif %}{% if disabled %} disabled{% endif %}
+           {%- if error %} aria-invalid="true"{% elif warning %} data-state="warning"{% endif %}
+           {{- _describedby(id, help, error, warning) }}{% if attrs %} {{ attrs | xmlattr }}{% endif %}>
+    {{ _messages(id, help, error, warning) }}
+</div>
+{%- endmacro %}
+
+{#- Multi-line input. With `max_length`, a character counter is shown below the field. -#}
+{% macro textarea_field(name, label, value="", id=None, rows=4, help=None, error=None, required=False,
+                        optional=False, placeholder=None, max_length=None, disabled=False, class="", attrs={}) -%}
+{%- set id = id or "field-" ~ name -%}
+<div class="field{% if class %} {{ class }}{% endif %}">
+    {{ _label(id, label, optional) }}
+    <textarea class="input" id="{{ id }}" name="{{ name }}" rows="{{ rows }}"
+              {%- if placeholder %} placeholder="{{ placeholder }}"{% endif %}
+              {%- if max_length %} maxlength="{{ max_length }}" data-char-count="{{ id }}-count"{% endif %}
+              {%- if required %} required{% endif %}{% if disabled %} disabled{% endif %}
+              {%- if error %} aria-invalid="true"{% endif %}
+              {{- _describedby(id, help, error) }}{% if attrs %} {{ attrs | xmlattr }}{% endif %}>{{ value if value is not none else "" }}</textarea>
+    {{ _messages(id, help, error) }}
+    {%- if max_length %}<p class="field-help" id="{{ id }}-count" aria-live="polite">{{ (value or "") | length }} / {{ max_length }} characters</p>{% endif %}
+</div>
+{%- endmacro %}
+
+{#- Native select. `options` is a list of (value, label) pairs. For very long lists (time zones) a searchable
+    select is added in #256. -#}
+{% macro select_field(name, label, options, selected=None, id=None, help=None, error=None, required=False,
+                      optional=False, disabled=False, class="", attrs={}) -%}
+{%- set id = id or "field-" ~ name -%}
+<div class="field{% if class %} {{ class }}{% endif %}">
+    {{ _label(id, label, optional) }}
+    <div class="select-wrapper">
+        <select class="input" id="{{ id }}" name="{{ name }}"
+                {%- if required %} required{% endif %}{% if disabled %} disabled{% endif %}
+                {%- if error %} aria-invalid="true"{% endif %}
+                {{- _describedby(id, help, error) }}{% if attrs %} {{ attrs | xmlattr }}{% endif %}>
+            {%- for value, option_label in options %}
+            <option value="{{ value }}"{% if value == selected %} selected{% endif %}>{{ option_label }}</option>
+            {%- endfor %}
+        </select>
+        {{ icon("chevron", size="sm") }}
+    </div>
+    {{ _messages(id, help, error) }}
+</div>
+{%- endmacro %}
+
+{#- Checkbox with its label as a 44 px tall touch target. The label may contain links (pass `label_html`). -#}
+{% macro checkbox(name, label, checked=False, value="on", id=None, help=None, error=None, required=False,
+                  disabled=False, attrs={}) -%}
+{%- set id = id or "field-" ~ name -%}
+<div class="field">
+    <label class="check" for="{{ id }}">
+        <input type="checkbox" id="{{ id }}" name="{{ name }}" value="{{ value }}"
+               {%- if checked %} checked{% endif %}{% if required %} required{% endif %}{% if disabled %} disabled{% endif %}
+               {%- if error %} aria-invalid="true"{% endif %}
+               {{- _describedby(id, help, error) }}{% if attrs %} {{ attrs | xmlattr }}{% endif %}>
+        <span>{{ label }}</span>
+    </label>
+    {{ _messages(id, help, error) }}
+</div>
+{%- endmacro %}
+
+{#- Switch (a checkbox with role="switch"), e.g. "Soundboard enabled". `status` is a visible state text below the
+    label, so the state never depends on color alone. -#}
+{% macro switch(name, label, checked=False, id=None, status=None, help=None, disabled=False, busy=False, attrs={}) -%}
+{%- set id = id or "field-" ~ name -%}
+<label class="switch" for="{{ id }}">
+    <span class="flex flex-col">
+        <span>{{ label }}</span>
+        {%- if status %}<span class="text-small text-fg-secondary" data-switch-status>{{ status }}</span>{% endif %}
+        {%- if help %}<span class="field-help" id="{{ id }}-help">{{ help }}</span>{% endif %}
+    </span>
+    <input type="checkbox" role="switch" id="{{ id }}" name="{{ name }}"
+           {%- if checked %} checked{% endif %}{% if disabled %} disabled{% endif %}{% if busy %} aria-busy="true"{% endif %}
+           {%- if help %} aria-describedby="{{ id }}-help"{% endif %}{% if attrs %} {{ attrs | xmlattr }}{% endif %}>
+</label>
+{%- endmacro %}
+
+{#- Radio group. `options` is a list of (value, label) pairs. -#}
+{% macro radio_group(name, label, options, selected=None, help=None, error=None, disabled=False) -%}
+{%- set id = "field-" ~ name -%}
+<fieldset class="field"{{ _describedby(id, help, error) }}>
+    <legend class="field-label">{{ label }}</legend>
+    {%- for value, option_label in options %}
+    <label class="check">
+        <input type="radio" name="{{ name }}" value="{{ value }}"{% if value == selected %} checked{% endif %}{% if disabled %} disabled{% endif %}>
+        <span>{{ option_label }}</span>
+    </label>
+    {%- endfor %}
+    {{ _messages(id, help, error) }}
+</fieldset>
+{%- endmacro %}
+
+{#- File upload for clips. Shows the chosen file name, rejects files above `max_bytes` before uploading, and
+    shows the upload progress while htmx sends the form (frontend/components/file-input.js). -#}
+{% macro file_upload(name, label, accept=None, max_bytes=None, id=None, help=None, error=None, required=False,
+                     disabled=False, placeholder="Choose file") -%}
+{%- set id = id or "field-" ~ name -%}
+<div class="field" data-file-field>
+    <span class="field-label" id="{{ id }}-label">{{ label }}</span>
+    <label class="file-input"{% if error %} data-state="error"{% endif %}>
+        {{ icon("upload", size="sm") }}
+        <span class="file-input-name" data-file-name data-placeholder="{{ placeholder }}">{{ placeholder }}</span>
+        <input type="file" id="{{ id }}" name="{{ name }}" aria-labelledby="{{ id }}-label"
+               {%- if accept %} accept="{{ accept }}"{% endif %}{% if max_bytes %} data-max-bytes="{{ max_bytes }}"{% endif %}
+               {%- if required %} required{% endif %}{% if disabled %} disabled{% endif %}
+               {%- if error %} aria-invalid="true"{% endif %}
+               {%- set described = ([id ~ "-help"] if help else []) + [id ~ "-error"] %} aria-describedby="{{ described | join(' ') }}">
+    </label>
+    <progress class="progress" max="100" value="0" data-upload-progress hidden></progress>
+    <p class="field-help" data-upload-progress-label aria-live="polite" hidden></p>
+    {%- if help %}<p class="field-help" id="{{ id }}-help">{{ help }}</p>{% endif %}
+    <p class="field-message field-message-error" id="{{ id }}-error" data-file-error{% if not error %} hidden{% endif %}>
+        {{ icon("alert", size="sm") }}<span data-file-error-text>{{ error or "" }}</span>
+    </p>
+</div>
+{%- endmacro %}

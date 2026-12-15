@@ -1,0 +1,187 @@
+{% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import text_field, textarea_field, select_field, checkbox, switch, radio_group, file_upload %}
+{% from "components/badges.html" import count_badge, pill, permission_badge, privacy_badge, command_chip, avatar, user_chip %}
+{% from "components/feedback.html" import alert, empty_state %}
+{% from "components/lists.html" import list, list_row %}
+{% from "components/overlays.html" import dialog, confirm_dialog %}
+{% from "components/media.html" import clip_player %}
+
+{% block title %}Component review - {{ bot_name }}{% endblock %}
+
+{% block dashboard_content %}
+{%- macro section(title, id) -%}
+<section class="card flex flex-col gap-4" aria-labelledby="{{ id }}">
+    <h2 class="text-h3" id="{{ id }}">{{ title }}</h2>
+    {{ caller() }}
+</section>
+{%- endmacro -%}
+
+<div class="mx-auto flex max-w-3xl flex-col gap-6" data-testid="component-review">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Redesign</p>
+        <h1 class="text-h1">Component review</h1>
+        <p class="text-fg-secondary">Every shared component in its states. Nothing on this page changes data.</p>
+    </header>
+
+    {% call section("Buttons", "buttons") %}
+    <div class="flex flex-wrap gap-3">
+        {{ button("Approve", variant="primary", icon="check") }}
+        {{ button("Edit", icon="edit") }}
+        {{ button("Skip", variant="ghost") }}
+        {{ button("Reject", variant="danger", icon="x") }}
+        {{ button("More actions", variant="icon", icon="more", icon_only=True) }}
+    </div>
+    <div class="flex flex-wrap gap-3">
+        {{ button("Saving", variant="primary", loading=True) }}
+        {{ button("Disabled", variant="primary", disabled=True) }}
+        {{ button("Disabled", disabled=True) }}
+        {{ button("Link button", href="#buttons") }}
+    </div>
+    {{ button("Full width (mobile actions)", variant="primary", block=True) }}
+    {% endcall %}
+
+    {% call section("Fields", "fields") %}
+    {{ text_field("name", "Command", value="!bonk", id="demo-name", mono=True, help="Starts with “!”.") }}
+    {{ text_field("name-error", "Command", value="bonk", id="demo-name-error", mono=True, error="Commands start with “!”.") }}
+    {{ text_field("name-warning", "Command", value="!hello", id="demo-name-warning", mono=True,
+                  warning="A command with this name already exists!") }}
+    {{ text_field("disabled", "Disabled", value="Can't change this", id="demo-disabled", disabled=True) }}
+    {{ textarea_field("reason", "Rejection reason", id="demo-reason", optional=True, max_length=500,
+                      placeholder="Tell the viewer why…", help="This message will be sent to the uploader.") }}
+    {{ select_field("locale", "Locale", [("de-DE", "German (Germany)"), ("en-US", "English (United States)")],
+                    selected="en-US", id="demo-locale") }}
+    {{ checkbox("show-name", "Show my name after approval", checked=True, id="demo-checkbox") }}
+    {{ radio_group("sort", "Sort by", [("name", "Name"), ("date", "Upload date")], selected="name") }}
+    {{ switch("soundboard", "Soundboard", checked=True, id="demo-switch", status="On – viewers can play clips") }}
+    {{ switch("soundboard-busy", "Soundboard (saving)", checked=False, id="demo-switch-busy", status="Saving…", busy=True) }}
+    {{ file_upload("clip", "Clip", accept=clip_upload_accept_attribute,
+                   max_bytes=max_clip_upload_size_megabytes * 1024 * 1024, id="demo-clip",
+                   help="%s · up to %d MB" % (clip_upload_accepted_formats, max_clip_upload_size_megabytes)) }}
+    {{ file_upload("clip-error", "Clip (error)", id="demo-clip-error", error="This file is too large (max 10 MB).") }}
+    {% endcall %}
+
+    {% call section("Badges and chips", "badges") %}
+    <div class="flex flex-wrap items-center gap-3">
+        {{ count_badge(3, label="3 unread") }}
+        {{ count_badge(12, muted=True, label="12 in total") }}
+        {{ count_badge("99+", label="More than 99") }}
+        {{ permission_badge("User") }}
+        {{ permission_badge("Moderator") }}
+        {{ permission_badge("Administrator") }}
+        {{ privacy_badge(True) }}
+        {{ privacy_badge(False) }}
+        {{ pill("Video", tone="accent", icon_name="play") }}
+        {{ pill("Approved", tone="success", icon_name="check") }}
+        {{ pill("Rejected", tone="danger", icon_name="x") }}
+    </div>
+    <div class="flex flex-col items-start gap-2">
+        {{ command_chip("!bonk") }}
+        {{ command_chip("!command [add|add-script|update|remove] <parameters>... with a very long usage string that wraps") }}
+    </div>
+    <div class="flex flex-col items-start gap-3">
+        {{ user_chip("coder2k", login="coder2k", avatar_url=profile_image_url) }}
+        {{ user_chip("Avatar fails to load", login="example", avatar_url="/static/does-not-exist.png") }}
+        {{ user_chip("A display name that is far too long to fit into the available space at all", login="long") }}
+        {{ user_chip("Not linked", link=False) }}
+        {{ user_chip("Hidden", hidden=True) }}
+    </div>
+    {% endcall %}
+
+    {% call section("Alerts and empty state", "alerts") %}
+    {{ alert("Soundboard is off", "Viewers can't play clips right now.", tone="info") }}
+    {{ alert("Clip approved", "!bonk is now on the soundboard.", tone="success") }}
+    {{ alert("Queue almost full", "18 of 20 pending clips.", tone="warning") }}
+    {% call alert("Upload failed", tone="danger") %}The file is not a supported format. <a class="link" href="#fields">See formats</a>{% endcall %}
+    {{ empty_state("No pending clips", "New uploads from viewers will appear here.", action_label="Open soundboard",
+                   action_href=request.app.url_path_for("admin_soundboard")) }}
+    {% endcall %}
+
+    {% call section("List rows", "lists") %}
+    {% call list(label="Example constants") %}
+        {% call list_row(attrs={"data-dialog-open": "demo-dialog", "aria-haspopup": "dialog"}) %}
+        <p class="font-mono">discord_link</p>
+        <p class="truncate text-small text-fg-secondary">https://discord.gg/example – opens the demo form</p>
+        {% endcall %}
+        {% call list_row(href="#lists") %}
+        <p>Link row</p>
+        <p class="text-small text-fg-secondary">Navigates to another page</p>
+        {% endcall %}
+        {% call list_row() %}
+        <p>Read-only row</p>
+        <p class="text-small text-fg-secondary">No action</p>
+        {% endcall %}
+    {% endcall %}
+    {% endcall %}
+
+    {% call section("Dialogs and toasts", "dialogs") %}
+    <div class="flex flex-wrap gap-3">
+        {{ button("Open form dialog", variant="primary", attrs={"data-dialog-open": "demo-dialog", "aria-haspopup": "dialog"}) }}
+        {{ button("Reject with reason", variant="danger", attrs={"data-dialog-open": "demo-reject", "aria-haspopup": "dialog"}) }}
+        {{ button("Failing request", icon="alert",
+                  attrs={"hx-post": request.app.url_path_for("admin_components_demo_error"), "hx-swap": "none"}) }}
+    </div>
+    <div class="flex flex-wrap gap-3">
+        {%- for kind in ["success", "info", "warning", "error"] %}
+        {{ button("Toast: " ~ kind, variant="ghost", attrs={"data-demo-toast": kind}) }}
+        {%- endfor %}
+    </div>
+    {% endcall %}
+
+    {% call section("Clip player", "player") %}
+    {%- if example_audio_url %}
+    <div class="flex flex-col gap-2">
+        <p class="text-small text-fg-secondary">Audio, with volume (saved to a demo endpoint)</p>
+        {{ clip_player(example_audio_url, label="!audio-demo", format="MP3", volume=0.65,
+                       volume_save_url=request.app.url_path_for("admin_components_demo_volume")) }}
+    </div>
+    <div class="flex flex-col gap-2">
+        <p class="text-small text-fg-secondary">Volume saving fails</p>
+        {{ clip_player(example_audio_url, label="!failing-demo", volume=0.4,
+                       volume_save_url=request.app.url_path_for("admin_components_demo_volume_failing")) }}
+    </div>
+    <div class="flex flex-col gap-2">
+        <p class="text-small text-fg-secondary">Compact (list rows on mobile)</p>
+        {{ clip_player(example_audio_url, label="!compact-demo", compact=True) }}
+    </div>
+    {%- else %}
+    {{ alert("No audio clip on the soundboard", "Add one to try the audio player.") }}
+    {%- endif %}
+    {%- if example_video_url %}
+    <div class="flex flex-col gap-2">
+        <p class="text-small text-fg-secondary">Video</p>
+        {{ clip_player(example_video_url, label="!video-demo", media="video", format="MP4") }}
+    </div>
+    {%- else %}
+    {{ alert("No video clip on the soundboard", "Add one to try the video player.") }}
+    {%- endif %}
+    <div class="flex flex-col gap-2">
+        <p class="text-small text-fg-secondary">Unsupported format</p>
+        {{ clip_player("/static/soundboard/example.mov", label="!mov-demo", unsupported=True) }}
+    </div>
+    {% endcall %}
+</div>
+
+{% call dialog("demo-dialog", "Add command", reset_on_close=True) %}
+{% include "admin/partials/components_demo_form.html" %}
+{% endcall %}
+
+{{ confirm_dialog("demo-reject", "Reject !bonk?", "The clip will be deleted.",
+                  request.app.url_path_for("admin_components_demo_form"), "Reject clip", htmx=False,
+                  reason={"name": "reason", "label": "Rejection reason", "hint": "This message will be sent to the uploader.",
+                          "max_length": 500, "placeholder": "Tell the viewer why…"}) }}
+
+<script type="module">
+    document.querySelectorAll("[data-demo-toast]").forEach((button) => {
+        button.addEventListener("click", () => {
+            const kind = button.dataset.demoToast;
+            window.chatbot2k.showToast({
+                kind,
+                title: kind === "error" ? "Couldn't save" : undefined,
+                message: `This is a ${kind} toast.`,
+            });
+        });
+    });
+</script>
+{% endblock %}

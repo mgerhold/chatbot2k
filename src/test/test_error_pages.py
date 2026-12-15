@@ -1,6 +1,8 @@
 """Tests for rendering the HTML error page for browsers when a page does not exist or a request is invalid,
 while other clients (e.g. `fetch()` calls) still get JSON responses."""
 
+import json
+from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Annotated
 from typing import Final
@@ -121,6 +123,45 @@ def test_http_exceptions_raised_by_routes_still_render_error_page(monkeypatch: p
     assert response.status_code == 403
     assert response.headers["content-type"].startswith("text/html")
     assert "Nope" in response.text
+
+
+_HTMX_HEADERS: Final = {"HX-Request": "true", "Accept": "*/*"}
+
+
+def _toast_message(headers: Mapping[str, str]) -> str:
+    return json.loads(headers["HX-Trigger"])["toast"]["message"]
+
+
+def test_failed_htmx_request_shows_error_toast_instead_of_error_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(monkeypatch)
+
+    response = client.get("/forbidden", headers=_HTMX_HEADERS)
+
+    assert response.status_code == 403
+    assert response.text == ""
+    assert response.headers["HX-Reswap"] == "none"
+    assert _toast_message(response.headers) == "Nope"
+
+
+def test_unknown_route_requested_by_htmx_shows_error_toast(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(monkeypatch)
+
+    response = client.post("/does-not-exist", headers=_HTMX_HEADERS)
+
+    assert response.status_code == 404
+    assert response.headers["HX-Reswap"] == "none"
+    assert _toast_message(response.headers) == "Not Found"
+
+
+def test_invalid_htmx_form_submission_shows_error_toast(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(monkeypatch)
+
+    response = client.post("/form", data={}, headers=_HTMX_HEADERS)
+
+    # htmx swaps 422 responses (forms with inline errors), so this one must say explicitly to swap nothing.
+    assert response.status_code == 422
+    assert response.headers["HX-Reswap"] == "none"
+    assert _toast_message(response.headers) == "Invalid request: command_name: Field required"
 
 
 def test_main_app_registers_the_error_handlers() -> None:

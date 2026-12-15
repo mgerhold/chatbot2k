@@ -1,0 +1,32 @@
+{% from "components/icons.html" import icon %}
+
+{#- List and list row (Figma "Admin record, sheet & dialog", pattern "Read-only"): the base of every admin list.
+    Rows are read-only; tapping a row opens an edit sheet (`attrs={"data-dialog-open": "…"}`) or a page (`href`).
+
+    Usage:
+        {% call list(label="Constants") %}
+            {% call list_row(attrs={"data-dialog-open": "edit-discord-link"}) %}…{% endcall %}
+        {% endcall %}
+-#}
+{% macro list(label=None, class="") -%}
+<div class="list{% if class %} {{ class }}{% endif %}" role="list"{% if label %} aria-label="{{ label }}"{% endif %}>
+    {{ caller() }}
+</div>
+{%- endmacro %}
+
+{% macro list_row(href=None, attrs={}, chevron=None, class="") -%}
+{%- set interactive = href or attrs -%}
+{%- set show_chevron = chevron if chevron is not none else interactive -%}
+<div role="listitem" class="contents">
+{%- if href %}
+<a class="list-row{% if class %} {{ class }}{% endif %}" href="{{ href }}"{% if attrs %} {{ attrs | xmlattr }}{% endif %}>
+{%- elif attrs %}
+<button type="button" class="list-row{% if class %} {{ class }}{% endif %}" {{ attrs | xmlattr }}>
+{%- else %}
+<div class="list-row{% if class %} {{ class }}{% endif %}">
+{%- endif %}
+    <div class="min-w-0 flex-1">{{ caller() }}</div>
+    {%- if show_chevron %}{{ icon("chevron", size="sm", class="list-row-chevron") }}{% endif %}
+{%- if href %}</a>{% elif attrs %}</button>{% else %}</div>{% endif %}
+</div>
+{%- endmacro %}

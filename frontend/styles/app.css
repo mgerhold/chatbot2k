@@ -1,0 +1,18 @@
+/*
+ * Entry point of the stylesheet (built to static/css/app.css by `npm run build:css`).
+ *
+ * Layer order: the old stylesheet (static/style.css) sits in the `legacy` layer, above Tailwind's reset but
+ * below the new components and utilities. Pages that haven't been redesigned yet keep their look, and the new
+ * components always win. The legacy layer is removed in #257.
+ */
+@layer theme, base, legacy, components, utilities;
+
+@import "tailwindcss" source(none);
+@import "../../static/style.css" layer(legacy);
+@import "./tokens.css";
+@import "./fonts.css";
+@import "./components.css";
+
+@source "../../templates";
+@source "../app.js";
+@source "../components";

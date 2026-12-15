@@ -22,6 +22,7 @@ from chatbot2k.routes.auth_constants import SESSION_COOKIE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.assets import asset_url
 from chatbot2k.utils.auth import get_authenticated_twitch_client
 from chatbot2k.utils.auth import get_broadcaster_id
 from chatbot2k.utils.auth import get_user_profile_image_url
@@ -49,6 +50,8 @@ def get_templates() -> Jinja2Templates:
     templates.env.globals["clip_upload_accept_attribute"] = CLIP_UPLOAD_ACCEPT_ATTRIBUTE  # type: ignore[reportArgumentType]
     templates.env.globals["clip_upload_accepted_formats"] = CLIP_UPLOAD_ACCEPTED_FORMATS  # type: ignore[reportArgumentType]
     templates.env.globals["max_clip_upload_size_megabytes"] = MAX_CLIP_UPLOAD_SIZE_MEGABYTES  # type: ignore[reportArgumentType]
+    # Used by base.html to load the stylesheet and the script bundle.
+    templates.env.globals["asset_url"] = asset_url  # type: ignore[reportArgumentType]
     return templates
 
 

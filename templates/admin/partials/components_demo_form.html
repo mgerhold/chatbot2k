@@ -1,0 +1,17 @@
+{% from "components/forms.html" import text_field, textarea_field %}
+{% from "components/buttons.html" import button %}
+{#- Demo form of the component review page. htmx swaps this whole form: with inline errors (422) or empty after
+    a successful save. -#}
+<form id="demo-form" method="post" action="{{ request.app.url_path_for('admin_components_demo_form') }}"
+      hx-post="{{ request.app.url_path_for('admin_components_demo_form') }}" hx-target="this" hx-swap="outerHTML"
+      class="flex flex-col gap-4" novalidate>
+    {{ text_field("command", "Command", value=demo_form["values"].get("command", ""), id="demo-command", mono=True,
+                  placeholder="!hello", help="Starts with “!”. Try leaving it empty to see the inline error.",
+                  error=demo_form["errors"].get("command")) }}
+    {{ textarea_field("response_text", "Response", value=demo_form["values"].get("response_text", ""),
+                      id="demo-response", rows=3, max_length=200, error=demo_form["errors"].get("response_text")) }}
+    <div class="dialog-actions">
+        {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+        {{ button("Save", variant="primary", type="submit") }}
+    </div>
+</form>
