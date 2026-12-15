@@ -163,6 +163,18 @@ def test_approving_without_a_name_keeps_the_card(app_state: _AppState) -> None:
     assert "Enter a command name." in response.text
 
 
+def test_approving_with_an_invalid_regular_expression_keeps_the_card(app_state: _AppState) -> None:
+    clip_id = _clip_id(app_state, "airhorn")
+
+    response = _make_client(app_state).post(
+        f"/admin/pending-clips/approve/{clip_id}", data={"command_name": "air(horn"}, headers=_HTMX
+    )
+
+    assert response.status_code == 422
+    assert "!air(horn isn&#39;t a valid regular expression." in response.text
+    assert len(app_state.database.get_all_pending_soundboard_clips()) == 3
+
+
 def test_rejecting_the_last_clip_shows_the_empty_state(app_state: _AppState) -> None:
     client = _make_client(app_state)
     for name in ("airhorn", "hello"):

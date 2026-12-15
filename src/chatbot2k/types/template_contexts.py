@@ -4,6 +4,7 @@ from enum import StrEnum
 from typing import Literal
 from typing import Optional
 from typing import final
+from urllib.parse import quote
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
@@ -106,6 +107,13 @@ class SoundboardCommand(BaseModel):
         """A stable HTML id for the clip's row (command names can contain characters that aren't valid in CSS
         selectors)."""
         return "clip-" + hashlib.sha256(self.command.lower().encode()).hexdigest()[:12]
+
+    @computed_field
+    @property
+    def url_name(self) -> str:
+        """The command name as a URL path segment. Names can be regular expressions, e.g. "bonk(s|ed)?", and a "?"
+        or "#" would otherwise end the path."""
+        return quote(self.command, safe="")
 
 
 @final

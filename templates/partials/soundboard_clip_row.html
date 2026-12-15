@@ -30,10 +30,10 @@
         </a>
         {%- else %}
         <button type="button" class="btn btn-ghost btn-icon-only clip-row-edit"
-                hx-get="{{ request.app.url_path_for('soundboard_clip_editor', command_name=clip.command) }}"
+                hx-get="{{ request.app.url_path_for('soundboard_clip_editor', command_name=clip.url_name) }}"
                 hx-target="#clip-editor-panel" hx-swap="innerHTML"
                 data-dialog-open="clip-editor" aria-haspopup="dialog">
-            {{ icon("more", class="hidden lg:block") }}{{ icon("chevron", class="-rotate-90 lg:hidden") }}
+            {{ icon("edit") }}
             <span class="sr-only">Edit !{{ clip.command }}</span>
         </button>
         {%- endif %}

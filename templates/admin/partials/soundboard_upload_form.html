@@ -17,7 +17,7 @@
                placeholder="e.g. victorylap" required autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="100"
                aria-describedby="{{ prefix }}-name-help {{ prefix }}-name-message"
                {%- if name_error %} aria-invalid="true"{% endif %} data-command-name-input>
-        <p class="field-help" id="{{ prefix }}-name-help">Leave out the !</p>
+        <p class="field-help" id="{{ prefix }}-name-help">Leave out the !. Regular expressions work too.</p>
         {%- if name_error %}
         <p class="field-message field-message-error" id="{{ prefix }}-name-message">{{ icon("alert", size="sm") }}<span>{{ name_error }}</span></p>
         {%- else %}
