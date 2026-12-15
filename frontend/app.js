@@ -7,6 +7,7 @@
 //   a generic error toast is shown here, so failures are never silent.
 import htmx from "htmx.org";
 
+import { initBroadcastPreviewContent } from "./components/broadcast-preview.js";
 import { initClipPlayerContent, initClipPlayers } from "./components/clip-player.js";
 import { initCommandNameChecks, initCommandNameContent } from "./components/command-name.js";
 import { initDialogContent, initDialogs } from "./components/dialog.js";
@@ -18,6 +19,7 @@ import { initReviewQueueContent, initReviewQueues } from "./components/review-qu
 import { initSettingsFormContent, initSettingsForms } from "./components/settings-form.js";
 import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
 import { showInitialToasts, showToast } from "./components/toast.js";
+import { initTwitchLookupContent } from "./components/twitch-lookup.js";
 
 window.htmx = htmx;
 
@@ -90,4 +92,6 @@ htmx.onLoad((root) => {
     initSoundboardLiveStatusContent(root);
     initNotificationsContent(root);
     initSettingsFormContent(root);
+    initBroadcastPreviewContent(root);
+    initTwitchLookupContent(root);
 });

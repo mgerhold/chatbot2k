@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Annotated
 from typing import Final
 from typing import Literal
+from typing import NamedTuple
 from typing import Optional
 from typing import Self
 from typing import cast
@@ -676,18 +677,26 @@ class _BroadcastPreview(BaseModel):
         return cls(text=text, html=markdown_to_sanitized_html(text))
 
 
-@router.get("/broadcasts", name="admin_broadcasts")
-async def admin_broadcasts(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    common_context: Annotated[CommonContext, Depends(get_common_context)],
-) -> Response:
-    """Admin dashboard page for managing broadcasts."""
-    admin_context: Final = AdminContext(
-        **common_context.model_dump(),
-        active_page=AdminDashboardActivePage.BROADCASTS,
-    )
+_INTERVAL_UNITS: Final = {"seconds": 1, "minutes": 60, "hours": 60 * 60}
+
+
+def _split_interval(seconds: int) -> tuple[int, str]:
+    """The interval in the largest unit that divides it, e.g. 1800 -> (30, "minutes")."""
+    for unit, factor in reversed(_INTERVAL_UNITS.items()):
+        if seconds % factor == 0:
+            return seconds // factor, unit
+    return seconds, "seconds"
+
+
+def format_interval(seconds: int) -> str:
+    """E.g. "every 30 min", "every 1 h 30 min", "every 45 s"."""
+    hours, rest = divmod(seconds, 60 * 60)
+    minutes, rest_seconds = divmod(rest, 60)
+    parts: Final = [f"{value} {unit}" for value, unit in ((hours, "h"), (minutes, "min"), (rest_seconds, "s")) if value]
+    return "every " + " ".join(parts or ["0 s"])
+
+
+def _broadcasts(app_state: AppState) -> list[Broadcast]:
     broadcasts: Final[list[Broadcast]] = []
     for broadcast in app_state.database.get_broadcasts():
         if broadcast.id is None:
@@ -697,20 +706,114 @@ async def admin_broadcasts(
             Broadcast(
                 id=broadcast.id,
                 interval_seconds=broadcast.interval_seconds,
+                interval_display=format_interval(broadcast.interval_seconds),
                 message=broadcast.message,
                 preview=preview.text,
                 preview_html=preview.html,
                 alias_command=broadcast.alias_command,
             )
         )
-    broadcasts.sort(key=lambda b: b.id)
-    static_commands: Final = sorted([f"!{cmd.name}" for cmd in app_state.database.get_static_commands()])
-    context: Final = AdminBroadcastsContext(
-        **admin_context.model_dump(),
-        broadcasts=broadcasts,
-        static_commands=static_commands,
+    return sorted(broadcasts, key=lambda broadcast: broadcast.id)
+
+
+def _find_broadcast(app_state: AppState, broadcast_id: int) -> Broadcast:
+    broadcast: Final = next((b for b in _broadcasts(app_state) if b.id == broadcast_id), None)
+    if broadcast is None:
+        raise HTTPException(status_code=404, detail="This broadcast doesn't exist anymore.")
+    return broadcast
+
+
+def _static_command_names(app_state: AppState) -> list[str]:
+    return sorted(f"!{command.name}" for command in app_state.database.get_static_commands())
+
+
+class _BroadcastForm(NamedTuple):
+    interval_amount: str
+    interval_unit: str
+    message: str
+    alias_command: str
+
+
+def _validate_broadcast(app_state: AppState, form: _BroadcastForm) -> tuple[dict[str, str], int, Optional[str]]:
+    """Inline errors ({"interval" | "message" | "alias_command": message}), the interval in seconds and the alias."""
+    errors: Final[dict[str, str]] = {}
+    amount: Final = form.interval_amount.strip()
+    factor: Final = _INTERVAL_UNITS.get(form.interval_unit)
+    if not amount.isdigit() or int(amount) < 1 or factor is None:
+        errors["interval"] = "Enter a whole number of at least 1."
+    if not form.message.strip():
+        errors["message"] = "Enter the message."
+    alias: Final = form.alias_command.strip() or None
+    if alias is not None and alias not in _static_command_names(app_state):
+        errors["alias_command"] = "Choose a command from the list."
+    seconds: Final = int(amount) * factor if not errors.get("interval") and factor is not None else 0
+    return errors, seconds, alias
+
+
+def _broadcast_editor_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    *,
+    broadcast: Optional[Broadcast],
+    form: Optional[_BroadcastForm] = None,
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The broadcast sheet: adding (`broadcast=None`) or editing, with inline errors (422)."""
+    if form is None:
+        amount, unit = _split_interval(broadcast.interval_seconds) if broadcast is not None else (30, "minutes")
+        form = _BroadcastForm(
+            interval_amount=str(amount),
+            interval_unit=unit,
+            message=broadcast.message if broadcast is not None else "",
+            alias_command=(broadcast.alias_command or "") if broadcast is not None else "",
+        )
+    preview: Final = _BroadcastPreview.render(form.message, app_state)
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/broadcast_editor.html",
+        context={
+            "broadcast": None if broadcast is None else broadcast.model_dump(),
+            "form": form._asdict(),
+            "errors": errors or {},
+            "preview": preview.model_dump(),
+            "static_commands": _static_command_names(app_state),
+        },
+        status_code=422 if errors else 200,
     )
 
+
+async def _broadcast_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    """After a change: the broadcasters restart, the list is replaced (out of band), the sheet closes, a toast."""
+    await app_state.reload_broadcasters()
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_broadcasts"), status_code=303)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/broadcast_list.html",
+        context={"broadcasts": [broadcast.model_dump() for broadcast in _broadcasts(app_state)], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
+
+
+@router.get("/broadcasts", name="admin_broadcasts")
+async def admin_broadcasts(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """Admin dashboard page for managing broadcasts."""
+    context: Final = AdminBroadcastsContext(
+        **common_context.model_dump(),
+        active_page=AdminDashboardActivePage.BROADCASTS,
+        broadcasts=_broadcasts(app_state),
+        static_commands=_static_command_names(app_state),
+    )
     return templates.TemplateResponse(
         request=request,
         name="admin/broadcasts.html",
@@ -731,114 +834,195 @@ async def preview_broadcast(
     return _BroadcastPreview.render(request_data.message, app_state)
 
 
+@router.get("/broadcasts/new", name="new_broadcast_editor")
+async def new_broadcast_editor(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the sheet for adding a broadcast (loaded with htmx)."""
+    return _broadcast_editor_response(request, app_state, templates, broadcast=None)
+
+
+@router.get("/broadcasts/{broadcast_id}/edit", name="broadcast_editor")
+async def broadcast_editor(
+    request: Request,
+    broadcast_id: int,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of a broadcast (loaded with htmx)."""
+    return _broadcast_editor_response(request, app_state, templates, broadcast=_find_broadcast(app_state, broadcast_id))
+
+
 @router.post("/broadcasts/add", name="add_broadcast")
 async def add_broadcast(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    interval_seconds: Annotated[int, Form()],
-    message: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    interval_amount: Annotated[str, Form()] = "",
+    interval_unit: Annotated[str, Form()] = "minutes",
+    message: Annotated[str, Form()] = "",
     alias_command: Annotated[str, Form()] = "",
-    enable_alias: Annotated[str, Form()] = "",
 ) -> Response:
-    """Add a new broadcast."""
-    try:
-        if interval_seconds < 1:
-            raise HTTPException(status_code=400, detail="Interval must be at least 1 second")
-
-        # Only set alias_command if checkbox is enabled and a command is selected.
-        final_alias_command: Final = alias_command.strip() if enable_alias and alias_command.strip() else None
-
-        if final_alias_command is not None and (
-            not final_alias_command.startswith("!")
-            or not any(
-                final_alias_command.removeprefix("!") == command.name
-                for command in app_state.database.get_static_commands()
-            )
-        ):
-            raise HTTPException(status_code=400, detail="Invalid alias command selected")
-
-        app_state.database.add_broadcast(
-            interval_seconds=interval_seconds,
-            message=message,
-            alias_command=final_alias_command,
-        )
-        logger.info(f"Added broadcast with interval {interval_seconds}s")
-    except ValueError as e:
-        logger.error(f"Failed to add broadcast: {e}")
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    await app_state.reload_broadcasters()
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_broadcasts"),
-        status_code=303,
-    )
+    """Add a broadcast. Problems come back in the sheet (422) with htmx, as an error page without."""
+    form: Final = _BroadcastForm(interval_amount, interval_unit, message, alias_command)
+    errors, seconds, alias = _validate_broadcast(app_state, form)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _broadcast_editor_response(request, app_state, templates, broadcast=None, form=form, errors=errors)
+    app_state.database.add_broadcast(interval_seconds=seconds, message=message, alias_command=alias)
+    logger.info(f"Added broadcast with interval {seconds}s")
+    return await _broadcast_list_response(request, app_state, templates, "Broadcast added.")
 
 
 @router.post("/broadcasts/{broadcast_id}/update", name="update_broadcast")
 async def update_broadcast(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     broadcast_id: int,
-    interval_seconds: Annotated[int, Form()],
-    message: Annotated[str, Form()],
+    interval_amount: Annotated[str, Form()] = "",
+    interval_unit: Annotated[str, Form()] = "minutes",
+    message: Annotated[str, Form()] = "",
     alias_command: Annotated[str, Form()] = "",
 ) -> Response:
-    """Update an existing broadcast."""
-    try:
-        if interval_seconds < 1:
-            raise HTTPException(status_code=400, detail="Interval must be at least 1 second")
-
-        # Empty string means no alias.
-        final_alias_command = alias_command.strip() if alias_command.strip() else None
-
-        if final_alias_command is not None and (
-            not final_alias_command.startswith("!")
-            or not any(
-                final_alias_command.removeprefix("!") == command.name
-                for command in app_state.database.get_static_commands()
-            )
-        ):
-            raise HTTPException(status_code=400, detail="Invalid alias command selected")
-
-        app_state.database.update_broadcast(
-            id_=broadcast_id,
-            interval_seconds=interval_seconds,
-            message=message,
-            alias_command=final_alias_command,
-        )
-        logger.info(f"Updated broadcast {broadcast_id}")
-    except (ValueError, KeyError) as e:
-        logger.error(f"Failed to update broadcast: {e}")
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    await app_state.reload_broadcasters()
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_broadcasts"),
-        status_code=303,
+    """Update a broadcast."""
+    broadcast: Final = _find_broadcast(app_state, broadcast_id)
+    form: Final = _BroadcastForm(interval_amount, interval_unit, message, alias_command)
+    errors, seconds, alias = _validate_broadcast(app_state, form)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _broadcast_editor_response(request, app_state, templates, broadcast=broadcast, form=form, errors=errors)
+    app_state.database.update_broadcast(
+        id_=broadcast_id, interval_seconds=seconds, message=message, alias_command=alias
     )
+    logger.info(f"Updated broadcast {broadcast_id}")
+    return await _broadcast_list_response(request, app_state, templates, "Broadcast saved.")
 
 
 @router.post("/broadcasts/{broadcast_id}/delete", name="delete_broadcast")
 async def delete_broadcast(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     broadcast_id: int,
 ) -> Response:
     """Delete a broadcast."""
     try:
         app_state.database.remove_broadcast(id_=broadcast_id)
-        logger.info(f"Deleted broadcast {broadcast_id}")
     except KeyError as e:
-        logger.error(f"Failed to delete broadcast: {e}")
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    await app_state.reload_broadcasters()
-    return RedirectResponse(
-        url=request.app.url_path_for("admin_broadcasts"),
-        status_code=303,
-    )
+        raise HTTPException(status_code=404, detail="This broadcast doesn't exist anymore.") from e
+    logger.info(f"Deleted broadcast {broadcast_id}")
+    return await _broadcast_list_response(request, app_state, templates, "Broadcast deleted.")
 
 
 # endregion
 
 # region Live Notifications
+
+
+async def _live_notification_channels(app_state: AppState) -> list[LiveNotificationChannel]:
+    entries: Final = app_state.database.get_live_notification_channels()
+    users: Final = await get_twitch_user_info_by_ids(
+        user_ids=[entry.broadcaster_id for entry in entries], app_state=app_state
+    )
+    channels: Final[list[LiveNotificationChannel]] = []
+    for entry in entries:
+        if entry.id is None:
+            continue
+        user = users.get(entry.broadcaster_id)
+        channels.append(
+            LiveNotificationChannel(
+                notification_channel_id=entry.id,
+                # If Twitch doesn't know the user (anymore), show the ID instead of failing.
+                broadcaster_name=user.display_name if user is not None else entry.broadcaster_id,
+                broadcaster_id=entry.broadcaster_id,
+                broadcaster_profile_image_url=user.profile_image_url if user is not None else "",
+                broadcaster_twitch_url=f"https://twitch.tv/{user.login}" if user is not None else "",
+                text_template=entry.text_template,
+                target_channel=entry.target_channel,
+            )
+        )
+    return sorted(channels, key=lambda channel: channel.broadcaster_name.lower())
+
+
+async def _find_live_notification_channel(app_state: AppState, channel_id: int) -> LiveNotificationChannel:
+    channel: Final = next(
+        (c for c in await _live_notification_channels(app_state) if c.notification_channel_id == channel_id), None
+    )
+    if channel is None:
+        raise HTTPException(status_code=404, detail="This live notification doesn't exist anymore.")
+    return channel
+
+
+_DEFAULT_LIVE_NOTIFICATION_TEMPLATE: Final = "{broadcaster} is live now! https://twitch.tv/{broadcaster}"
+
+
+def _validate_live_notification(
+    text_template: str, target_channel: str, discord_text_channels: Optional[list[str]]
+) -> dict[str, str]:
+    errors: Final[dict[str, str]] = {}
+    if not target_channel.strip():
+        errors["target_channel"] = "Choose a channel." if discord_text_channels else "Enter a channel name."
+    elif discord_text_channels and target_channel not in discord_text_channels:
+        errors["target_channel"] = "Choose a channel from the list."
+    if not text_template.strip():
+        errors["text_template"] = "Enter the message."
+    return errors
+
+
+async def _live_notification_editor_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    *,
+    channel: Optional[LiveNotificationChannel],
+    values: Optional[dict[str, str]] = None,
+    errors: Optional[dict[str, str]] = None,
+    discord_text_channels: Optional[list[str]] = None,
+) -> Response:
+    """The live notification sheet: adding (`channel=None`) or editing, with inline errors (422)."""
+    if values is None:
+        values = {
+            "broadcaster_name": "",
+            "target_channel": channel.target_channel if channel is not None else "",
+            "text_template": channel.text_template if channel is not None else _DEFAULT_LIVE_NOTIFICATION_TEMPLATE,
+        }
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/live_notification_editor.html",
+        context={
+            "channel": None if channel is None else channel.model_dump(),
+            "values": values,
+            "errors": errors or {},
+            "discord_text_channels": (
+                discord_text_channels
+                if discord_text_channels is not None
+                else await get_available_discord_text_channels(app_state)
+            ),
+        },
+        status_code=422 if errors else 200,
+    )
+
+
+async def _live_notification_list_response(
+    request: Request, app_state: AppState, templates: Jinja2Templates, message: str
+) -> Response:
+    app_state.monitored_channels_changed.set()
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_live_notifications"), status_code=303)
+    channels: Final = await _live_notification_channels(app_state)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/live_notification_list.html",
+        context={"channels": [channel.model_dump() for channel in channels], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message))
 
 
 @router.get("/live-notifications", name="admin_live_notifications")
@@ -849,35 +1033,12 @@ async def admin_live_notifications(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     """Admin dashboard page for managing live notifications."""
-    database_entries: Final = app_state.database.get_live_notification_channels()
-    user_info_by_id: Final = await get_twitch_user_info_by_ids(
-        user_ids=[entry.broadcaster_id for entry in database_entries],
-        app_state=app_state,
-    )
-    channels: Final = sorted(
-        (
-            LiveNotificationChannel(
-                notification_channel_id=cast(int, channel.id),  # This can never be `None` here.
-                broadcaster_name=user_info_by_id[channel.broadcaster_id].display_name,
-                broadcaster_id=channel.broadcaster_id,
-                broadcaster_profile_image_url=user_info_by_id[channel.broadcaster_id].profile_image_url,
-                broadcaster_twitch_url=f"https://twitch.tv/{user_info_by_id[channel.broadcaster_id].login}",
-                text_template=channel.text_template,
-                target_channel=channel.target_channel,
-            )
-            for channel in database_entries
-        ),
-        key=lambda entry: entry.broadcaster_name,
-    )
-    discord_text_channels: Final = await get_available_discord_text_channels(app_state)
-
     context: Final = AdminLiveNotificationsContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.LIVE_NOTIFICATIONS,
-        channels=channels,
-        discord_text_channels=discord_text_channels,
+        channels=await _live_notification_channels(app_state),
+        discord_text_channels=None,  # Loaded with the edit sheet.
     )
-
     return templates.TemplateResponse(
         request=request,
         name="admin/live_notifications.html",
@@ -885,28 +1046,70 @@ async def admin_live_notifications(
     )
 
 
+@router.get("/live-notifications/new", name="new_live_notification_editor")
+async def new_live_notification_editor(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the sheet for adding a live notification (loaded with htmx)."""
+    return await _live_notification_editor_response(request, app_state, templates, channel=None)
+
+
+@router.get("/live-notifications/{channel_id}/edit", name="live_notification_editor")
+async def live_notification_editor(
+    request: Request,
+    channel_id: int,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the edit sheet of a live notification (loaded with htmx)."""
+    channel: Final = await _find_live_notification_channel(app_state, channel_id)
+    return await _live_notification_editor_response(request, app_state, templates, channel=channel)
+
+
 @router.post("/live-notifications/add", name="add_live_notification_channel")
 async def add_live_notification_channel(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    broadcaster_name: Annotated[str, Form()],
-    text_template: Annotated[str, Form()],
-    target_channel: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    broadcaster_name: Annotated[str, Form()] = "",
+    text_template: Annotated[str, Form()] = "",
+    target_channel: Annotated[str, Form()] = "",
 ) -> Response:
-    """Add a new live notification channel."""
-    broadcaster: Final = await get_twitch_user_by_login(broadcaster_name.lower(), app_state)
-    if broadcaster is None:
-        raise HTTPException(status_code=400, detail="Broadcaster not found")
-    try:
-        app_state.database.add_live_notification_channel(
-            broadcaster_id=broadcaster.id,
-            text_template=text_template,
-            target_channel=target_channel,
+    """Add a live notification. Problems come back in the sheet (422) with htmx, as an error page without."""
+    discord_text_channels: Final = await get_available_discord_text_channels(app_state)
+    errors: Final = _validate_live_notification(text_template, target_channel, discord_text_channels)
+    login: Final = broadcaster_name.strip().removeprefix("@").lower()
+    broadcaster: Final = await get_twitch_user_by_login(login, app_state) if login else None
+    if not login:
+        errors["broadcaster_name"] = "Enter a Twitch username."
+    elif broadcaster is None:
+        errors["broadcaster_name"] = "User not found."
+    elif any(entry.broadcaster_id == broadcaster.id for entry in app_state.database.get_live_notification_channels()):
+        errors["broadcaster_name"] = f"Live notifications for {broadcaster.display_name} are already set up."
+    if errors or broadcaster is None:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return await _live_notification_editor_response(
+            request,
+            app_state,
+            templates,
+            channel=None,
+            values={
+                "broadcaster_name": broadcaster_name,
+                "text_template": text_template,
+                "target_channel": target_channel,
+            },
+            errors=errors,
+            discord_text_channels=discord_text_channels,
         )
-        app_state.monitored_channels_changed.set()
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return RedirectResponse(request.url_for("admin_live_notifications"), status_code=303)
+    app_state.database.add_live_notification_channel(
+        broadcaster_id=broadcaster.id, text_template=text_template, target_channel=target_channel
+    )
+    return await _live_notification_list_response(
+        request, app_state, templates, f"Live notifications for {broadcaster.display_name} added."
+    )
 
 
 @router.post("/live-notifications/update/{channel_id}", name="update_live_notification_channel")
@@ -914,20 +1117,32 @@ async def update_live_notification_channel(
     request: Request,
     channel_id: int,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    text_template: Annotated[str, Form()],
-    target_channel: Annotated[str, Form()],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    text_template: Annotated[str, Form()] = "",
+    target_channel: Annotated[str, Form()] = "",
 ) -> Response:
-    """Update an existing live notification channel."""
-    try:
-        app_state.database.update_live_notification_channel(
-            id_=channel_id,
-            text_template=text_template,
-            target_channel=target_channel,
+    """Change a live notification's channel and message."""
+    channel: Final = await _find_live_notification_channel(app_state, channel_id)
+    discord_text_channels: Final = await get_available_discord_text_channels(app_state)
+    errors: Final = _validate_live_notification(text_template, target_channel, discord_text_channels)
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return await _live_notification_editor_response(
+            request,
+            app_state,
+            templates,
+            channel=channel,
+            values={"broadcaster_name": "", "text_template": text_template, "target_channel": target_channel},
+            errors=errors,
+            discord_text_channels=discord_text_channels,
         )
-        app_state.monitored_channels_changed.set()
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    return RedirectResponse(request.url_for("admin_live_notifications"), status_code=303)
+    app_state.database.update_live_notification_channel(
+        id_=channel_id, text_template=text_template, target_channel=target_channel
+    )
+    return await _live_notification_list_response(
+        request, app_state, templates, f"Live notifications for {channel.broadcaster_name} saved."
+    )
 
 
 @router.post("/live-notifications/delete/{channel_id}", name="delete_live_notification_channel")
@@ -935,19 +1150,14 @@ async def delete_live_notification_channel(
     request: Request,
     channel_id: int,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
-    """Delete a live notification channel."""
-    channels: Final = app_state.database.get_live_notification_channels()
-    channel = next((c for c in channels if c.id == channel_id), None)
-    if channel is None:
-        raise HTTPException(status_code=404, detail="Channel not found")
-
-    try:
-        app_state.database.remove_live_notification_channel(broadcaster_id=channel.broadcaster_id)
-        app_state.monitored_channels_changed.set()
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-    return RedirectResponse(request.url_for("admin_live_notifications"), status_code=303)
+    """Delete a live notification."""
+    channel: Final = await _find_live_notification_channel(app_state, channel_id)
+    app_state.database.remove_live_notification_channel(broadcaster_id=channel.broadcaster_id)
+    return await _live_notification_list_response(
+        request, app_state, templates, f"Live notifications for {channel.broadcaster_name} deleted."
+    )
 
 
 # endregion
@@ -1622,6 +1832,8 @@ async def admin_entrance_sounds(
 class _ValidateTwitchUserSuccessResponse(BaseModel):
     valid: Literal[True] = True
     user_id: str
+    login: str
+    display_name: str
     profile_image_url: str
 
 
@@ -1637,8 +1849,8 @@ async def validate_twitch_user(
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> _ValidateTwitchUserSuccessResponse | _ValidateTwitchUserErrorResponse:
     """Validate a Twitch username and return user ID if found."""
-    login: Final = username.lower()
-    users: Final = await get_twitch_user_info_by_logins([login], app_state)
+    login: Final = username.strip().removeprefix("@").lower()
+    users: Final = await get_twitch_user_info_by_logins([login], app_state) if login else {}
     if len(users) != 1:
         return _ValidateTwitchUserErrorResponse(
             valid=False,
@@ -1648,6 +1860,8 @@ async def validate_twitch_user(
     return _ValidateTwitchUserSuccessResponse(
         valid=True,
         user_id=user.id,
+        login=user.login,
+        display_name=user.display_name,
         profile_image_url=user.profile_image_url,
     )
 

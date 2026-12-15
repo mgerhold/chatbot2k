@@ -1,0 +1,79 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/badges.html" import user_chip %}
+{% from "components/forms.html" import textarea_field, twitch_user_field %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- Content of the live notification sheet (#record-editor-panel): adding (`channel` is none: Twitch user lookup)
+    or editing (the broadcaster stays; channel and message change). Without Discord, the channel is typed in. -#}
+{%- set editing = channel is not none -%}
+{%- set action = request.app.url_path_for("update_live_notification_channel", channel_id=channel.notification_channel_id) if editing
+                 else request.app.url_path_for("add_live_notification_channel") -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title" id="record-editor-title">{{ "Edit live notifications" if editing else "Add live notifications" }}</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="live-notification-editor">
+    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
+        <p class="text-fg-secondary">Post a message on Discord when a Twitch channel goes live.</p>
+
+        {%- if editing %}
+        <div class="field">
+            <span class="field-label">Twitch channel</span>
+            {{ user_chip(channel.broadcaster_name, avatar_url=channel.broadcaster_profile_image_url or None, link=False) }}
+        </div>
+        {%- else %}
+        {{ twitch_user_field("broadcaster_name", "Twitch channel", request.app.url_path_for("validate_twitch_user"),
+                             value=values.broadcaster_name, id="live-notification-broadcaster",
+                             error=errors.get("broadcaster_name"), help="Enter the Twitch username of the channel.") }}
+        {%- endif %}
+
+        <div class="field">
+            <label class="field-label" for="live-notification-channel">Discord channel</label>
+            {%- set channel_error = errors.get("target_channel") %}
+            {%- if discord_text_channels %}
+            <div class="select-wrapper">
+                <select class="input" id="live-notification-channel" name="target_channel" required
+                        {%- if channel_error %} aria-invalid="true" aria-describedby="live-notification-channel-message"{% endif %}>
+                    <option value=""{% if not values.target_channel %} selected{% endif %}>Choose a channel</option>
+                    {%- for name in discord_text_channels %}
+                    <option value="{{ name }}"{% if name == values.target_channel %} selected{% endif %}>#{{ name }}</option>
+                    {%- endfor %}
+                </select>
+                {{ icon("chevron", size="sm") }}
+            </div>
+            {%- else %}
+            <input class="input" type="text" id="live-notification-channel" name="target_channel" value="{{ values.target_channel }}"
+                   required autocomplete="off" placeholder="e.g. stream-alerts" aria-describedby="live-notification-channel-help
+                   {%- if channel_error %} live-notification-channel-message{% endif %}"{% if channel_error %} aria-invalid="true"{% endif %}>
+            <p class="field-help" id="live-notification-channel-help">Discord isn't reachable right now, so type the channel's name.</p>
+            {%- endif %}
+            {%- if channel_error %}
+            <p class="field-message field-message-error" id="live-notification-channel-message">{{ icon("alert", size="sm") }}<span>{{ channel_error }}</span></p>
+            {%- endif %}
+        </div>
+
+        {{ textarea_field("text_template", "Message", value=values.text_template, id="live-notification-message", rows=3,
+                          required=True, error=errors.get("text_template"),
+                          help="{broadcaster} is replaced with the channel's name.") }}
+
+        <div class="dialog-actions">
+            {%- if editing %}
+            {{ button("Delete", variant="danger", class="mr-auto", attrs={"data-dialog-open": "live-notification-delete", "aria-haspopup": "dialog"}) }}
+            {%- endif %}
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {%- if editing %}
+            {{ button("Save", variant="primary", type="submit") }}
+            {%- else %}
+            {{ button("Add", variant="primary", type="submit", attrs={"data-requires-twitch-user": ""}) }}
+            {%- endif %}
+        </div>
+    </form>
+</div>
+{%- if editing %}
+{{ confirm_dialog("live-notification-delete", "Delete live notifications?",
+                  "No more messages when %s goes live." % channel.broadcaster_name,
+                  request.app.url_path_for("delete_live_notification_channel", channel_id=channel.notification_channel_id), "Delete",
+                  hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}
+{%- endif %}

@@ -212,6 +212,7 @@ class Broadcast(BaseModel):
 
     id: int
     interval_seconds: int
+    interval_display: str  # E.g. "every 30 min".
     message: str
     preview: str  # The rendered message (e.g. with constants replaced).
     preview_html: str  # The rendered message, formatted as Markdown (sanitized HTML).
