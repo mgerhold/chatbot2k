@@ -2,6 +2,7 @@
 page reload, with inline errors (422), toasts and the events that keep the page up to date."""
 
 import json
+import re
 from collections.abc import Iterator
 from collections.abc import Mapping
 from pathlib import Path
@@ -113,7 +114,7 @@ def test_page_shows_the_library(app_state: _AppState) -> None:
 def test_upload_adds_the_clip_to_the_library(app_state: _AppState) -> None:
     response = _make_client(app_state).post(
         "/admin/soundboard/upload",
-        data={"command_name": "!airhorn", "variant": "sheet"},
+        data={"command_name": "!airhorn", "variant": "sheet", "show_uploader": "on"},
         files={"file": ("airhorn.mp3", b"ID3 airhorn", "audio/mpeg")},
         headers=_HTMX,
     )
@@ -127,6 +128,54 @@ def test_upload_adds_the_clip_to_the_library(app_state: _AppState) -> None:
     events = _events(response.headers)
     assert events["commandNamesChanged"] == {"added": ["airhorn"], "removed": []}
     assert "closeDialogs" in events
+
+
+def _uploader_of(app_state: _AppState, name: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    command = next(command for command in app_state.database.get_soundboard_commands() if command.name == name)
+    return command.uploader_twitch_id, command.uploader_twitch_login, command.uploader_twitch_display_name
+
+
+def test_upload_form_offers_to_show_the_broadcasters_name_by_default(app_state: _AppState) -> None:
+    response = _make_client(app_state).get("/admin/soundboard")
+
+    checkboxes = re.findall(r'<input type="checkbox" id="upload-(?:inline|sheet)-show-uploader"[^>]*>', response.text)
+    assert len(checkboxes) == 2
+    assert all('name="show_uploader"' in checkbox and " checked" in checkbox for checkbox in checkboxes)
+    assert "your display name (Streamer) is shown publicly" in response.text
+
+
+@pytest.mark.parametrize(
+    ("show_uploader", "expected_uploader"),
+    [(True, ("1", "streamer", "Streamer")), (False, (None, None, None))],
+)
+def test_upload_stores_the_broadcaster_as_uploader_only_if_wanted(
+    app_state: _AppState, show_uploader: bool, expected_uploader: tuple[Optional[str], Optional[str], Optional[str]]
+) -> None:
+    form: Final = {"command_name": "airhorn", "variant": "inline"} | ({"show_uploader": "on"} if show_uploader else {})
+    response = _make_client(app_state).post(
+        "/admin/soundboard/upload",
+        data=form,
+        files={"file": ("airhorn.mp3", b"ID3 airhorn", "audio/mpeg")},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 200
+    assert _uploader_of(app_state, "airhorn") == expected_uploader
+    # The form comes back empty, with the checkbox checked again.
+    assert re.search(r'id="upload-inline-show-uploader"[^>]* checked', response.text)
+
+
+def test_invalid_upload_keeps_the_unchecked_name_checkbox(app_state: _AppState) -> None:
+    response = _make_client(app_state).post(
+        "/admin/soundboard/upload",
+        data={"command_name": "hello", "variant": "inline"},
+        files={"file": ("clip.mp3", b"ID3 x", "audio/mpeg")},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 422
+    checkbox = re.search(r'<input type="checkbox" id="upload-inline-show-uploader"[^>]*>', response.text)
+    assert checkbox is not None and " checked" not in checkbox.group(0)
 
 
 @pytest.mark.parametrize(

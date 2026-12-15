@@ -1,8 +1,11 @@
 {% from "components/icons.html" import icon %}
 {% from "components/buttons.html" import button %}
-{% from "components/forms.html" import file_upload %}
+{% from "components/forms.html" import file_upload, checkbox %}
 {#- Upload form of the admin soundboard: inline on desktop (`variant="inline"`), in a sheet on mobile ("sheet").
-    htmx replaces the whole form: with inline errors (422) or empty after a successful upload. -#}
+    htmx replaces the whole form: with inline errors (422) or empty after a successful upload.
+
+    show_uploader: whether "Show my name" is checked (default: yes).
+    uploader_name: the broadcaster's display name (defaults to the signed-in user's, on the full page). -#}
 {%- set prefix = "upload-" ~ variant -%}
 {%- set upload_url = request.app.url_path_for("upload_soundboard_clip") -%}
 {%- set name_error = errors.get("command_name") -%}
@@ -30,6 +33,11 @@
                    max_bytes=max_clip_upload_size_megabytes * 1024 * 1024, id=prefix ~ "-file", required=True,
                    help="%d MB max. %s." % (max_clip_upload_size_megabytes, clip_upload_accepted_formats),
                    error=errors.get("file")) }}
+    <div class="{% if variant == 'inline' %}lg:col-span-2 lg:row-start-2{% endif %}">
+        {{ checkbox("show_uploader", "Show my name as the uploader",
+                    checked=show_uploader if show_uploader is defined else True, id=prefix ~ "-show-uploader",
+                    help="If checked, your display name (%s) is shown publicly with this clip on the soundboard page." % (uploader_name if uploader_name is defined else current_user.display_name)) }}
+    </div>
     <div class="flex flex-wrap gap-2 {% if variant == 'inline' %}lg:pt-6{% else %}justify-end{% endif %}">
         {{ button("Cancel upload", attrs={"data-upload-cancel": ""}, class="upload-cancel") }}
         {{ button("Upload clip", variant="primary", type="submit", icon="plus", attrs={"data-name-submit": ""}) }}

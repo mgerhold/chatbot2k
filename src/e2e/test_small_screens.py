@@ -11,6 +11,8 @@ from playwright.sync_api import Page
 from playwright.sync_api import expect
 
 from e2e.helpers import E2EData
+from e2e.helpers import assert_video_plays_in_row
+from e2e.helpers import expect_first_frame
 from e2e.server import E2EAppState
 
 # Firefox for Android scales the text with the system font size; Chromium doesn't, so the root font size stands in.
@@ -63,6 +65,16 @@ _CLIP_ROW_PROBLEMS: Final = """
         }
     });
     return problems;
+}
+"""
+
+_SLOW_PLAYBACK: Final = """
+() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+        this.playbackRate = 0.25;
+        return play.call(this);
+    };
 }
 """
 
@@ -153,3 +165,34 @@ def test_notification_actions_stay_on_one_line(small_page: Page, data: E2EData) 
     message = card.locator(".notification-message").bounding_box()
     assert delete is not None and message is not None
     assert delete["y"] < message["y"] + message["height"]
+
+
+@pytest.mark.parametrize("url", ["/?section=soundboard", "/admin/soundboard"])
+def test_video_rows_leave_room_for_the_seek_bar(small_page: Page, data: E2EData, url: str) -> None:
+    data.add_clip("dance", video=True)
+    small_page.goto(url)
+    row = small_page.locator("[data-testid=soundboard-clip]:visible")
+    seek = row.locator("[data-clip-seek]")
+    time = row.locator("[data-clip-time]")
+
+    # Next to the thumbnail, the row shows only the duration, so the seek bar keeps a usable width.
+    expect_first_frame(row)
+    expect(time).to_have_text("0:01", use_inner_text=True)
+    seek_box = seek.bounding_box()
+    assert seek_box is not None and seek_box["width"] > 90
+
+    # While the clip plays (or is paused), the picture takes the whole width and the time is complete again. The test
+    # clip is only a second long: slowed down, it can't end before the test pauses it.
+    small_page.evaluate(_SLOW_PLAYBACK)
+    assert_video_plays_in_row(small_page, row, "!dance")
+    row.get_by_role("button", name="Pause !dance").click()
+    expect(time).to_contain_text(" / 0:01", use_inner_text=True)
+    expect(row.locator("[data-clip-video-slot] > video")).to_be_visible()
+    assert small_page.evaluate(_OVERFLOWING_ELEMENTS) == []
+
+    # Once the clip is over, the row shrinks back to the thumbnail.
+    row.get_by_role("button", name="Play !dance").click()
+    expect(row.locator("[data-clip-poster]")).to_be_visible(timeout=10_000)
+    expect(row.locator("[data-clip-video-slot] > video")).to_have_count(0)
+    expect(time).to_have_text("0:01", use_inner_text=True)
+    assert row.evaluate(_CLIP_ROW_PROBLEMS) == []

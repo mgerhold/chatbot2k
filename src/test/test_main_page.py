@@ -99,7 +99,9 @@ def app_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_AppS
     yield state
 
 
-def _make_client(app_state: _AppState, *, is_broadcaster: bool = False) -> TestClient:
+def _make_client(
+    app_state: _AppState, *, is_broadcaster: bool = False, current_user: Optional[UserInfo] = None
+) -> TestClient:
     app = FastAPI()
     app.include_router(commands_routes.router)
     app.include_router(admin.router)
@@ -110,7 +112,7 @@ def _make_client(app_state: _AppState, *, is_broadcaster: bool = False) -> TestC
         bot_name="TestBot",
         author_name="Tester",
         copyright_year=2026,
-        current_user=_BROADCASTER if is_broadcaster else None,
+        current_user=_BROADCASTER if is_broadcaster else current_user,
         profile_image_url=None,
         is_broadcaster=is_broadcaster,
         pending_clips_count=0,
@@ -294,6 +296,31 @@ def test_soundboard_section(app_state: _AppState) -> None:
     assert "2 clips" in text
     assert "14.06.2026" in text  # Dates follow the configured locale.
     assert 'href="/static/soundboard/bonk.mp3" target="_blank"' in html
+
+
+@pytest.mark.parametrize(
+    ("user", "expected_label", "expected_href"),
+    [
+        # Logged out: log in first, then go straight to the form.
+        ("signed out", "Suggest a clip", "/login?next=/viewer/soundboard"),
+        ("viewer", "Suggest a clip", "/viewer/soundboard"),
+        # The broadcaster adds clips without a review.
+        ("broadcaster", "Upload clip", "/admin/soundboard"),
+    ],
+)
+def test_soundboard_section_says_where_clips_come_from(
+    app_state: _AppState, user: str, expected_label: str, expected_href: str
+) -> None:
+    client: Final = _make_client(
+        app_state,
+        is_broadcaster=user == "broadcaster",
+        current_user=UserInfo(id="2", login="viewer", display_name="Viewer") if user == "viewer" else None,
+    )
+    html: Final = client.get("/?section=soundboard").text
+
+    [link] = find_all_by_test_id(html, "add-clip-link")
+    assert link["href"] == expected_href
+    assert re.search(rf'data-testid="add-clip-link">.*?<span>{expected_label}</span>', html, flags=re.DOTALL)
 
 
 def test_soundboard_section_works_while_disabled(app_state: _AppState) -> None:

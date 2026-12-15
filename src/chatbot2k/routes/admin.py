@@ -1269,7 +1269,9 @@ def _upload_form_response(
     templates: Jinja2Templates,
     *,
     variant: str,
+    uploader_name: str,
     command_name: str = "",
+    show_uploader: bool = True,
     errors: Optional[dict[str, str]] = None,
     status_code: int = 200,
 ) -> Response:
@@ -1279,6 +1281,8 @@ def _upload_form_response(
         context={
             "variant": variant if variant in _UPLOAD_FORM_VARIANTS else "inline",
             "command_value": command_name,
+            "show_uploader": show_uploader,
+            "uploader_name": uploader_name,
             "errors": errors or {},
         },
         status_code=status_code,
@@ -1294,9 +1298,10 @@ async def upload_soundboard_clip(
     command_name: Annotated[str, Form()] = "",
     file: Annotated[Optional[UploadFile], File()] = None,
     variant: Annotated[str, Form()] = "inline",
+    show_uploader: Annotated[bool, Form()] = False,  # An unchecked checkbox isn't sent at all.
 ) -> Response:
     """Upload a new soundboard clip. With htmx, the form comes back with inline errors (422), or empty with the
-    new clip added to the library."""
+    new clip added to the library. The broadcaster is stored (and shown) as the uploader only with `show_uploader`."""
     command_name = normalize_command_name(command_name)
     htmx: Final = is_htmx_request(request)
     errors: Final[dict[str, str]] = {}
@@ -1326,7 +1331,14 @@ async def upload_soundboard_clip(
         if not htmx:
             raise HTTPException(status_code=400, detail=" ".join(errors.values()) or "Invalid upload")
         return _upload_form_response(
-            request, templates, variant=variant, command_name=command_name, errors=errors, status_code=422
+            request,
+            templates,
+            variant=variant,
+            uploader_name=current_user.display_name,
+            command_name=command_name,
+            show_uploader=show_uploader,
+            errors=errors,
+            status_code=422,
         )
 
     unique_filename: Final = f"{uuid4()}{detected_extension}"
@@ -1341,9 +1353,9 @@ async def upload_soundboard_clip(
         app_state.database.add_soundboard_command(
             name=command_name,
             filename=unique_filename,
-            uploader_twitch_id=current_user.id,
-            uploader_twitch_login=current_user.login,
-            uploader_twitch_display_name=current_user.display_name,
+            uploader_twitch_id=current_user.id if show_uploader else None,
+            uploader_twitch_login=current_user.login if show_uploader else None,
+            uploader_twitch_display_name=current_user.display_name if show_uploader else None,
         )
     except ValueError as e:
         # If database insertion fails, clean up the file.
@@ -1354,7 +1366,9 @@ async def upload_soundboard_clip(
             request,
             templates,
             variant=variant,
+            uploader_name=current_user.display_name,
             command_name=command_name,
+            show_uploader=show_uploader,
             errors={"command_name": str(e)},
             status_code=422,
         )
@@ -1371,6 +1385,7 @@ async def upload_soundboard_clip(
         context={
             "variant": variant if variant in _UPLOAD_FORM_VARIANTS else "inline",
             "command_value": "",
+            "uploader_name": current_user.display_name,
             "errors": {},
             # Added to the top of the library.
             "new_clip": _to_soundboard_command(app_state, command).model_dump() if command is not None else None,

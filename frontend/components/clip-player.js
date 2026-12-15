@@ -42,6 +42,12 @@ function getMedia() {
         media.addEventListener("pause", render);
         media.addEventListener("ended", () => {
             media.currentTime = 0;
+            // A finished video goes back to its first frame (in list rows, the small thumbnail).
+            if (activePlayer?.dataset.media === "video") {
+                delete activePlayer.dataset.active;
+                media.hidden = true;
+                document.body.append(media);
+            }
             render();
         });
         media.addEventListener("error", () => {
@@ -91,9 +97,18 @@ function applyVolume() {
     }
 }
 
-function setTime(player, text) {
+function setTime(player, text, elapsed = "") {
     const time = player.querySelector("[data-clip-time]");
-    if (time) {
+    if (!time) {
+        return;
+    }
+    if (elapsed) {
+        // The elapsed part is its own element so small screens can hide it while a row has no room for it.
+        const part = document.createElement("span");
+        part.className = "clip-player-time-elapsed";
+        part.textContent = elapsed;
+        time.replaceChildren(part, text);
+    } else {
         time.textContent = text;
     }
 }
@@ -128,7 +143,7 @@ function renderPlayer(player) {
     if (compact) {
         setTime(player, playing || current > 0 ? formatTime(current) : formatTime(duration));
     } else {
-        setTime(player, `${formatTime(current)} / ${formatTime(duration)}`);
+        setTime(player, formatTime(duration), `${formatTime(current)} / `);
     }
 }
 

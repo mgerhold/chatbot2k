@@ -2,6 +2,7 @@
 {% from "components/icons.html" import icon %}
 {% from "components/badges.html" import command_chip, permission_badge %}
 {% from "components/feedback.html" import empty_state, alert %}
+{% from "components/buttons.html" import button %}
 
 {% block title %}{{ bot_name }} Commands & Dictionary{% endblock %}
 
@@ -15,15 +16,21 @@
 {%- set main_page_url = request.app.url_path_for("main_page") -%}
 
 {#- Section heading with an optional count on the right ("3 commands"), updated by frontend/components/library.js. -#}
+{#- With a call block, its content (e.g. a button) is shown next to the title (below it on phones). -#}
 {% macro section_header(title, description, count=None, noun=None, noun_plural=None) -%}
-<div class="flex flex-col gap-1">
-    <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h2 class="text-h1" id="section-heading">{{ title }}</h2>
-        {%- if count is not none %}
-        <span class="flex-none font-mono text-small text-fg-secondary" data-library-count>{{ count }} {{ noun if count == 1 else noun_plural }}</span>
-        {%- endif %}
+<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <div class="flex min-w-0 flex-1 flex-col gap-1">
+        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <h2 class="text-h1" id="section-heading">{{ title }}</h2>
+            {%- if count is not none %}
+            <span class="flex-none font-mono text-small text-fg-secondary" data-library-count>{{ count }} {{ noun if count == 1 else noun_plural }}</span>
+            {%- endif %}
+        </div>
+        <p class="text-fg-secondary">{{ description }}</p>
     </div>
-    <p class="text-fg-secondary">{{ description }}</p>
+    {%- if caller is defined %}
+    <div class="flex flex-none sm:pt-1">{{ caller() }}</div>
+    {%- endif %}
 </div>
 {%- endmacro %}
 
@@ -163,7 +170,19 @@
 
     {%- elif active_section == "soundboard" %}
     <section class="flex flex-col gap-4" aria-labelledby="section-heading" data-library data-noun="clip" data-noun-plural="clips">
-        {{ section_header("Soundboard", "Preview the clips that viewers trigger from chat.", soundboard_commands | length, "clip", "clips") }}
+        {% call section_header("Soundboard", "Preview the clips that viewers trigger from chat.", soundboard_commands | length, "clip", "clips") %}
+            {#- Where clips come from: the broadcaster adds them directly, everyone else suggests them for review
+                (logged-out visitors log in first and then land on the form). -#}
+            {%- if is_broadcaster %}
+            {{ button("Upload clip", variant="primary", icon="plus", href=request.app.url_path_for("admin_soundboard"),
+                      class="w-full sm:w-auto", attrs={"data-testid": "add-clip-link"}) }}
+            {%- else %}
+            {%- set suggest_url = request.app.url_path_for("viewer_soundboard") %}
+            {{ button("Suggest a clip", variant="primary", icon="upload",
+                      href=suggest_url if current_user else "/login?next=" ~ (suggest_url | urlencode),
+                      class="w-full sm:w-auto", attrs={"data-testid": "add-clip-link"}) }}
+            {%- endif %}
+        {% endcall %}
         <div data-soundboard-disabled-note{% if is_soundboard_enabled %} hidden{% endif %}>
             {{ alert("The soundboard is off on stream", "Clips don't play on stream right now. You can still preview them here.") }}
         </div>

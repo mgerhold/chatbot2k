@@ -173,3 +173,23 @@ def test_soundboard_video_clip_shows_its_picture(page: Page, e2e_state: E2EAppSt
     # The video clip shows its first frame again.
     expect(video_row.locator("[data-clip-video-slot] > video")).to_have_count(0)
     expect(video_row.locator("[data-clip-poster] video")).to_be_visible()
+
+
+def test_signed_out_visitors_are_invited_to_suggest_clips(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
+    data.add_clip("bonk")
+    e2e_state.is_signed_in = False
+    page.goto("/?section=soundboard")
+
+    page.get_by_role("link", name="Suggest a clip").click()
+    # After logging in, the visitor lands on the form.
+    expect(page).to_have_url("/login?next=/viewer/soundboard")
+    expect(page.get_by_test_id("twitch-login")).to_be_visible()
+
+
+def test_the_broadcaster_uploads_clips_from_the_soundboard_section(page: Page, data: E2EData) -> None:
+    data.add_clip("bonk")
+    page.goto("/?section=soundboard")
+    expect(page.get_by_role("link", name="Suggest a clip")).to_have_count(0)
+
+    page.get_by_role("link", name="Upload clip").click()
+    expect(page).to_have_url("/admin/soundboard")
