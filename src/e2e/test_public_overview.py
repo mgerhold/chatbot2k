@@ -170,4 +170,6 @@ def test_soundboard_video_clip_shows_its_picture(page: Page, e2e_state: E2EAppSt
     audio_row.get_by_role("button", name="Play !bonk").click()
     expect(audio_row.get_by_role("button", name="Pause !bonk")).to_be_visible()
     expect(audio_row.locator("video")).to_have_count(0)
-    expect(video_row.locator("video")).to_have_count(0)
+    # The video clip shows its first frame again.
+    expect(video_row.locator("[data-clip-video-slot] > video")).to_have_count(0)
+    expect(video_row.locator("[data-clip-poster] video")).to_be_visible()

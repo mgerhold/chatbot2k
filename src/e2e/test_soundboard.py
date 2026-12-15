@@ -8,6 +8,7 @@ from e2e.helpers import E2EData
 from e2e.helpers import Viewport
 from e2e.helpers import assert_accessible
 from e2e.helpers import assert_video_plays_in_row
+from e2e.helpers import expect_first_frame
 from e2e.helpers import silent_wav
 
 
@@ -122,3 +123,16 @@ def test_video_clip_shows_its_picture(page: Page, data: E2EData) -> None:
     data.add_clip("dance", video=True)
     page.goto("/admin/soundboard")
     assert_video_plays_in_row(page, _visible_rows(page), "!dance")
+
+
+def test_editor_shows_the_first_frame_of_a_video_clip(page: Page, data: E2EData) -> None:
+    data.add_clip("dance", video=True)
+    page.goto("/admin/soundboard")
+    player = _open_editor(page, "dance").locator("[data-clip-player]")
+    expect_first_frame(player)
+
+    # Clicking the frame plays the clip.
+    player.locator("[data-clip-poster]").click()
+    expect(player.get_by_role("button", name="Pause !dance")).to_be_visible()
+    expect(player.locator("[data-clip-video-slot] > video")).to_be_visible()
+    expect(player.get_by_role("button", name="Fullscreen")).to_be_visible()
