@@ -129,7 +129,7 @@
     {%- elif active_section == "scripts" %}
     <div class="grid gap-8 lg:grid-cols-[minmax(0,1fr)_280px]">
         <section class="flex min-w-0 flex-col gap-4" aria-labelledby="section-heading">
-            {{ section_header("Scripts", "Browse the JavaScript behind custom commands.") }}
+            {{ section_header("Scripts", "Browse the code behind script commands, written in the bot's own scripting language.") }}
             {%- for script in script_commands %}
             {% include "partials/script_card.html" %}
             {%- else %}
