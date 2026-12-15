@@ -48,7 +48,7 @@
     <div class="border-t border-divider pt-2">
         <a class="menu-item" href="{{ request.app.url_path_for('viewer_dashboard') }}">{{ icon("user") }}<span>Viewer area</span></a>
         {%- if is_broadcaster %}
-        <a class="menu-item" href="{{ request.app.url_path_for('admin_general_settings') }}">{{ icon("settings") }}<span>Admin</span>
+        <a class="menu-item" href="{{ request.app.url_path_for('admin_overview') }}">{{ icon("settings") }}<span>Admin</span>
             <span class="ml-auto">{{ pending_clips_badge(pending_clips_count) }}</span></a>
         {%- endif %}
         <a class="menu-item menu-item-danger" href="/auth/twitch/logout">{{ icon("x") }}<span>Log out</span></a>

@@ -139,6 +139,7 @@ class MainPageContext(CommonContext):
 
 @final
 class AdminDashboardActivePage(StrEnum):
+    OVERVIEW = "overview"
     GENERAL_SETTINGS = "general_settings"
     CONSTANTS = "constants"
     BROADCASTS = "broadcasts"
@@ -220,6 +221,27 @@ class AdminLiveNotificationsContext(AdminContext):
 
     channels: list[LiveNotificationChannel]
     discord_text_channels: Optional[list[str]]
+
+
+@final
+class AdminSectionSummary(BaseModel):
+    """One admin section on the overview: its name, link and how many entries it has (e.g. 3 "clips")."""
+
+    model_config = ConfigDict(frozen=True)
+
+    page: AdminDashboardActivePage
+    label: str
+    route_name: str
+    count: int
+    unit: str
+
+
+@final
+class AdminOverviewContext(AdminContext):
+    model_config = ConfigDict(frozen=True)
+
+    sections: list[AdminSectionSummary]
+    is_soundboard_enabled: bool
 
 
 @final
