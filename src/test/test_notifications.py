@@ -43,6 +43,9 @@ class _FakeDatabase:
         # No profile => no email is sent.
         return None
 
+    def retrieve_configuration_setting_or_default(self, kind: object, default: str) -> str:
+        return default
+
 
 def _make_app_state(database: _FakeDatabase) -> AppState:
     return cast(AppState, type("FakeAppState", (), {"database": database})())

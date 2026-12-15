@@ -11,6 +11,8 @@ from typing import cast
 from typing import final
 from uuid import uuid4
 
+from babel.dates import format_datetime
+from babel.dates import format_timedelta
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import File
@@ -24,7 +26,9 @@ from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
+from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
+from chatbot2k.database.tables import Notification as DbNotification
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_common_context
@@ -46,6 +50,7 @@ from chatbot2k.types.template_contexts import ViewerSoundboardContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.auth import resolve_broadcaster_id
 from chatbot2k.utils.email import send_email
+from chatbot2k.utils.htmx import is_htmx_request
 from chatbot2k.utils.mime_types import get_file_extension_by_mime_type
 from chatbot2k.utils.mime_types import read_uploaded_clip
 from chatbot2k.utils.notifications import notify_user
@@ -85,6 +90,48 @@ async def viewer_dashboard(
         return RedirectResponse(request.url_for("viewer_soundboard"), status_code=303)
 
 
+def _to_notification(app_state: AppState, notification: DbNotification) -> Notification:
+    timezone, locale = get_timezone_and_locale(app_state)
+    sent_at: Final = (
+        notification.sent_at.replace(tzinfo=UTC) if notification.sent_at.tzinfo is None else notification.sent_at
+    )
+    return Notification(
+        id=cast(int, notification.id),  # This cannot be `None` here when coming from the DB.
+        twitch_user_id=notification.twitch_user_id,
+        message=notification.message,
+        sent_at=sent_at,
+        sent_at_display=format_datetime(sent_at.astimezone(timezone), format="medium", locale=locale),
+        sent_ago=format_timedelta(sent_at - datetime.now(UTC), add_direction=True, locale="en"),
+        has_been_read=notification.has_been_read,
+    )
+
+
+def _get_own_notification(app_state: AppState, current_user: UserInfo, notification_id: int) -> DbNotification:
+    notification: Final = app_state.database.get_notification(notification_id=notification_id)
+    if notification is None or notification.twitch_user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    return notification
+
+
+def _notification_card_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    notification_id: int,
+) -> Response:
+    """Without htmx: back to the notifications page. With htmx: the notification's card, as it is now."""
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("viewer_dashboard_notifications"), status_code=303)
+    notification: Final = app_state.database.get_notification(notification_id=notification_id)
+    if notification is None:
+        return Response(status_code=200)
+    return templates.TemplateResponse(
+        request=request,
+        name="viewer/partials/notification_card.html",
+        context={"notification": _to_notification(app_state, notification).model_dump()},
+    )
+
+
 @router.get("/notifications", name="viewer_dashboard_notifications")
 async def viewer_dashboard_notifications(
     request: Request,
@@ -100,66 +147,80 @@ async def viewer_dashboard_notifications(
         context=ViewerNotificationsContext(
             **common_context.model_dump(),
             active_page=ViewerDashboardActivePage.NOTIFICATIONS,
-            notifications=[
-                Notification(
-                    id=cast(int, notification.id),  # This cannot be `None` here when coming from the DB.
-                    twitch_user_id=notification.twitch_user_id,
-                    message=notification.message,
-                    sent_at=(
-                        notification.sent_at.replace(tzinfo=UTC)
-                        if notification.sent_at.tzinfo is None
-                        else notification.sent_at
-                    ),
-                    has_been_read=notification.has_been_read,
-                )
-                for notification in notifications
-            ],
+            notifications=[_to_notification(app_state, notification) for notification in notifications],
         ).model_dump(),
     )
 
 
 @router.post("/notifications/mark-as-read/{notification_id}", name="mark_notifications_as_read")
 async def mark_notifications_as_read(
+    request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
     notification_id: int,
 ) -> Response:
-    """Mark a notification as read (delete it)."""
-    notifications: Final = app_state.database.get_notification(notification_id=notification_id)
-    if notifications is None or notifications.twitch_user_id != current_user.id:
-        raise HTTPException(status_code=404, detail="Notification not found")
-
+    """Mark a notification as read."""
+    _get_own_notification(app_state, current_user, notification_id)
     app_state.database.mark_notification_as_read(notification_id=notification_id)
-    return Response(status_code=200)
+    return _notification_card_response(request, app_state, templates, notification_id)
 
 
 @router.post("/notifications/mark-as-unread/{notification_id}", name="mark_notifications_as_unread")
 async def mark_notifications_as_unread(
+    request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
     notification_id: int,
 ) -> Response:
-    """Mark a notification as unread (re-add it)."""
-    notifications: Final = app_state.database.get_notification(notification_id=notification_id)
-    if notifications is None or notifications.twitch_user_id != current_user.id:
-        raise HTTPException(status_code=404, detail="Notification not found")
-
+    """Mark a notification as unread."""
+    _get_own_notification(app_state, current_user, notification_id)
     app_state.database.mark_notification_as_unread(notification_id=notification_id)
-    return Response(status_code=200)
+    return _notification_card_response(request, app_state, templates, notification_id)
+
+
+@router.post("/notifications/mark-all-as-read", name="mark_all_notifications_as_read")
+async def mark_all_notifications_as_read(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+) -> Response:
+    """Mark all of the user's notifications as read. With htmx, the answer is the updated list."""
+    notifications: Final = app_state.database.get_notifications(twitch_user_id=current_user.id)
+    for notification in notifications:
+        if not notification.has_been_read:
+            app_state.database.mark_notification_as_read(notification_id=cast(int, notification.id))
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("viewer_dashboard_notifications"), status_code=303)
+    return templates.TemplateResponse(
+        request=request,
+        name="viewer/partials/notification_list.html",
+        context={
+            "notifications": [
+                _to_notification(app_state, notification).model_dump()
+                for notification in app_state.database.get_notifications(twitch_user_id=current_user.id)
+            ],
+        },
+    )
 
 
 @router.post("/notifications/delete/{notification_id}", name="delete_notification")
 async def delete_notification(
+    request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
     notification_id: int,
 ) -> Response:
-    """Delete a notification."""
-    notifications: Final = app_state.database.get_notification(notification_id=notification_id)
-    if notifications is None or notifications.twitch_user_id != current_user.id:
-        raise HTTPException(status_code=404, detail="Notification not found")
-
+    """Delete a notification. The page sends this only once the "Undo" toast is gone (or when leaving the page)."""
+    _get_own_notification(app_state, current_user, notification_id)
     app_state.database.delete_notification(notification_id=notification_id)
+    if not is_htmx_request(request) and request.headers.get("content-type", "").startswith(
+        "application/x-www-form-urlencoded"
+    ):
+        # A regular form submission (without JavaScript).
+        return RedirectResponse(request.url_for("viewer_dashboard_notifications"), status_code=303)
     return Response(status_code=200)
 
 

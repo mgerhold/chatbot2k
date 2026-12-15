@@ -35,20 +35,24 @@ function icon(name) {
     return svg;
 }
 
-function dismiss(toast) {
+function dismiss(toast, reason = "dismissed") {
     if (toast.dataset.leaving !== undefined) {
         return;
     }
     toast.dataset.leaving = "";
+    toast.dispatchEvent(new CustomEvent("toastclose", { detail: { reason } }));
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     window.setTimeout(() => toast.remove(), reducedMotion ? 0 : 200);
 }
 
 /**
  * Shows a toast.
- * @param {{kind?: "success"|"info"|"warning"|"error", title?: string, message?: string}} options
+ * @param {{kind?: "success"|"info"|"warning"|"error", title?: string, message?: string,
+ *          action?: {label: string, onClick: () => void}, onClose?: (reason: "action"|"dismissed") => void}} options
+ *   `action`: a button in the toast (e.g. "Undo"); clicking it closes the toast. `onClose` runs once when the toast
+ *   closes, with "action" if the action button closed it.
  */
-export function showToast({ kind = "info", title, message } = {}) {
+export function showToast({ kind = "info", title, message, action, onClose } = {}) {
     const region = document.getElementById("toast-region");
     if (!region) {
         return;
@@ -82,7 +86,22 @@ export function showToast({ kind = "info", title, message } = {}) {
     close.append(icon("x"));
     close.addEventListener("click", () => dismiss(toast));
 
-    toast.append(icon(ICONS[kind]), body, close);
+    toast.append(icon(ICONS[kind]), body);
+    if (action) {
+        const actionButton = document.createElement("button");
+        actionButton.type = "button";
+        actionButton.className = "btn btn-secondary toast-action";
+        actionButton.textContent = action.label;
+        actionButton.addEventListener("click", () => {
+            action.onClick();
+            dismiss(toast, "action");
+        });
+        toast.append(actionButton);
+    }
+    toast.append(close);
+    if (onClose) {
+        toast.addEventListener("toastclose", (event) => onClose(event.detail.reason), { once: true });
+    }
     region.append(toast);
 
     // Pause the timer while the user hovers or focuses the toast, so it doesn't vanish while being read.

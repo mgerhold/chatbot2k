@@ -20,6 +20,7 @@ from starlette.staticfiles import StaticFiles
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
@@ -113,6 +114,7 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.mount("/static", StaticFiles(directory=static_directory), name="static")
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: BROADCASTER
+    app.dependency_overrides[get_authenticated_user] = lambda: BROADCASTER
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",

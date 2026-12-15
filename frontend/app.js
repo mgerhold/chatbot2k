@@ -12,6 +12,8 @@ import { initCommandNameChecks, initCommandNameContent } from "./components/comm
 import { initDialogContent, initDialogs } from "./components/dialog.js";
 import { initFileInputs } from "./components/file-input.js";
 import { initLibraryContent } from "./components/library.js";
+import { setNotificationCounts } from "./components/notification-counts.js";
+import { initNotificationsContent } from "./components/notifications.js";
 import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
 import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
 import { showInitialToasts, showToast } from "./components/toast.js";
@@ -33,22 +35,6 @@ htmx.config.historyCacheSize = 0;
 function hasServerToast(xhr) {
     const trigger = xhr?.getResponseHeader("HX-Trigger");
     return Boolean(trigger && trigger.includes('"toast"'));
-}
-
-/** Updates every notification count badge on the page (app bar bell and viewer navigation). */
-function setNotificationCounts(unread, total) {
-    for (const badge of document.querySelectorAll("[data-notification-badge]")) {
-        const count = unread > 0 ? unread : total;
-        badge.hidden = count === 0;
-        badge.textContent = String(count);
-        badge.classList.toggle("count-badge-muted", unread === 0);
-    }
-    for (const label of document.querySelectorAll("[data-notification-label]")) {
-        label.setAttribute(
-            "aria-label",
-            unread > 0 ? `Notifications, ${unread} unread` : `Notifications, ${total} total`,
-        );
-    }
 }
 
 window.chatbot2k = { showToast, setNotificationCounts };
@@ -83,4 +69,5 @@ htmx.onLoad((root) => {
     initLibraryContent(root);
     initSoundboardSwitchContent(root);
     initSoundboardLiveStatusContent(root);
+    initNotificationsContent(root);
 });
