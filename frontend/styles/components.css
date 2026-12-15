@@ -1043,6 +1043,12 @@
         background: var(--cb-surface);
     }
 
+    /* An empty slot that invites adding a record (e.g. "No action for all raiders yet"). */
+    .record-placeholder {
+        border-style: dashed;
+        background: transparent;
+    }
+
     .list-row-chevron {
         margin-left: auto;
         color: var(--cb-fg-muted);

@@ -5,6 +5,7 @@ from playwright.sync_api import expect
 
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
+from e2e.helpers import dismiss_toasts
 from e2e.server import E2EAppState
 
 
@@ -20,11 +21,11 @@ def test_add_and_remove(page: Page, data: E2EData) -> None:
     sheet.get_by_role("button", name="Add", exact=True).click()
 
     expect(page.get_by_role("status").filter(has_text="CoolViewer42 gets automatic shoutouts now.")).to_be_visible()
+    dismiss_toasts(page)
     expect(page.get_by_test_id("automatic-shoutout")).to_contain_text("CoolViewer42")
     assert_accessible(page)
 
-    # Adding the same streamer again is refused inline (the toast covers the button on desktop: dismiss it).
-    page.get_by_role("button", name="Dismiss").click()
+    # Adding the same streamer again is refused inline.
     page.get_by_role("button", name="Add streamer").first.click()
     sheet.get_by_label("Streamer").fill("coolviewer42")
     sheet.get_by_role("button", name="Add", exact=True).click()

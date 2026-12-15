@@ -1,0 +1,101 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/badges.html" import user_chip %}
+{% from "components/forms.html" import checkbox, textarea_field, twitch_user_field %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- Content of the raid event action sheet (#record-editor-panel): adding (`action` is none) for all raiders
+    (`entry_type == "general"`) or a streamer (Twitch user lookup), or editing. At least one action is required. -#}
+{%- set editing = action is not none -%}
+{%- set general = entry_type == "general" -%}
+{%- set name = "all raiders" if general else (action.twitch_user_info.twitch_display_name if editing else "") -%}
+{%- set form_url = request.app.url_path_for("update_event_action", action_id=action.id) if editing
+                   else request.app.url_path_for("add_event_action") -%}
+{%- set actions_error = errors.get("actions") -%}
+{%- set clip_error = errors.get("soundboard_clip") -%}
+{%- set clip_value = values.soundboard_clip -%}
+{%- if clip_value and not clip_value.startswith("!") %}{% set clip_value = "!" ~ clip_value %}{% endif -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title" id="record-editor-title">
+        {%- if editing %}Edit raid action{% elif general %}Add action for all raiders{% else %}Add action for a streamer{% endif -%}
+    </h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="event-action-editor">
+    <form method="post" action="{{ form_url }}" hx-post="{{ form_url }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-5" novalidate>
+        {%- if not editing %}<input type="hidden" name="entry_type" value="{{ entry_type }}">{% endif %}
+
+        {%- if general %}
+        <p class="text-fg-secondary">Used for every raid without an action for the raiding streamer.</p>
+        {%- elif editing %}
+        <div class="field">
+            <span class="field-label">Raiding streamer</span>
+            {{ user_chip(name, avatar_url=action.twitch_user_info.twitch_profile_image_url or None, link=False) }}
+        </div>
+        {%- else %}
+        {{ twitch_user_field("twitch_username", "Raiding streamer", request.app.url_path_for("validate_twitch_user"),
+                             value=values.twitch_username, id="event-action-user", error=errors.get("twitch_username"),
+                             help="Enter the streamer's Twitch username.") }}
+        {%- endif %}
+
+        <fieldset aria-describedby="event-action-actions-help{% if actions_error %} event-action-actions-message{% endif %}">
+            <legend class="text-h3">When they raid</legend>
+            <div class="mt-1 flex flex-col gap-4">
+            <div class="flex flex-col gap-1">
+                <p class="field-help" id="event-action-actions-help">Choose at least one.</p>
+                {%- if actions_error %}
+                <p class="field-message field-message-error" id="event-action-actions-message">{{ icon("alert", size="sm") }}<span>{{ actions_error }}</span></p>
+                {%- endif %}
+            </div>
+
+            {{ textarea_field("chat_message", "Chat message", value=values.chat_message, id="event-action-message", rows=3,
+                              optional=True, placeholder="e.g. Thanks for the raid, @{raider_name}!",
+                              help="{raider_name} is replaced with the raiding streamer's name, {raid_viewer_count} with the number of viewers.",
+                              attrs={"aria-invalid": "true"} if actions_error else {}) }}
+
+            <div class="field">
+                <label class="field-label" for="event-action-clip">Soundboard clip <span class="field-optional">(optional)</span></label>
+                <input class="input input-mono" type="text" id="event-action-clip" name="soundboard_clip" value="{{ clip_value }}"
+                       list="event-action-clips" placeholder="e.g. !welcome" autocomplete="off" autocapitalize="off" spellcheck="false"
+                       aria-describedby="event-action-clip-help{% if clip_error %} event-action-clip-message{% endif %}"
+                       {%- if clip_error %} aria-invalid="true"{% endif %}>
+                <datalist id="event-action-clips">
+                    {%- for clip in soundboard_clips %}
+                    <option value="!{{ clip }}"></option>
+                    {%- endfor %}
+                </datalist>
+                <p class="field-help" id="event-action-clip-help">
+                    {%- if soundboard_clips %}Type to search your {{ soundboard_clips | length }} clip{{ "" if soundboard_clips | length == 1 else "s" }}.{% else %}There are no soundboard clips yet.{% endif -%}
+                </p>
+                {%- if clip_error %}
+                <p class="field-message field-message-error" id="event-action-clip-message">{{ icon("alert", size="sm") }}<span>{{ clip_error }}</span></p>
+                {%- endif %}
+            </div>
+
+            {{ checkbox("should_shoutout", "Give the raider a shoutout", checked=values.should_shoutout, id="event-action-shoutout") }}
+            </div>
+        </fieldset>
+
+        <div class="dialog-actions">
+            {%- if editing %}
+            {{ button("Delete", variant="danger", class="mr-auto", attrs={"data-dialog-open": "event-action-delete", "aria-haspopup": "dialog"}) }}
+            {%- endif %}
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {%- if editing %}
+            {{ button("Save", variant="primary", type="submit") }}
+            {%- elif general %}
+            {{ button("Add", variant="primary", type="submit") }}
+            {%- else %}
+            {{ button("Add", variant="primary", type="submit", attrs={"data-requires-twitch-user": ""}) }}
+            {%- endif %}
+        </div>
+    </form>
+</div>
+{%- if editing %}
+{{ confirm_dialog("event-action-delete", "Delete raid action?",
+                  "Raids by streamers without their own action won't trigger anything anymore." if general
+                  else "When %s raids, the action for all raiders is used instead (if there is one)." % name,
+                  request.app.url_path_for("delete_event_action", action_id=action.id), "Delete",
+                  hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}
+{%- endif %}
