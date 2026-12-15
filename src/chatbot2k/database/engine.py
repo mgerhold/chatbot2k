@@ -245,6 +245,33 @@ class Database:
         with self._session() as s:
             return list(s.exec(select(SoundboardCommand)).all())
 
+    def get_soundboard_commands_by_uploader(self, *, twitch_user_id: str) -> list[SoundboardCommand]:
+        """Get the soundboard commands that name the given Twitch user as their uploader."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(SoundboardCommand)
+                    .where(SoundboardCommand.uploader_twitch_id == twitch_user_id)
+                    .order_by(col(SoundboardCommand.name))
+                ).all()
+            )
+
+    def remove_uploader_from_soundboard_commands(self, *, twitch_user_id: str, name: Optional[str] = None) -> list[str]:
+        """Remove the uploader info of the given Twitch user from their soundboard commands (only from the command
+        `name`, if given). The commands themselves are kept. Returns the names of the changed commands."""
+        with self._session() as s:
+            statement = select(SoundboardCommand).where(SoundboardCommand.uploader_twitch_id == twitch_user_id)
+            if name is not None:
+                statement = statement.where(SoundboardCommand.name == name)
+            commands: Final = s.exec(statement).all()
+            for command in commands:
+                command.uploader_twitch_id = None
+                command.uploader_twitch_login = None
+                command.uploader_twitch_display_name = None
+                s.add(command)
+            s.commit()
+            return sorted(command.name for command in commands)
+
     def update_soundboard_command_name(self, *, old_name: str, new_name: str) -> None:
         """Update the name of a soundboard command."""
         with self._session() as s:
@@ -617,6 +644,15 @@ class Database:
             s.delete(live_notification_channel)
             s.commit()
 
+    def get_live_notification_channel_by_broadcaster_id(
+        self, *, broadcaster_id: str
+    ) -> Optional[LiveNotificationChannel]:
+        """Get the live notification channel of a broadcaster, if there is one."""
+        with self._session() as s:
+            return s.exec(
+                select(LiveNotificationChannel).where(LiveNotificationChannel.broadcaster_id == broadcaster_id)
+            ).one_or_none()
+
     def add_pending_soundboard_clip(
         self,
         *,
@@ -868,6 +904,12 @@ class Database:
             if user_profile is None:
                 raise KeyError(f"UserProfile with ID '{twitch_user_id}' not found")
             s.delete(user_profile)
+            # Verification links of the deleted email address must not work anymore.
+            s.exec(
+                delete(EmailVerificationToken)
+                .where(col(EmailVerificationToken.twitch_user_id) == twitch_user_id)
+                .execution_options(synchronize_session=False)
+            )
             s.commit()
 
     def mark_email_as_verified(self, *, twitch_user_id: str) -> None:
@@ -897,6 +939,15 @@ class Database:
         """Get an email verification token by token string."""
         with self._session() as s:
             return s.exec(select(EmailVerificationToken).where(EmailVerificationToken.token == token)).one_or_none()
+
+    def get_email_verification_tokens_by_twitch_user_id(self, *, twitch_user_id: str) -> list[EmailVerificationToken]:
+        """Get the (not yet used) email verification tokens of a Twitch user."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(EmailVerificationToken).where(EmailVerificationToken.twitch_user_id == twitch_user_id)
+                ).all()
+            )
 
     def delete_email_verification_token(self, *, token: str) -> None:
         """Delete an email verification token by token string."""
@@ -978,6 +1029,16 @@ class Database:
             s.delete(notification)
             s.commit()
 
+    def delete_notifications(self, *, twitch_user_id: str) -> None:
+        """Delete all notifications of a Twitch user."""
+        with self._session() as s:
+            s.exec(
+                delete(Notification)
+                .where(col(Notification.twitch_user_id) == twitch_user_id)
+                .execution_options(synchronize_session=False)
+            )
+            s.commit()
+
     def add_raid_event_action(
         self,
         *,
@@ -1025,6 +1086,12 @@ class Database:
 
             # Fallback to the "all users" entry.
             return s.exec(select(RaidEventAction).where(is_(col(RaidEventAction.twitch_user_id), None))).one_or_none()
+
+    def get_raid_event_action_for_twitch_user_only(self, *, twitch_user_id: str) -> Optional[RaidEventAction]:
+        """Gets the raid event action that was set up for exactly this Twitch user (without the fallback to the
+        entry for all users)."""
+        with self._session() as s:
+            return s.exec(select(RaidEventAction).where(RaidEventAction.twitch_user_id == twitch_user_id)).one_or_none()
 
     def update_raid_event_action(
         self,

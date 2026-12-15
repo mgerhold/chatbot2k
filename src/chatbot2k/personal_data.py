@@ -1,0 +1,352 @@
+"""Everything the bot stores about a user: collected, exported and deleted by the privacy page (/viewer/privacy).
+
+When a table gets a column with data about a user, add it to `PERSONAL_DATA_COLUMNS` and handle it in
+`collect_personal_data` and `delete_personal_data`, or add it to `NOT_PERSONAL_DATA_COLUMNS` with the reason.
+A test (test_personal_data.py) fails for every column that looks like user data and is in neither of them.
+"""
+
+import logging
+from datetime import UTC
+from datetime import datetime
+from enum import StrEnum
+from typing import Final
+from typing import Optional
+from typing import final
+
+from pydantic import BaseModel
+from pydantic import ConfigDict
+
+from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
+from chatbot2k.database.engine import Database
+from chatbot2k.types.user_info import UserInfo
+
+logger: Final = logging.getLogger(__name__)
+
+# "table.column" of every column that holds data about a user, and is shown, exported and deleted here.
+PERSONAL_DATA_COLUMNS: Final = frozenset(
+    {
+        "twitchtokenset.user_id",
+        "userprofile.twitch_user_id",
+        "userprofile.email",
+        "userprofile.email_is_verified",
+        "emailverificationtoken.twitch_user_id",
+        "notification.twitch_user_id",
+        "pendingsoundboardclip.uploader_twitch_id",
+        "pendingsoundboardclip.uploader_twitch_login",
+        "pendingsoundboardclip.uploader_twitch_display_name",
+        "pendingsoundboardclip.may_persist_uploader_info",
+        "soundboardcommand.uploader_twitch_id",
+        "soundboardcommand.uploader_twitch_login",
+        "soundboardcommand.uploader_twitch_display_name",
+        "entrancesound.twitch_user_id",
+        "automaticshoutout.twitch_user_id",
+        "raideventaction.twitch_user_id",
+        "livenotificationchannel.broadcaster_id",
+    }
+)
+
+# Columns that look like user data, but aren't, with the reason.
+NOT_PERSONAL_DATA_COLUMNS: Final[dict[str, str]] = {}
+
+_NOTES: Final = (
+    "Twitch login tokens aren't part of this export because they are secrets. They are deleted when you log out.",
+    "Uploaded clip files aren't part of this export, only their file names.",
+    "Chat messages aren't stored. The server log records the Twitch user ID of every login.",
+    "Custom commands can store values that mention your name. Ask the broadcaster if you want them removed.",
+)
+
+
+@final
+class BroadcasterEntry(StrEnum):
+    """Something the broadcaster set up for a user. The broadcaster is notified when the user deletes it."""
+
+    ENTRANCE_SOUND = "entrance-sound"
+    AUTOMATIC_SHOUTOUT = "automatic-shoutout"
+    RAID_ACTION = "raid-action"
+    LIVE_NOTIFICATION = "live-notification"
+
+    @property
+    def description(self) -> str:
+        """How the entry is called in a sentence, e.g. "the entrance sound"."""
+        match self:
+            case BroadcasterEntry.ENTRANCE_SOUND:
+                return "the entrance sound"
+            case BroadcasterEntry.AUTOMATIC_SHOUTOUT:
+                return "the automatic shoutout"
+            case BroadcasterEntry.RAID_ACTION:
+                return "the raid reaction"
+            case BroadcasterEntry.LIVE_NOTIFICATION:
+                return "the live notification"
+
+
+@final
+class LoginData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    expires_at: datetime
+
+
+@final
+class EmailData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    address: str
+    is_verified: bool
+    open_verification_links: int
+
+
+@final
+class NotificationData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    sent_at: datetime
+    message: str
+    has_been_read: bool
+
+
+@final
+class PendingClipData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    command: str
+    filename: str
+    name_visible: bool
+
+
+@final
+class CreditedClipData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    command: str
+
+
+@final
+class EntranceSoundData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    filename: str
+
+
+@final
+class RaidActionData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    chat_message: Optional[str]
+    soundboard_clip: Optional[str]
+    shoutout: bool
+
+
+@final
+class LiveNotificationData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    target_channel: str
+    text_template: str
+
+
+@final
+class PersonalData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    twitch_user_id: str
+    twitch_login: str
+    twitch_display_name: str
+    login: Optional[LoginData]
+    email: Optional[EmailData]
+    notifications: list[NotificationData]
+    pending_clips: list[PendingClipData]
+    credited_clips: list[CreditedClipData]
+    entrance_sound: Optional[EntranceSoundData]
+    automatic_shoutout: bool
+    raid_action: Optional[RaidActionData]
+    live_notification: Optional[LiveNotificationData]
+
+    @property
+    def broadcaster_entries(self) -> list[BroadcasterEntry]:
+        """The entries the broadcaster set up for this user."""
+        present: Final = {
+            BroadcasterEntry.ENTRANCE_SOUND: self.entrance_sound is not None,
+            BroadcasterEntry.AUTOMATIC_SHOUTOUT: self.automatic_shoutout,
+            BroadcasterEntry.RAID_ACTION: self.raid_action is not None,
+            BroadcasterEntry.LIVE_NOTIFICATION: self.live_notification is not None,
+        }
+        return [entry for entry, is_present in present.items() if is_present]
+
+
+@final
+class PersonalDataExport(BaseModel):
+    """The JSON download of the privacy page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    exported_at: datetime
+    notes: list[str]
+    data: PersonalData
+
+
+def collect_personal_data(database: Database, user: UserInfo) -> PersonalData:
+    user_id: Final = user.id
+    token_set: Final = database.get_twitch_token_set(user_id=user_id)
+    profile: Final = database.get_user_profile(twitch_user_id=user_id)
+    verification_tokens: Final = database.get_email_verification_tokens_by_twitch_user_id(twitch_user_id=user_id)
+    entrance_sound: Final = database.get_entrance_sound_by_twitch_user_id(twitch_user_id=user_id)
+    raid_action: Final = database.get_raid_event_action_for_twitch_user_only(twitch_user_id=user_id)
+    live_notification: Final = database.get_live_notification_channel_by_broadcaster_id(broadcaster_id=user_id)
+    return PersonalData(
+        twitch_user_id=user_id,
+        twitch_login=user.login,
+        twitch_display_name=user.display_name,
+        login=(
+            None if token_set is None else LoginData(expires_at=datetime.fromtimestamp(token_set.expires_at, tz=UTC))
+        ),
+        email=(
+            None
+            if profile is None or profile.email is None
+            else EmailData(
+                address=profile.email,
+                is_verified=profile.email_is_verified,
+                open_verification_links=len(verification_tokens),
+            )
+        ),
+        notifications=[
+            NotificationData(
+                id=notification.id,
+                sent_at=_as_utc(notification.sent_at),
+                message=notification.message,
+                has_been_read=notification.has_been_read,
+            )
+            for notification in database.get_notifications(twitch_user_id=user_id)
+            if notification.id is not None
+        ],
+        pending_clips=[
+            PendingClipData(
+                id=clip.id,
+                command=f"!{clip.name}",
+                filename=clip.filename,
+                name_visible=clip.may_persist_uploader_info,
+            )
+            for clip in database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id=user_id)
+            if clip.id is not None
+        ],
+        credited_clips=[
+            CreditedClipData(command=f"!{command.name}")
+            for command in database.get_soundboard_commands_by_uploader(twitch_user_id=user_id)
+        ],
+        entrance_sound=None if entrance_sound is None else EntranceSoundData(filename=entrance_sound.filename),
+        automatic_shoutout=database.get_automatic_shoutout_by_twitch_user_id(twitch_user_id=user_id) is not None,
+        raid_action=(
+            None
+            if raid_action is None
+            else RaidActionData(
+                chat_message=raid_action.chat_message_to_send,
+                soundboard_clip=raid_action.soundboard_clip_to_play,
+                shoutout=raid_action.should_shoutout,
+            )
+        ),
+        live_notification=(
+            None
+            if live_notification is None
+            else LiveNotificationData(
+                target_channel=live_notification.target_channel,
+                text_template=live_notification.text_template,
+            )
+        ),
+    )
+
+
+def export_personal_data(database: Database, user: UserInfo) -> str:
+    """The user's data as JSON, for the download."""
+    return PersonalDataExport(
+        exported_at=datetime.now(UTC),
+        notes=list(_NOTES),
+        data=collect_personal_data(database, user),
+    ).model_dump_json(indent=2)
+
+
+def delete_email(database: Database, user_id: str) -> bool:
+    """Delete the email address (and its verification links). Returns whether there was one."""
+    try:
+        database.delete_user_profile(twitch_user_id=user_id)
+    except KeyError:
+        return False
+    return True
+
+
+def delete_pending_clip(database: Database, user_id: str, clip_id: int) -> Optional[str]:
+    """Delete one of the user's clip suggestions and its file. Returns the clip's name, or `None` if the user has no
+    clip suggestion with this ID."""
+    clip: Final = next(
+        (
+            clip
+            for clip in database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id=user_id)
+            if clip.id == clip_id
+        ),
+        None,
+    )
+    if clip is None:
+        return None
+    try:
+        database.remove_pending_soundboard_clip(id_=clip_id)
+    except KeyError:
+        return None
+    _delete_file(clip.filename)
+    return clip.name
+
+
+def remove_clip_credit(database: Database, user_id: str, command_name: str) -> bool:
+    """Remove the user's name from one approved soundboard clip. Returns whether the clip named them.
+
+    The clip handlers have the uploader in memory, so the caller has to reload them afterwards."""
+    return bool(
+        database.remove_uploader_from_soundboard_commands(twitch_user_id=user_id, name=command_name.removeprefix("!"))
+    )
+
+
+def delete_broadcaster_entry(database: Database, user_id: str, entry: BroadcasterEntry) -> bool:
+    """Delete something the broadcaster set up for the user. Returns whether it existed."""
+    try:
+        match entry:
+            case BroadcasterEntry.ENTRANCE_SOUND:
+                entrance_sound: Final = database.get_entrance_sound_by_twitch_user_id(twitch_user_id=user_id)
+                database.delete_entrance_sound(twitch_user_id=user_id)
+                if entrance_sound is not None:
+                    _delete_file(entrance_sound.filename)
+            case BroadcasterEntry.AUTOMATIC_SHOUTOUT:
+                database.delete_automatic_shoutout(twitch_user_id=user_id)
+            case BroadcasterEntry.RAID_ACTION:
+                database.delete_raid_event_action(twitch_user_id=user_id)
+            case BroadcasterEntry.LIVE_NOTIFICATION:
+                database.remove_live_notification_channel(broadcaster_id=user_id)
+    except KeyError:
+        return False
+    return True
+
+
+def delete_personal_data(database: Database, user_id: str) -> list[BroadcasterEntry]:
+    """Delete everything stored about the user, except their Twitch login tokens: the caller revokes them last,
+    because they are needed to find out who the broadcaster is. Approved clips are kept without the user's name.
+    Returns the deleted entries the broadcaster had set up, so the broadcaster can be told about them.
+
+    The clip handlers have the uploader in memory, so the caller has to reload them afterwards."""
+    delete_email(database, user_id)
+    database.delete_notifications(twitch_user_id=user_id)
+    for clip in database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id=user_id):
+        if clip.id is not None:
+            delete_pending_clip(database, user_id, clip.id)
+    database.remove_uploader_from_soundboard_commands(twitch_user_id=user_id)
+    return [entry for entry in BroadcasterEntry if delete_broadcaster_entry(database, user_id, entry)]
+
+
+def _as_utc(timestamp: datetime) -> datetime:
+    """SQLite returns the stored UTC timestamps without a time zone."""
+    return timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp
+
+
+def _delete_file(filename: str) -> None:
+    file_path: Final = SOUNDBOARD_FILES_DIRECTORY / filename
+    try:
+        file_path.unlink(missing_ok=True)
+    except OSError:
+        logger.exception(f"Failed to delete file {file_path}")

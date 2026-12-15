@@ -19,8 +19,10 @@ from playwright.sync_api import Page
 from sqlmodel import SQLModel
 
 from chatbot2k import main
+from chatbot2k import personal_data
 from chatbot2k.database.engine import Database
 from chatbot2k.routes import admin
+from chatbot2k.routes import privacy
 from chatbot2k.routes import viewer
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
@@ -43,10 +45,11 @@ from e2e.server import create_app
 def e2e_clips_directory(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     directory: Final = tmp_path_factory.mktemp("clips")
     with pytest.MonkeyPatch.context() as patch:
-        for module in (admin, viewer, soundboard_utils):
+        for module in (admin, viewer, soundboard_utils, personal_data):
             patch.setattr(module, "SOUNDBOARD_FILES_DIRECTORY", directory)
         # There is no Twitch to ask, so the broadcaster is not notified about suggested clips.
         patch.setattr(viewer, "resolve_broadcaster_id", _no_broadcaster_id)
+        patch.setattr(privacy, "resolve_broadcaster_id", _no_broadcaster_id)
         # Nor is there a mail server: verification emails are collected in `SENT_EMAILS`.
         patch.setattr(viewer, "send_email", _collect_email)
         yield directory

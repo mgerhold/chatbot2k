@@ -35,6 +35,7 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.routes import privacy
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.broadcast_message import BroadcastMessage
 from chatbot2k.types.commands import SendTwitchBroadcastCommand
@@ -846,3 +847,7 @@ async def delete_pending_soundboard_clip(
     )
     close_dialogs(response)
     return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"!{clip.name} deleted."))
+
+
+# The privacy page (/viewer/privacy) is part of the viewer area.
+router.include_router(privacy.router)

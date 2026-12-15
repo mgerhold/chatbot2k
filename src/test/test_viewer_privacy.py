@@ -1,0 +1,298 @@
+"""Tests for the viewer's privacy page (/viewer/privacy): showing, downloading and deleting their data."""
+
+import html as html_module
+import json
+from collections.abc import Iterator
+from datetime import UTC
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Final
+from typing import Optional
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlmodel import SQLModel
+
+from chatbot2k import personal_data
+from chatbot2k.database.engine import Database
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_authenticated_user
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.routes import commands
+from chatbot2k.routes import privacy
+from chatbot2k.routes import viewer
+from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils import auth as auth_utils
+
+_VIEWER: Final = UserInfo(id="7", login="viewer", display_name="Viewer")
+_BROADCASTER_ID: Final = "1"
+
+
+class _AppState(SimpleNamespace):
+    database: Database
+    reloads: int = 0
+
+    def reload_command_handlers(self) -> None:
+        self.reloads += 1
+
+
+@pytest.fixture
+def database(tmp_path: Path) -> Iterator[Database]:
+    database = Database(tmp_path / "test.db")
+    SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    database.add_or_update_twitch_token_set(
+        user_id=_VIEWER.id, access_token="access", refresh_token="refresh", expires_at=2_000_000_000
+    )
+    yield database
+
+
+@pytest.fixture
+def clips(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory: Final = tmp_path / "clips"
+    directory.mkdir()
+    monkeypatch.setattr(personal_data, "SOUNDBOARD_FILES_DIRECTORY", directory)
+    return directory
+
+
+@pytest.fixture
+def revoked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The access tokens revoked at Twitch."""
+    tokens: Final[list[str]] = []
+
+    async def _revoke_token(client_id: str, access_token: str) -> bool:
+        tokens.append(access_token)
+        return True
+
+    monkeypatch.setattr(auth_utils, "revoke_token", _revoke_token)
+    return tokens
+
+
+@pytest.fixture
+def broadcaster_id(monkeypatch: pytest.MonkeyPatch) -> list[Optional[str]]:
+    """Who `resolve_broadcaster_id` says the broadcaster is (change the list's item to change it)."""
+    current: Final[list[Optional[str]]] = [_BROADCASTER_ID]
+
+    async def _resolve_broadcaster_id(app_state: object, user_id: str) -> Optional[str]:
+        return current[0]
+
+    monkeypatch.setattr(privacy, "resolve_broadcaster_id", _resolve_broadcaster_id)
+    return current
+
+
+@pytest.fixture
+def app_state(database: Database) -> _AppState:
+    return _AppState(
+        database=database,
+        config=SimpleNamespace(
+            twitch_channel="the_broadcaster", smtp_settings=object(), twitch_chatbot_web_interface_client_id="id"
+        ),
+    )
+
+
+@pytest.fixture
+def client(app_state: _AppState, clips: Path, revoked: list[str], broadcaster_id: list[Optional[str]]) -> TestClient:
+    app = FastAPI()
+    app.include_router(commands.router)
+    app.include_router(viewer.router)
+    app.dependency_overrides[get_app_state] = lambda: app_state
+    app.dependency_overrides[get_authenticated_user] = lambda: _VIEWER
+    app.dependency_overrides[get_common_context] = lambda: CommonContext(
+        bot_name="TestBot",
+        author_name="Tester",
+        copyright_year=2026,
+        current_user=_VIEWER,
+        profile_image_url=None,
+        is_broadcaster=False,
+        pending_clips_count=0,
+        unread_notifications_count=0,
+        total_notifications_count=0,
+    )
+    return TestClient(app, follow_redirects=False)
+
+
+def _add_pending_clip(database: Database, clips: Path) -> int:
+    (clips / "boing.mp3").write_bytes(b"clip")
+    database.add_pending_soundboard_clip(
+        name="boing",
+        filename="boing.mp3",
+        uploader_twitch_id=_VIEWER.id,
+        uploader_twitch_login=_VIEWER.login,
+        uploader_twitch_display_name=_VIEWER.display_name,
+        may_persist_uploader_info=False,
+    )
+    [clip] = database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id=_VIEWER.id)
+    assert clip.id is not None
+    return clip.id
+
+
+def _text(response_html: str) -> str:
+    return html_module.unescape(response_html)
+
+
+def _section(response_html: str, test_id: str) -> str:
+    """The (unescaped) HTML from the section `test_id` up to the next section of the page."""
+    start: Final = response_html.index(f'data-testid="{test_id}"')
+    end: Final = response_html.find("<section", start)
+    return _text(response_html[start : None if end == -1 else end])
+
+
+def _broadcaster_notifications(database: Database) -> list[str]:
+    return [notification.message for notification in database.get_notifications(twitch_user_id=_BROADCASTER_ID)]
+
+
+def test_page_without_data(client: TestClient) -> None:
+    html = _text(client.get("/viewer/privacy").text)
+
+    assert "No email address is stored." in html
+    assert "No notifications are stored." in html
+    assert "You have no clip suggestions waiting for review." in html
+    assert "No approved clip shows your name." in html
+    assert "The broadcaster hasn't set up anything for you." in html
+    assert 'Twitch user ID <span class="text-fg">7</span>' in html
+
+
+def test_page_lists_the_data(client: TestClient, database: Database, clips: Path) -> None:
+    database.upsert_user_profile(twitch_user_id=_VIEWER.id, email="me@example.com")
+    database.add_notification(twitch_user_id=_VIEWER.id, message="Hello", sent_at=datetime.now(UTC))
+    _add_pending_clip(database, clips)
+    database.add_soundboard_command(
+        name="yeet",
+        filename="yeet.mp3",
+        uploader_twitch_id="7",
+        uploader_twitch_login="v",
+        uploader_twitch_display_name="V",
+    )
+    database.add_automatic_shoutout(twitch_user_id=_VIEWER.id)
+
+    html = client.get("/viewer/privacy").text
+
+    assert "me@example.com" in _section(html, "privacy-email")
+    assert "1 notification," in _section(html, "privacy-notifications")
+    assert "!boing" in _section(html, "privacy-pending-clips")
+    credited_clips = _section(html, "privacy-credited-clips")
+    assert "/viewer/privacy/credited-clips/remove-name?command=%21yeet" in credited_clips
+    assert "Automatic shoutout" in _section(html, "privacy-broadcaster-entries")
+    assert "Entrance sound" not in _section(html, "privacy-broadcaster-entries")
+
+
+def test_export_is_a_json_download(client: TestClient, database: Database) -> None:
+    database.upsert_user_profile(twitch_user_id=_VIEWER.id, email="me@example.com")
+
+    response = client.get("/viewer/privacy/export")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["content-disposition"] == 'attachment; filename="personal-data-viewer.json"'
+    exported = response.json()
+    assert exported["data"]["email"]["address"] == "me@example.com"
+    assert "refresh" not in json.dumps(exported)
+
+
+def test_delete_email(client: TestClient, database: Database) -> None:
+    database.upsert_user_profile(twitch_user_id=_VIEWER.id, email="me@example.com")
+
+    response = client.post("/viewer/privacy/email/delete")
+
+    assert response.headers["location"].endswith("/viewer/privacy?message=email_deleted")
+    assert database.get_user_profile(twitch_user_id=_VIEWER.id) is None
+    again = client.post("/viewer/privacy/email/delete")
+    assert again.headers["location"].endswith("?message=already_gone")
+    assert "Email address deleted" in client.get(response.headers["location"]).text
+
+
+def test_delete_notifications(client: TestClient, database: Database) -> None:
+    database.add_notification(twitch_user_id=_VIEWER.id, message="Hello", sent_at=datetime.now(UTC))
+    database.add_notification(twitch_user_id="8", message="Not yours", sent_at=datetime.now(UTC))
+
+    client.post("/viewer/privacy/notifications/delete")
+
+    assert database.get_notifications(twitch_user_id=_VIEWER.id) == []
+    assert len(database.get_notifications(twitch_user_id="8")) == 1
+
+
+def test_delete_pending_clip(client: TestClient, database: Database, clips: Path) -> None:
+    clip_id = _add_pending_clip(database, clips)
+
+    response = client.post(f"/viewer/privacy/pending-clips/{clip_id}/delete")
+
+    assert response.headers["location"].endswith("?message=clip_deleted")
+    assert database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id=_VIEWER.id) == []
+    assert not (clips / "boing.mp3").exists()
+
+
+def test_remove_clip_credit_reloads_the_clips(client: TestClient, database: Database, app_state: _AppState) -> None:
+    database.add_soundboard_command(
+        name="yeet",
+        filename="yeet.mp3",
+        uploader_twitch_id="7",
+        uploader_twitch_login="v",
+        uploader_twitch_display_name="V",
+    )
+
+    response = client.post("/viewer/privacy/credited-clips/remove-name", params={"command": "!yeet"})
+
+    assert response.headers["location"].endswith("?message=credit_removed")
+    assert database.get_soundboard_commands_by_uploader(twitch_user_id=_VIEWER.id) == []
+    assert [command.name for command in database.get_soundboard_commands()] == ["yeet"]
+    assert app_state.reloads == 1
+
+
+def test_deleting_a_broadcaster_entry_tells_the_broadcaster(client: TestClient, database: Database) -> None:
+    database.add_automatic_shoutout(twitch_user_id=_VIEWER.id)
+
+    response = client.post("/viewer/privacy/broadcaster-entries/automatic-shoutout/delete")
+
+    assert response.headers["location"].endswith("?message=entry_deleted")
+    assert database.get_automatic_shoutout_by_twitch_user_id(twitch_user_id=_VIEWER.id) is None
+    [message] = _broadcaster_notifications(database)
+    assert "Viewer (viewer, user ID 7) deleted the automatic shoutout you set up for them" in message
+    assert "don't set it up again" in message
+
+
+def test_the_broadcaster_isnt_told_about_their_own_entries(
+    client: TestClient, database: Database, broadcaster_id: list[Optional[str]]
+) -> None:
+    broadcaster_id[0] = _VIEWER.id
+    database.add_automatic_shoutout(twitch_user_id=_VIEWER.id)
+
+    client.post("/viewer/privacy/broadcaster-entries/automatic-shoutout/delete")
+
+    assert database.get_notifications(twitch_user_id=_VIEWER.id) == []
+
+
+def test_unknown_broadcaster_entry_is_rejected(client: TestClient) -> None:
+    assert client.post("/viewer/privacy/broadcaster-entries/bogus/delete").status_code == 422
+
+
+def test_delete_everything(
+    client: TestClient, database: Database, clips: Path, revoked: list[str], app_state: _AppState
+) -> None:
+    database.upsert_user_profile(twitch_user_id=_VIEWER.id, email="me@example.com")
+    _add_pending_clip(database, clips)
+    database.add_automatic_shoutout(twitch_user_id=_VIEWER.id)
+    database.add_raid_event_action(
+        twitch_user_id=_VIEWER.id, chat_message_to_send="Hi", soundboard_clip_to_play=None, should_shoutout=False
+    )
+
+    response = client.post("/viewer/privacy/delete-everything")
+
+    assert response.status_code == 200
+    assert "Your data has been deleted" in _section(response.text, "data-deleted")
+    assert 'session=""' in response.headers["set-cookie"] or "Max-Age=0" in response.headers["set-cookie"]
+    assert revoked == ["access"]
+    assert database.get_twitch_token_set(user_id=_VIEWER.id) is None
+    data = personal_data.collect_personal_data(database, _VIEWER)
+    assert data.email is None and data.pending_clips == [] and data.broadcaster_entries == []
+    assert app_state.reloads == 1
+    [message] = _broadcaster_notifications(database)
+    assert "deleted all of their data, including the automatic shoutout and the raid reaction" in message
+    assert "don't set them up again" in message
+
+
+def test_delete_everything_without_broadcaster_entries_tells_nobody(client: TestClient, database: Database) -> None:
+    client.post("/viewer/privacy/delete-everything")
+
+    assert _broadcaster_notifications(database) == []

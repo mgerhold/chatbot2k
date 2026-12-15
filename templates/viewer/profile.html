@@ -23,10 +23,10 @@
     {%- endif %}
 
     <section class="card flex flex-col gap-2" aria-labelledby="privacy-heading">
-        <h2 class="flex items-center gap-2 text-h3" id="privacy-heading">{{ icon("user", class="flex-none text-accent") }}<span>Your privacy</span></h2>
+        <h2 class="flex items-center gap-2 text-h3" id="privacy-heading">{{ icon("shield", class="flex-none text-accent") }}<span>Your privacy</span></h2>
         <p class="text-fg-secondary">
-            We respect your privacy. <strong class="text-fg">We do not store any personal data unless explicitly set by
-            you.</strong>
+            Your email address is only used to send you notifications. To see everything that's stored about you,
+            download it or delete it, go to <a class="link" href="{{ request.app.url_path_for('viewer_privacy') }}">Privacy</a>.
         </p>
     </section>
 

@@ -25,4 +25,6 @@
 <symbol id="edit" viewBox="0 0 24 24"><path d="M14 6L18 10M4 20L9 19L20 8L16 4L5 15L4 20Z"/></symbol>
 <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12H19"/></symbol>
 <symbol id="inbox" viewBox="0 0 24 24"><path d="M2 15V19H22V15L20 5H4L2 15ZM22 15H16L14 17H10L8 15H2"/></symbol>
+<symbol id="shield" viewBox="0 0 24 24"><path d="M12 3L4 6V11C4 15.9 7.4 19.7 12 21C16.6 19.7 20 15.9 20 11V6L12 3Z"/></symbol>
+<symbol id="download" viewBox="0 0 24 24"><path d="M12 4V15M7 10L12 15L17 10M4 16V20H20V16"/></symbol>
 </svg>

@@ -23,7 +23,6 @@ from fastapi.responses import RedirectResponse
 from fastapi.responses import Response
 from twitchAPI.helper import first
 from twitchAPI.oauth import UserAuthenticator
-from twitchAPI.oauth import revoke_token
 from twitchAPI.twitch import Twitch
 
 from chatbot2k.app_state import AppState
@@ -37,6 +36,7 @@ from chatbot2k.routes.auth_constants import POST_LOGIN_REDIRECT_COOKIE
 from chatbot2k.routes.auth_constants import SCOPES
 from chatbot2k.routes.auth_constants import SESSION_COOKIE
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.auth import revoke_and_delete_twitch_tokens
 from chatbot2k.utils.redirects import get_safe_redirect_target
 
 logger: Final = logging.getLogger(__name__)
@@ -222,7 +222,7 @@ async def twitch_callback(
                     "exp": expires_at_timestamp,
                     "iat": int(now.timestamp()),  # Issued at.
                 }
-                logger.info(f"{user.id = }, {user.login = }, {user.display_name = }")
+                logger.info(f"User {user.id} logged in.")
                 session_jwt: Final = jwt.encode(  # type: ignore[reportUnknownMemberType]
                     payload,
                     app_state.config.jwt_secret,
@@ -250,18 +250,7 @@ async def twitch_logout(
 ) -> Response:
     """Logout endpoint that revokes tokens and clears the session cookie."""
     if current_user is not None:
-        token_set: Final = app_state.database.get_twitch_token_set(user_id=current_user.id)
-        if token_set is not None:
-            try:
-                await revoke_token(
-                    app_state.config.twitch_chatbot_web_interface_client_id,
-                    token_set.access_token,
-                )
-                logger.info(f"Revoked access token for user {current_user.id}")
-            except Exception as e:
-                logger.warning(f"Failed to revoke token for user {current_user.id}: {e}")
-
-        app_state.database.delete_twitch_token_set(user_id=current_user.id)
+        await revoke_and_delete_twitch_tokens(app_state, current_user.id)
 
     response: Final = RedirectResponse("/", status_code=HTTPStatus.FOUND)
     response.delete_cookie(
