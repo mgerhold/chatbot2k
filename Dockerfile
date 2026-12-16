@@ -1,5 +1,5 @@
 # Stage 1: Build frontend assets
-FROM node:lts-bookworm-slim AS frontend-builder
+FROM public.ecr.aws/docker/library/node:lts-bookworm-slim AS frontend-builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
