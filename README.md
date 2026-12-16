@@ -504,6 +504,37 @@ PRINT 'sqrt'(16);                     // 4
 PRINT 'date'('%Y-%m-%d');             // 2026-01-02
 ```
 
+#### Chat Functions
+
+- **`'chat_send'(text)`** – Sends a chat message right away (before the script's output). Returns `''`. A script
+  can send at most 5 messages this way.
+
+#### Reward Script Functions
+
+Reward scripts run when a viewer redeems a channel point reward. These functions are only available there;
+saving a command script that calls one of them fails.
+
+- **`'redeem_user'()`**, **`'redeem_user_login'()`** – Display name and login of the viewer
+- **`'redeem_input'()`** – The text the viewer entered (empty if the reward takes no input)
+- **`'redeem_reward'()`**, **`'redeem_cost'()`** – Title and cost of the reward
+- **`'tts_say'(text)`**, **`'tts_say'(text, language)`** – Reads the text out on the overlay and waits until it
+  has been played. The language (`'en'` or `'de'`) is detected if left out. Returns `'played'`, `'failed'`
+  or `'rejected'` (e.g. empty or too long text, or too many texts waiting).
+- **`'redeem_fulfill'()`** – Marks the redemption as fulfilled. Returns `''`.
+- **`'redeem_refund'(reason)`** – Refunds the channel points. Returns `''`.
+
+A reward script must call `'redeem_fulfill'()` or `'redeem_refund'(reason)` **exactly once on every path**. This is
+checked when the script is saved, so these calls can't be inside `for`, `fold` or `sort`, and must be written with
+their literal name. Scripts called by a reward script (and code run with `!`) can't call them, but can use the other
+functions above. Waiting for `'tts_say'` doesn't count against the script timeout.
+
+```
+LET result = 'tts_say'('redeem_input'());
+PRINT result == 'played'
+    ? 'redeem_fulfill'()
+    : 'redeem_refund'('Sorry, that did not work (' + result + ').');
+```
+
 ---
 
 ### Complete Example Scripts

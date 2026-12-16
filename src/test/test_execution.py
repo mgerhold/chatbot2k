@@ -1,5 +1,6 @@
 import asyncio
 import re
+from dataclasses import replace
 from typing import Final
 from typing import NamedTuple
 from typing import Optional
@@ -19,6 +20,9 @@ from chatbot2k.dictionary import Dictionary
 from chatbot2k.entrance_sounds import EntranceSoundHandler
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
+from chatbot2k.scripting_engine.environment import ExecutionBudget
+from chatbot2k.scripting_engine.environment import ExecutionEnvironment
+from chatbot2k.scripting_engine.environment import UnavailableEffects
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import AssignmentTypeError
 from chatbot2k.scripting_engine.parser import EmptyListLiteralAssignmentToNonListError
@@ -199,6 +203,10 @@ def _app_state() -> AppState:
     return _MockAppState()
 
 
+def _environment(store: MockStore) -> ExecutionEnvironment:
+    return ExecutionEnvironment(persistent_store=store, effects=UnavailableEffects(), budget=ExecutionBudget())
+
+
 async def _extract_store_data_from_script(
     script_name: str,
     script: Script,
@@ -215,6 +223,7 @@ async def _extract_store_data_from_script(
                 parameters={},
                 variables={},
                 call_script=call_script,
+                environment=_environment(MockStore(initial_data={})),
             )
         )
         data[key] = value
@@ -234,15 +243,15 @@ async def _execute_with_store(
     parser: Final = Parser(script_name, tokens)
     script: Final = parser.parse()
 
-    async def _call_script(script_name: str, *args: str) -> str:
+    async def _call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
         if callable_scripts is None:
             raise ExecutionError(f"There are no callable scripts available to call '{script_name}'")
         if script_name not in callable_scripts:
             raise ExecutionError(f"Called script '{script_name}' not found")
         callee: Final = callable_scripts[script_name]
         return_value: Final = await callee.script.execute(
-            persistent_store=callee.store,
-            arguments=list(args),
+            list(args),
+            environment=replace(environment, persistent_store=callee.store),
             call_script=_call_script,
             app_state=_app_state(),
         )
@@ -261,14 +270,16 @@ async def _execute_with_store(
             mock_store = store_or_store_overrides
         case None:
             mock_store = MockStore(await _extract_store_data_from_script(script_name, script, _call_script))
-    output = await script.execute(mock_store, [], _call_script, _app_state())
+    output = await script.execute(
+        [], environment=_environment(mock_store), call_script=_call_script, app_state=_app_state()
+    )
     return output, mock_store
 
 
 async def _create_callable_script(script_name: str, source: str) -> CallableScript:
     script: Final = Parser(script_name, Lexer(source).tokenize()).parse()
 
-    async def _call_script(script_name: str, *args: str) -> str:
+    async def _call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
         raise ExecutionError("No callable scripts available")
 
     store: Final = MockStore(initial_data=await _extract_store_data_from_script(script_name, script, _call_script))
@@ -1331,12 +1342,12 @@ async def test_recursion() -> None:
     parser: Final = Parser("fibonacci", tokens)
     script: Final = parser.parse()
 
-    async def _script_caller(script_name: str, *args: str) -> str:
+    async def _script_caller(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
         if script_name != "fibonacci":
             raise ExecutionError(f"Called script '{script_name}' not found")
         return_value: Final = await script.execute(
-            persistent_store=MockStore(initial_data={}),
-            arguments=list(args),
+            list(args),
+            environment=environment,
             call_script=_script_caller,
             app_state=_app_state(),
         )
@@ -1344,7 +1355,7 @@ async def test_recursion() -> None:
             raise ExecutionError(f"Called script '{script_name}' did not return a value")
         return return_value
 
-    output: Final = await _script_caller("fibonacci", "8")
+    output: Final = await _script_caller("fibonacci", "8", environment=_environment(MockStore(initial_data={})))
     assert output == "34"
 
 

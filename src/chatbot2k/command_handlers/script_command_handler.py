@@ -1,5 +1,5 @@
-import asyncio
 import logging
+import time
 from typing import Final
 from typing import Optional
 from typing import final
@@ -8,6 +8,11 @@ from typing import override
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
+from chatbot2k.scripting_engine.effects import LiveEffects
+from chatbot2k.scripting_engine.environment import ExecutionBudget
+from chatbot2k.scripting_engine.environment import ExecutionEnvironment
+from chatbot2k.scripting_engine.runner import ScriptTimeoutError
+from chatbot2k.scripting_engine.runner import run_script
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.types.chat_command import ChatCommand
@@ -46,57 +51,39 @@ class ScriptCommandHandler(CommandHandler):
             raise AssertionError("Invalid script timeout configuration - this should never happen")
         timeout_seconds: Final = int(timeout_string)
 
-        # Execute the script with a timeout to prevent abuse.
-        start_time: Final = asyncio.get_event_loop().time()
+        def respond(text: str) -> ChatResponse:
+            return ChatResponse(text=text, chat_message=chat_command.source_message, attachment=None)
+
+        # Messages sent with 'chat_send'() are answered before the output of the script.
+        responses: Final[list[ChatResponse]] = []
+
+        async def send_chat_message(text: str) -> None:
+            responses.append(respond(text))
+
+        environment: Final = ExecutionEnvironment(
+            persistent_store=self._persistent_store,
+            effects=LiveEffects(send_chat_message=send_chat_message, tts_player=self._app_state.tts_player),
+            budget=ExecutionBudget(),
+        )
+        start_time: Final = time.monotonic()
         try:
-            timeout_task: Final = asyncio.create_task(asyncio.sleep(timeout_seconds))
-            execution_task: Final = asyncio.create_task(
-                self._script.execute(
-                    self._persistent_store,
-                    chat_command.arguments,
-                    self._call_script,
-                    self._app_state,
-                )
+            output: Final = await run_script(
+                self._script,
+                arguments=chat_command.arguments,
+                environment=environment,
+                call_script=self._call_script,
+                app_state=self._app_state,
+                timeout_seconds=timeout_seconds,
             )
-            await asyncio.wait(
-                (timeout_task, execution_task),
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if timeout_task.done():
-                execution_task.cancel()
-                return [
-                    ChatResponse(
-                        text=(f"Script '!{self._name}' execution timed out " + f"(exceeded {timeout_seconds}s)"),
-                        chat_message=chat_command.source_message,
-                        attachment=None,
-                    )
-                ]
-            if not execution_task.done():
-                raise AssertionError
-            output: Final = execution_task.result()
+        except ScriptTimeoutError as e:
+            return [*responses, respond(f"Script '!{self._name}' execution timed out ({e})")]
         except Exception as e:
-            return [
-                ChatResponse(
-                    text=f"An error occurred while executing the script '!{self._name}': {e}",
-                    chat_message=chat_command.source_message,
-                    attachment=None,
-                )
-            ]
+            return [*responses, respond(f"An error occurred while executing the script '!{self._name}': {e}")]
 
-        # If the script produced output, return it as a chat response.
-        if output is None:
-            return None
-
-        end_time: Final = asyncio.get_event_loop().time()
-        logger.info(f"Executed script '!{self._name}' in {(end_time - start_time) * 1000.0:.4f} ms")
-
-        return [
-            ChatResponse(
-                text=output,
-                chat_message=chat_command.source_message,
-                attachment=None,
-            )
-        ]
+        logger.info(f"Executed script '!{self._name}' in {(time.monotonic() - start_time) * 1000.0:.4f} ms")
+        if output is not None:
+            responses.append(respond(output))
+        return responses or None
 
     @property
     @override

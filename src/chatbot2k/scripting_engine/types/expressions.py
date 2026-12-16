@@ -1,5 +1,6 @@
 from abc import ABC
 from abc import abstractmethod
+from dataclasses import replace
 from enum import StrEnum
 from typing import Annotated
 from typing import Final
@@ -359,9 +360,13 @@ class UnaryOperationExpression(BaseExpression):
                     raise ExecutionError("Stores inside evaluated code are not supported")
                 if script.parameters:
                     raise ExecutionError("Parameters inside evaluated code are not supported")
+                # Evaluated code is treated like a called script: it can't decide about a redemption.
                 script_output: Final = await script.execute(
-                    AlwaysEmptyPersistentStore(),
                     [],
+                    environment=replace(
+                        context.environment.for_nested_script(),
+                        persistent_store=AlwaysEmptyPersistentStore(),
+                    ),
                     call_script=context.call_script,
                     app_state=context.app_state,
                 )
@@ -667,11 +672,14 @@ class CallOperationExpression(BaseExpression):
     ) -> Value:
         callee_name: Final = await self.callee.evaluate(context)
         if not isinstance(callee_name, StringValue):
-            msg: Final = f"Callee must be a string, got {callee_name.get_data_type()}."
+            msg = f"Callee must be a string, got {callee_name.get_data_type()}."
             raise ExecutionError(msg)
 
         builtin_function: Final = BUILTIN_FUNCTIONS.get(callee_name.value)
         if builtin_function is not None:
+            if builtin_function.must_be_called_by_name and not isinstance(self.callee, StringLiteralExpression):
+                msg = f"'{builtin_function.name}' must be called by its name, e.g. '{builtin_function.name}'(...)."
+                raise ExecutionError(msg)
             return StringValue(value=await builtin_function(*self.arguments, context=context))
 
         context.call_stack.append(callee_name.value)
@@ -679,6 +687,7 @@ class CallOperationExpression(BaseExpression):
         return_value: Final = await context.call_script(
             callee_name.value,
             *(argument.to_string() for argument in evaluated_arguments),
+            environment=context.environment.for_nested_script(),
         )
         context.call_stack.pop()
         return StringValue(value=return_value)

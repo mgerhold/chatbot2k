@@ -11,7 +11,7 @@ from pydantic import ConfigDict
 from pydantic import Field
 
 from chatbot2k.app_state import AppState
-from chatbot2k.scripting_engine.stores import BasicPersistentStore
+from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.data_types import DataType
 from chatbot2k.scripting_engine.types.execution_context import ExecutionContext
@@ -56,11 +56,16 @@ class Script(BaseModel):
 
     async def execute(
         self,
-        persistent_store: BasicPersistentStore,
         arguments: list[str],
+        *,
+        environment: ExecutionEnvironment,
         call_script: ScriptCaller,
         app_state: AppState,
     ) -> Optional[str]:
+        """
+        Runs the script. Prefer `chatbot2k.scripting_engine.runner.run_script()`, which also enforces
+        the time limits.
+        """
         arity: Final = len(self.parameters)
         if len(arguments) != arity:
             msg: Final = f"Script '{self.name}' expects {arity} arguments, but got {len(arguments)}."
@@ -74,16 +79,17 @@ class Script(BaseModel):
         execution_context: Final = ExecutionContext(
             app_state=app_state,
             call_stack=[self.name],
-            stores=persistent_store.read_values(self._collect_required_stores()),
+            stores=environment.persistent_store.read_values(self._collect_required_stores()),
             parameters=parameters,
             variables={},
             call_script=call_script,
+            environment=environment,
         )
         for statement in self.statements:
             await asyncio.sleep(0.0)
             if (result := await statement.execute(execution_context)) is not None:
                 output = result if output is None else f"{output}{result}"
-        persistent_store.store_values(execution_context.stores)
+        environment.persistent_store.store_values(execution_context.stores)
         return output
 
     def _collect_required_stores(self) -> set[StoreKey]:

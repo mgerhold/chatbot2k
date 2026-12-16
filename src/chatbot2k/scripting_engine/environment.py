@@ -1,0 +1,171 @@
+"""What a running script can reach beyond its own variables: the persistent store, the effects
+(actions with side effects), the time budget and, for reward scripts, the redemption."""
+
+import asyncio
+import time
+from abc import ABC
+from abc import abstractmethod
+from collections.abc import AsyncGenerator
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from dataclasses import replace
+from enum import StrEnum
+from typing import Final
+from typing import Optional
+from typing import final
+from typing import override
+
+from chatbot2k.scripting_engine.stores import BasicPersistentStore
+from chatbot2k.scripting_engine.types.execution_error import ExecutionError
+from chatbot2k.tts.types import TtsLanguage
+
+# How many chat messages one script run may send with 'chat_send', so that a loop can't flood the chat.
+MAX_CHAT_MESSAGES_PER_RUN: Final = 5
+
+
+def check_chat_message_limit(messages_sent: int) -> None:
+    """Raises if a script run that already sent `messages_sent` messages may not send another one."""
+    if messages_sent >= MAX_CHAT_MESSAGES_PER_RUN:
+        raise ExecutionError(f"A script may send at most {MAX_CHAT_MESSAGES_PER_RUN} chat messages.")
+
+
+@final
+class TtsSayOutcome(StrEnum):
+    """What `tts_say()` returns to the script."""
+
+    PLAYED = "played"
+    # Synthesis failed (possibly after some sentences were played).
+    FAILED = "failed"
+    # Not queued at all: empty or too long text, or too many texts waiting.
+    REJECTED = "rejected"
+
+
+class Effects(ABC):
+    """Every action of a script with an effect outside the script goes through here."""
+
+    @abstractmethod
+    async def send_chat_message(self, text: str) -> None: ...
+
+    @abstractmethod
+    async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
+        """Reads the text out and returns once it has been played (or failed)."""
+
+
+@final
+class UnavailableEffects(Effects):
+    """For code that must not have effects, e.g. the initial values of stores."""
+
+    @override
+    async def send_chat_message(self, text: str) -> None:
+        raise ExecutionError("Sending chat messages is not available here.")
+
+    @override
+    async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
+        raise ExecutionError("Text-to-speech is not available here.")
+
+
+@final
+@dataclass(frozen=True)
+class Redemption:
+    """A channel point redemption, as the reward script sees it."""
+
+    redemption_id: str
+    reward_id: str
+    reward_title: str
+    cost: int
+    user_id: str
+    user_login: str
+    user_display_name: str
+    # Empty if the reward doesn't take any input.
+    user_input: str
+
+
+@final
+class RedemptionDecisionKind(StrEnum):
+    FULFILL = "fulfill"
+    REFUND = "refund"
+
+
+@final
+@dataclass(frozen=True)
+class RedemptionDecision:
+    kind: RedemptionDecisionKind
+    # Only for refunds.
+    reason: Optional[str] = None
+
+
+@final
+class RedemptionContext:
+    """The redemption a reward script runs for, and the decision the script made about it."""
+
+    def __init__(self, redemption: Redemption) -> None:
+        self.redemption: Final = redemption
+        self._decision: Optional[RedemptionDecision] = None
+
+    @property
+    def decision(self) -> Optional[RedemptionDecision]:
+        return self._decision
+
+    def decide(self, decision: RedemptionDecision) -> None:
+        if self._decision is not None:
+            raise ExecutionError(
+                f"The redemption was already decided ({self._decision.kind.value}); "
+                + "a reward script must call 'redeem_fulfill' or 'redeem_refund' exactly once."
+            )
+        self._decision = decision
+
+
+@final
+class ExecutionBudget:
+    """
+    Keeps track of how long a script has been waiting for effects (e.g. for its TTS to be played).
+
+    The script timeout only applies to the time the script runs by itself. Waiting for effects
+    has its own, much larger limit, since a long TTS queue can take minutes.
+    """
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock: Final = clock
+        self._waited_seconds = 0.0
+        self._waiting_since: Optional[float] = None
+        # Set whenever waiting starts or ends, so that a supervisor can re-check its deadlines.
+        self.changed: Final = asyncio.Event()
+
+    @property
+    def is_waiting(self) -> bool:
+        return self._waiting_since is not None
+
+    def waited_seconds(self) -> float:
+        ongoing: Final = 0.0 if self._waiting_since is None else self._clock() - self._waiting_since
+        return self._waited_seconds + ongoing
+
+    @asynccontextmanager
+    async def waiting(self) -> AsyncGenerator[None]:
+        if self._waiting_since is not None:
+            raise AssertionError("A script can't wait for two effects at the same time.")
+        self._waiting_since = self._clock()
+        self.changed.set()
+        try:
+            yield
+        finally:
+            self._waited_seconds += self._clock() - self._waiting_since
+            self._waiting_since = None
+            self.changed.set()
+
+
+@final
+@dataclass(frozen=True)
+class ExecutionEnvironment:
+    persistent_store: BasicPersistentStore
+    effects: Effects
+    budget: ExecutionBudget
+    # Only set when a reward script runs for a redemption (also for the scripts it calls).
+    redemption: Optional[RedemptionContext] = None
+    # Whether this script may fulfill or refund the redemption: only the reward script itself may,
+    # not the scripts it calls or code it evaluates.
+    may_decide: bool = True
+
+    def for_nested_script(self) -> "ExecutionEnvironment":
+        """The environment for a script called by this one (or code evaluated by it)."""
+        return replace(self, may_decide=False)
