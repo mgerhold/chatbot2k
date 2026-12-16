@@ -13,8 +13,14 @@ from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.database.engine import ScriptStoreData
+from chatbot2k.scripting_engine.analysis import ScriptKind
+from chatbot2k.scripting_engine.analysis import check_script
+from chatbot2k.scripting_engine.environment import ExecutionBudget
+from chatbot2k.scripting_engine.environment import ExecutionEnvironment
+from chatbot2k.scripting_engine.environment import UnavailableEffects
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
+from chatbot2k.scripting_engine.stores import AlwaysEmptyPersistentStore
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.expressions import ExecutionContext
 from chatbot2k.translation_key import TranslationKey
@@ -283,10 +289,14 @@ class CommandManagementCommand(CommandHandler):
             parser: Final = Parser(name, tokens)
             script: Final = parser.parse()
 
+            problems: Final = check_script(script, ScriptKind.COMMAND)
+            if problems:
+                return f"Script check failed: {' '.join(problems)}"
+
             # Evaluate store initial values.
             store_data: Final[list[ScriptStoreData]] = []
 
-            async def _script_caller(script_name: str, *args: str) -> str:
+            async def _script_caller(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
                 raise NotImplementedError
 
             execution_context: Final = ExecutionContext(
@@ -296,6 +306,11 @@ class CommandManagementCommand(CommandHandler):
                 parameters={},  # Empty dict because parameter definitions do not access values.
                 variables={},  # Empty dict because variables cannot be defined before stores.
                 call_script=_script_caller,
+                environment=ExecutionEnvironment(
+                    persistent_store=AlwaysEmptyPersistentStore(),
+                    effects=UnavailableEffects(),
+                    budget=ExecutionBudget(),
+                ),
             )
 
             for store in script.stores:

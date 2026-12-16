@@ -303,3 +303,24 @@ def test_lookup_command_plain_name_still_works() -> None:
     mock_state.command_handlers = [handler]
     assert AppState.lookup_command(mock_state, "!simple") is handler
     assert AppState.lookup_command(mock_state, "!other") is None
+
+
+# ---------------------------------------------------------------------------
+# Static checks when a script is saved
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_command_scripts_must_not_use_reward_only_functions() -> None:
+    result: Final = await CommandManagementCommand._try_serialize_script(  # type: ignore[reportPrivateUsage]
+        cast(AppState, _MockAppState()), "!speak", "PRINT 'tts_say'('hi');"
+    )
+    assert result == "Script check failed: 'tts_say' can only be used in reward scripts."
+
+
+@pytest.mark.asyncio
+async def test_command_scripts_can_still_be_saved() -> None:
+    result: Final = await CommandManagementCommand._try_serialize_script(  # type: ignore[reportPrivateUsage]
+        cast(AppState, _MockAppState()), "!counter", "STORE n = 1; n = n + 1; PRINT #n;"
+    )
+    assert not isinstance(result, str)

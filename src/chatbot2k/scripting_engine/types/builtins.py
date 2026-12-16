@@ -1,5 +1,6 @@
 from abc import ABC
 from abc import abstractmethod
+from collections.abc import Callable
 from datetime import UTC
 from datetime import datetime
 from math import ceil as math_ceil
@@ -15,6 +16,10 @@ from typing import cast
 from typing import final
 from typing import override
 
+from chatbot2k.scripting_engine.environment import Redemption
+from chatbot2k.scripting_engine.environment import RedemptionContext
+from chatbot2k.scripting_engine.environment import RedemptionDecision
+from chatbot2k.scripting_engine.environment import RedemptionDecisionKind
 from chatbot2k.scripting_engine.types.data_types import ListType
 from chatbot2k.scripting_engine.types.data_types import NumberType
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
@@ -23,6 +28,7 @@ from chatbot2k.scripting_engine.types.value import ListValue
 from chatbot2k.scripting_engine.types.value import NumberValue
 from chatbot2k.scripting_engine.types.value import StringValue
 from chatbot2k.scripting_engine.types.value import Value
+from chatbot2k.tts.types import TtsLanguage
 
 if TYPE_CHECKING:
     from chatbot2k.scripting_engine.types.execution_context import ExecutionContext
@@ -62,6 +68,14 @@ class BuiltinFunction(ABC):
     @abstractmethod
     async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
         """Execute the builtin function with the given arguments."""
+
+    @property
+    def must_be_called_by_name(self) -> bool:
+        """
+        Whether calls must name this function with a string literal, e.g. `'redeem_fulfill'()`.
+        A computed name (e.g. `('redeem_' + x)()`) would escape the static checks of reward scripts.
+        """
+        return False
 
     @final
     async def __call__(self, *args: "Expression", context: "ExecutionContext") -> str:
@@ -729,6 +743,145 @@ class _ReadFileFunction(BuiltinFunction):
             raise ExecutionError(f"Error reading file '{path_value.value}': {e}") from e
 
 
+async def _evaluate_string(function_name: str, argument: "Expression", context: "ExecutionContext") -> str:
+    value: Final = await argument.evaluate(context)
+    if not isinstance(value, StringValue):
+        msg: Final = f"'{function_name}' requires a string argument, got {value.get_data_type()}"
+        raise ExecutionError(msg)
+    return value.value
+
+
+def _redemption_context(function_name: str, context: "ExecutionContext") -> RedemptionContext:
+    redemption: Final = context.environment.redemption
+    if redemption is None:
+        raise ExecutionError(f"'{function_name}' is only available in reward scripts.")
+    return redemption
+
+
+@final
+class _ChatSendFunction(BuiltinFunction):
+    """Sends a chat message right away (the script's output is sent when the script has finished)."""
+
+    @property
+    @override
+    def name(self) -> str:
+        return "chat_send"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 1
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        text: Final = await _evaluate_string(self.name, args[0], context)
+        await context.environment.effects.send_chat_message(text)
+        return ""
+
+
+@final
+class _TtsSayFunction(BuiltinFunction):
+    """
+    Reads a text out on the overlay and waits until it has been played. Returns 'played', 'failed'
+    or 'rejected' (e.g. too long or too many texts waiting). The language ('en' or 'de') is optional;
+    without it, it is detected. Only available in reward scripts, so that TTS is gated by channel points.
+    """
+
+    @property
+    @override
+    def name(self) -> str:
+        return "tts_say"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return _Variadic.with_min_num_arguments(1)
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        _redemption_context(self.name, context)
+        match args:
+            case (text_argument,):
+                language_argument = None
+            case (text_argument, language_argument):
+                pass
+            case _:
+                msg = f"'{self.name}' takes a text and optionally a language, got {len(args)} arguments."
+                raise ExecutionError(msg)
+        text: Final = await _evaluate_string(self.name, text_argument, context)
+        language: Optional[TtsLanguage] = None
+        if language_argument is not None:
+            language_code = await _evaluate_string(self.name, language_argument, context)
+            try:
+                language = TtsLanguage(language_code)
+            except ValueError:
+                supported = ", ".join(f"'{supported_language.value}'" for supported_language in TtsLanguage)
+                raise ExecutionError(
+                    f"'{self.name}' doesn't support the language '{language_code}' (supported: {supported})."
+                ) from None
+        async with context.environment.budget.waiting():
+            outcome: Final = await context.environment.effects.say(text, language)
+        return outcome.value
+
+
+@final
+class _RedemptionInfoFunction(BuiltinFunction):
+    """Returns a piece of information about the redemption the reward script runs for."""
+
+    def __init__(self, name: str, getter: Callable[[Redemption], str]) -> None:
+        self._name: Final = name
+        self._getter: Final = getter
+
+    @property
+    @override
+    def name(self) -> str:
+        return self._name
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 0
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        return self._getter(_redemption_context(self.name, context).redemption)
+
+
+@final
+class _RedemptionDecisionFunction(BuiltinFunction):
+    """`redeem_fulfill()` and `redeem_refund(reason)`: a reward script calls exactly one of them, exactly once."""
+
+    def __init__(self, kind: RedemptionDecisionKind) -> None:
+        self._kind: Final = kind
+
+    @property
+    @override
+    def name(self) -> str:
+        return f"redeem_{self._kind.value}"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 1 if self._kind == RedemptionDecisionKind.REFUND else 0
+
+    @property
+    @override
+    def must_be_called_by_name(self) -> bool:
+        return True
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        redemption: Final = _redemption_context(self.name, context)
+        if not context.environment.may_decide:
+            raise ExecutionError(
+                f"'{self.name}' can only be called by the reward script itself, "
+                + "not by scripts it calls or code it evaluates."
+            )
+        reason: Final = await _evaluate_string(self.name, args[0], context) if args else None
+        redemption.decide(RedemptionDecision(kind=self._kind, reason=reason))
+        return ""
+
+
 _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _TypeFunction(),
     _LengthFunction(),
@@ -751,6 +904,31 @@ _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _TimestampFunction(),
     _DateFunction(),
     _ReadFileFunction(),
+    _ChatSendFunction(),
+    _TtsSayFunction(),
+    _RedemptionInfoFunction("redeem_user", lambda redemption: redemption.user_display_name),
+    _RedemptionInfoFunction("redeem_user_login", lambda redemption: redemption.user_login),
+    _RedemptionInfoFunction("redeem_input", lambda redemption: redemption.user_input),
+    _RedemptionInfoFunction("redeem_reward", lambda redemption: redemption.reward_title),
+    _RedemptionInfoFunction("redeem_cost", lambda redemption: str(redemption.cost)),
+    _RedemptionDecisionFunction(RedemptionDecisionKind.FULFILL),
+    _RedemptionDecisionFunction(RedemptionDecisionKind.REFUND),
 ]
+
+# Functions that only reward scripts may call. The static checks reject them in other scripts.
+REWARD_SCRIPT_ONLY_FUNCTIONS: Final = frozenset(
+    {
+        "tts_say",
+        "redeem_user",
+        "redeem_user_login",
+        "redeem_input",
+        "redeem_reward",
+        "redeem_cost",
+        "redeem_fulfill",
+        "redeem_refund",
+    }
+)
+# A reward script must call exactly one of these, exactly once, on every path.
+REDEMPTION_DECISION_FUNCTIONS: Final = frozenset({"redeem_fulfill", "redeem_refund"})
 
 BUILTIN_FUNCTIONS: dict[str, BuiltinFunction] = {func.name: func for func in _BUILTIN_FUNCTION_LIST}

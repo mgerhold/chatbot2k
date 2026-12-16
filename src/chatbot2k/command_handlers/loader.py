@@ -7,7 +7,7 @@ from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.parameterized_response_command import ParameterizedResponseCommand
 from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
 from chatbot2k.command_handlers.static_response_command import StaticResponseCommand
-from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
+from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.parser import Script
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 
@@ -57,9 +57,7 @@ def load_commands(app_state: AppState) -> list[CommandHandler]:
             )
         )
 
-    database_persistent_store: Final = DatabasePersistentStore(app_state.database)
-
-    async def _call_script(script_name: str, *args: str) -> str:
+    async def _call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
         script_name = script_name.removeprefix("!").lower()
         database_script: Final = app_state.database.get_script(script_name)
         if database_script is None:
@@ -68,8 +66,8 @@ def load_commands(app_state: AppState) -> list[CommandHandler]:
         script: Final = Script.model_validate_json(database_script.script_json)
         # Note: `Script.execute()` performs an arity check.
         script_output: Final = await script.execute(
-            persistent_store=database_persistent_store,
-            arguments=list(args),
+            list(args),
+            environment=environment,
             call_script=_call_script,
             app_state=app_state,
         )

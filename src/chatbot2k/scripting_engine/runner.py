@@ -1,0 +1,139 @@
+"""Runs scripts with time limits, and reward scripts for a redemption."""
+
+import asyncio
+import time
+from contextlib import suppress
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final
+from typing import Optional
+from typing import final
+
+from chatbot2k.app_state import AppState
+from chatbot2k.scripting_engine.environment import Effects
+from chatbot2k.scripting_engine.environment import ExecutionBudget
+from chatbot2k.scripting_engine.environment import ExecutionEnvironment
+from chatbot2k.scripting_engine.environment import Redemption
+from chatbot2k.scripting_engine.environment import RedemptionContext
+from chatbot2k.scripting_engine.environment import RedemptionDecision
+from chatbot2k.scripting_engine.stores import BasicPersistentStore
+from chatbot2k.scripting_engine.types.ast import Script
+from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
+
+# Waiting for effects (e.g. a long TTS queue) may take this long in total per script run.
+DEFAULT_MAX_WAITING_SECONDS: Final = 15 * 60
+
+
+@final
+class ScriptTimeoutKind(StrEnum):
+    # The script ran longer than the script timeout by itself.
+    RUNNING = "running"
+    # The script waited longer than allowed for its effects.
+    WAITING = "waiting"
+
+
+@final
+class ScriptTimeoutError(Exception):
+    def __init__(self, kind: ScriptTimeoutKind, limit_seconds: float) -> None:
+        self.kind: Final = kind
+        self.limit_seconds: Final = limit_seconds
+        match kind:
+            case ScriptTimeoutKind.RUNNING:
+                message = f"exceeded {limit_seconds:g}s"
+            case ScriptTimeoutKind.WAITING:
+                message = f"waited for longer than {limit_seconds:g}s"
+        super().__init__(message)
+
+
+async def run_script(
+    script: Script,
+    *,
+    arguments: list[str],
+    environment: ExecutionEnvironment,
+    call_script: ScriptCaller,
+    app_state: AppState,
+    timeout_seconds: float,
+    max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
+) -> Optional[str]:
+    """
+    Runs the script and returns its output.
+
+    `timeout_seconds` only counts the time the script runs by itself; time spent waiting for effects
+    (see `ExecutionBudget`) counts against `max_waiting_seconds` instead. Raises `ScriptTimeoutError`
+    when either limit is exceeded, and whatever the script raises otherwise.
+    """
+    budget: Final = environment.budget
+    clock: Final = time.monotonic
+    started_at: Final = clock()
+    task: Final = asyncio.create_task(
+        script.execute(arguments, environment=environment, call_script=call_script, app_state=app_state)
+    )
+    try:
+        while True:
+            budget.changed.clear()
+            waited = budget.waited_seconds()
+            if budget.is_waiting:
+                remaining = max_waiting_seconds - waited
+                exceeded = ScriptTimeoutError(ScriptTimeoutKind.WAITING, max_waiting_seconds)
+            else:
+                remaining = timeout_seconds - (clock() - started_at - waited)
+                exceeded = ScriptTimeoutError(ScriptTimeoutKind.RUNNING, timeout_seconds)
+            if remaining <= 0:
+                raise exceeded
+            # Wake up when the script finishes, its deadline passes, or it starts/stops waiting.
+            changed = asyncio.create_task(budget.changed.wait())
+            done, _ = await asyncio.wait({task, changed}, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+            changed.cancel()
+            if task in done:
+                return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+@final
+@dataclass(frozen=True)
+class RewardScriptResult:
+    output: Optional[str]
+    # `None` if the script failed before deciding. The caller should then refund the redemption.
+    decision: Optional[RedemptionDecision]
+    # The error message if the script failed or timed out.
+    error: Optional[str]
+
+
+async def run_reward_script(
+    script: Script,
+    *,
+    redemption: Redemption,
+    effects: Effects,
+    persistent_store: BasicPersistentStore,
+    call_script: ScriptCaller,
+    app_state: AppState,
+    timeout_seconds: float,
+    max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
+) -> RewardScriptResult:
+    """Runs a reward script for a redemption. Errors are returned in the result, not raised."""
+    context: Final = RedemptionContext(redemption)
+    environment: Final = ExecutionEnvironment(
+        persistent_store=persistent_store,
+        effects=effects,
+        budget=ExecutionBudget(),
+        redemption=context,
+    )
+    try:
+        output: Final = await run_script(
+            script,
+            arguments=[],
+            environment=environment,
+            call_script=call_script,
+            app_state=app_state,
+            timeout_seconds=timeout_seconds,
+            max_waiting_seconds=max_waiting_seconds,
+        )
+    except ScriptTimeoutError as error:
+        return RewardScriptResult(output=None, decision=context.decision, error=f"Timed out: {error}")
+    except Exception as error:
+        return RewardScriptResult(output=None, decision=context.decision, error=str(error))
+    return RewardScriptResult(output=output, decision=context.decision, error=None)
