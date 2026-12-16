@@ -11,6 +11,7 @@ from pydantic import ConfigDict
 from pydantic import computed_field
 
 from chatbot2k.personal_data import PersonalData
+from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
 
@@ -30,6 +31,11 @@ class CommonContext(BaseModel):
     total_notifications_count: int
     # Whoever is logged in, with Twitch or Discord (`None` if nobody is).
     viewer: Optional[Viewer] = None
+    # The account the viewer can still connect (offered in the account menu): Twitch, or Discord if logging in with it
+    # is set up. `None` if nobody is logged in or both accounts are connected.
+    connectable_platform: Optional[LoginPlatform] = None
+    # The broadcaster logged in with Discord (linked to their Twitch account): the admin area needs a Twitch login.
+    admin_needs_twitch_login: bool = False
 
 
 @final
@@ -363,6 +369,7 @@ class ViewerDashboardActivePage(StrEnum):
     NOTIFICATIONS = "notifications"
     SOUNDBOARD = "soundboard"
     PROFILE = "profile"
+    ACCOUNTS = "accounts"
     PRIVACY = "privacy"
 
 
@@ -441,7 +448,16 @@ class ViewerPrivacyContext(ViewerContext):
     kept_after_deletion: list[str]
     # The same as `viewer`, which is optional in every other context.
     logged_in_viewer: Viewer
-    # Whether logging in with Discord (and so linking a Discord account) is set up.
+    notice: Optional[ProfileNotice] = None
+
+
+@final
+class ViewerAccountsContext(ViewerContext):
+    model_config = ConfigDict(frozen=True)
+
+    # The same as `viewer`, which is optional in every other context.
+    logged_in_viewer: Viewer
+    # Whether logging in with Discord (and so connecting a Discord account) is set up.
     discord_login_available: bool
     notice: Optional[ProfileNotice] = None
 

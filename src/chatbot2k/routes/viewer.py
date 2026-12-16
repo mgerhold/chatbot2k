@@ -36,6 +36,7 @@ from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_authenticated_viewer
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.routes import accounts
 from chatbot2k.routes import privacy
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.broadcast_message import BroadcastMessage
@@ -858,5 +859,7 @@ async def delete_pending_soundboard_clip(
 
 
 router.include_router(_twitch_router)
-# The privacy page (/viewer/privacy) is part of the viewer area, for Twitch and Discord logins.
+# The connected accounts (/viewer/accounts) and privacy (/viewer/privacy) pages are part of the viewer area, for
+# Twitch and Discord logins.
+router.include_router(accounts.router)
 router.include_router(privacy.router)

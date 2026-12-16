@@ -17,6 +17,7 @@ _PAGES = [
     "/viewer/notifications",
     "/viewer/soundboard",
     "/viewer/profile",
+    "/viewer/accounts",
     "/admin/",
     "/admin/pending-clips",
     "/admin/soundboard",

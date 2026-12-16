@@ -60,12 +60,12 @@ uv run uvicorn chatbot2k.main:app --host 0.0.0.0 --port 8080 --reload
 
 ### Logging In with Discord (Optional)
 
-Viewers log in to the web interface with Twitch. To let them log in with Discord, too (to see and delete their data
-on the privacy page, and to link their Discord account to their Twitch account), set up OAuth2 for the bot's Discord
-application in the [Discord Developer Portal](https://discord.com/developers/applications): under **OAuth2**, add the
-redirect URL (`https://<your domain>/auth/discord/callback`), then set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`
-and `DISCORD_REDIRECT_URI` (see `.env.example`). Without them, the Discord login isn't offered. Only the `identify`
-scope is used, and Discord's tokens are revoked right after the login.
+Viewers log in to the web interface with Twitch. To let them log in with Discord, too (to see and delete their data on
+the privacy page, and to connect their Discord and Twitch accounts on the connected accounts page), set up OAuth2 for
+the bot's Discord application in the [Discord Developer Portal](https://discord.com/developers/applications): under
+**OAuth2**, add the redirect URL (`https://<your domain>/auth/discord/callback`), then set `DISCORD_CLIENT_ID`,
+`DISCORD_CLIENT_SECRET` and `DISCORD_REDIRECT_URI` (see `.env.example`). Without them, the Discord login isn't offered.
+Only the `identify` scope is used, and Discord's tokens are revoked right after the login.
 
 ### Development Tools
 

@@ -14,6 +14,7 @@ from twitchAPI.type import InvalidRefreshTokenException
 from chatbot2k import dependencies
 from chatbot2k.app_state import AppState
 from chatbot2k.config import Config
+from chatbot2k.config import DiscordOAuthSettings
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import AccountLink
 from chatbot2k.database.tables import DiscordLogin
@@ -27,6 +28,7 @@ from chatbot2k.routes.auth_constants import SESSION_COOKIE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.utils import auth
+from chatbot2k.utils.twitch import TwitchUserInfo
 
 
 def _make_database(
@@ -207,6 +209,7 @@ async def test_discord_session_is_never_the_broadcaster(monkeypatch: pytest.Monk
         return {}
 
     monkeypatch.setattr(dependencies, "get_twitch_user_info_by_ids", _no_twitch_users)
+    _broadcaster_is(monkeypatch, "12345")
     app_state: Final = _make_app_state(discord_login=_DISCORD_LOGIN, link=_LINK)
     request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "999", platform="discord"))
 
@@ -215,3 +218,104 @@ async def test_discord_session_is_never_the_broadcaster(monkeypatch: pytest.Monk
     assert context.is_broadcaster is False
     assert context.current_user is not None and context.current_user.id == "12345"
     assert context.viewer is not None and context.viewer.display_name == "Alice"
+
+
+def _broadcaster_is(monkeypatch: pytest.MonkeyPatch, twitch_user_id: str) -> None:
+    """The broadcaster's Twitch account, as the app's token finds it (no Twitch API calls)."""
+
+    async def _get_twitch_user_by_login(login: str, app_state: object) -> TwitchUserInfo:
+        return TwitchUserInfo(id=twitch_user_id, login=login, display_name=login, profile_image_url="")
+
+    async def _no_twitch_users(user_ids: list[str], app_state: object) -> dict[str, object]:
+        return {}
+
+    monkeypatch.setattr(dependencies, "get_twitch_user_by_login", _get_twitch_user_by_login)
+    monkeypatch.setattr(dependencies, "get_twitch_user_info_by_ids", _no_twitch_users)
+
+
+def _twitch_session_of_the_broadcaster(monkeypatch: pytest.MonkeyPatch, *, broadcaster: bool) -> None:
+    async def _is_user_broadcaster(app_state: object, user_id: str) -> bool:
+        return broadcaster
+
+    async def _profile_image_url(app_state: object, user_id: str) -> Optional[str]:
+        return None
+
+    monkeypatch.setattr(dependencies, "is_user_broadcaster", _is_user_broadcaster)
+    monkeypatch.setattr(dependencies, "get_user_profile_image_url", _profile_image_url)
+
+
+def _with_discord_login(app_state: AppState, available: bool) -> None:
+    app_state.config._discord_oauth_settings = (  # type: ignore[reportPrivateUsage]
+        DiscordOAuthSettings(client_id="id", client_secret="secret", redirect_uri="http://testserver/cb")
+        if available
+        else None
+    )
+
+
+@pytest.mark.asyncio
+async def test_broadcaster_with_a_discord_login_is_told_the_admin_area_needs_twitch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _broadcaster_is(monkeypatch, "12345")
+    app_state: Final = _make_app_state(discord_login=_DISCORD_LOGIN, link=_LINK)
+    request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "999", platform="discord"))
+
+    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+
+    assert context.admin_needs_twitch_login is True
+    assert context.is_broadcaster is False
+
+
+@pytest.mark.asyncio
+async def test_other_viewers_with_a_discord_login_get_no_admin_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    _broadcaster_is(monkeypatch, "1")
+    app_state: Final = _make_app_state(discord_login=_DISCORD_LOGIN, link=_LINK)
+    request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "999", platform="discord"))
+
+    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+
+    assert context.admin_needs_twitch_login is False
+
+
+@pytest.mark.asyncio
+async def test_unlinked_discord_login_gets_no_admin_hint_and_can_connect_twitch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _broadcaster_is(monkeypatch, "12345")
+    app_state: Final = _make_app_state(discord_login=_DISCORD_LOGIN)
+    request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "999", platform="discord"))
+
+    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+
+    assert context.admin_needs_twitch_login is False
+    assert context.connectable_platform == LoginPlatform.TWITCH
+
+
+@pytest.mark.asyncio
+async def test_broadcaster_with_a_twitch_login_gets_admin_and_no_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    _twitch_session_of_the_broadcaster(monkeypatch, broadcaster=True)
+    app_state: Final = _make_app_state(_token_set("12345"), link=_LINK)
+    request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "12345", platform="twitch"))
+
+    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+
+    assert context.is_broadcaster is True
+    assert context.admin_needs_twitch_login is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("linked", "discord_login_available", "expected"),
+    [(False, True, LoginPlatform.DISCORD), (False, False, None), (True, True, None)],
+)
+async def test_twitch_login_can_connect_discord(
+    monkeypatch: pytest.MonkeyPatch, linked: bool, discord_login_available: bool, expected: Optional[LoginPlatform]
+) -> None:
+    _twitch_session_of_the_broadcaster(monkeypatch, broadcaster=False)
+    app_state: Final = _make_app_state(_token_set("12345"), link=_LINK if linked else None)
+    _with_discord_login(app_state, discord_login_available)
+    request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "12345", platform="twitch"))
+
+    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+
+    assert context.connectable_platform == expected

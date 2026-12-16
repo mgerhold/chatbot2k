@@ -223,6 +223,18 @@ def common_context(app_state: E2EAppState) -> CommonContext:
         viewer=viewer,
         profile_image_url=None,
         is_broadcaster=app_state.is_signed_in and app_state.viewer is None,
+        connectable_platform=(
+            None
+            if viewer is None
+            else LoginPlatform.TWITCH
+            if viewer.twitch is None
+            else LoginPlatform.DISCORD
+            if viewer.discord is None
+            else None
+        ),
+        admin_needs_twitch_login=(
+            viewer is not None and viewer.logged_in_with == LoginPlatform.DISCORD and viewer.twitch == BROADCASTER
+        ),
         pending_clips_count=app_state.database.get_number_of_pending_soundboard_clips(),
         unread_notifications_count=0,
         total_notifications_count=0,

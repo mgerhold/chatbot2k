@@ -156,9 +156,7 @@ def test_discord_login_without_twitch_account(page: Page, data: E2EData, e2e_sta
 
     accounts = page.get_by_test_id("privacy-accounts")
     expect(accounts.get_by_test_id("account-discord")).to_contain_text("Streamer on Discord")
-    expect(accounts.get_by_role("link", name="Link Twitch account")).to_have_attribute(
-        "href", "/auth/twitch/login?link=1"
-    )
+    expect(accounts.get_by_role("link", name="Manage connected accounts")).to_have_attribute("href", "/viewer/accounts")
     expect(page.get_by_test_id("privacy-no-twitch")).to_be_visible()
     expect(page.get_by_test_id("privacy-email")).to_have_count(0)
     expect(page.get_by_role("link", name="Suggest clips")).to_have_count(0)
@@ -180,24 +178,7 @@ def test_linked_discord_login_shows_the_twitch_data(page: Page, data: E2EData, e
     _sign_in_with_discord(e2e_state, data, linked=True)
     page.goto("/viewer/privacy")
 
-    expect(page.get_by_test_id("account-twitch")).to_contain_text("Linked to your Discord account")
+    expect(page.get_by_test_id("account-twitch")).to_contain_text("Connected to your Discord account")
     expect(page.get_by_test_id("privacy-email")).to_contain_text("me@example.com")
     expect(page.get_by_role("link", name="Suggest clips").first).to_be_visible()
     assert_accessible(page)
-
-
-def test_unlink_accounts(page: Page, data: E2EData) -> None:
-    _link(data)
-    page.goto("/viewer/privacy")
-    accounts = page.get_by_test_id("privacy-accounts")
-    expect(accounts.get_by_test_id("account-discord")).to_contain_text("Linked to your Twitch account")
-
-    accounts.get_by_role("button", name="Unlink").click()
-    dialog = page.get_by_role("dialog", name="Unlink your accounts?")
-    expect(dialog).to_be_visible()
-    assert_accessible(page)
-    dialog.get_by_role("button", name="Unlink").click()
-
-    expect(page.get_by_test_id("privacy-notice")).to_contain_text("Accounts unlinked")
-    expect(accounts.get_by_role("link", name="Link Discord account")).to_be_visible()
-    assert data.database.get_account_link(twitch_user_id=BROADCASTER.id) is None

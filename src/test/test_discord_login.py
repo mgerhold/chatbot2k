@@ -163,6 +163,16 @@ def test_cancelled_login_goes_back_to_the_login_page(client: TestClient, databas
     assert database.get_discord_login(discord_user_id="900") is None
 
 
+def test_cancelled_linking_goes_back_to_the_connected_accounts(client: TestClient, database: Database) -> None:
+    _twitch_session(client, database)
+    state = _start_login(client, "?link=1")
+
+    response = client.get(f"/auth/discord/callback?error=access_denied&state={state}")
+
+    assert response.headers["location"].endswith("/viewer/accounts")
+    assert database.get_account_link(twitch_user_id="7") is None
+
+
 def test_link_to_the_logged_in_twitch_account(
     client: TestClient, database: Database, app_state: SimpleNamespace
 ) -> None:
@@ -172,7 +182,7 @@ def test_link_to_the_logged_in_twitch_account(
 
     response = client.get(f"/auth/discord/callback?code=c&state={state}")
 
-    assert response.headers["location"].endswith("/viewer/privacy?message=accounts_linked")
+    assert response.headers["location"].endswith("/viewer/accounts?message=accounts_connected")
     link = database.get_account_link(twitch_user_id="7")
     assert link is not None and link.discord_user_id == "900" and link.discord_username == "viewer_dc"
     # Still the Twitch session, now with the Discord account.
@@ -197,7 +207,7 @@ def test_link_conflict(client: TestClient, database: Database) -> None:
 
     response = client.get(f"/auth/discord/callback?code=c&state={state}")
 
-    assert response.headers["location"].endswith("?message=link_conflict")
+    assert response.headers["location"].endswith("/viewer/accounts?message=accounts_conflict")
     assert database.get_account_link(twitch_user_id="7") is None
 
 
