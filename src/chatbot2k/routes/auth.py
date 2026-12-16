@@ -164,13 +164,32 @@ def _build_logged_in_response(request: Request, app_state: AppState, session_jwt
     return response
 
 
+def _cancelled_login_response(request: Request, state: str) -> Response:
+    expected_state: Final = request.cookies.get(OAUTH_STATE_COOKIE)
+    if expected_state is None or not secrets.compare_digest(state, expected_state):
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail="OAuth state mismatch")
+    is_linking: Final = request.cookies.get(ACCOUNT_LINK_COOKIE) == "1"
+    response: Final = RedirectResponse(
+        request.url_for("viewer_accounts") if is_linking else request.url_for("login"),
+        status_code=HTTPStatus.SEE_OTHER,
+    )
+    response.delete_cookie(key=OAUTH_STATE_COOKIE, path="/auth/twitch")
+    response.delete_cookie(key=POST_LOGIN_REDIRECT_COOKIE, path="/auth/twitch")
+    response.delete_cookie(key=ACCOUNT_LINK_COOKIE, path="/auth/twitch")
+    return response
+
+
 @router.get("/callback")
 async def twitch_callback(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     code: Optional[str] = None,
     state: Optional[str] = None,
+    error: Optional[str] = None,
 ) -> Response:
+    if error is not None and state is not None:
+        # E.g. "Cancel" on Twitch's page: back to where the login (or connecting the account) started.
+        return _cancelled_login_response(request, state)
     if state is None or code is None:
         raise HTTPException(
             status_code=HTTPStatus.BAD_REQUEST,
