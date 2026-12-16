@@ -27,6 +27,7 @@ _PAGES = [
     "/admin/entrance-sounds",
     "/admin/automatic-shoutouts",
     "/admin/event-actions",
+    "/admin/twitch-channel",
 ]
 
 _FOCUS_IN_SHEET_OR_BROWSER_UI = " || ".join(

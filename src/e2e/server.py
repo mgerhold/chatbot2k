@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Final
 from typing import Optional
 from typing import final
+from typing import override
 from uuid import UUID
 
 import uvicorn
@@ -23,8 +24,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from chatbot2k import main
+from chatbot2k.channel_connection import REQUIRED_SCOPES
+from chatbot2k.channel_connection import ChannelConnectionManager
+from chatbot2k.channel_connection import TokenInfo
+from chatbot2k.channel_connection import TokenPair
+from chatbot2k.channel_connection import TwitchOAuth
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.config import DiscordOAuthSettings
+from chatbot2k.config import Environment
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import NotAuthenticatedException
 from chatbot2k.dependencies import get_app_state
@@ -66,11 +73,55 @@ class CallRecorder:
 
 
 @final
+class E2ETwitchOAuth(TwitchOAuth):
+    """Twitch for connecting the channel: its consent page sends the browser straight back to the callback, and every
+    token belongs to the broadcaster."""
+
+    def __init__(self) -> None:
+        self.revoked: list[str] = []
+
+    @override
+    def authorize_url(self, state: str) -> str:
+        return f"/admin/twitch-channel/callback?code=e2e-code&state={state}"
+
+    @override
+    async def exchange_code(self, code: str) -> TokenPair:
+        return TokenPair(access_token="e2e-access", refresh_token="e2e-refresh")  # noqa: S106 (not real tokens)
+
+    @override
+    async def validate(self, access_token: str) -> Optional[TokenInfo]:
+        return TokenInfo(
+            user_id=BROADCASTER.id,
+            login=BROADCASTER.login,
+            scopes=frozenset(scope.value for scope in REQUIRED_SCOPES),
+        )
+
+    @override
+    async def refresh(self, refresh_token: str) -> Optional[TokenPair]:
+        return None
+
+    @override
+    async def revoke(self, access_token: str) -> None:
+        self.revoked.append(access_token)
+
+
+def _channel_connection(database: Database) -> ChannelConnectionManager:
+    return ChannelConnectionManager(
+        database=database,
+        oauth=E2ETwitchOAuth(),
+        channel=BROADCASTER.login,
+        client_id="e2e",
+        client_secret="e2e",  # noqa: S106 (not a real secret)
+    )
+
+
+@final
 class E2EAppState:
     """The parts of `AppState` that the web routes use. The tests swap the database for a fresh one per test."""
 
     config: Final = SimpleNamespace(
         twitch_channel=BROADCASTER.login,
+        environment=Environment.DEVELOPMENT,
         smtp_settings=None,
         # Logging in with Discord is offered (but never reaches Discord in the tests).
         discord_oauth_settings=DiscordOAuthSettings(
@@ -82,6 +133,7 @@ class E2EAppState:
 
     def __init__(self, database: Database) -> None:
         self.database = database
+        self.channel_connection = _channel_connection(database)
         self.soundboard_state_event_queues: dict[UUID, asyncio.Queue[SoundboardStateEvent]] = {}
         self.is_shutting_down: Final = asyncio.Event()
         self.entrance_sound_handler = CallRecorder()
@@ -109,6 +161,7 @@ class E2EAppState:
 
     def reset(self, database: Database) -> None:
         self.database = database
+        self.channel_connection = _channel_connection(database)
         self.entrance_sound_handler = CallRecorder()
         self.automatic_shoutout_handler = CallRecorder()
         self._is_soundboard_enabled = True

@@ -1,0 +1,79 @@
+{% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/badges.html" import pill %}
+{% from "components/feedback.html" import alert %}
+{% from "components/overlays.html" import confirm_dialog %}
+
+{% block title %}{{ bot_name }} — Twitch Channel{% endblock %}
+
+{% block dashboard_content %}
+<div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Broadcaster / Workspace</p>
+        <h1 class="text-h1 lg:text-display">Twitch Channel</h1>
+        <p class="text-fg-secondary">Connect your channel so the bot can manage channel point rewards and fulfill or refund
+            their redemptions.</p>
+    </header>
+
+    {%- if notice %}
+    <div data-testid="twitch-channel-notice">{{ alert(notice.title, notice.message, tone=notice.tone) }}</div>
+    {%- endif %}
+
+    <section class="card flex flex-col gap-4" aria-labelledby="connection-heading" data-testid="twitch-channel-status"
+             data-state="{{ state }}">
+        <div class="flex flex-wrap items-center gap-3">
+            <h2 class="mr-auto flex items-center gap-2 text-h3" id="connection-heading">
+                {{ icon("shield", class="flex-none text-accent") }}<span>Connection</span>
+            </h2>
+            {%- if state == "connected" %}{{ pill("Connected", tone="success", icon_name="check") }}
+            {%- elif state == "needs_reconnect" %}{{ pill("Reconnect needed", tone="danger", icon_name="alert") }}
+            {%- elif state == "not_connected" %}{{ pill("Not connected") }}
+            {%- else %}{{ pill("Not set up", tone="warning") }}{% endif %}
+        </div>
+
+        {%- if state == "not_set_up" %}
+        <p class="text-fg-secondary">Connecting the channel isn't set up on the server yet:</p>
+        <ol class="flex list-decimal flex-col gap-2 pl-5 text-fg-secondary">
+            <li>In the <a class="link" href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">Twitch
+                developer console</a>, add this OAuth redirect URL to the bot's app (the one of <code
+                class="font-mono">TWITCH_CLIENT_ID</code>):
+                <code class="block font-mono text-small break-all text-fg" data-testid="callback-url">{{ callback_url }}</code></li>
+            <li>Set <code class="font-mono">TWITCH_CHANNEL_CONNECTION_REDIRECT_URI</code> to the same URL and restart the
+                bot.</li>
+        </ol>
+
+        {%- elif state == "not_connected" %}
+        <p class="text-fg-secondary">You'll be sent to Twitch. Log in as <strong class="text-fg">{{ channel }}</strong>
+            and allow the bot to manage your channel point rewards and redemptions.</p>
+        <div>{{ button("Connect with Twitch", variant="primary", href=request.app.url_path_for("connect_twitch_channel")) }}</div>
+
+        {%- else %}
+        {%- if state == "needs_reconnect" %}
+        {{ alert("The connection stopped working", error ~ " Features that need it are paused until you connect again.", tone="danger") }}
+        {%- endif %}
+        <dl class="grid gap-3 sm:grid-cols-2" data-testid="twitch-channel-details">
+            {%- for detail in details %}
+            <div class="flex min-w-0 flex-col gap-1">
+                <dt class="text-small text-fg-secondary">{{ detail.label }}</dt>
+                <dd class="break-words">{% if detail.iso %}<time datetime="{{ detail.iso }}">{{ detail.value }}</time>{% else %}{{ detail.value }}{% endif %}</dd>
+            </div>
+            {%- endfor %}
+        </dl>
+        <div class="flex flex-wrap gap-3">
+            {%- if state == "needs_reconnect" %}
+            {{ button("Reconnect", variant="primary", href=request.app.url_path_for("connect_twitch_channel")) }}
+            {%- endif %}
+            {{ button("Disconnect", variant="danger", attrs={"data-dialog-open": "disconnect-twitch-channel-dialog",
+                                                             "aria-haspopup": "dialog"}) }}
+        </div>
+        {%- endif %}
+    </section>
+</div>
+
+{%- if state in ("connected", "needs_reconnect") %}
+{{ confirm_dialog("disconnect-twitch-channel-dialog", "Disconnect the channel?",
+                  "The bot can no longer manage channel point rewards or their redemptions until you connect again.",
+                  request.app.url_path_for("disconnect_twitch_channel"), "Disconnect", htmx=False) }}
+{%- endif %}
+{% endblock %}

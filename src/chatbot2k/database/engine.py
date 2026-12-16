@@ -47,6 +47,7 @@ from chatbot2k.database.tables import ScriptStore
 from chatbot2k.database.tables import SoundboardCommand
 from chatbot2k.database.tables import StaticCommand
 from chatbot2k.database.tables import Translation
+from chatbot2k.database.tables import TwitchChannelConnection
 from chatbot2k.database.tables import TwitchTokenSet
 from chatbot2k.database.tables import UserProfile
 from chatbot2k.models.parameterized_command import ParameterizedCommand as ParameterizedCommandModel
@@ -1154,6 +1155,23 @@ class Database:
                 login.logged_in_at = logged_in_at
             s.add(login)
             s.commit()
+
+    def get_twitch_channel_connection(self) -> Optional[TwitchChannelConnection]:
+        with self._session() as s:
+            return s.get(TwitchChannelConnection, 1)
+
+    def save_twitch_channel_connection(self, connection: TwitchChannelConnection) -> None:
+        """Adds the connection, or replaces the existing one."""
+        with self._session() as s:
+            s.merge(connection)
+            s.commit()
+
+    def delete_twitch_channel_connection(self) -> None:
+        with self._session() as s:
+            connection: Final = s.get(TwitchChannelConnection, 1)
+            if connection is not None:
+                s.delete(connection)
+                s.commit()
 
     def get_discord_login(self, *, discord_user_id: str) -> Optional[DiscordLogin]:
         with self._session() as s:

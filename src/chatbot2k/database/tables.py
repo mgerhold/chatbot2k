@@ -291,3 +291,21 @@ class AccountLink(SQLModel, table=True):
     discord_username: str
     discord_display_name: str
     linked_at: datetime
+
+
+@final
+class TwitchChannelConnection(SQLModel, table=True):
+    """The broadcaster's Twitch account, connected to the bot's own Twitch app (`TWITCH_CLIENT_ID`), so that the bot
+    can manage channel point rewards and their redemptions. There is at most one row."""
+
+    id: int = Field(default=1, primary_key=True)
+    twitch_user_id: str
+    twitch_login: str
+    access_token: str
+    refresh_token: str
+    scopes: str  # Separated by spaces.
+    connected_at: datetime
+    last_validated_at: datetime
+    last_refreshed_at: Optional[datetime]
+    # Set when the authorization was revoked or expired: the broadcaster has to connect again.
+    error: Optional[str]

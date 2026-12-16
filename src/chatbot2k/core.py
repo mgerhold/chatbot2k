@@ -219,6 +219,7 @@ async def run_main_loop(app_state: AppState) -> None:
             task_group.create_task(monitored_streams.run())
 
         task_group.create_task(app_state.tts_player.run())
+        task_group.create_task(app_state.channel_connection.run())
 
         while active_participant_indices:
             i, chat_message = await queue.get()

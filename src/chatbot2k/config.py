@@ -73,6 +73,7 @@ class Config:
         self._twitch_chatbot_web_interface_client_id: Optional[str] = None
         self._twitch_chatbot_web_interface_client_secret: Optional[str] = None
         self._twitch_redirect_uri: Optional[str] = None
+        self._twitch_channel_connection_redirect_uri: Optional[str] = None
         self._twitch_eventsub_public_url: Optional[str] = None
         self._twitch_eventsub_listen_port: Optional[int] = None
         self._twitch_eventsub_secret: Optional[str] = None
@@ -110,6 +111,9 @@ class Config:
             "TWITCH_CHATBOT_WEB_INTERFACE_CLIENT_SECRET"
         )
         self._twitch_redirect_uri = get_environment_variable_or_raise("TWITCH_REDIRECT_URI")
+        self._twitch_channel_connection_redirect_uri = get_environment_variable_or_default(
+            "TWITCH_CHANNEL_CONNECTION_REDIRECT_URI", None
+        )
         self._twitch_eventsub_public_url = get_environment_variable_or_raise("TWITCH_EVENTSUB_PUBLIC_URL")
         self._twitch_eventsub_listen_port = int(get_environment_variable_or_raise("TWITCH_EVENTSUB_LISTEN_PORT"))
         self._twitch_eventsub_secret = get_environment_variable_or_raise("TWITCH_EVENTSUB_SECRET")
@@ -201,6 +205,12 @@ class Config:
         if self._twitch_redirect_uri is None:
             raise AssertionError("Twitch redirect URI is not set. This should not happen.")
         return self._twitch_redirect_uri
+
+    @property
+    def twitch_channel_connection_redirect_uri(self) -> Optional[str]:
+        """Where Twitch sends the broadcaster back after connecting their channel to the bot's app (`TWITCH_CLIENT_ID`),
+        or `None` if connecting the channel isn't set up."""
+        return self._twitch_channel_connection_redirect_uri
 
     @property
     def twitch_eventsub_public_url(self) -> str:

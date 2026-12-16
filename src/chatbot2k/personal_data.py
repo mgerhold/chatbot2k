@@ -56,7 +56,14 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
 )
 
 # Columns that look like user data, but aren't, with the reason.
-NOT_PERSONAL_DATA_COLUMNS: Final[dict[str, str]] = {}
+_CHANNEL_CONNECTION_REASON: Final = (
+    "The broadcaster's own channel, connected to the bot in the admin area (Twitch Channel), where the broadcaster "
+    + "can disconnect it, which deletes it."
+)
+NOT_PERSONAL_DATA_COLUMNS: Final[dict[str, str]] = {
+    "twitchchannelconnection.twitch_user_id": _CHANNEL_CONNECTION_REASON,
+    "twitchchannelconnection.twitch_login": _CHANNEL_CONNECTION_REASON,
+}
 
 # Data about a user that is deliberately kept after "Delete everything", with the reason. Shown on the privacy page.
 KEPT_AFTER_DELETION: Final = (

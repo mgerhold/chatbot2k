@@ -21,6 +21,7 @@ from chatbot2k.utils.regular_expressions import parse_regular_expression
 if TYPE_CHECKING:
     # We have to avoid circular imports, so we use a string annotation below.
     from chatbot2k.automatic_shoutouts import AutomaticShoutoutHandler
+    from chatbot2k.channel_connection import ChannelConnectionManager
     from chatbot2k.command_handlers.command_handler import CommandHandler
     from chatbot2k.entrance_sounds import EntranceSoundHandler
     from chatbot2k.models.overlay_event import OverlayEvent
@@ -120,6 +121,11 @@ class AppState(ABC):
     @abstractmethod
     def tts_audio_store(self) -> TtsAudioStore:
         """Synthesized audio the overlay can fetch from `/overlay/tts/<id>.wav`."""
+
+    @property
+    @abstractmethod
+    def channel_connection(self) -> ChannelConnectionManager:
+        """The broadcaster's Twitch channel, connected to the bot's app (for channel point rewards)."""
 
     @property
     @abstractmethod
