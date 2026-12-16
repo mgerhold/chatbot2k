@@ -23,20 +23,25 @@ from fastapi.responses import RedirectResponse
 from fastapi.responses import Response
 from twitchAPI.helper import first
 from twitchAPI.oauth import UserAuthenticator
+from twitchAPI.oauth import revoke_token
 from twitchAPI.twitch import Twitch
 
 from chatbot2k.app_state import AppState
 from chatbot2k.config import Environment
 from chatbot2k.dependencies import get_app_state
-from chatbot2k.dependencies import get_current_user
+from chatbot2k.dependencies import get_current_viewer
+from chatbot2k.routes.auth_constants import ACCOUNT_LINK_COOKIE
 from chatbot2k.routes.auth_constants import JWT_ALG
 from chatbot2k.routes.auth_constants import JWT_EXPIRY_DAYS
 from chatbot2k.routes.auth_constants import OAUTH_STATE_COOKIE
 from chatbot2k.routes.auth_constants import POST_LOGIN_REDIRECT_COOKIE
 from chatbot2k.routes.auth_constants import SCOPES
 from chatbot2k.routes.auth_constants import SESSION_COOKIE
+from chatbot2k.routes.privacy import link_accounts
+from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
-from chatbot2k.utils.auth import revoke_and_delete_twitch_tokens
+from chatbot2k.types.user_info import Viewer
+from chatbot2k.utils.auth import end_login
 from chatbot2k.utils.redirects import get_safe_redirect_target
 
 logger: Final = logging.getLogger(__name__)
@@ -93,6 +98,7 @@ async def _get_or_create_login_state(state: str) -> tuple[_LoginState, bool]:
 async def twitch_login(
     app_state: Annotated[AppState, Depends(get_app_state)],
     next: Optional[str] = None,  # The page to redirect to after logging in.
+    link: bool = False,  # Link the Twitch account to the logged-in Discord account instead of logging in.
 ) -> Response:
     state: Final = secrets.token_urlsafe(32)
     url: Final = _build_authorize_url(app_state, state)
@@ -107,6 +113,18 @@ async def twitch_login(
         samesite="lax",
         path="/auth/twitch",
     )
+    if link:
+        response.set_cookie(
+            key=ACCOUNT_LINK_COOKIE,
+            value="1",
+            max_age=600,
+            httponly=True,
+            secure=app_state.config.environment == Environment.PRODUCTION,
+            samesite="lax",
+            path="/auth/twitch",
+        )
+    else:
+        response.delete_cookie(key=ACCOUNT_LINK_COOKIE, path="/auth/twitch")
     redirect_target: Final = get_safe_redirect_target(next)
     if redirect_target is None:
         # Don't use a redirect target left over from a previous, unfinished login.
@@ -133,6 +151,7 @@ def _build_logged_in_response(request: Request, app_state: AppState, session_jwt
     )
     response.delete_cookie(key=OAUTH_STATE_COOKIE, path="/auth/twitch")
     response.delete_cookie(key=POST_LOGIN_REDIRECT_COOKIE, path="/auth/twitch")
+    response.delete_cookie(key=ACCOUNT_LINK_COOKIE, path="/auth/twitch")
     response.set_cookie(
         key=SESSION_COOKIE,
         value=session_jwt,
@@ -179,9 +198,15 @@ async def twitch_callback(
             detail="OAuth state mismatch or missing code",
         )
 
+    # Linking: the Twitch account joins the logged-in Discord account (whose session stays).
+    viewer: Final = get_current_viewer(request, app_state) if request.cookies.get(ACCOUNT_LINK_COOKIE) else None
+    discord_to_link: Final = (
+        viewer.discord if viewer is not None and viewer.logged_in_with == LoginPlatform.DISCORD else None
+    )
+
     try:
 
-        async def _do_login() -> str:
+        async def _do_login() -> str | Response:
             twitch: Final = await Twitch(
                 app_state.config.twitch_chatbot_web_interface_client_id,
                 app_state.config.twitch_chatbot_web_interface_client_secret,
@@ -204,6 +229,22 @@ async def twitch_callback(
                         detail="Failed to retrieve user information from Twitch",
                     )
 
+                if discord_to_link is not None:
+                    # The Twitch tokens aren't needed: the session stays a Discord login.
+                    try:
+                        await revoke_token(app_state.config.twitch_chatbot_web_interface_client_id, access_token)
+                    except Exception:
+                        logger.exception("Failed to revoke the Twitch token after linking accounts.")
+                    response: Final = link_accounts(
+                        request,
+                        app_state,
+                        twitch=UserInfo(id=user.id, login=user.login, display_name=user.display_name),
+                        discord=discord_to_link,
+                    )
+                    response.delete_cookie(key=OAUTH_STATE_COOKIE, path="/auth/twitch")
+                    response.delete_cookie(key=ACCOUNT_LINK_COOKIE, path="/auth/twitch")
+                    return response
+
                 now: Final = datetime.now(UTC)
                 expires_at: Final = now + timedelta(days=JWT_EXPIRY_DAYS)
                 expires_at_timestamp: Final = int(expires_at.timestamp())
@@ -215,7 +256,11 @@ async def twitch_callback(
                     expires_at=expires_at_timestamp,
                 )
 
+                app_state.database.update_account_link_names(
+                    twitch_user_id=user.id, twitch_login=user.login, twitch_display_name=user.display_name
+                )
                 payload: Final = {
+                    "platform": LoginPlatform.TWITCH.value,
                     "sub": user.id,
                     "login": user.login,
                     "display_name": user.display_name,
@@ -232,9 +277,12 @@ async def twitch_callback(
             finally:
                 await twitch.close()
 
-        session_jwt: Final = await _do_login()
-        login_state.session_jwt = session_jwt
-        return _build_logged_in_response(request, app_state, session_jwt)
+        result: Final = await _do_login()
+        if isinstance(result, Response):
+            login_state.error = "The accounts were linked by another request."
+            return result
+        login_state.session_jwt = result
+        return _build_logged_in_response(request, app_state, result)
     except Exception as e:
         logger.exception("Error during Twitch OAuth callback")
         login_state.error = str(e)
@@ -245,12 +293,12 @@ async def twitch_callback(
 
 @router.get("/logout")
 async def twitch_logout(
-    current_user: Annotated[Optional[UserInfo], Depends(get_current_user)],
+    viewer: Annotated[Optional[Viewer], Depends(get_current_viewer)],
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> Response:
-    """Logout endpoint that revokes tokens and clears the session cookie."""
-    if current_user is not None:
-        await revoke_and_delete_twitch_tokens(app_state, current_user.id)
+    """Logs out (Twitch or Discord logins): ends the sessions on every device and clears the session cookie."""
+    if viewer is not None:
+        await end_login(app_state, viewer)
 
     response: Final = RedirectResponse("/", status_code=HTTPStatus.FOUND)
     response.delete_cookie(

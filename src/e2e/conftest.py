@@ -96,7 +96,7 @@ def e2e_server(e2e_state: E2EAppState, e2e_clips_directory: Path) -> Iterator[Ba
     with pytest.MonkeyPatch.context() as patch:
         # The error page handlers look these up themselves instead of using dependencies.
         patch.setattr(main, "get_app_state", lambda: e2e_state)
-        patch.setattr(main, "get_current_user", _signed_out)
+        patch.setattr(main, "get_current_viewer", _signed_out)
         patch.setattr(main, "get_common_context", _common_context)
         # There is no Twitch or Discord either: the users and channels come from the test data.
         patch.setattr(admin, "get_twitch_user_info_by_ids", _twitch_users_by_ids)

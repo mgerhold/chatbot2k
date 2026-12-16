@@ -12,6 +12,7 @@ from pydantic import computed_field
 
 from chatbot2k.personal_data import PersonalData
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 
 
 class CommonContext(BaseModel):
@@ -20,12 +21,15 @@ class CommonContext(BaseModel):
     bot_name: str
     author_name: str
     copyright_year: int
+    # The Twitch account of whoever is logged in (see `get_current_user`).
     current_user: Optional[UserInfo]
     profile_image_url: Optional[str]
     is_broadcaster: bool
     pending_clips_count: int
     unread_notifications_count: int
     total_notifications_count: int
+    # Whoever is logged in, with Twitch or Discord (`None` if nobody is).
+    viewer: Optional[Viewer] = None
 
 
 @final
@@ -41,6 +45,8 @@ class LoginContext(CommonContext):
     model_config = ConfigDict(frozen=True)
 
     twitch_login_url: str
+    # `None` if logging in with Discord isn't set up.
+    discord_login_url: Optional[str] = None
 
 
 @final
@@ -433,6 +439,10 @@ class ViewerPrivacyContext(ViewerContext):
     dates: PrivacyPageDates
     # What is kept after deleting (see `KEPT_AFTER_DELETION`).
     kept_after_deletion: list[str]
+    # The same as `viewer`, which is optional in every other context.
+    logged_in_viewer: Viewer
+    # Whether logging in with Discord (and so linking a Discord account) is set up.
+    discord_login_available: bool
     notice: Optional[ProfileNotice] = None
 
 

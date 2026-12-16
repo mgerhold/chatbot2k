@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from functools import cache
 from http import HTTPStatus
@@ -21,7 +22,10 @@ from chatbot2k.routes.auth_constants import JWT_ALG
 from chatbot2k.routes.auth_constants import SESSION_COOKIE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.user_info import DiscordUserInfo
+from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.assets import asset_url
 from chatbot2k.utils.auth import get_authenticated_twitch_client
 from chatbot2k.utils.auth import get_broadcaster_id
@@ -31,6 +35,9 @@ from chatbot2k.utils.auth import is_user_moderator
 from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPT_ATTRIBUTE
 from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPTED_FORMATS
 from chatbot2k.utils.mime_types import MAX_CLIP_UPLOAD_SIZE_MEGABYTES
+from chatbot2k.utils.twitch import get_twitch_user_info_by_ids
+
+logger: Final = logging.getLogger(__name__)
 
 
 @cache
@@ -55,11 +62,11 @@ def get_templates() -> Jinja2Templates:
     return templates
 
 
-def get_current_user(
+def get_current_viewer(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-) -> Optional[UserInfo]:
-    """Extract user information from JWT cookie if present and valid."""
+) -> Optional[Viewer]:
+    """Whoever is logged in (from the session cookie), with their linked account, or `None`."""
     session_token: Final = request.cookies.get(SESSION_COOKIE)
     if session_token is None:
         return None
@@ -79,17 +86,57 @@ def get_current_user(
         display_name: Final = payload.get("display_name")
         if not isinstance(display_name, str):
             raise ValueError("Invalid 'display_name' claim in JWT payload")
-        if app_state.database.get_twitch_token_set(user_id=sub) is None:
-            # The JWT may outlive the stored Twitch tokens (e.g. after a logout
-            # on another device). Treat such a session as expired.
-            return None
-        return UserInfo(
-            id=sub,
-            login=login,
-            display_name=display_name,
-        )
+        # Sessions from before the Discord login have no platform claim: they are Twitch logins.
+        platform: Final = LoginPlatform(payload.get("platform", LoginPlatform.TWITCH))
     except (jwt.InvalidTokenError, KeyError, ValueError):
         return None
+
+    # The JWT may outlive the login (e.g. after a logout on another device). Treat such a session as expired.
+    match platform:
+        case LoginPlatform.TWITCH:
+            if app_state.database.get_twitch_token_set(user_id=sub) is None:
+                return None
+            link = app_state.database.get_account_link(twitch_user_id=sub)
+            return Viewer(
+                logged_in_with=platform,
+                twitch=UserInfo(id=sub, login=login, display_name=display_name),
+                discord=(
+                    None
+                    if link is None
+                    else DiscordUserInfo(
+                        id=link.discord_user_id,
+                        username=link.discord_username,
+                        display_name=link.discord_display_name,
+                    )
+                ),
+            )
+        case LoginPlatform.DISCORD:
+            if app_state.database.get_discord_login(discord_user_id=sub) is None:
+                return None
+            link = app_state.database.get_account_link(discord_user_id=sub)
+            return Viewer(
+                logged_in_with=platform,
+                twitch=(
+                    None
+                    if link is None
+                    else UserInfo(
+                        id=link.twitch_user_id,
+                        login=link.twitch_login,
+                        display_name=link.twitch_display_name,
+                    )
+                ),
+                discord=DiscordUserInfo(id=sub, username=login, display_name=display_name),
+            )
+
+
+def get_current_user(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> Optional[UserInfo]:
+    """The Twitch account of whoever is logged in: the one they logged in with, or the one linked to their Discord
+    account. The viewer area's Twitch features (notifications, clip suggestions, email) are keyed by it."""
+    viewer: Final = get_current_viewer(request, app_state)
+    return None if viewer is None else viewer.twitch
 
 
 class NotAuthenticatedException(HTTPException):
@@ -109,11 +156,31 @@ def get_authenticated_user(
     return current_user
 
 
+def get_authenticated_viewer(
+    viewer: Annotated[Optional[Viewer], Depends(get_current_viewer)],
+) -> Viewer:
+    """Dependency that ensures someone is logged in (with Twitch or Discord), otherwise raises 401."""
+    if viewer is None:
+        raise NotAuthenticatedException()
+    return viewer
+
+
+def _require_twitch_login(viewer: Optional[Viewer]) -> None:
+    """The admin area needs a Twitch login: a Discord login linked to the broadcaster's account isn't enough."""
+    if viewer is not None and viewer.logged_in_with != LoginPlatform.TWITCH:
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail="Log in with Twitch to use this page.",
+        )
+
+
 async def get_broadcaster_user(
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    viewer: Annotated[Optional[Viewer], Depends(get_current_viewer)],
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> UserInfo:
-    """Dependency that ensures the logged-in user is the broadcaster."""
+    """Dependency that ensures the logged-in user is the broadcaster (logged in with Twitch)."""
+    _require_twitch_login(viewer)
     if not await is_user_broadcaster(app_state, current_user.id):
         raise HTTPException(
             status_code=HTTPStatus.FORBIDDEN,
@@ -124,9 +191,11 @@ async def get_broadcaster_user(
 
 async def get_moderator_user(
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    viewer: Annotated[Optional[Viewer], Depends(get_current_viewer)],
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> UserInfo:
-    """Dependency that ensures the logged-in user is a moderator."""
+    """Dependency that ensures the logged-in user is a moderator (logged in with Twitch)."""
+    _require_twitch_login(viewer)
     twitch: Final = await get_authenticated_twitch_client(app_state, current_user.id)
     try:
         broadcaster_id: Final = await get_broadcaster_id(twitch, app_state.config.twitch_channel)
@@ -142,11 +211,13 @@ async def get_moderator_user(
 
 
 async def get_common_context(
-    current_user: Annotated[Optional[UserInfo], Depends(get_current_user)],
+    viewer: Annotated[Optional[Viewer], Depends(get_current_viewer)],
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> CommonContext:
+    current_user: Optional[UserInfo] = None if viewer is None else viewer.twitch
     profile_image_url: Optional[str] = None
-    if current_user is not None:
+    logged_in_with_twitch = viewer is not None and viewer.logged_in_with == LoginPlatform.TWITCH
+    if current_user is not None and logged_in_with_twitch:
         try:
             profile_image_url = await get_user_profile_image_url(
                 app_state,
@@ -156,7 +227,19 @@ async def get_common_context(
             # Twitch rejected the stored tokens (revoked, password change, ...),
             # so the session is stale even though the JWT is still valid.
             current_user = None
-    is_broadcaster: Final = False if current_user is None else await is_user_broadcaster(app_state, current_user.id)
+            viewer = None
+            logged_in_with_twitch = False
+    elif current_user is not None:
+        # Logged in with Discord, linked to this Twitch account: there are no Twitch tokens of the user.
+        try:
+            twitch_user: Final = (await get_twitch_user_info_by_ids([current_user.id], app_state)).get(current_user.id)
+            profile_image_url = None if twitch_user is None else twitch_user.profile_image_url
+        except Exception:
+            logger.exception("Failed to look up the profile image of a linked Twitch account.")
+    # The admin area needs a Twitch login (see `get_broadcaster_user`).
+    is_broadcaster: Final = (
+        current_user is not None and logged_in_with_twitch and await is_user_broadcaster(app_state, current_user.id)
+    )
     pending_clips_count: Final = app_state.database.get_number_of_pending_soundboard_clips()
 
     # Get notification counts for the current user
@@ -179,6 +262,7 @@ async def get_common_context(
         ),
         copyright_year=datetime.now().year,
         current_user=current_user,
+        viewer=viewer,
         profile_image_url=profile_image_url,
         is_broadcaster=is_broadcaster,
         pending_clips_count=pending_clips_count,

@@ -23,13 +23,23 @@ from chatbot2k.personal_data import delete_pending_clip
 from chatbot2k.personal_data import delete_personal_data
 from chatbot2k.personal_data import export_personal_data
 from chatbot2k.personal_data import remove_clip_credit
+from chatbot2k.types.user_info import DiscordUserInfo
+from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 
 _VIEWER: Final = UserInfo(id="7", login="viewer", display_name="Viewer")
 _OTHER: Final = UserInfo(id="8", login="other", display_name="Other")
+_DISCORD: Final = DiscordUserInfo(id="900", username="viewer_dc", display_name="Viewer on Discord")
+
+
+def _as_viewer(user: UserInfo) -> Viewer:
+    """Logged in with this Twitch account (not linked)."""
+    return Viewer(logged_in_with=LoginPlatform.TWITCH, twitch=user, discord=None)
+
 
 # Column names that suggest data about a user.
-_USER_DATA_COLUMN: Final = re.compile(r"user_id|twitch_id|broadcaster_id|login|display_name|email|uploader")
+_USER_DATA_COLUMN: Final = re.compile(r"user_id|twitch_id|broadcaster_id|login|username|display_name|email|uploader")
 
 
 @pytest.fixture
@@ -97,9 +107,10 @@ def test_every_column_with_user_data_is_handled() -> None:
 
 
 def test_nothing_stored(database: Database) -> None:
-    data = collect_personal_data(database, _VIEWER)
+    data = collect_personal_data(database, _as_viewer(_VIEWER))
 
-    assert data.login is None
+    assert data.twitch is not None and data.twitch.login_expires_at is None
+    assert data.discord is None and data.link is None
     assert data.email is None
     assert data.notifications == data.pending_clips == data.credited_clips == []
     assert data.broadcaster_entries == []
@@ -116,9 +127,9 @@ def test_collects_everything_and_only_the_users_data(database: Database, clips: 
         should_shoutout=False,
     )
 
-    data = collect_personal_data(database, _VIEWER)
+    data = collect_personal_data(database, _as_viewer(_VIEWER))
 
-    assert data.login is not None
+    assert data.twitch is not None and data.twitch.login_expires_at is not None
     assert data.email is not None
     assert (data.email.address, data.email.is_verified, data.email.open_verification_links) == (
         "viewer@example.com",
@@ -141,25 +152,26 @@ def test_collects_everything_and_only_the_users_data(database: Database, clips: 
 def test_export_leaves_out_the_login_tokens(database: Database, clips: Path) -> None:
     _add_everything(database, clips, _VIEWER)
 
-    exported = json.loads(export_personal_data(database, _VIEWER))
+    exported = json.loads(export_personal_data(database, _as_viewer(_VIEWER)))
 
-    assert exported["data"]["twitch_user_id"] == "7"
+    assert exported["data"]["twitch"]["user_id"] == "7"
     assert exported["data"]["email"]["address"] == "viewer@example.com"
     assert exported["notes"]
-    assert "access" not in json.dumps(exported["data"]["login"])
-    assert "refresh" not in json.dumps(exported["data"]["login"])
+    assert exported["data"]["twitch"]["login_expires_at"]
+    assert '"access"' not in json.dumps(exported)
+    assert '"refresh"' not in json.dumps(exported)
 
 
 def test_delete_pending_clip_deletes_the_file_and_only_own_clips(database: Database, clips: Path) -> None:
     _add_everything(database, clips, _VIEWER)
     _add_everything(database, clips, _OTHER)
-    [other_clip] = collect_personal_data(database, _OTHER).pending_clips
-    [own_clip] = collect_personal_data(database, _VIEWER).pending_clips
+    [other_clip] = collect_personal_data(database, _as_viewer(_OTHER)).pending_clips
+    [own_clip] = collect_personal_data(database, _as_viewer(_VIEWER)).pending_clips
 
     assert delete_pending_clip(database, _VIEWER.id, other_clip.id) is None
     assert delete_pending_clip(database, _VIEWER.id, own_clip.id) == "pending7"
 
-    assert collect_personal_data(database, _VIEWER).pending_clips == []
+    assert collect_personal_data(database, _as_viewer(_VIEWER)).pending_clips == []
     assert not (clips / "pending-7.mp3").exists()
     assert (clips / "pending-8.mp3").exists()
 
@@ -185,7 +197,7 @@ def test_delete_broadcaster_entry(database: Database, clips: Path, entry: Broadc
     assert delete_broadcaster_entry(database, _VIEWER.id, entry)
     assert not delete_broadcaster_entry(database, _VIEWER.id, entry)
 
-    remaining = collect_personal_data(database, _VIEWER).broadcaster_entries
+    remaining = collect_personal_data(database, _as_viewer(_VIEWER)).broadcaster_entries
     assert remaining == [other for other in BroadcasterEntry if other != entry]
 
 
@@ -200,17 +212,86 @@ def test_entrance_sound_file_is_deleted(database: Database, clips: Path) -> None
 def test_delete_personal_data_deletes_everything_but_the_tokens(database: Database, clips: Path) -> None:
     _add_everything(database, clips, _VIEWER)
     _add_everything(database, clips, _OTHER)
-    other_before = collect_personal_data(database, _OTHER)
+    other_before = collect_personal_data(database, _as_viewer(_OTHER))
 
-    deleted_entries = delete_personal_data(database, _VIEWER.id)
+    deleted_entries = delete_personal_data(database, _as_viewer(_VIEWER))
 
     assert deleted_entries == list(BroadcasterEntry)
-    data = collect_personal_data(database, _VIEWER)
-    assert data.login is not None  # Revoked by the caller, after telling the broadcaster.
+    data = collect_personal_data(database, _as_viewer(_VIEWER))
+    # Revoked by the caller, after telling the broadcaster.
+    assert data.twitch is not None and data.twitch.login_expires_at is not None
     assert data.email is None
     assert data.notifications == data.pending_clips == data.credited_clips == []
     assert data.broadcaster_entries == []
     assert database.get_email_verification_tokens_by_twitch_user_id(twitch_user_id=_VIEWER.id) == []
     assert "approved7" in {command.name for command in database.get_soundboard_commands()}
     assert sorted(path.name for path in clips.iterdir()) == ["entrance-8.mp3", "pending-8.mp3"]
-    assert collect_personal_data(database, _OTHER) == other_before
+    assert collect_personal_data(database, _as_viewer(_OTHER)) == other_before
+
+
+def _link(database: Database) -> None:
+    database.add_account_link(
+        twitch_user_id=_VIEWER.id,
+        twitch_login=_VIEWER.login,
+        twitch_display_name=_VIEWER.display_name,
+        discord_user_id=_DISCORD.id,
+        discord_username=_DISCORD.username,
+        discord_display_name=_DISCORD.display_name,
+        linked_at=datetime.now(UTC),
+    )
+
+
+def test_discord_only(database: Database) -> None:
+    database.add_or_update_discord_login(
+        discord_user_id=_DISCORD.id,
+        username=_DISCORD.username,
+        display_name=_DISCORD.display_name,
+        logged_in_at=datetime.now(UTC),
+    )
+
+    data = collect_personal_data(database, Viewer(logged_in_with=LoginPlatform.DISCORD, twitch=None, discord=_DISCORD))
+
+    assert data.twitch is None and data.link is None
+    assert data.discord is not None and data.discord.logged_in_at is not None
+    assert data.email is None and data.notifications == []
+
+
+def test_linked_accounts_show_both(database: Database, clips: Path) -> None:
+    _add_everything(database, clips, _VIEWER)
+    _link(database)
+    viewer = Viewer(logged_in_with=LoginPlatform.DISCORD, twitch=_VIEWER, discord=_DISCORD)
+
+    data = collect_personal_data(database, viewer)
+
+    assert data.twitch is not None and data.discord is not None and data.link is not None
+    assert [clip.command for clip in data.pending_clips] == ["!pending7"]
+
+
+def test_delete_personal_data_unlinks_the_accounts(database: Database, clips: Path) -> None:
+    _add_everything(database, clips, _VIEWER)
+    _link(database)
+
+    delete_personal_data(database, Viewer(logged_in_with=LoginPlatform.DISCORD, twitch=_VIEWER, discord=_DISCORD))
+
+    assert database.get_account_link(twitch_user_id=_VIEWER.id) is None
+    assert database.get_user_profile(twitch_user_id=_VIEWER.id) is None
+
+
+def test_an_account_can_only_be_linked_once(database: Database) -> None:
+    _link(database)
+    _link(database)  # The same two accounts again: fine.
+
+    try:
+        database.add_account_link(
+            twitch_user_id=_OTHER.id,
+            twitch_login=_OTHER.login,
+            twitch_display_name=_OTHER.display_name,
+            discord_user_id=_DISCORD.id,
+            discord_username=_DISCORD.username,
+            discord_display_name=_DISCORD.display_name,
+            linked_at=datetime.now(UTC),
+        )
+    except ValueError:
+        pass
+    else:
+        pytest.fail("The Discord account was linked to a second Twitch account.")

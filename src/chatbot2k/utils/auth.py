@@ -11,6 +11,9 @@ from twitchAPI.twitch import Twitch
 from chatbot2k.app_state import AppState
 from chatbot2k.routes.auth_constants import JWT_EXPIRY_DAYS
 from chatbot2k.routes.auth_constants import SCOPES
+from chatbot2k.types.user_info import LoginPlatform
+from chatbot2k.types.user_info import Viewer
+from chatbot2k.utils.twitch import get_twitch_user_by_login
 
 logger: Final = logging.getLogger(__name__)
 
@@ -64,6 +67,18 @@ async def revoke_and_delete_twitch_tokens(app_state: AppState, user_id: str) -> 
     app_state.database.delete_twitch_token_set(user_id=user_id)
 
 
+async def end_login(app_state: AppState, viewer: Viewer) -> None:
+    """Log the viewer out on every device: of the account they logged in with (a linked account stays logged in
+    where it is)."""
+    match viewer.logged_in_with:
+        case LoginPlatform.TWITCH:
+            if viewer.twitch is not None:
+                await revoke_and_delete_twitch_tokens(app_state, viewer.twitch.id)
+        case LoginPlatform.DISCORD:
+            if viewer.discord is not None:
+                app_state.database.delete_discord_login(discord_user_id=viewer.discord.id)
+
+
 async def get_broadcaster_id(twitch: Twitch, channel_name: str) -> str:
     """Get the broadcaster's user ID from their channel name."""
     users: Final = [user async for user in twitch.get_users(logins=[channel_name])]
@@ -73,11 +88,15 @@ async def get_broadcaster_id(twitch: Twitch, channel_name: str) -> str:
 
 
 async def resolve_broadcaster_id(app_state: AppState, user_id: str) -> Optional[str]:
-    """Get the broadcaster's user ID, using the Twitch tokens of the given (logged-in) user.
+    """Get the broadcaster's user ID, using the Twitch tokens of the given (logged-in) user, or the app's own token
+    if there are none (e.g. for a Discord login that is linked to this Twitch account).
 
     Returns `None` if the broadcaster's user ID could not be determined.
     """
     try:
+        if app_state.database.get_twitch_token_set(user_id=user_id) is None:
+            broadcaster: Final = await get_twitch_user_by_login(app_state.config.twitch_channel, app_state)
+            return None if broadcaster is None else broadcaster.id
         twitch: Final = await get_authenticated_twitch_client(app_state, user_id)
         try:
             return await get_broadcaster_id(twitch, app_state.config.twitch_channel)

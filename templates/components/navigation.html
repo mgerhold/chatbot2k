@@ -10,6 +10,10 @@
             <span class="truncate font-mono text-small">{{ bot_name }}</span>
         </a>
         <div class="flex flex-none items-center gap-2">
+            {#- `viewer` is whoever is logged in (with Twitch or Discord); `current_user` their Twitch account, which
+                the notifications are keyed by. -#}
+            {%- set account_name = viewer.display_name if viewer else (current_user.display_name if current_user else none) %}
+            {%- if account_name %}
             {%- if current_user %}
             <a href="{{ request.app.url_path_for('viewer_dashboard_notifications') }}"
                class="btn btn-icon btn-icon-only relative" data-notification-label data-testid="notification-bell"
@@ -17,10 +21,11 @@
                 {{ icon("bell") }}
                 {{ notification_badge(unread_notifications_count, total_notifications_count, overlay=True) }}
             </a>
+            {%- endif %}
             <button type="button" class="btn btn-icon gap-2 px-2" popovertarget="account-menu" data-testid="account-button"
-                    aria-label="Account menu for {{ current_user.display_name }}">
+                    aria-label="Account menu for {{ account_name }}">
                 {{ avatar(profile_image_url, size=28) }}
-                <span class="hidden max-w-40 truncate text-fg min-[400px]:inline">{{ current_user.display_name }}</span>
+                <span class="hidden max-w-40 truncate text-fg min-[400px]:inline">{{ account_name }}</span>
                 {{ icon("chevron", size="sm") }}
             </button>
             {{ account_menu() }}
@@ -41,8 +46,8 @@
     <div class="flex items-center gap-3 px-3 pt-2 pb-3">
         {{ avatar(profile_image_url, size=40) }}
         <div class="min-w-0">
-            <p class="truncate font-medium">{{ current_user.display_name }}</p>
-            <p class="text-small text-fg-muted">Signed in with Twitch</p>
+            <p class="truncate font-medium">{{ viewer.display_name if viewer else current_user.display_name }}</p>
+            <p class="text-small text-fg-muted">Signed in with {{ "Discord" if viewer and viewer.logged_in_with == "discord" else "Twitch" }}</p>
         </div>
     </div>
     <div class="border-t border-divider pt-2">

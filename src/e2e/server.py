@@ -22,9 +22,12 @@ from starlette.staticfiles import StaticFiles
 
 from chatbot2k import main
 from chatbot2k.command_handlers.clip_handler import ClipHandler
+from chatbot2k.config import DiscordOAuthSettings
 from chatbot2k.database.engine import Database
+from chatbot2k.dependencies import NotAuthenticatedException
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
+from chatbot2k.dependencies import get_authenticated_viewer
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
@@ -35,7 +38,10 @@ from chatbot2k.routes import imprint
 from chatbot2k.routes import login
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.user_info import DiscordUserInfo
+from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 
 BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 
@@ -58,7 +64,16 @@ class CallRecorder:
 class E2EAppState:
     """The parts of `AppState` that the web routes use. The tests swap the database for a fresh one per test."""
 
-    config: Final = SimpleNamespace(twitch_channel=BROADCASTER.login, smtp_settings=None)
+    config: Final = SimpleNamespace(
+        twitch_channel=BROADCASTER.login,
+        smtp_settings=None,
+        # Logging in with Discord is offered (but never reaches Discord in the tests).
+        discord_oauth_settings=DiscordOAuthSettings(
+            client_id="e2e",
+            client_secret="e2e",  # noqa: S106 (not a real secret)
+            redirect_uri="http://localhost/auth/discord/callback",
+        ),
+    )
 
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -73,6 +88,8 @@ class E2EAppState:
         self.dictionary: Final = SimpleNamespace(as_dict=lambda: dict(self.dictionary_entries))
         # False: the pages are shown to a guest (not signed in) instead of the broadcaster.
         self.is_signed_in = True
+        # Who is signed in; `None`: the broadcaster, with Twitch (e.g. a Discord login for the privacy page).
+        self.viewer: Optional[Viewer] = None
         # Discord's writable text channels (None: Discord isn't reachable).
         self.discord_text_channels: Optional[list[str]] = ["general", "stream-alerts"]
         self.monitored_channels_changed: Final = asyncio.Event()
@@ -88,6 +105,7 @@ class E2EAppState:
         self.extra_command_handlers = []
         self.dictionary_entries = {}
         self.is_signed_in = True
+        self.viewer = None
         self.command_queue = asyncio.Queue()
         self.discord_text_channels = ["general", "stream-alerts"]
 
@@ -135,7 +153,8 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.mount("/static", StaticFiles(directory=static_directory), name="static")
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: BROADCASTER
-    app.dependency_overrides[get_authenticated_user] = lambda: BROADCASTER
+    app.dependency_overrides[get_authenticated_user] = lambda: _twitch_account(app_state)
+    app.dependency_overrides[get_authenticated_viewer] = lambda: signed_in_viewer(app_state)
     app.dependency_overrides[get_common_context] = lambda: common_context(app_state)
     # The error pages, rendered by the real handlers (conftest.py points them at this app state).
     app.add_exception_handler(HTTPException, main.http_exception_handler)  # type: ignore[reportArgumentType]
@@ -144,14 +163,42 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     return app
 
 
+def signed_in_viewer(app_state: E2EAppState) -> Viewer:
+    """`app_state.viewer`, or the broadcaster with Twitch and their linked Discord account (as `get_current_viewer`
+    finds it)."""
+    if app_state.viewer is not None:
+        return app_state.viewer
+    link: Final = app_state.database.get_account_link(twitch_user_id=BROADCASTER.id)
+    return Viewer(
+        logged_in_with=LoginPlatform.TWITCH,
+        twitch=BROADCASTER,
+        discord=(
+            None
+            if link is None
+            else DiscordUserInfo(
+                id=link.discord_user_id, username=link.discord_username, display_name=link.discord_display_name
+            )
+        ),
+    )
+
+
+def _twitch_account(app_state: E2EAppState) -> UserInfo:
+    twitch: Final = signed_in_viewer(app_state).twitch
+    if twitch is None:
+        raise NotAuthenticatedException()
+    return twitch
+
+
 def common_context(app_state: E2EAppState) -> CommonContext:
+    viewer: Final = signed_in_viewer(app_state) if app_state.is_signed_in else None
     return CommonContext(
         bot_name="TestBot",
         author_name="Tester",
         copyright_year=2026,
-        current_user=BROADCASTER if app_state.is_signed_in else None,
+        current_user=None if viewer is None else viewer.twitch,
+        viewer=viewer,
         profile_image_url=None,
-        is_broadcaster=app_state.is_signed_in,
+        is_broadcaster=app_state.is_signed_in and app_state.viewer is None,
         pending_clips_count=app_state.database.get_number_of_pending_soundboard_clips(),
         unread_notifications_count=0,
         total_notifications_count=0,

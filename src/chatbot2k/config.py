@@ -44,6 +44,15 @@ type TwitchClientSecret = str
 
 
 @final
+class DiscordOAuthSettings(NamedTuple):
+    """For logging in to the web interface with Discord (the bot's Discord application, see the README)."""
+
+    client_id: str
+    client_secret: str
+    redirect_uri: str
+
+
+@final
 class Environment(Enum):
     PRODUCTION = "production"
     DEVELOPMENT = "development"
@@ -71,6 +80,7 @@ class Config:
         self._jwt_secret: Optional[str] = None
         self._discord_token: Optional[str] = None
         self._discord_moderator_role_id: Optional[int] = None
+        self._discord_oauth_settings: Optional[DiscordOAuthSettings] = None
         self._smtp_host: Optional[str] = None
         self._smtp_port: Optional[int] = None
         self._smtp_username: Optional[str] = None
@@ -113,6 +123,17 @@ class Config:
             self._discord_moderator_role_id = int(discord_moderator_role_id_str)
         else:
             self._discord_moderator_role_id = None
+        # Logging in to the web interface with Discord is optional: only with all three settings.
+        discord_client_id: Final = get_environment_variable_or_default("DISCORD_CLIENT_ID", None)
+        discord_client_secret: Final = get_environment_variable_or_default("DISCORD_CLIENT_SECRET", None)
+        discord_redirect_uri: Final = get_environment_variable_or_default("DISCORD_REDIRECT_URI", None)
+        self._discord_oauth_settings = (
+            DiscordOAuthSettings(
+                client_id=discord_client_id, client_secret=discord_client_secret, redirect_uri=discord_redirect_uri
+            )
+            if discord_client_id is not None and discord_client_secret is not None and discord_redirect_uri is not None
+            else None
+        )
 
         self._smtp_host = get_environment_variable_or_raise("SMTP_HOST")
         self._smtp_port = int(get_environment_variable_or_raise("SMTP_PORT"))
@@ -220,6 +241,11 @@ class Config:
     @property
     def discord_moderator_role_id(self) -> Optional[int]:
         return self._discord_moderator_role_id
+
+    @property
+    def discord_oauth_settings(self) -> Optional[DiscordOAuthSettings]:
+        """The settings for logging in with Discord, or `None` if that isn't set up."""
+        return self._discord_oauth_settings
 
     @property
     def smtp_settings(self) -> SmtpSettings:

@@ -264,3 +264,30 @@ class RaidEventAction(SQLModel, table=True):
         )
     )
     should_shoutout: bool
+
+
+@final
+class DiscordLogin(SQLModel, table=True):
+    """A Discord user who is logged in to the web interface. Logging out deletes it, which ends their sessions on
+    every device (like `TwitchTokenSet` for Twitch logins). Discord's tokens aren't kept: they are revoked right
+    after the login."""
+
+    discord_user_id: str = Field(primary_key=True)
+    username: str
+    display_name: str
+    logged_in_at: datetime
+
+
+@final
+class AccountLink(SQLModel, table=True):
+    """A Twitch and a Discord account of the same person. Each account can be linked to one other account.
+
+    The names are those of the last login (or of the linking), to show the other account in the web interface."""
+
+    twitch_user_id: str = Field(primary_key=True)
+    twitch_login: str
+    twitch_display_name: str
+    discord_user_id: str = Field(unique=True, index=True)
+    discord_username: str
+    discord_display_name: str
+    linked_at: datetime

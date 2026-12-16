@@ -25,12 +25,14 @@ from sqlmodel import create_engine
 from sqlmodel import desc
 from sqlmodel import select
 
+from chatbot2k.database.tables import AccountLink
 from chatbot2k.database.tables import AutomaticShoutout
 from chatbot2k.database.tables import Broadcast
 from chatbot2k.database.tables import CachedSourceCode
 from chatbot2k.database.tables import ConfigurationSetting
 from chatbot2k.database.tables import Constant
 from chatbot2k.database.tables import DictionaryEntry
+from chatbot2k.database.tables import DiscordLogin
 from chatbot2k.database.tables import EmailVerificationToken
 from chatbot2k.database.tables import EntranceSound
 from chatbot2k.database.tables import LiveNotificationChannel
@@ -1132,3 +1134,122 @@ class Database:
                 raise KeyError(f"RaidEventAction for Twitch user ID '{twitch_user_id}' not found")
             s.delete(action)
             s.commit()
+
+    def add_or_update_discord_login(
+        self, *, discord_user_id: str, username: str, display_name: str, logged_in_at: datetime
+    ) -> None:
+        """Record that a Discord user logged in to the web interface (or update their names)."""
+        with self._session() as s:
+            login = s.get(DiscordLogin, discord_user_id)
+            if login is None:
+                login = DiscordLogin(
+                    discord_user_id=discord_user_id,
+                    username=username,
+                    display_name=display_name,
+                    logged_in_at=logged_in_at,
+                )
+            else:
+                login.username = username
+                login.display_name = display_name
+                login.logged_in_at = logged_in_at
+            s.add(login)
+            s.commit()
+
+    def get_discord_login(self, *, discord_user_id: str) -> Optional[DiscordLogin]:
+        with self._session() as s:
+            return s.get(DiscordLogin, discord_user_id)
+
+    def delete_discord_login(self, *, discord_user_id: str) -> bool:
+        """End the Discord user's sessions. Returns whether they were logged in."""
+        with self._session() as s:
+            login: Final = s.get(DiscordLogin, discord_user_id)
+            if login is None:
+                return False
+            s.delete(login)
+            s.commit()
+            return True
+
+    def add_account_link(
+        self,
+        *,
+        twitch_user_id: str,
+        twitch_login: str,
+        twitch_display_name: str,
+        discord_user_id: str,
+        discord_username: str,
+        discord_display_name: str,
+        linked_at: datetime,
+    ) -> None:
+        """Link a Twitch and a Discord account. Raises `ValueError` if one of them is linked to another account
+        already; linking the same two accounts again only updates the names."""
+        with self._session() as s:
+            by_twitch: Final = s.get(AccountLink, twitch_user_id)
+            by_discord: Final = s.exec(
+                select(AccountLink).where(AccountLink.discord_user_id == discord_user_id)
+            ).one_or_none()
+            if (by_twitch is not None and by_twitch.discord_user_id != discord_user_id) or (
+                by_discord is not None and by_discord.twitch_user_id != twitch_user_id
+            ):
+                raise ValueError("One of the accounts is linked to another account already.")
+            link = by_twitch or AccountLink(
+                twitch_user_id=twitch_user_id,
+                twitch_login=twitch_login,
+                twitch_display_name=twitch_display_name,
+                discord_user_id=discord_user_id,
+                discord_username=discord_username,
+                discord_display_name=discord_display_name,
+                linked_at=linked_at,
+            )
+            link.twitch_login = twitch_login
+            link.twitch_display_name = twitch_display_name
+            link.discord_username = discord_username
+            link.discord_display_name = discord_display_name
+            s.add(link)
+            s.commit()
+
+    def get_account_link(
+        self, *, twitch_user_id: Optional[str] = None, discord_user_id: Optional[str] = None
+    ) -> Optional[AccountLink]:
+        """The link of the Twitch account or of the Discord account (give one of them)."""
+        if (twitch_user_id is None) == (discord_user_id is None):
+            raise ValueError("Give either a Twitch or a Discord user ID.")
+        with self._session() as s:
+            if twitch_user_id is not None:
+                return s.get(AccountLink, twitch_user_id)
+            return s.exec(select(AccountLink).where(AccountLink.discord_user_id == discord_user_id)).one_or_none()
+
+    def update_account_link_names(
+        self,
+        *,
+        twitch_user_id: Optional[str] = None,
+        twitch_login: Optional[str] = None,
+        twitch_display_name: Optional[str] = None,
+        discord_user_id: Optional[str] = None,
+        discord_username: Optional[str] = None,
+        discord_display_name: Optional[str] = None,
+    ) -> None:
+        """After a login: keep the names of the account in its link (if it has one) up to date."""
+        link: Final = self.get_account_link(twitch_user_id=twitch_user_id, discord_user_id=discord_user_id)
+        if link is None:
+            return
+        with self._session() as s:
+            if twitch_login is not None and twitch_display_name is not None:
+                link.twitch_login = twitch_login
+                link.twitch_display_name = twitch_display_name
+            if discord_username is not None and discord_display_name is not None:
+                link.discord_username = discord_username
+                link.discord_display_name = discord_display_name
+            s.add(link)
+            s.commit()
+
+    def delete_account_link(
+        self, *, twitch_user_id: Optional[str] = None, discord_user_id: Optional[str] = None
+    ) -> bool:
+        """Unlink the Twitch or the Discord account (give one of them). Returns whether it was linked."""
+        link: Final = self.get_account_link(twitch_user_id=twitch_user_id, discord_user_id=discord_user_id)
+        if link is None:
+            return False
+        with self._session() as s:
+            s.delete(link)
+            s.commit()
+            return True

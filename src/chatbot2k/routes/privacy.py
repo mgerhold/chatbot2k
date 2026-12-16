@@ -2,6 +2,8 @@
 entry at a time or all at once (see `chatbot2k.personal_data`)."""
 
 import logging
+from datetime import UTC
+from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 from typing import Final
@@ -21,6 +23,7 @@ from chatbot2k.app_state import AppState
 from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
+from chatbot2k.dependencies import get_authenticated_viewer
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.personal_data import KEPT_AFTER_DELETION
@@ -42,14 +45,17 @@ from chatbot2k.types.template_contexts import PrivacyPageDates
 from chatbot2k.types.template_contexts import ProfileNotice
 from chatbot2k.types.template_contexts import ViewerDashboardActivePage
 from chatbot2k.types.template_contexts import ViewerPrivacyContext
+from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.auth import resolve_broadcaster_id
 from chatbot2k.utils.auth import revoke_and_delete_twitch_tokens
 from chatbot2k.utils.notifications import notify_user
 from chatbot2k.utils.soundboard import format_upload_date
 
 # Included by the viewer router (/viewer), so every page with the viewer navigation can link to it.
-router: Final = APIRouter(prefix="/privacy", dependencies=[Depends(get_authenticated_user)])
+# For Twitch and Discord logins. Routes for data keyed by Twitch account need one (see `get_authenticated_user`).
+router: Final = APIRouter(prefix="/privacy", dependencies=[Depends(get_authenticated_viewer)])
 
 logger: Final = logging.getLogger(__name__)
 
@@ -65,6 +71,9 @@ class PrivacyMessage(StrEnum):
     ENTRY_DELETED = "entry_deleted"
     ALREADY_GONE = "already_gone"
     NOT_CONFIRMED = "not_confirmed"
+    ACCOUNTS_LINKED = "accounts_linked"
+    LINK_CONFLICT = "link_conflict"
+    ACCOUNTS_UNLINKED = "accounts_unlinked"
 
 
 def _notice(message: PrivacyMessage) -> ProfileNotice:
@@ -93,8 +102,22 @@ def _notice(message: PrivacyMessage) -> ProfileNotice:
             return ProfileNotice(
                 tone="warning",
                 title="Nothing was deleted",
-                text="To delete everything, type your Twitch name in the confirmation.",
+                text="To delete everything, type your login name in the confirmation.",
             )
+        case PrivacyMessage.ACCOUNTS_LINKED:
+            return ProfileNotice(
+                tone="success",
+                title="Accounts linked",
+                text="You can log in with either account now. Both show the same data.",
+            )
+        case PrivacyMessage.LINK_CONFLICT:
+            return ProfileNotice(
+                tone="warning",
+                title="Couldn't link the accounts",
+                text="One of them is linked to another account already. Log in with it and unlink it first.",
+            )
+        case PrivacyMessage.ACCOUNTS_UNLINKED:
+            return ProfileNotice(tone="success", title="Accounts unlinked")
 
 
 def _privacy_url(request: Request, message: PrivacyMessage) -> str:
@@ -111,16 +134,18 @@ async def viewer_privacy(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
-    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
     message: Annotated[Optional[PrivacyMessage], Query()] = None,
 ) -> Response:
-    data: Final = collect_personal_data(app_state.database, current_user)
+    data: Final = collect_personal_data(app_state.database, viewer)
     context: Final = ViewerPrivacyContext(
         **common_context.model_dump(),
         active_page=ViewerDashboardActivePage.PRIVACY,
         data=data,
         dates=_dates(app_state, data),
         kept_after_deletion=list(KEPT_AFTER_DELETION),
+        logged_in_viewer=viewer,
+        discord_login_available=app_state.config.discord_oauth_settings is not None,
         notice=None if message is None else _notice(message),
     )
     return templates.TemplateResponse(request=request, name="viewer/privacy.html", context=context.model_dump())
@@ -154,17 +179,50 @@ def _dates(app_state: AppState, data: PersonalData) -> PrivacyPageDates:
 @router.get("/export", name="export_personal_data")
 async def export(
     app_state: Annotated[AppState, Depends(get_app_state)],
-    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
 ) -> Response:
     """Everything stored about the user, as a JSON file."""
     return Response(
-        content=export_personal_data(app_state.database, current_user),
+        content=export_personal_data(app_state.database, viewer),
         media_type="application/json",
         headers={
-            "Content-Disposition": f'attachment; filename="personal-data-{current_user.login}.json"',
+            "Content-Disposition": f'attachment; filename="personal-data-{viewer.login_name}.json"',
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.post("/link/delete", name="privacy_unlink_accounts")
+async def privacy_unlink_accounts(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
+) -> Response:
+    """Unlink the viewer's Twitch and Discord accounts. Each keeps its own data."""
+    unlinked: Final = (
+        app_state.database.delete_account_link(twitch_user_id=viewer.twitch.id)
+        if viewer.twitch is not None
+        else viewer.discord is not None and app_state.database.delete_account_link(discord_user_id=viewer.discord.id)
+    )
+    return _back(request, PrivacyMessage.ACCOUNTS_UNLINKED if unlinked else PrivacyMessage.ALREADY_GONE)
+
+
+def link_accounts(request: Request, app_state: AppState, *, twitch: UserInfo, discord: DiscordUserInfo) -> Response:
+    """Link the two accounts (after logging in with the second one), and go back to the privacy page."""
+    try:
+        app_state.database.add_account_link(
+            twitch_user_id=twitch.id,
+            twitch_login=twitch.login,
+            twitch_display_name=twitch.display_name,
+            discord_user_id=discord.id,
+            discord_username=discord.username,
+            discord_display_name=discord.display_name,
+            linked_at=datetime.now(UTC),
+        )
+    except ValueError:
+        return _back(request, PrivacyMessage.LINK_CONFLICT)
+    logger.info(f"Linked Twitch user {twitch.id} and Discord user {discord.id}.")
+    return _back(request, PrivacyMessage.ACCOUNTS_LINKED)
 
 
 @router.post("/email/delete", name="privacy_delete_email")
@@ -231,23 +289,34 @@ async def privacy_delete_everything(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
-    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+    viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
     confirm_login: Annotated[str, Form()] = "",
 ) -> Response:
-    """Delete everything stored about the user and log them out (on every device), if they typed their Twitch login
-    name to confirm (the page's script only enables the button then; this is the check without it)."""
-    if confirm_login.strip().lower() != current_user.login.lower():
+    """Delete everything stored about the viewer (both accounts, if linked) and log them out (on every device), if
+    they typed the login name of the account they logged in with to confirm (the page's script only enables the
+    button then; this is the check without it)."""
+    if confirm_login.strip().lower() != viewer.login_name.lower():
         return _back(request, PrivacyMessage.NOT_CONFIRMED)
-    deleted_entries: Final = delete_personal_data(app_state.database, current_user.id)
+    deleted_entries: Final = delete_personal_data(app_state.database, viewer)
     app_state.reload_command_handlers()
-    # Finding out who the broadcaster is needs the user's Twitch tokens, so they are deleted last.
-    await _notify_broadcaster(request, app_state, templates, current_user, deleted_entries, deleted_everything=True)
-    await revoke_and_delete_twitch_tokens(app_state, current_user.id)
-    logger.info(f"User {current_user.id} deleted all of their data.")
+    # Finding out who the broadcaster is needs the user's Twitch tokens, so the logins are ended last.
+    if viewer.twitch is not None:
+        await _notify_broadcaster(
+            request, app_state, templates, viewer.twitch, deleted_entries, deleted_everything=True
+        )
+        await revoke_and_delete_twitch_tokens(app_state, viewer.twitch.id)
+    if viewer.discord is not None:
+        app_state.database.delete_discord_login(discord_user_id=viewer.discord.id)
+    logger.info(
+        "A viewer deleted all of their data "
+        + f"(Twitch user {viewer.twitch.id if viewer.twitch else '-'}, "
+        + f"Discord user {viewer.discord.id if viewer.discord else '-'})."
+    )
 
     signed_out_context: Final = common_context.model_copy(
         update={
             "current_user": None,
+            "viewer": None,
             "profile_image_url": None,
             "is_broadcaster": False,
             "unread_notifications_count": 0,
