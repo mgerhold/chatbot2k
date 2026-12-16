@@ -1,3 +1,9 @@
 {
-  "typeCheckingMode": "strict"
+  "typeCheckingMode": "strict",
+  "exclude": [
+    "**/node_modules",
+    "**/__pycache__",
+    "**/.*",
+    "tools/tts-lab"
+  ]
 }

@@ -21,9 +21,14 @@ from chatbot2k.config import Config
 from chatbot2k.database.engine import Database
 from chatbot2k.dictionary import Dictionary
 from chatbot2k.entrance_sounds import EntranceSoundHandler
-from chatbot2k.models.soundboard_event import SoundboardEvent
+from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.translations_manager import TranslationsManager
+from chatbot2k.tts.audio_store import TtsAudioStore
+from chatbot2k.tts.engine import SupertonicEngine
+from chatbot2k.tts.language_detection import LinguaLanguageDetector
+from chatbot2k.tts.player import TtsPlayer
+from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.commands import Command
 from chatbot2k.types.commands import ReloadBroadcastersCommand
 
@@ -35,7 +40,7 @@ class Globals(AppState):
         self._config: Final = Config()
         self._database: Final = Database(self.config.database_file, echo=False)
         self._monitored_channels_changed: Final = asyncio.Event()
-        self._soundboard_event_queues: Final[dict[UUID, asyncio.Queue[SoundboardEvent]]] = {}
+        self._overlay_event_queues: Final[dict[UUID, asyncio.Queue[OverlayEvent]]] = {}
         self._soundboard_state_event_queues: Final[dict[UUID, asyncio.Queue[SoundboardStateEvent]]] = {}
         self._command_handlers = self._reload_command_handlers()
         self._broadcasters: Final = Globals._load_broadcasters(self)
@@ -45,6 +50,14 @@ class Globals(AppState):
         self._automatic_shoutout_handler: Final = AutomaticShoutoutHandler(self)
         self._command_queue: Final = asyncio.Queue[Command]()
         self._is_shutting_down: Final = asyncio.Event()
+        self._tts_audio_store: Final = TtsAudioStore()
+        self._tts_player: Final = TtsPlayer(
+            engine=SupertonicEngine(self.config.data_root_path / "tts" / "supertonic-3"),
+            # Lingua only falls back to the default for texts without any letters, e.g. "1337".
+            language_detector=LinguaLanguageDetector(default_language=TtsLanguage.GERMAN),
+            audio_store=self._tts_audio_store,
+            publish=self.publish_overlay_event,
+        )
 
     @property
     @override
@@ -83,8 +96,8 @@ class Globals(AppState):
 
     @property
     @override
-    def soundboard_event_queues(self) -> dict[UUID, asyncio.Queue[SoundboardEvent]]:
-        return self._soundboard_event_queues
+    def overlay_event_queues(self) -> dict[UUID, asyncio.Queue[OverlayEvent]]:
+        return self._overlay_event_queues
 
     @property
     @override
@@ -115,6 +128,16 @@ class Globals(AppState):
     @override
     def automatic_shoutout_handler(self) -> AutomaticShoutoutHandler:
         return self._automatic_shoutout_handler
+
+    @property
+    @override
+    def tts_player(self) -> TtsPlayer:
+        return self._tts_player
+
+    @property
+    @override
+    def tts_audio_store(self) -> TtsAudioStore:
+        return self._tts_audio_store
 
     @property
     @override

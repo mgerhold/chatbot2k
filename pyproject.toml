@@ -16,6 +16,7 @@ dependencies = [
     "greenery>=4.2.2",
     "httpx>=0.28.1",
     "jinja2>=3.1.6",
+    "lingua-language-detector>=2.2.0",
     "markdown-it-py>=4.2.0",
     "markupsafe>=3.0.2",
     "pydantic>=2.13.4",
@@ -23,6 +24,7 @@ dependencies = [
     "python-multipart>=0.0.32",
     "requests>=2.34.2",
     "sqlmodel>=0.0.39",
+    "supertonic>=1.3.1",
     "twitchapi>=4.5.0",
     "urlextract>=1.9.0",
     "uvicorn>=0.52.1",
@@ -85,6 +87,8 @@ ignore = ["W191", "E111", "E114", "E117", "D206", "D300", "Q000", "Q001", "Q002"
 # Allow use of `subprocess` module in utility scripts.
 "scripts/check.py" = ["S404", "S603"]
 "src/chatbot2k/__init__.py" = ["S404", "S603", "S607"]
+# The TTS lab starts its engines as subprocesses and downloads model files.
+"tools/tts-lab/**/*.py" = ["S310", "S404", "S603", "S607"]
 
 [tool.ruff.lint.isort]
 force-single-line = true

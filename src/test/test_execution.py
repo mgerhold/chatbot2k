@@ -17,7 +17,7 @@ from chatbot2k.config import Config
 from chatbot2k.database.engine import Database
 from chatbot2k.dictionary import Dictionary
 from chatbot2k.entrance_sounds import EntranceSoundHandler
-from chatbot2k.models.soundboard_event import SoundboardEvent
+from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import AssignmentTypeError
@@ -47,6 +47,8 @@ from chatbot2k.scripting_engine.types.value import NumberValue
 from chatbot2k.scripting_engine.types.value import StringValue
 from chatbot2k.scripting_engine.types.value import Value
 from chatbot2k.translations_manager import TranslationsManager
+from chatbot2k.tts.audio_store import TtsAudioStore
+from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.types.commands import Command
 from test.mock_store import MockStore
 
@@ -122,7 +124,17 @@ class _MockAppState(AppState):
 
     @property
     @override
-    def soundboard_event_queues(self) -> dict[UUID, asyncio.Queue[SoundboardEvent]]:
+    def overlay_event_queues(self) -> dict[UUID, asyncio.Queue[OverlayEvent]]:
+        raise NotImplementedError
+
+    @property
+    @override
+    def tts_player(self) -> TtsPlayer:
+        raise NotImplementedError
+
+    @property
+    @override
+    def tts_audio_store(self) -> TtsAudioStore:
         raise NotImplementedError
 
     @property

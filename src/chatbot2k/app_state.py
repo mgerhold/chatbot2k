@@ -23,8 +23,10 @@ if TYPE_CHECKING:
     from chatbot2k.automatic_shoutouts import AutomaticShoutoutHandler
     from chatbot2k.command_handlers.command_handler import CommandHandler
     from chatbot2k.entrance_sounds import EntranceSoundHandler
-    from chatbot2k.models.soundboard_event import SoundboardEvent
+    from chatbot2k.models.overlay_event import OverlayEvent
     from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
+    from chatbot2k.tts.audio_store import TtsAudioStore
+    from chatbot2k.tts.player import TtsPlayer
 
 
 class AppState(ABC):
@@ -58,7 +60,8 @@ class AppState(ABC):
 
     @property
     @abstractmethod
-    def soundboard_event_queues(self) -> dict[UUID, asyncio.Queue[SoundboardEvent]]: ...
+    def overlay_event_queues(self) -> dict[UUID, asyncio.Queue[OverlayEvent]]:
+        """Per-client queues for the connected overlays (soundboard clips and TTS audio)."""
 
     @property
     @abstractmethod
@@ -100,9 +103,23 @@ class AppState(ABC):
         # Local import to avoid circular dependency at module level
         from chatbot2k.models.soundboard_event import SoundboardEvent
 
-        event: Final = SoundboardEvent(clip_url=clip_url, volume=volume)
-        for queue in self.soundboard_event_queues.values():
+        await self.publish_overlay_event(SoundboardEvent(clip_url=clip_url, volume=volume))
+
+    @final
+    async def publish_overlay_event(self, event: OverlayEvent) -> None:
+        """Sends the event to every connected overlay."""
+        for queue in self.overlay_event_queues.values():
             await queue.put(event)
+
+    @property
+    @abstractmethod
+    def tts_player(self) -> TtsPlayer:
+        """Reads texts out on the overlay. Internal for now: there is no public interface yet."""
+
+    @property
+    @abstractmethod
+    def tts_audio_store(self) -> TtsAudioStore:
+        """Synthesized audio the overlay can fetch from `/overlay/tts/<id>.wav`."""
 
     @property
     @abstractmethod

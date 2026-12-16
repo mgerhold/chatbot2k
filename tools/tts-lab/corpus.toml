@@ -1,0 +1,142 @@
+# Test sentences for the TTS comparison.
+#
+# `lang` is the language a perfect detector would pick: the engines get this value,
+# so a wrong detection doesn't spoil the quality comparison. The language detection
+# table in the report shows separately what the detector actually picks.
+#
+# Add your own lines freely; `id` must be unique and is used as the file name.
+
+[[item]]
+id = "en-plain"
+lang = "en"
+text = "Welcome back to the stream, everyone! Today we're finally going to finish the boss fight."
+
+[[item]]
+id = "en-chat"
+lang = "en"
+text = "lol that was insane, gg wp. can we do that again pls?"
+
+[[item]]
+id = "en-numbers"
+lang = "en"
+text = "Thanks for the 5 gifted subs! That's 23 months in a row, and the goal is at 87 percent."
+
+[[item]]
+id = "en-username"
+lang = "en"
+text = "Big thanks to xX_Gamer_42_Xx for the raid with 150 viewers!"
+
+[[item]]
+id = "en-question"
+lang = "en"
+text = "Wait, did you really just skip the whole tutorial? Why would you do that?"
+
+[[item]]
+id = "en-long"
+lang = "en"
+text = "I have been watching this channel for three years now, and honestly, these streams are the highlight of my week. Keep it up, and greetings from Canada!"
+
+[[item]]
+id = "de-plain"
+lang = "de"
+text = "Willkommen zurück im Stream! Heute schaffen wir den Endboss endlich."
+
+[[item]]
+id = "de-chat"
+lang = "de"
+text = "Digga, was war das denn bitte? xD Nochmal, nochmal!"
+
+[[item]]
+id = "de-numbers"
+lang = "de"
+text = "Danke für die 5 Subs! Das sind schon 23 Monate am Stück, und das Ziel steht bei 87 Prozent."
+
+[[item]]
+id = "de-umlauts"
+lang = "de"
+text = "Übermäßige Geschwindigkeitsüberschreitungen gefährden die Verkehrssicherheit."
+
+[[item]]
+id = "de-question"
+lang = "de"
+text = "Moment mal, hast du gerade wirklich das komplette Tutorial übersprungen? Warum?"
+
+[[item]]
+id = "de-long"
+lang = "de"
+text = "Ich schaue diesen Kanal jetzt seit drei Jahren, und ehrlich gesagt sind die Streams das Highlight meiner Woche. Macht weiter so, liebe Grüße aus Hamburg!"
+
+# Typical German Twitch chat: English gaming terms inside German sentences.
+[[item]]
+id = "mixed-denglisch"
+lang = "de"
+text = "Das war ein richtig guter Clutch, GG! Der Aim ist heute einfach on point."
+
+[[item]]
+id = "mixed-en-with-de"
+lang = "en"
+text = "I'm so müde today, but this stream is worth it."
+
+[[item]]
+id = "short-de"
+lang = "de"
+text = "Moin!"
+
+[[item]]
+id = "short-en"
+lang = "en"
+text = "hi chat"
+
+# Only used for the language detection table: typical short chat messages,
+# where detection is hardest. `lang` is what we would want the bot to pick.
+[[detect]]
+lang = "de"
+text = "Was geht ab"
+
+[[detect]]
+lang = "en"
+text = "what's up"
+
+[[detect]]
+lang = "de"
+text = "ja"
+
+[[detect]]
+lang = "en"
+text = "yes"
+
+[[detect]]
+lang = "de"
+text = "Hallo zusammen"
+
+[[detect]]
+lang = "en"
+text = "hello everyone"
+
+[[detect]]
+lang = "de"
+text = "Wie heißt das Spiel?"
+
+[[detect]]
+lang = "en"
+text = "What game is this?"
+
+[[detect]]
+lang = "de"
+text = "Kannst du mal den Discord Link posten?"
+
+[[detect]]
+lang = "de"
+text = "Bester Streamer, Prime Sub incoming!"
+
+[[detect]]
+lang = "en"
+text = "Ich bin a Berliner, as Kennedy said"
+
+[[detect]]
+lang = "de"
+text = "gg"
+
+[[detect]]
+lang = "de"
+text = "LUL"
