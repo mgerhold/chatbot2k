@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
+from chatbot2k.channel_connection import ChannelConnectionManager
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
@@ -34,6 +35,9 @@ class _AppState:
         self.is_soundboard_enabled = False
         self.entrance_sound_handler = MagicMock()
         self.automatic_shoutout_handler = MagicMock()
+        self.channel_connection = ChannelConnectionManager(
+            database=database, oauth=None, channel="streamer", client_id="id", client_secret="secret"
+        )
 
 
 @pytest.fixture
@@ -105,6 +109,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "/admin/entrance-sounds",
         "/admin/automatic-shoutouts",
         "/admin/event-actions",
+        "/admin/twitch-channel",
     ]
     all_sections: Final = _visible_text(response.text).split("All sections", 1)[1].strip()
     expected: Final = [
@@ -117,6 +122,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "Entrance Sounds 0 sounds",
         "Automatic Shoutouts 0 users",
         "Event Actions 0 actions",
+        "Twitch Channel not set up",
     ]
     assert all_sections.startswith(" ".join(expected))
 

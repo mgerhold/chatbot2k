@@ -28,6 +28,7 @@ from starlette.templating import Jinja2Templates
 from chatbot2k.app_state import AppState
 from chatbot2k.broadcasters.utils import render_broadcast_message
 from chatbot2k.builtins import get_timezone_and_locale
+from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import TwitchUserVariants
@@ -38,6 +39,7 @@ from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.routes import admin_components
+from chatbot2k.routes import admin_twitch_channel
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import AdminAutomaticShoutoutsContext
 from chatbot2k.types.template_contexts import AdminBroadcastsContext
@@ -118,6 +120,14 @@ _GENERAL_SETTINGS: Final = (
     ConfigurationSettingKind.DICTIONARY_TWITCH_COOLDOWN_SECONDS,
     ConfigurationSettingKind.DICTIONARY_DISCORD_COOLDOWN_MESSAGES,
 )
+
+
+_CHANNEL_CONNECTION_SUMMARIES: Final = {
+    ChannelConnectionState.NOT_SET_UP: "not set up",
+    ChannelConnectionState.NOT_CONNECTED: "not connected",
+    ChannelConnectionState.CONNECTED: "connected",
+    ChannelConnectionState.NEEDS_RECONNECT: "reconnect needed",
+}
 
 
 def _section_summary(
@@ -211,6 +221,13 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
             len(database.get_raid_event_actions()),
             "action",
             "actions",
+        ),
+        AdminSectionSummary(
+            page=AdminDashboardActivePage.TWITCH_CHANNEL,
+            label="Twitch Channel",
+            route_name="admin_twitch_channel",
+            count=None,
+            unit=_CHANNEL_CONNECTION_SUMMARIES[app_state.channel_connection.status().state],
         ),
     ]
 
@@ -2588,3 +2605,4 @@ async def delete_event_action(
 
 # The component review page of the redesign (only for the broadcaster, like every admin page).
 router.include_router(admin_components.router)
+router.include_router(admin_twitch_channel.router)

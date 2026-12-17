@@ -10,6 +10,8 @@ from chatbot2k.app_state import AppState
 from chatbot2k.automatic_shoutouts import AutomaticShoutoutHandler
 from chatbot2k.broadcasters.broadcaster import Broadcaster
 from chatbot2k.broadcasters.parser import parse_broadcasters
+from chatbot2k.channel_connection import ChannelConnectionManager
+from chatbot2k.channel_connection import LiveTwitchOAuth
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.command_management_command import CommandManagementCommand
 from chatbot2k.command_handlers.dictionary_handler import DictionaryHandler
@@ -57,6 +59,22 @@ class Globals(AppState):
             language_detector=LinguaLanguageDetector(default_language=TtsLanguage.GERMAN),
             audio_store=self._tts_audio_store,
             publish=self.publish_overlay_event,
+        )
+        redirect_uri: Final = self.config.twitch_channel_connection_redirect_uri
+        self._channel_connection: Final = ChannelConnectionManager(
+            database=self.database,
+            oauth=(
+                None
+                if redirect_uri is None
+                else LiveTwitchOAuth(
+                    client_id=self.config.twitch_client_id,
+                    client_secret=self.config.twitch_client_secret,
+                    redirect_uri=redirect_uri,
+                )
+            ),
+            channel=self.config.twitch_channel,
+            client_id=self.config.twitch_client_id,
+            client_secret=self.config.twitch_client_secret,
         )
 
     @property
@@ -138,6 +156,11 @@ class Globals(AppState):
     @override
     def tts_audio_store(self) -> TtsAudioStore:
         return self._tts_audio_store
+
+    @property
+    @override
+    def channel_connection(self) -> ChannelConnectionManager:
+        return self._channel_connection
 
     @property
     @override

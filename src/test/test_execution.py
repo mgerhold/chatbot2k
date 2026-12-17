@@ -13,6 +13,7 @@ import pytest
 from chatbot2k.app_state import AppState
 from chatbot2k.automatic_shoutouts import AutomaticShoutoutHandler
 from chatbot2k.broadcasters.broadcaster import Broadcaster
+from chatbot2k.channel_connection import ChannelConnectionManager
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.config import Config
 from chatbot2k.database.engine import Database
@@ -134,6 +135,11 @@ class _MockAppState(AppState):
     @property
     @override
     def tts_player(self) -> TtsPlayer:
+        raise NotImplementedError
+
+    @property
+    @override
+    def channel_connection(self) -> ChannelConnectionManager:
         raise NotImplementedError
 
     @property

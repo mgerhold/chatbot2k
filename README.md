@@ -67,6 +67,16 @@ the bot's Discord application in the [Discord Developer Portal](https://discord.
 `DISCORD_CLIENT_SECRET` and `DISCORD_REDIRECT_URI` (see `.env.example`). Without them, the Discord login isn't offered.
 Only the `identify` scope is used, and Discord's tokens are revoked right after the login.
 
+### Connecting the Twitch Channel (Optional)
+
+Channel point rewards need the broadcaster's authorization for the bot's own Twitch app (`TWITCH_CLIENT_ID`): Twitch
+only lets the app that created a reward fulfill or refund its redemptions. In the
+[Twitch developer console](https://dev.twitch.tv/console/apps), add `https://<your domain>/admin/twitch-channel/callback`
+as an OAuth redirect URL of that app, and set `TWITCH_CHANNEL_CONNECTION_REDIRECT_URI` to the same URL (see
+`.env.example`). The broadcaster then connects the channel in the admin area under **Twitch Channel**. Only the
+`channel:manage:redemptions` scope is requested. The bot checks the authorization every hour and refreshes the token
+when needed. If Twitch no longer accepts it, the admin area asks the broadcaster to connect again.
+
 ### Development Tools
 
 Run linting, formatting, and type-checking:

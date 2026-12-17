@@ -177,6 +177,7 @@ class AdminDashboardActivePage(StrEnum):
     ENTRANCE_SOUNDS = "entrance_sounds"
     AUTOMATIC_SHOUTOUTS = "automatic_shoutouts"
     EVENT_ACTIONS = "event_actions"
+    TWITCH_CHANNEL = "twitch_channel"
     COMPONENTS = "components"
 
 
@@ -278,8 +279,44 @@ class AdminSectionSummary(BaseModel):
     page: AdminDashboardActivePage
     label: str
     route_name: str
-    count: int
+    # `None` for sections without entries, which show only `unit` (e.g. "connected").
+    count: Optional[int]
     unit: str
+
+
+@final
+class PageNotice(BaseModel):
+    """An inline banner at the top of a page, e.g. the result of an action after a redirect."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tone: Literal["info", "success", "warning", "danger"]
+    title: str
+    message: Optional[str] = None
+
+
+@final
+class ChannelConnectionDetail(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    value: str
+    # Set for dates, for the `<time>` element.
+    iso: Optional[str] = None
+
+
+@final
+class AdminTwitchChannelContext(AdminContext):
+    model_config = ConfigDict(frozen=True)
+
+    # A `ChannelConnectionState` value.
+    state: str
+    channel: str
+    details: list[ChannelConnectionDetail]
+    error: Optional[str]
+    notice: Optional[PageNotice]
+    # The URL to register with the bot's Twitch app (shown while connecting isn't set up), with a placeholder host.
+    callback_url: str
 
 
 @final
