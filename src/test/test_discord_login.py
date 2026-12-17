@@ -1,4 +1,5 @@
-"""Tests for logging in with Discord (/auth/discord) and linking a Discord account to a Twitch login."""
+"""Tests for logging in with Discord (/auth/discord), linking a Discord account to a Twitch login, and cancelling a
+login on Twitch's or Discord's page."""
 
 from collections.abc import Iterator
 from datetime import UTC
@@ -51,6 +52,7 @@ def app_state(database: Database) -> SimpleNamespace:
             environment=Environment.DEVELOPMENT,
             jwt_secret=_SECRET,
             twitch_chatbot_web_interface_client_id="twitch-client",
+            twitch_redirect_uri="http://testserver/auth/twitch/callback",
             discord_oauth_settings=DiscordOAuthSettings(
                 client_id="discord-client", client_secret="discord-secret", redirect_uri="http://testserver/cb"
             ),
@@ -242,3 +244,50 @@ def test_logout_ends_the_discord_login(client: TestClient, database: Database, a
     client.get("/auth/twitch/logout")
 
     assert database.get_discord_login(discord_user_id="900") is None
+
+
+def _start_twitch_login(client: TestClient, query: str = "") -> str:
+    """Opens /auth/twitch/login and returns the state Twitch would send back."""
+    response = client.get(f"/auth/twitch/login{query}")
+    assert response.status_code == 302
+    location = urlparse(response.headers["location"])
+    assert location.netloc == "id.twitch.tv"
+    return parse_qs(location.query)["state"][0]
+
+
+def test_cancelled_twitch_login_goes_back_to_the_login_page(client: TestClient) -> None:
+    state = _start_twitch_login(client, "?next=/viewer/soundboard")
+
+    response = client.get(f"/auth/twitch/callback?error=access_denied&error_description=denied&state={state}")
+
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("/login")
+    assert client.cookies.get(SESSION_COOKIE) is None
+
+
+def test_cancelled_twitch_linking_goes_back_to_the_connected_accounts(
+    client: TestClient, database: Database, app_state: SimpleNamespace
+) -> None:
+    _discord_session(client, database)
+    discord_session = client.cookies.get(SESSION_COOKIE)
+    state = _start_twitch_login(client, "?link=1")
+
+    response = client.get(f"/auth/twitch/callback?error=access_denied&state={state}")
+
+    assert response.headers["location"].endswith("/viewer/accounts")
+    assert client.cookies.get(SESSION_COOKIE) == discord_session
+    assert database.get_account_link(discord_user_id="900") is None
+
+
+def test_cancelled_twitch_login_needs_the_state(client: TestClient) -> None:
+    _start_twitch_login(client)
+
+    assert client.get("/auth/twitch/callback?error=access_denied&state=forged").status_code == 400
+
+
+def _discord_session(client: TestClient, database: Database) -> None:
+    """Logged in with the Discord account 900 (in `client`)."""
+    state = _start_login(client)
+    client.get(f"/auth/discord/callback?code=c&state={state}")
+    assert client.cookies.get(SESSION_COOKIE) is not None
+    assert database.get_discord_login(discord_user_id="900") is not None
