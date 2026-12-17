@@ -3,7 +3,7 @@
 {% from "components/navigation.html" import bottom_nav_item with context %}
 {% from "components/icons.html" import icon %}
 
-{#- Viewer layout: sidebar from 1024 px, a bottom navigation with the three sections below. -#}
+{#- Viewer layout: sidebar from 1024 px, a bottom navigation with the sections below. -#}
 
 {% block body_class %}has-bottom-nav{% endblock %}
 
@@ -12,7 +12,7 @@
     <aside class="hidden w-64 flex-none border-r border-divider lg:block">
         <nav class="sticky top-[var(--cb-app-bar-height)] flex flex-col gap-1 p-3" aria-label="Viewer sections">
             <p class="eyebrow px-3 pt-2 pb-3">Viewer area</p>
-            {#- Without a Twitch account (logged in with an unlinked Discord account), only the privacy page. -#}
+            {#- Without a Twitch account (logged in with an unlinked Discord account), only connected accounts and privacy. -#}
             {%- if current_user %}
             <a class="nav-item" href="{{ request.app.url_path_for('viewer_dashboard_notifications') }}"
                {%- if active_page == 'notifications' %} aria-current="page"{% endif %}>
@@ -24,6 +24,8 @@
             <a class="nav-item" href="{{ request.app.url_path_for('viewer_dashboard_profile') }}"
                {%- if active_page == 'profile' %} aria-current="page"{% endif %}>{{ icon("user") }}<span>Profile</span></a>
             {%- endif %}
+            <a class="nav-item" href="{{ request.app.url_path_for('viewer_accounts') }}"
+               {%- if active_page == 'accounts' %} aria-current="page"{% endif %}>{{ icon("link") }}<span>Connected accounts</span></a>
             <a class="nav-item" href="{{ request.app.url_path_for('viewer_privacy') }}"
                {%- if active_page == 'privacy' %} aria-current="page"{% endif %}>{{ icon("shield") }}<span>Privacy</span></a>
         </nav>
@@ -49,6 +51,8 @@
     {{ bottom_nav_item("Profile", "user", href=request.app.url_path_for("viewer_dashboard_profile"),
                        active=(active_page == "profile")) }}
     {%- endif %}
+    {{ bottom_nav_item("Accounts", "link", href=request.app.url_path_for("viewer_accounts"),
+                       active=(active_page == "accounts")) }}
     {{ bottom_nav_item("Privacy", "shield", href=request.app.url_path_for("viewer_privacy"),
                        active=(active_page == "privacy")) }}
 </nav>

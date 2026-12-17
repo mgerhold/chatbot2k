@@ -1,0 +1,91 @@
+{% extends "viewer/base.html" %}
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import alert %}
+{% from "components/lists.html" import list, list_row %}
+{% from "components/overlays.html" import confirm_dialog %}
+
+{#- The viewer's Twitch and Discord accounts: connect the one they didn't log in with (it then acts as the same person,
+    see chatbot2k/routes/accounts.py), or disconnect them. Connecting logs in with the other platform and comes back
+    here with a notice. -#}
+
+{% block title %}{{ bot_name }} — Connected accounts{% endblock %}
+
+{%- macro disconnect() -%}
+{{ button("Disconnect", attrs={"data-dialog-open": "disconnect-accounts", "aria-haspopup": "dialog"}) }}
+{{ confirm_dialog("disconnect-accounts", "Disconnect your accounts?",
+                  "Each account keeps its own data. Logging in with Discord then only shows this page and the privacy page.",
+                  request.app.url_path_for("accounts_disconnect"), "Disconnect", htmx=False) }}
+{%- endmacro %}
+
+{%- macro status(text) -%}
+<span class="text-small text-fg-secondary">{{ text }}</span>
+{%- endmacro %}
+
+{% block dashboard_content %}
+{%- set logged_in_with_discord = logged_in_viewer.logged_in_with == "discord" %}
+{%- set twitch = logged_in_viewer.twitch %}
+{%- set discord = logged_in_viewer.discord %}
+<div class="mx-auto flex w-full max-w-3xl flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Viewer area</p>
+        <h1 class="text-h1 lg:text-display">Connected accounts</h1>
+        <p class="text-fg-secondary">
+            Connect your Twitch and Discord accounts to log in with either one. Both show the same notifications, clip
+            suggestions and data.
+        </p>
+    </header>
+
+    {%- if notice %}
+    <div data-testid="accounts-notice">
+        {{ alert(notice.title, notice.text, tone=notice.tone) }}
+    </div>
+    {%- endif %}
+
+    <section class="card flex flex-col gap-3" aria-label="Your accounts" data-testid="accounts">
+        {% call list(label="Accounts") %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3" data-testid="account-twitch">
+                <div class="flex min-w-0 flex-col gap-1">
+                    <span class="font-medium">Twitch</span>
+                    {%- if twitch %}
+                    {{ status(twitch.display_name ~ " · " ~ ("Connected" if logged_in_with_discord else "You're logged in with it")) }}
+                    {%- else %}
+                    {{ status("Not connected. Suggesting clips and notifications need a Twitch account.") }}
+                    {%- endif %}
+                </div>
+                {%- if not twitch %}
+                {{ button("Connect Twitch", variant="primary", icon="link", href="/auth/twitch/login?link=1") }}
+                {%- elif logged_in_with_discord %}
+                {{ disconnect() }}
+                {%- endif %}
+            </div>
+            {% endcall %}
+            {%- if discord or discord_login_available %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3" data-testid="account-discord">
+                <div class="flex min-w-0 flex-col gap-1">
+                    <span class="font-medium">Discord</span>
+                    {%- if discord %}
+                    {{ status(discord.display_name ~ " (" ~ discord.username ~ ") · " ~ ("You're logged in with it" if logged_in_with_discord else "Connected")) }}
+                    {%- else %}
+                    {{ status("Not connected") }}
+                    {%- endif %}
+                </div>
+                {%- if not discord %}
+                {{ button("Connect Discord", variant="primary", icon="link", href="/auth/discord/login?link=1") }}
+                {%- elif not logged_in_with_discord %}
+                {{ disconnect() }}
+                {%- endif %}
+            </div>
+            {% endcall %}
+            {%- endif %}
+        {% endcall %}
+        <p class="text-fg-secondary">
+            Connecting stores the names and user IDs of both accounts. Disconnecting deletes them.
+            {%- if is_broadcaster or admin_needs_twitch_login %}
+            <span data-testid="accounts-admin-note">The admin area always needs a Twitch login, even with connected accounts.</span>
+            {%- endif %}
+        </p>
+    </section>
+</div>
+{% endblock %}

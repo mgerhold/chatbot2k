@@ -26,12 +26,12 @@ from chatbot2k.config import DiscordOAuthSettings
 from chatbot2k.config import Environment
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_current_viewer
+from chatbot2k.routes.accounts import link_accounts
 from chatbot2k.routes.auth_constants import ACCOUNT_LINK_COOKIE
 from chatbot2k.routes.auth_constants import JWT_ALG
 from chatbot2k.routes.auth_constants import JWT_EXPIRY_DAYS
 from chatbot2k.routes.auth_constants import POST_LOGIN_REDIRECT_COOKIE
 from chatbot2k.routes.auth_constants import SESSION_COOKIE
-from chatbot2k.routes.privacy import link_accounts
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.utils import discord_oauth
 from chatbot2k.utils.redirects import get_safe_redirect_target
@@ -104,7 +104,7 @@ async def discord_callback(
     if error is not None or code is None:
         # E.g. "Cancel" on Discord's page.
         cancelled: Final = RedirectResponse(
-            request.url_for("viewer_privacy") if is_linking else request.url_for("login"),
+            request.url_for("viewer_accounts") if is_linking else request.url_for("login"),
             status_code=HTTPStatus.SEE_OTHER,
         )
         _delete_login_cookies(cancelled)

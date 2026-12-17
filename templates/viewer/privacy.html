@@ -50,7 +50,7 @@
                 {%- else %}
                 Your Discord login is deleted.
                 {%- endif %}
-                {%- if data.link %} This covers your Twitch and your Discord account, and unlinks them.{% endif %}
+                {%- if data.link %} This covers your Twitch and your Discord account, and disconnects them.{% endif %}
                 You're logged out on every device. <strong class="text-fg">This can't be undone.</strong>
             </p>
             {{ text_field("confirm_login", "Type " ~ logged_in_viewer.login_name ~ " to confirm", id="delete-everything-login",
@@ -81,35 +81,25 @@
                     {%- if data.twitch %}
                     <span class="text-small text-fg-secondary">
                         <span class="text-fg">{{ data.twitch.display_name }}</span> (user ID {{ data.twitch.user_id }})
-                        · {{ "Linked to your Discord account" if logged_in_with_discord else "You're logged in with it" }}
+                        · {{ "Connected to your Discord account" if logged_in_with_discord else "You're logged in with it" }}
                     </span>
                     {%- else %}
-                    <span class="text-small text-fg-secondary">Not linked</span>
+                    <span class="text-small text-fg-secondary">Not connected</span>
                     {%- endif %}
                 </div>
-                {%- if not data.twitch %}
-                {{ button("Link Twitch account", href="/auth/twitch/login?link=1") }}
-                {%- endif %}
             </div>
             {% endcall %}
-            {%- if data.discord or discord_login_available %}
+            {%- if data.discord %}
             {% call list_row() %}
             <div class="flex flex-wrap items-center justify-between gap-3" data-testid="account-discord">
                 <div class="flex min-w-0 flex-col gap-1">
                     <span class="font-medium">Discord</span>
-                    {%- if data.discord %}
                     <span class="text-small text-fg-secondary">
                         <span class="text-fg">{{ data.discord.display_name }}</span> ({{ data.discord.username }}, user ID
                         {{ data.discord.user_id }})
-                        · {{ "You're logged in with it" if logged_in_with_discord else "Linked to your Twitch account" }}
+                        · {{ "You're logged in with it" if logged_in_with_discord else "Connected to your Twitch account" }}
                     </span>
-                    {%- else %}
-                    <span class="text-small text-fg-secondary">Not linked</span>
-                    {%- endif %}
                 </div>
-                {%- if not data.discord %}
-                {{ button("Link Discord account", href="/auth/discord/login?link=1") }}
-                {%- endif %}
             </div>
             {% endcall %}
             {%- endif %}
@@ -123,19 +113,12 @@
             deletes them.
             {%- endif %}
             {%- if data.link %}
-            Linked accounts act as one: logging in with either shows the same data.
-            {%- else %}
-            If you link your other account, logging in with either shows the same data.
+            Connected accounts act as one: logging in with either shows the same data.
             {%- endif %}
         </p>
         <div class="flex flex-wrap gap-2">
             {{ button("Log out", href="/auth/twitch/logout") }}
-            {%- if data.link %}
-            {{ delete_entry("unlink-accounts", "Unlink your accounts?",
-                            "Each account keeps its own data. Logging in with Discord then only shows this page.",
-                            request.app.url_path_for("privacy_unlink_accounts"), label="Unlink",
-                            confirm_label="Unlink") }}
-            {%- endif %}
+            {{ button("Manage connected accounts", icon="link", href=request.app.url_path_for("viewer_accounts")) }}
         </div>
     </section>
 
@@ -320,7 +303,7 @@
     <section class="card flex flex-col gap-3" aria-labelledby="twitch-data-heading" data-testid="privacy-no-twitch">
         <h2 class="text-h2" id="twitch-data-heading">Email, notifications and clips</h2>
         <p class="text-fg-secondary">
-            These belong to a Twitch account. You haven't linked one, so nothing else is stored about you.
+            These belong to a Twitch account. You haven't connected one, so nothing else is stored about you.
         </p>
     </section>
     {%- endif %}

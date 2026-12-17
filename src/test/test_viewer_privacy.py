@@ -385,7 +385,7 @@ def test_discord_only_page(client: TestClient, database: Database, logged_in: li
 
     accounts = _section(html, "privacy-accounts")
     assert "Viewer on Discord" in accounts and "You're logged in with it" in accounts
-    assert "/auth/twitch/login?link=1" in accounts
+    assert "?link=1" not in accounts and 'href="/viewer/accounts"' in accounts
     assert "These belong to a Twitch account" in _section(html, "privacy-no-twitch")
     assert 'data-testid="privacy-email"' not in html
     # The Twitch features aren't in the navigation.
@@ -408,19 +408,10 @@ def test_linked_discord_login_shows_the_twitch_data(
 
     html = _text(client.get("/viewer/privacy").text)
 
-    assert "Linked to your Twitch account" not in _section(html, "privacy-accounts")
-    assert "Linked to your Discord account" in _section(html, "privacy-accounts")
+    assert "Connected to your Twitch account" not in _section(html, "privacy-accounts")
+    assert "Connected to your Discord account" in _section(html, "privacy-accounts")
     assert "me@example.com" in _section(html, "privacy-email")
     assert 'data-confirm-text="viewer_dc"' in html
-
-
-def test_unlink(client: TestClient, database: Database) -> None:
-    _link(database)
-
-    response = client.post("/viewer/privacy/link/delete")
-
-    assert response.headers["location"].endswith("?message=accounts_unlinked")
-    assert database.get_account_link(twitch_user_id=_VIEWER.id) is None
 
 
 def test_delete_everything_covers_both_linked_accounts(

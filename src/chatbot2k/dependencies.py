@@ -35,6 +35,7 @@ from chatbot2k.utils.auth import is_user_moderator
 from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPT_ATTRIBUTE
 from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPTED_FORMATS
 from chatbot2k.utils.mime_types import MAX_CLIP_UPLOAD_SIZE_MEGABYTES
+from chatbot2k.utils.twitch import get_twitch_user_by_login
 from chatbot2k.utils.twitch import get_twitch_user_info_by_ids
 
 logger: Final = logging.getLogger(__name__)
@@ -210,6 +211,17 @@ async def get_moderator_user(
         await twitch.close()
 
 
+async def _is_the_broadcaster_without_tokens(app_state: AppState, twitch_user_id: str) -> bool:
+    """Whether the Twitch account (linked to a Discord login, so without Twitch tokens of the user) is the
+    broadcaster's. Uses the app's token. Only for hints: access to the admin area needs a Twitch login."""
+    try:
+        broadcaster: Final = await get_twitch_user_by_login(app_state.config.twitch_channel, app_state)
+    except Exception:
+        logger.exception("Failed to look up the broadcaster's Twitch account.")
+        return False
+    return broadcaster is not None and broadcaster.id == twitch_user_id
+
+
 async def get_common_context(
     viewer: Annotated[Optional[Viewer], Depends(get_current_viewer)],
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -240,6 +252,16 @@ async def get_common_context(
     is_broadcaster: Final = (
         current_user is not None and logged_in_with_twitch and await is_user_broadcaster(app_state, current_user.id)
     )
+    admin_needs_twitch_login: Final = (
+        current_user is not None
+        and not logged_in_with_twitch
+        and await _is_the_broadcaster_without_tokens(app_state, current_user.id)
+    )
+    connectable_platform: Optional[LoginPlatform] = None
+    if viewer is not None and viewer.twitch is None:
+        connectable_platform = LoginPlatform.TWITCH
+    elif viewer is not None and viewer.discord is None and app_state.config.discord_oauth_settings is not None:
+        connectable_platform = LoginPlatform.DISCORD
     pending_clips_count: Final = app_state.database.get_number_of_pending_soundboard_clips()
 
     # Get notification counts for the current user
@@ -265,6 +287,8 @@ async def get_common_context(
         viewer=viewer,
         profile_image_url=profile_image_url,
         is_broadcaster=is_broadcaster,
+        connectable_platform=connectable_platform,
+        admin_needs_twitch_login=admin_needs_twitch_login,
         pending_clips_count=pending_clips_count,
         unread_notifications_count=unread_notifications_count,
         total_notifications_count=total_notifications_count,

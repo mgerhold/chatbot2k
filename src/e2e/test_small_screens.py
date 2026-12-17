@@ -137,6 +137,7 @@ def test_clip_rows_dont_overlap(small_page: Page, data: E2EData, url: str) -> No
         "/admin/event-actions",
         "/viewer/notifications",
         "/viewer/profile",
+        "/viewer/accounts",
         "/viewer/soundboard",
     ],
 )

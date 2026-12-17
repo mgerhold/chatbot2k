@@ -2,8 +2,6 @@
 entry at a time or all at once (see `chatbot2k.personal_data`)."""
 
 import logging
-from datetime import UTC
-from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 from typing import Final
@@ -45,7 +43,6 @@ from chatbot2k.types.template_contexts import PrivacyPageDates
 from chatbot2k.types.template_contexts import ProfileNotice
 from chatbot2k.types.template_contexts import ViewerDashboardActivePage
 from chatbot2k.types.template_contexts import ViewerPrivacyContext
-from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.auth import resolve_broadcaster_id
@@ -71,9 +68,6 @@ class PrivacyMessage(StrEnum):
     ENTRY_DELETED = "entry_deleted"
     ALREADY_GONE = "already_gone"
     NOT_CONFIRMED = "not_confirmed"
-    ACCOUNTS_LINKED = "accounts_linked"
-    LINK_CONFLICT = "link_conflict"
-    ACCOUNTS_UNLINKED = "accounts_unlinked"
 
 
 def _notice(message: PrivacyMessage) -> ProfileNotice:
@@ -104,20 +98,6 @@ def _notice(message: PrivacyMessage) -> ProfileNotice:
                 title="Nothing was deleted",
                 text="To delete everything, type your login name in the confirmation.",
             )
-        case PrivacyMessage.ACCOUNTS_LINKED:
-            return ProfileNotice(
-                tone="success",
-                title="Accounts linked",
-                text="You can log in with either account now. Both show the same data.",
-            )
-        case PrivacyMessage.LINK_CONFLICT:
-            return ProfileNotice(
-                tone="warning",
-                title="Couldn't link the accounts",
-                text="One of them is linked to another account already. Log in with it and unlink it first.",
-            )
-        case PrivacyMessage.ACCOUNTS_UNLINKED:
-            return ProfileNotice(tone="success", title="Accounts unlinked")
 
 
 def _privacy_url(request: Request, message: PrivacyMessage) -> str:
@@ -145,7 +125,6 @@ async def viewer_privacy(
         dates=_dates(app_state, data),
         kept_after_deletion=list(KEPT_AFTER_DELETION),
         logged_in_viewer=viewer,
-        discord_login_available=app_state.config.discord_oauth_settings is not None,
         notice=None if message is None else _notice(message),
     )
     return templates.TemplateResponse(request=request, name="viewer/privacy.html", context=context.model_dump())
@@ -190,39 +169,6 @@ async def export(
             "Cache-Control": "no-store",
         },
     )
-
-
-@router.post("/link/delete", name="privacy_unlink_accounts")
-async def privacy_unlink_accounts(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
-) -> Response:
-    """Unlink the viewer's Twitch and Discord accounts. Each keeps its own data."""
-    unlinked: Final = (
-        app_state.database.delete_account_link(twitch_user_id=viewer.twitch.id)
-        if viewer.twitch is not None
-        else viewer.discord is not None and app_state.database.delete_account_link(discord_user_id=viewer.discord.id)
-    )
-    return _back(request, PrivacyMessage.ACCOUNTS_UNLINKED if unlinked else PrivacyMessage.ALREADY_GONE)
-
-
-def link_accounts(request: Request, app_state: AppState, *, twitch: UserInfo, discord: DiscordUserInfo) -> Response:
-    """Link the two accounts (after logging in with the second one), and go back to the privacy page."""
-    try:
-        app_state.database.add_account_link(
-            twitch_user_id=twitch.id,
-            twitch_login=twitch.login,
-            twitch_display_name=twitch.display_name,
-            discord_user_id=discord.id,
-            discord_username=discord.username,
-            discord_display_name=discord.display_name,
-            linked_at=datetime.now(UTC),
-        )
-    except ValueError:
-        return _back(request, PrivacyMessage.LINK_CONFLICT)
-    logger.info(f"Linked Twitch user {twitch.id} and Discord user {discord.id}.")
-    return _back(request, PrivacyMessage.ACCOUNTS_LINKED)
 
 
 @router.post("/email/delete", name="privacy_delete_email")
