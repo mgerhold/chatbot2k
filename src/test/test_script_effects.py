@@ -10,7 +10,7 @@ from typing import override
 import pytest
 
 from chatbot2k.app_state import AppState
-from chatbot2k.models.tts_event import TtsEvent
+from chatbot2k.models.tts_event import TtsOverlayEvent
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.moderation.checks import TermMatch
 from chatbot2k.moderation.reviews import ReviewDecision
@@ -384,7 +384,7 @@ class _FakeDetector(LanguageDetector):
         return TtsLanguage.ENGLISH
 
 
-async def _no_overlay(event: TtsEvent) -> None:
+async def _no_overlay(event: TtsOverlayEvent) -> None:
     pass
 
 

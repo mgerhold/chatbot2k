@@ -17,6 +17,8 @@ import pytest
 
 from chatbot2k.constants import TTS_AUDIO_ROUTE_PREFIX
 from chatbot2k.models.tts_event import TtsEvent
+from chatbot2k.models.tts_event import TtsOverlayEvent
+from chatbot2k.models.tts_event import TtsStopEvent
 from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.engine import TtsEngine
 from chatbot2k.tts.language_detection import LanguageDetector
@@ -89,7 +91,10 @@ class _Harness:
             sleep=self._sleep,
         )
 
-    async def _publish(self, event: TtsEvent) -> None:
+    async def _publish(self, event: TtsOverlayEvent) -> None:
+        if isinstance(event, TtsStopEvent):
+            self.log.append(("stop", ""))
+            return
         self.events.append(event)
         audio_id = event.tts_audio_url.removeprefix(f"{TTS_AUDIO_ROUTE_PREFIX}/").removesuffix(".wav")
         wav = self.store.get(audio_id)
@@ -289,3 +294,73 @@ async def test_a_preview_rejects_texts_like_the_queue() -> None:
         await harness.player.preview(" ")
     with pytest.raises(TtsInvalidTextError):
         await harness.player.preview("x" * (_SETTINGS.max_text_length + 1))
+
+
+@pytest.mark.asyncio
+async def test_skip_stops_the_text_being_played_and_the_queue_goes_on() -> None:
+    gate = asyncio.Event()
+    harness = _Harness(sleep_gate=gate)
+    async with harness.running():
+        skipped = harness.player.enqueue("One. Two.")
+        following = harness.player.enqueue("Next.")
+        await _wait_until(lambda: ("wait", 0.4) in harness.log)
+        assert harness.player.is_playing
+
+        assert await harness.player.skip()
+
+        assert skipped.outcome == TtsOutcome.SKIPPED
+        assert not harness.player.is_playing
+        assert ("stop", "") in harness.log
+        gate.set()
+        assert await following.wait() == TtsOutcome.PLAYED
+    # The rest of the skipped text isn't played.
+    assert ("play", "Two.") not in harness.log
+    assert harness.playback_log().index(("stop", "")) < harness.playback_log().index(("play", "Next."))
+
+
+@pytest.mark.asyncio
+async def test_skip_without_a_text_being_played() -> None:
+    harness = _Harness()
+    async with harness.running():
+        assert not await harness.player.skip()
+    assert ("stop", "") not in harness.log
+
+
+@pytest.mark.asyncio
+async def test_turning_tts_off_skips_the_current_and_the_waiting_texts() -> None:
+    gate = asyncio.Event()
+    harness = _Harness(sleep_gate=gate)
+    async with harness.running():
+        playing = harness.player.enqueue("One. Two.")
+        waiting = harness.player.enqueue("Waiting.")
+        await _wait_until(lambda: ("wait", 0.4) in harness.log)
+
+        await harness.player.set_enabled(False)
+
+        assert not harness.player.is_enabled
+        assert playing.outcome == TtsOutcome.SKIPPED
+        assert waiting.outcome == TtsOutcome.SKIPPED
+        assert ("stop", "") in harness.log
+        # While TTS is off, texts aren't queued at all.
+        assert harness.player.enqueue("While off.").outcome == TtsOutcome.SKIPPED
+        assert harness.player.pending_request_count == 0
+        gate.set()
+
+        await harness.player.set_enabled(True)
+        assert await harness.player.enqueue("Back on.").wait() == TtsOutcome.PLAYED
+    played: Final = [entry for entry in harness.log if entry[0] == "play"]
+    assert played == [("play", "One."), ("play", "Back on.")]
+
+
+@pytest.mark.asyncio
+async def test_a_player_can_start_turned_off() -> None:
+    harness = _Harness()
+    player: Final = TtsPlayer(
+        engine=harness.engine,
+        language_detector=harness.detector,
+        audio_store=harness.store,
+        publish=harness._publish,  # pyright: ignore[reportPrivateUsage]
+        enabled=False,
+    )
+    assert not player.is_enabled
+    assert player.enqueue("Hello.").outcome == TtsOutcome.SKIPPED

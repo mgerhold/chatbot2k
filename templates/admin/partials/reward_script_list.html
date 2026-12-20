@@ -15,8 +15,10 @@
         <div class="flex flex-wrap gap-2">
             {{ pill(reward.cost ~ " points") }}
             {%- if reward.visibility == "visible" %}{{ pill("Visible", tone="success") }}
+            {%- elif reward.visibility == "paused" and reward.is_paused_for_tts %}{{ pill("Paused while TTS is off", tone="warning") }}
             {%- elif reward.visibility == "paused" %}{{ pill("Paused", tone="warning") }}
             {%- else %}{{ pill("Hidden") }}{% endif %}
+            {%- if reward.is_tts %}{{ pill("Reads texts out", icon_name="volume") }}{% endif %}
             {%- if reward.sync == "changed_on_twitch" %}{{ pill("Changed on Twitch", tone="warning", icon_name="alert") }}
             {%- elif reward.sync == "missing_on_twitch" %}{{ pill("Missing on Twitch", tone="danger", icon_name="alert") }}
             {%- endif %}

@@ -339,6 +339,9 @@ class RewardScript(SQLModel, table=True):
     # Whether links and noise (long runs of digits or symbols) are removed before the script gets the text.
     remove_links: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
     remove_noise: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
+    # Whether the bot paused the reward because TTS was turned off (`!tts off`), so it resumes the reward when TTS is
+    # turned on again. Rewards the broadcaster paused stay paused.
+    is_paused_for_tts: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
 
     stores: list["RewardScriptStore"] = Relationship(
         back_populates="reward_script",

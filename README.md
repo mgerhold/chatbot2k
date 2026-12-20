@@ -562,11 +562,13 @@ These functions are only available in reward scripts; saving a command script th
 - **`'redeem_reward'()`**, **`'redeem_cost'()`** – Title and cost of the reward
 - **`'tts_say'(text)`**, **`'tts_say'(text, language)`** – Reads the text out on the overlay and waits until it
   has been played. The language (`'en'` or `'de'`) is detected if left out. Returns `'played'`, `'failed'`,
-  `'rejected'` (e.g. empty or too long text, or too many texts waiting), or, without reading anything out,
+  `'rejected'` (e.g. empty or too long text, or too many texts waiting), `'skipped'` (a moderator stopped it with
+  `!tts skip`, or TTS is off), or, without reading anything out,
   `'blocked'` or `'uncertain'` if the text contains or may contain a blocked term. Texts a moderator allowed count as
   allowed, also as part of a longer text.
 - **`'moderator_review'(text)`** – Asks a moderator whether the text may be used (in chat, like above) and waits for
-  the decision: `'allowed'`, `'refused'` or `'timeout'` (after 10 minutes). Only the reward script itself may call it.
+  the decision: `'allowed'`, `'refused'`, `'timeout'` (after 10 minutes) or `'withdrawn'` (TTS was turned off
+  meanwhile). Only the reward script itself may call it.
 - **`'redeem_fulfill'()`** – Marks the redemption as fulfilled. Returns `''`.
 - **`'redeem_refund'(reason)`** – Refunds the channel points. Returns `''`.
 
@@ -604,6 +606,17 @@ can listen to them, but not played on stream), what `'tts_say'` returned, change
 line, and whether the redemption is fulfilled or refunded. Nothing happens on Twitch or on stream, and stored values
 stay as they are. You choose what a moderator would decide if one is asked. Only one test runs at a time, since
 synthesizing competes with the texts read out on stream.
+
+**Moderator controls.** Moderators (and the broadcaster) can stop TTS in the chat:
+
+- `!tts skip` stops the text being read out. Its `'tts_say'` returns `'skipped'`, and the script decides (the script
+  above refunds).
+- `!tts off` stops the text being read out, and the texts waiting to be read out get `'skipped'`. Redemptions of TTS
+  rewards that wait for a moderator are refunded. The TTS rewards are paused on Twitch, so viewers can't redeem them
+  meanwhile; a redemption that still comes in is refunded. A **TTS reward** is a reward whose script calls `'tts_say'`.
+- `!tts on` turns TTS on again and resumes the rewards the bot paused. Rewards you paused yourself stay paused.
+
+The **Reward Scripts** page has the same switch and a skip button. TTS stays off after the bot restarts.
 
 ---
 

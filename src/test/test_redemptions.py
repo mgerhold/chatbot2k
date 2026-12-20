@@ -44,6 +44,7 @@ from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.value import NumberValue
+from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.types import TtsLanguage
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.mock_store import MockStore
@@ -136,6 +137,7 @@ class _Setup:
             review_board=self.review_board,
             call_script=call_script,
             timeout_seconds=lambda: 5,
+            tts_enabled=lambda: is_tts_enabled(database),
             review_timeout_seconds=review_timeout_seconds,
             now=self.clock,
         )

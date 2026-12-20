@@ -34,6 +34,7 @@ from chatbot2k.redemptions import REASON_BLOCKED
 from chatbot2k.redemptions import REASON_FAILED
 from chatbot2k.redemptions import REASON_NOT_REVIEWED
 from chatbot2k.redemptions import REASON_REFUSED
+from chatbot2k.redemptions import REASON_TTS_OFF
 from chatbot2k.redemptions import held_message
 from chatbot2k.redemptions import reason_too_long
 from chatbot2k.redemptions import refund_message
@@ -70,6 +71,7 @@ _REVIEW_DECISION_LABELS: Final = {
     ReviewDecision.ALLOWED: "A moderator allowed the text.",
     ReviewDecision.REFUSED: "A moderator refused the text.",
     ReviewDecision.TIMEOUT: "No moderator decided within 10 minutes.",
+    ReviewDecision.WITHDRAWN: "TTS was turned off while the text waited.",
 }
 
 
@@ -252,6 +254,8 @@ async def _run(
                         return refunded(REASON_REFUSED, "The script doesn't run.")
                     case ReviewDecision.TIMEOUT:
                         return refunded(REASON_NOT_REVIEWED, "The script doesn't run.")
+                    case ReviewDecision.WITHDRAWN:
+                        return refunded(REASON_TTS_OFF, "The script doesn't run.")
             case InputVerdict.ALLOWED:
                 timeline.append(
                     TimelineEntry(EntryKind.TEXT_CHECK, "No blocked terms found", tone=Tone.SUCCESS)

@@ -55,6 +55,8 @@ from chatbot2k.scripting_engine.runner import run_reward_script
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.translation_key import TranslationKey
+from chatbot2k.tts.state import is_tts_enabled
+from chatbot2k.tts.state import is_tts_reward
 from chatbot2k.utils.public_url import get_public_base_url
 
 logger: Final = logging.getLogger(__name__)
@@ -73,6 +75,7 @@ REASON_MISSED: Final = "The bot couldn't handle it in time."
 REASON_BLOCKED: Final = "Your text contains a blocked term."
 REASON_REFUSED: Final = "A moderator didn't allow your text."
 REASON_NOT_REVIEWED: Final = "No moderator could check your text in time."
+REASON_TTS_OFF: Final = "TTS was turned off."
 # Why moderators are asked when the script asks them (`moderator_review`).
 REVIEW_REASON_SCRIPT: Final = "The reward script asked a moderator."
 
@@ -119,6 +122,8 @@ class RedemptionHandler:
         review_board: ReviewBoard,
         call_script: ScriptCaller,
         timeout_seconds: Callable[[], float],
+        # Whether TTS is on (see `chatbot2k.tts_switch`).
+        tts_enabled: Callable[[], bool] = lambda: True,
         review_timeout_seconds: float = REVIEW_TIMEOUT_SECONDS,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -135,6 +140,7 @@ class RedemptionHandler:
         self._review_board: Final = review_board
         self._call_script: Final = call_script
         self._timeout_seconds: Final = timeout_seconds
+        self._tts_enabled: Final = tts_enabled
         self._review_timeout_seconds: Final = review_timeout_seconds
         self._now: Final = now
         # The redemptions this process is handling right now.
@@ -252,6 +258,14 @@ class RedemptionHandler:
         self, reward_script: RewardScript, redemption: Redemption, record: RewardRedemption, *, resumed: bool
     ) -> None:
         try:
+            if not self._tts_enabled() and is_tts_reward(reward_script):
+                # E.g. Twitch didn't pause the reward: nothing would be read out anyway, and moderators don't need to
+                # check the text (also not one that waited for them before the bot restarted).
+                if record.status == RedemptionStatus.HELD:
+                    record.review_decision = ReviewDecision.WITHDRAWN
+                    record.review_deadline = None
+                await self._finish(record, fulfill=False, reason=REASON_TTS_OFF, error=None)
+                return
             checked = await self._check_input(reward_script, redemption, record, resumed=resumed)
             if isinstance(checked, _Refund):
                 await self._finish(record, fulfill=False, reason=checked.reason, error=checked.error)
@@ -289,6 +303,8 @@ class RedemptionHandler:
                 return _Refund(REASON_REFUSED)
             case ReviewDecision.TIMEOUT:
                 return _Refund(REASON_NOT_REVIEWED)
+            case ReviewDecision.WITHDRAWN:
+                return _Refund(REASON_TTS_OFF)
 
     async def _review(self, record: RewardRedemption, text: str, *, reason: str, by_script: bool) -> ReviewDecision:
         """Asks the moderators (in the chat) to decide about the text, and waits for the decision."""
@@ -503,6 +519,7 @@ def create_redemption_handler(
         review_board=app_state.review_board,
         call_script=make_script_caller(app_state),
         timeout_seconds=lambda: script_timeout_seconds(app_state.database),
+        tts_enabled=lambda: is_tts_enabled(app_state.database),
     )
 
 

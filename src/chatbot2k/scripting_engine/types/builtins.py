@@ -795,8 +795,9 @@ class _ChatSendFunction(BuiltinFunction):
 @final
 class _TtsSayFunction(BuiltinFunction):
     """
-    Reads a text out on the overlay and waits until it has been played. Returns 'played', 'failed'
-    or 'rejected' (e.g. too long or too many texts waiting). The language ('en' or 'de') is optional;
+    Reads a text out on the overlay and waits until it has been played. Returns 'played', 'failed',
+    'rejected' (e.g. too long or too many texts waiting) or 'skipped' (a moderator stopped it, or TTS
+    is off). The language ('en' or 'de') is optional;
     without it, it is detected. Only available in reward scripts, so that TTS is gated by channel points.
 
     The text is checked against the blocked terms first, whatever the script did before: if it contains
@@ -915,9 +916,9 @@ class _TextLanguageFunction(BuiltinFunction):
 @final
 class _ModeratorReviewFunction(BuiltinFunction):
     """
-    Asks a moderator whether a text may be used, and waits for the decision: 'allowed', 'refused' or
-    'timeout' (nobody decided within 10 minutes). Afterwards, 'text_check' and 'tts_say' accept an
-    allowed text. Only the reward script itself may ask.
+    Asks a moderator whether a text may be used, and waits for the decision: 'allowed', 'refused',
+    'timeout' (nobody decided within 10 minutes) or 'withdrawn' (TTS was turned off). Afterwards,
+    'text_check' and 'tts_say' accept an allowed text. Only the reward script itself may ask.
     """
 
     @property

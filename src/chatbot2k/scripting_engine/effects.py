@@ -57,6 +57,8 @@ class LiveEffects(Effects):
                 return TtsSayOutcome.PLAYED
             case TtsOutcome.FAILED:
                 return TtsSayOutcome.FAILED
+            case TtsOutcome.SKIPPED:
+                return TtsSayOutcome.SKIPPED
 
     @override
     async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:

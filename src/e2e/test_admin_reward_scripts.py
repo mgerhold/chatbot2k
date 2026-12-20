@@ -179,3 +179,40 @@ def test_fake_redeem_in_the_editor(page: Page, data: E2EData, e2e_state: E2EAppS
     expect(result.get_by_text("The fake redeem can't run")).to_be_visible()
     expect(result.get_by_text("A reward script must call")).to_be_visible()
     assert e2e_state.twitch_rewards.rewards == {}
+
+
+def test_tts_can_be_turned_off_and_on(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    _connect_channel(page)
+    page.goto("/admin/reward-scripts")
+    page.get_by_role("button", name="Add reward").first.click()
+    sheet = page.get_by_role("dialog", name="Add reward")
+    sheet.get_by_label("Title").fill("Read my message")
+    sheet.get_by_label("Cost (channel points)").fill("100")
+    # The example script reads the viewer's text out.
+    sheet.get_by_role("button", name="Add reward").click()
+    card = page.get_by_test_id("reward-script")
+    expect(card).to_contain_text("Reads texts out")
+    (reward_id,) = e2e_state.twitch_rewards.rewards
+    # The broadcaster shows the reward to viewers.
+    e2e_state.twitch_rewards.change_on_twitch(reward_id, is_enabled=True)
+    page.reload()
+    expect(card).to_contain_text("Visible")
+    controls = page.get_by_test_id("tts-controls")
+    expect(controls.get_by_role("switch", name="Read texts out")).to_be_checked()
+    assert_accessible(page)
+
+    controls.get_by_role("switch", name="Read texts out").uncheck()
+    expect(page.get_by_role("status").filter(has_text="TTS is off.")).to_be_visible()
+    expect(card).to_contain_text("Paused while TTS is off")
+    assert e2e_state.twitch_rewards.rewards[reward_id].is_paused
+    page.reload()
+    expect(controls.get_by_role("switch", name="Read texts out")).not_to_be_checked()
+    expect(controls).to_contain_text("Off: the rewards that read texts out are paused")
+
+    controls.get_by_role("button", name="Skip the current text").click()
+    expect(page.get_by_role("status").filter(has_text="No text is being read out right now.")).to_be_visible()
+
+    controls.get_by_role("switch", name="Read texts out").check()
+    expect(page.get_by_role("status").filter(has_text="TTS is on.")).to_be_visible()
+    expect(card).to_contain_text("Visible")
+    assert not e2e_state.twitch_rewards.rewards[reward_id].is_paused

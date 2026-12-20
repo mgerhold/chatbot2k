@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Final
+from typing import override
 
 import pytest
 from fastapi import FastAPI
@@ -18,11 +19,20 @@ from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.models.tts_event import TtsOverlayEvent
+from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import viewer
+from chatbot2k.tts.audio_store import TtsAudioStore
+from chatbot2k.tts.engine import TtsEngine
+from chatbot2k.tts.language_detection import LanguageDetector
+from chatbot2k.tts.player import TtsPlayer
+from chatbot2k.tts.state import is_tts_enabled
+from chatbot2k.tts.types import SynthesizedAudio
+from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
@@ -52,10 +62,31 @@ class _ChannelConnection:
         return SimpleNamespace(state=self.state)
 
 
+class _SilentEngine(TtsEngine):
+    @override
+    async def synthesize(self, text: str, language: TtsLanguage) -> SynthesizedAudio:
+        return SynthesizedAudio(wav=b"", duration_seconds=0.0)
+
+
+class _EnglishDetector(LanguageDetector):
+    @override
+    def detect(self, text: str) -> TtsLanguage:
+        return TtsLanguage.ENGLISH
+
+
 class _AppState:
     def __init__(self, database: Database) -> None:
         self.database = database
         self.channel_connection = _ChannelConnection()
+        self.review_board = ReviewBoard()
+        self.overlay: list[TtsOverlayEvent] = []
+
+        async def publish(event: TtsOverlayEvent) -> None:
+            self.overlay.append(event)
+
+        self.tts_player = TtsPlayer(
+            engine=_SilentEngine(), language_detector=_EnglishDetector(), audio_store=TtsAudioStore(), publish=publish
+        )
 
 
 @pytest.fixture
@@ -85,6 +116,7 @@ def client(app_state: _AppState, twitch: FakeTwitchRewardsApi) -> TestClient:
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
     app.dependency_overrides[admin_reward_scripts.get_reward_script_service] = lambda: service
+    app.dependency_overrides[admin_reward_scripts.get_rewards_api] = lambda: twitch
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",
@@ -354,3 +386,79 @@ def test_the_page_lists_recent_redemptions(client: TestClient, database: Databas
     assert "Refunded: Sorry, that did not work (rejected)." in response.text
     assert "Something broke." in response.text
     assert 'datetime="2026-12-20T12:00:00+00:00"' in response.text
+
+
+_TTS_SOURCE: Final = (
+    "LET result = 'tts_say'('redeem_input'());\n"
+    + "PRINT result == 'played' ? 'redeem_fulfill'() : 'redeem_refund'(result);"
+)
+
+
+def _add_visible_tts_reward(client: TestClient, database: Database) -> str:
+    fields: Final = _FIELDS | {"title": "Read my message", "source_code": _TTS_SOURCE, "is_user_input_required": "on"}
+    assert client.post("/admin/reward-scripts/add", data=fields, headers=_HTMX).status_code == 200
+    reward_script_id: Final = _only_id(database)
+    response: Final = client.post(
+        f"/admin/reward-scripts/{reward_script_id}/update", data=fields | {"is_enabled": "on"}, headers=_HTMX
+    )
+    assert response.status_code == 200, response.text
+    return reward_script_id
+
+
+def test_the_page_has_the_tts_switch_and_marks_tts_rewards(client: TestClient, database: Database) -> None:
+    _add_visible_tts_reward(client, database)
+
+    html: Final = client.get("/admin/reward-scripts").text
+
+    (tts_switch,) = find_all_by_test_id(html, "tts-switch")
+    assert "checked" in tts_switch
+    assert "Reads texts out" in html
+    assert len(find_all_by_test_id(html, "tts-skip")) == 1
+
+
+def test_turning_tts_off_and_on_on_the_page(
+    client: TestClient, database: Database, twitch: FakeTwitchRewardsApi
+) -> None:
+    reward_script_id: Final = _add_visible_tts_reward(client, database)
+
+    response = client.post("/admin/reward-scripts/tts", data={}, headers=_HTMX)
+
+    assert response.status_code == 200
+    assert not is_tts_enabled(database)
+    (tts_switch,) = find_all_by_test_id(response.text, "tts-switch")
+    assert "checked" not in tts_switch
+    # The reward list is replaced out of band: the reward is paused now.
+    assert 'id="reward-script-list"' in response.text
+    assert "Paused while TTS is off" in response.text
+    assert "TTS is off" in response.headers["HX-Trigger"]
+    reward_script = database.get_reward_script(reward_script_id)
+    assert reward_script is not None and reward_script.twitch_reward_id is not None
+    assert twitch.rewards[reward_script.twitch_reward_id].is_paused
+    assert "checked" not in find_all_by_test_id(client.get("/admin/reward-scripts").text, "tts-switch")[0]
+
+    response = client.post("/admin/reward-scripts/tts", data={"is_enabled": "on"}, headers=_HTMX)
+
+    assert response.status_code == 200
+    assert is_tts_enabled(database)
+    assert not twitch.rewards[reward_script.twitch_reward_id].is_paused
+
+
+def test_turning_tts_off_tells_which_rewards_twitch_did_not_pause(
+    client: TestClient, database: Database, twitch: FakeTwitchRewardsApi
+) -> None:
+    _add_visible_tts_reward(client, database)
+    twitch.error = "Twitch can't be reached right now."
+
+    response: Final = client.post("/admin/reward-scripts/tts", data={}, headers=_HTMX)
+
+    assert response.status_code == 200
+    assert not is_tts_enabled(database)
+    assert "didn't update every reward" in response.headers["HX-Trigger"]
+    assert "Read my message" in response.headers["HX-Trigger"]
+
+
+def test_skip_on_the_page(client: TestClient) -> None:
+    response: Final = client.post("/admin/reward-scripts/tts/skip", headers=_HTMX)
+
+    assert response.status_code == 200
+    assert "No text is being read out right now." in response.headers["HX-Trigger"]
