@@ -56,19 +56,23 @@
 {%- endif -%}
 {%- endmacro %}
 
-{#- Volume control (0–100 %): slider plus −/+ buttons in steps of 5 %. Used inside an admin clip player. -#}
-{% macro volume_control(volume, save_url=None, label="clip") -%}
+{#- Volume control (0–100 %): slider plus −/+ buttons in steps of 5 %. Used inside an admin clip player and in the
+    mixer of the admin overview. With `name` (e.g. "TTS"), the heading shows it instead of "Volume", and the buttons
+    say whose volume they change (several controls on one page). -#}
+{% macro volume_control(volume, save_url=None, label="clip", name=None) -%}
 {%- set percent = (volume * 100) | round | int -%}
 {%- set id = "volume-" ~ (label | replace("!", "") | replace(" ", "-")) -%}
 <div class="volume-control" data-volume-control{% if save_url %} data-save-url="{{ save_url }}"{% endif %}>
     <div class="volume-control-header">
-        <label for="{{ id }}">Volume</label>
+        <label for="{{ id }}">{{ name or "Volume" }}</label>
         <span class="volume-control-value" data-volume-value aria-hidden="true">{{ percent }}%</span>
     </div>
-    {{ button("Decrease volume", variant="secondary", icon="minus", icon_only=True, attrs={"data-volume-step": "-5"}) }}
+    {{ button("Decrease " ~ name ~ " volume" if name else "Decrease volume", variant="secondary", icon="minus",
+              icon_only=True, attrs={"data-volume-step": "-5"}) }}
     <input type="range" class="range" id="{{ id }}" min="0" max="100" step="1" value="{{ percent }}"
            data-volume-input aria-valuetext="{{ percent }}%" style="--range-fill: {{ percent }}%">
-    {{ button("Increase volume", variant="secondary", icon="plus", icon_only=True, attrs={"data-volume-step": "5"}) }}
+    {{ button("Increase " ~ name ~ " volume" if name else "Increase volume", variant="secondary", icon="plus",
+              icon_only=True, attrs={"data-volume-step": "5"}) }}
     <p class="volume-control-status" data-volume-status role="status" aria-live="polite" hidden>
         {{ icon("check", size="sm") }}<span data-volume-status-text></span>
     </p>

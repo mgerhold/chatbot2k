@@ -15,6 +15,7 @@ import { initDialogContent, initDialogs } from "./components/dialog.js";
 import { initFileInputs } from "./components/file-input.js";
 import { initLibraryContent } from "./components/library.js";
 import { initLiveReloads } from "./components/live-reload.js";
+import { initMixerContent } from "./components/mixer.js";
 import { setNotificationCounts } from "./components/notification-counts.js";
 import { initNotificationsContent } from "./components/notifications.js";
 import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
@@ -93,6 +94,7 @@ htmx.onLoad((root) => {
     initCommandNameContent(root);
     initLibraryContent(root);
     initSoundboardSwitchContent(root);
+    initMixerContent(root);
     initSoundboardLiveStatusContent(root);
     initNotificationsContent(root);
     initSettingsFormContent(root);

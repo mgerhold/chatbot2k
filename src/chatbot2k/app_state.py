@@ -14,6 +14,7 @@ from chatbot2k.broadcasters.broadcaster import Broadcaster
 from chatbot2k.config import Config
 from chatbot2k.database.engine import Database
 from chatbot2k.dictionary import Dictionary
+from chatbot2k.mixer import SoundKind
 from chatbot2k.translations_manager import TranslationsManager
 from chatbot2k.types.commands import Command
 from chatbot2k.utils.regular_expressions import parse_regular_expression
@@ -65,7 +66,7 @@ class AppState(ABC):
     @property
     @abstractmethod
     def overlay_event_queues(self) -> dict[UUID, asyncio.Queue[OverlayEvent]]:
-        """Per-client queues for the connected overlays (soundboard clips and TTS audio)."""
+        """Per-client queues for the connected overlays (soundboard clips, TTS audio and the mixer settings)."""
 
     @property
     @abstractmethod
@@ -100,14 +101,20 @@ class AppState(ABC):
         return None
 
     @final
-    async def enqueue_soundboard_clip_url(self, clip_url: str, volume: float) -> None:
+    async def enqueue_soundboard_clip_url(
+        self,
+        clip_url: str,
+        volume: float,
+        sound_kind: SoundKind = SoundKind.SOUNDBOARD,
+    ) -> None:
+        """Plays a clip on the overlay through the mixer channel of `sound_kind` (unless the soundboard is off)."""
         if not self.is_soundboard_enabled:
             return
 
         # Local import to avoid circular dependency at module level
         from chatbot2k.models.soundboard_event import SoundboardEvent
 
-        await self.publish_overlay_event(SoundboardEvent(clip_url=clip_url, volume=volume))
+        await self.publish_overlay_event(SoundboardEvent(clip_url=clip_url, volume=volume, sound_kind=sound_kind))
 
     @final
     async def publish_overlay_event(self, event: OverlayEvent) -> None:

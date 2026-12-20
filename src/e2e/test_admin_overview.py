@@ -1,5 +1,6 @@
 """End-to-end tests for the admin overview (/admin)."""
 
+import re
 import time
 
 from playwright.sync_api import Page
@@ -47,7 +48,7 @@ def test_session_reset_asks_for_confirmation(page: Page, e2e_state: E2EAppState)
 
 def test_soundboard_switch(page: Page, e2e_state: E2EAppState) -> None:
     page.goto("/admin/")
-    switch = page.get_by_role("switch", name="Soundboard")
+    switch = page.get_by_role("switch", name=re.compile(r"^Soundboard"))
     status = page.get_by_test_id("soundboard-status")
 
     expect(switch).to_be_checked()
@@ -77,7 +78,7 @@ _RECORD_STATUS_TEXTS = """
 
 def test_soundboard_switch_shows_syncing_only_when_slow(page: Page) -> None:
     page.goto("/admin/")
-    switch = page.get_by_role("switch", name="Soundboard")
+    switch = page.get_by_role("switch", name=re.compile(r"^Soundboard"))
     status = page.get_by_test_id("soundboard-status")
     page.evaluate(_RECORD_STATUS_TEXTS)
 

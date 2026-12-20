@@ -17,6 +17,8 @@ from chatbot2k.app_state import AppState
 from chatbot2k.constants import TTS_AUDIO_ROUTE_PREFIX
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_templates
+from chatbot2k.mixer import MixerEvent
+from chatbot2k.mixer import load_mixer_state
 from chatbot2k.utils.sse import sse_encode
 
 router: Final = APIRouter()
@@ -46,6 +48,9 @@ async def overlay_events(
         logging.info(f"Client connected to `/overlay/events` with UUID {uuid}")
         app_state.overlay_event_queues[uuid] = asyncio.Queue()
         try:
+            # The overlay keeps no state: it starts with the current mixer settings (also after a reconnect). Changes
+            # made from here on are already queued.
+            yield sse_encode(MixerEvent(mixer=load_mixer_state(app_state.database))).encode("utf-8")
             while True:
                 if app_state.is_shutting_down.is_set() or await request.is_disconnected():
                     break

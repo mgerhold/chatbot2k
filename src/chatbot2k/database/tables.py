@@ -434,3 +434,15 @@ class ModeratorActivity(SQLModel, table=True):
     source: str
     # What they did, as a sentence without the subject, e.g. "approved the clip !hello". Doesn't name viewers.
     description: str
+
+
+@final
+class MixerChannelSetting(SQLModel, table=True):
+    """The volume and mute switch of a channel of the audio mixer (see `chatbot2k.mixer`). A channel without a row plays
+    at full volume and isn't muted."""
+
+    # A `MixerChannel` value, e.g. "master" or "tts". Later also channels per layer of the Stage (#346).
+    channel: str = Field(primary_key=True)
+    # 0.0–1.0.
+    volume: float
+    is_muted: bool
