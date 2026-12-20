@@ -111,28 +111,56 @@ def _commands(app_state: AppState) -> list[Command]:
     )
 
 
+def _permission_badge(permission_level: PermissionLevel) -> Optional[str]:
+    """The badge of a script command above viewer level."""
+    match permission_level:
+        case PermissionLevel.VIEWER:
+            return None
+        case PermissionLevel.MODERATOR:
+            return "Mods"
+        case PermissionLevel.ADMIN:
+            return "Broadcaster"
+
+
+def _visitor_permission_level(common_context: CommonContext) -> PermissionLevel:
+    """Which script commands the visitor of the public page may run (and so sees): the broadcaster all, logged-in
+    moderators also the moderators' ones, everyone else the viewers' ones."""
+    if common_context.is_broadcaster:
+        return PermissionLevel.ADMIN
+    if common_context.is_moderator:
+        return PermissionLevel.MODERATOR
+    return PermissionLevel.VIEWER
+
+
 async def _script_command_data(
     app_state: AppState,
     handler: ScriptCommandHandler,
 ) -> Optional[ScriptCommandData]:
-    """The script behind a script command, with its source code (fetched from its URL unless cached)."""
-    script: Final = app_state.database.get_script(handler.name)
+    """The script behind a script command, with its source code (fetched from its URL unless cached) if its code is
+    public."""
+    script: Final = app_state.database.get_script(handler.script_name)
     if script is None:
         logger.error(f"Script command handler '{handler.name}' has no associated script in the database.")
         return None
     is_url: Final = _looks_like_url(script.source_code)
+    source_code: Optional[str] = None
+    if script.is_code_public:
+        source_code = await _fetch_script_source(script.source_code, app_state) if is_url else script.source_code
     return ScriptCommandData(
         command=handler.name,
         aliases=handler.usages,
-        source_code=await _fetch_script_source(script.source_code, app_state) if is_url else script.source_code,
-        source_code_url=script.source_code if is_url else None,
+        source_code=source_code,
+        source_code_url=script.source_code if is_url and script.is_code_public else None,
+        is_code_public=script.is_code_public,
+        permission_badge=_permission_badge(handler.min_required_permission_level),
     )
 
 
-async def _script_commands(app_state: AppState) -> list[ScriptCommandData]:
+async def _script_commands(app_state: AppState, visitor_level: PermissionLevel) -> list[ScriptCommandData]:
+    """The script commands the visitor may run (see `_visitor_permission_level`)."""
     script_commands: Final[list[ScriptCommandData]] = []
     for handler in app_state.command_handlers:
-        if isinstance(handler, ScriptCommandHandler):
+        if isinstance(handler, ScriptCommandHandler) and handler.min_required_permission_level <= visitor_level:
             data = await _script_command_data(app_state, handler)
             if data is not None:
                 script_commands.append(data)
@@ -209,7 +237,11 @@ async def show_main_page(
         commands=_commands(app_state) if section == MainPageSection.COMMANDS else [],
         dictionary_entries=_dictionary_entries(app_state) if section == MainPageSection.DICTIONARY else [],
         constants=_constants(app_state) if section == MainPageSection.CONSTANTS else [],
-        script_commands=await _script_commands(app_state) if section == MainPageSection.SCRIPTS else [],
+        script_commands=(
+            await _script_commands(app_state, _visitor_permission_level(common_context))
+            if section == MainPageSection.SCRIPTS
+            else []
+        ),
         soundboard_commands=(
             _soundboard_commands(app_state, sort_by, order) if section == MainPageSection.SOUNDBOARD else []
         ),
@@ -325,7 +357,7 @@ async def refresh_script_source_code(
     )
     if not isinstance(handler, ScriptCommandHandler):
         raise HTTPException(status_code=404, detail=f"Script command '{script_name}' not found.")
-    script: Final = app_state.database.get_script(handler.name)
+    script: Final = app_state.database.get_script(handler.script_name)
     if script is None:
         raise HTTPException(
             status_code=404,

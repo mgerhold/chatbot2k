@@ -1,4 +1,5 @@
-"""Admin page "Reward Scripts": channel point rewards that run a script when viewers redeem them.
+"""Reward triggers on the admin page "Scripts" (`chatbot2k.routes.admin_scripts`, which also shows the rewards alone at
+/admin/reward-scripts): channel point rewards that run a script when viewers redeem them.
 
 Included in the admin router, so only the broadcaster can open it. Every change goes to Twitch first; the page then
 shows the list as it is afterwards.
@@ -22,25 +23,21 @@ from starlette.templating import Jinja2Templates
 from chatbot2k.app_state import AppState
 from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.channel_connection import ChannelConnectionState
-from chatbot2k.channel_rewards import MAX_CUSTOM_REWARDS
 from chatbot2k.channel_rewards import LiveTwitchRewardsApi
 from chatbot2k.channel_rewards import TwitchRewardsApi
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
-from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.fake_redeems import MAX_FAKE_USER_LENGTH
 from chatbot2k.fake_redeems import FakeRedeem
 from chatbot2k.fake_redeems import FakeRedeemBusyError
 from chatbot2k.fake_redeems import TimelineEntry
 from chatbot2k.fake_redeems import run_fake_redeem
-from chatbot2k.moderation.checks import TermAction
 from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.moderation.reviews import REVIEWS_PATH
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.moderator_activity import Moderator
-from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.reward_scripts import MAX_INPUT_LENGTH
 from chatbot2k.reward_scripts import MAX_PROMPT_LENGTH
 from chatbot2k.reward_scripts import MAX_TITLE_LENGTH
@@ -50,16 +47,12 @@ from chatbot2k.reward_scripts import RewardScriptsOverview
 from chatbot2k.reward_scripts import SaveError
 from chatbot2k.reward_scripts import keep_store_values
 from chatbot2k.reward_scripts import validate_text_checks
-from chatbot2k.scripting_engine.analysis import ScriptKind
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.reward_script_store import reward_script_name
-from chatbot2k.tts.state import is_tts_enabled
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.tts.state import is_tts_reward
 from chatbot2k.tts_switch import TtsSwitch
-from chatbot2k.types.template_contexts import AdminDashboardActivePage
-from chatbot2k.types.template_contexts import AdminRewardScriptsContext
-from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import RedemptionCard
 from chatbot2k.types.template_contexts import RewardScriptCard
 from chatbot2k.types.user_info import UserInfo
@@ -115,12 +108,12 @@ def _card(reward_script: RewardScript, sync: str, differences: list[str]) -> Rew
     )
 
 
-def _cards(overview: RewardScriptsOverview) -> list[RewardScriptCard]:
+def reward_cards(overview: RewardScriptsOverview) -> list[RewardScriptCard]:
     return [_card(status.reward_script, status.sync.value, status.differences) for status in overview.reward_scripts]
 
 
 def redemption_cards(app_state: AppState, *, limit: int = _RECENT_REDEMPTIONS) -> list[RedemptionCard]:
-    """The latest redemptions, for the reward scripts page and the moderators' dashboard."""
+    """The latest redemptions, for the Scripts page (rewards) and the moderators' dashboard."""
     timezone, locale = get_timezone_and_locale(app_state)
     cards: Final[list[RedemptionCard]] = []
     for redemption in app_state.database.get_recent_reward_redemptions(limit=limit):
@@ -144,7 +137,7 @@ def redemption_cards(app_state: AppState, *, limit: int = _RECENT_REDEMPTIONS) -
     return cards
 
 
-def _is_connected(app_state: AppState) -> bool:
+def is_channel_connected(app_state: AppState) -> bool:
     return app_state.channel_connection.status().state == ChannelConnectionState.CONNECTED
 
 
@@ -229,7 +222,7 @@ async def _list_response(
     response: Final = templates.TemplateResponse(
         request=request,
         name="admin/partials/reward_script_list.html",
-        context={"reward_scripts": [card.model_dump() for card in _cards(await service.overview())], "oob": True},
+        context={"reward_scripts": [card.model_dump() for card in reward_cards(await service.overview())], "oob": True},
     )
     response.headers[HX_RESWAP_HEADER] = "none"
     close_dialogs(response)
@@ -241,33 +234,6 @@ def _get(app_state: AppState, reward_script_id: str) -> RewardScript:
     if reward_script is None:
         raise HTTPException(status_code=404, detail="The reward script doesn't exist anymore.")
     return reward_script
-
-
-@router.get("", name="admin_reward_scripts")
-async def admin_reward_scripts(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    common_context: Annotated[CommonContext, Depends(get_common_context)],
-    service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
-) -> Response:
-    is_connected: Final = _is_connected(app_state)
-    overview: Final = await service.overview()
-    context: Final = AdminRewardScriptsContext(
-        **common_context.model_dump(),
-        active_page=AdminDashboardActivePage.REWARD_SCRIPTS,
-        reward_scripts=_cards(overview),
-        redemptions=redemption_cards(app_state),
-        redemption_retention_days=REDEMPTION_RETENTION_DAYS,
-        is_channel_connected=is_connected,
-        total_rewards=overview.total_rewards,
-        max_rewards=MAX_CUSTOM_REWARDS,
-        # Without a connection, the page asks for connecting instead.
-        error=overview.error if is_connected else None,
-        has_terms=any(term.action != TermAction.ALLOW for term in app_state.database.get_moderation_terms()),
-        is_tts_enabled=is_tts_enabled(app_state.database),
-    )
-    return templates.TemplateResponse(request=request, name="admin/reward_scripts.html", context=context.model_dump())
 
 
 @router.get("/redemptions", name="admin_redemptions")
@@ -480,7 +446,7 @@ async def fake_redeem_reward_script(
     compiled: Final = await compile_script(
         reward_script_name(reward_script.id if reward_script is not None else "new"),
         form.source_code,
-        ScriptKind.REWARD,
+        TriggerKind.REWARD,
         app_state,
     )
     if isinstance(compiled, CompileError):
@@ -531,7 +497,7 @@ async def set_tts_enabled(
         name="admin/partials/tts_controls.html",
         context={
             "is_tts_enabled": enabled,
-            "reward_scripts": [card.model_dump() for card in _cards(await service.overview())],
+            "reward_scripts": [card.model_dump() for card in reward_cards(await service.overview())],
             "oob": True,
         },
     )

@@ -1,16 +1,16 @@
 {% from "components/feedback.html" import alert %}
 {% from "components/icons.html" import icon %}
 {% from "components/media.html" import clip_player %}
-{#- The result of a fake redeem in the reward script editor (#302): what would happen, in order, or why the fake redeem
-    couldn't run (`errors`). -#}
-{%- set icons = {"redeemed": "gift", "text_check": "shield", "held": "clock", "chat_message": "inbox", "tts": "volume",
+{#- The result of a fake redeem in the reward script editor (#302), or of a test run in the chat command script editor:
+    what would happen, in order, or why the test couldn't run (`errors`; `error_title`). -#}
+{%- set icons = {"redeemed": "gift", "command": "code", "text_check": "shield", "held": "clock", "chat_message": "inbox", "tts": "volume",
                  "moderator_review": "user", "store_changes": "code", "error": "alert", "fulfilled": "check",
                  "refunded": "x"} -%}
 {%- set tones = {"neutral": "text-fg-secondary", "success": "text-success", "warning": "text-warning",
                  "danger": "text-danger"} -%}
 <div class="flex flex-col gap-3" data-testid="fake-redeem-result">
     {%- if errors %}
-    {%- call alert("The fake redeem can't run", tone="danger") %}
+    {%- call alert(error_title if error_title is defined else "The fake redeem can't run", tone="danger") %}
     <ul class="flex flex-col gap-1">
         {%- for error in errors %}<li class="break-words whitespace-pre-line">{{ error }}</li>{% endfor %}
     </ul>

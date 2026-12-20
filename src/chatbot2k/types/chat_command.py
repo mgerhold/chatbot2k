@@ -9,6 +9,15 @@ from chatbot2k.chats.chat import Chat
 from chatbot2k.types.chat_message import ChatMessage
 
 
+def split_command_line(text: str) -> list[str]:
+    """Splits a chat message into its words, respecting quotes and escapes. Raises `ValueError` for unbalanced
+    quotes."""
+    lexer: Final = shlex.shlex(text, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""  # treat '#' as normal char, not a comment
+    return list(lexer)
+
+
 @final
 class ChatCommand(NamedTuple):
     name: str
@@ -22,13 +31,8 @@ class ChatCommand(NamedTuple):
         if not text.startswith("!"):
             return None
 
-        # Use shlex to respect quotes and escapes; disable comment parsing.
-        lexer = shlex.shlex(text, posix=True)
-        lexer.whitespace_split = True
-        lexer.commenters = ""  # treat '#' as normal char, not a comment
-
         try:
-            parts: Final = list(lexer)
+            parts: Final = split_command_line(text)
         except ValueError:
             # Unbalanced quotes -> not a valid command
             return None

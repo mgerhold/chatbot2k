@@ -45,6 +45,7 @@ from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.routes import admin_components
 from chatbot2k.routes import admin_mixer
 from chatbot2k.routes import admin_reward_scripts
+from chatbot2k.routes import admin_scripts
 from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import admin_twitch_channel
 from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
@@ -235,12 +236,12 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
             "actions",
         ),
         _section_summary(
-            AdminDashboardActivePage.REWARD_SCRIPTS,
-            "Reward Scripts",
-            "admin_reward_scripts",
-            len(database.get_reward_scripts()),
-            "reward",
-            "rewards",
+            AdminDashboardActivePage.SCRIPTS,
+            "Scripts",
+            "admin_scripts",
+            len(database.get_scripts()),
+            "script",
+            "scripts",
         ),
         _section_summary(
             AdminDashboardActivePage.TEXT_MODERATION,
@@ -2714,4 +2715,5 @@ router.include_router(admin_components.router)
 router.include_router(admin_mixer.router)
 router.include_router(admin_twitch_channel.router)
 router.include_router(admin_reward_scripts.router)
+router.include_router(admin_scripts.router)
 router.include_router(admin_text_moderation.router)

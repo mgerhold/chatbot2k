@@ -47,7 +47,9 @@ def _add_script(state: E2EAppState, data: E2EData) -> None:
     data.database.add_or_update_cached_source_code(url=_SCRIPT_URL, source_code="const winner = 'Ada';\n")
     handler = MagicMock(spec=ScriptCommandHandler)
     handler.name = "giveaway"
+    handler.script_name = "giveaway"
     handler.usages = ["!giveaway", "!gw"]
+    handler.min_required_permission_level = PermissionLevel.VIEWER
     state.extra_command_handlers.append(handler)
 
 

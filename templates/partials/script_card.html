@@ -1,8 +1,9 @@
 {% from "components/icons.html" import icon %}
-{% from "components/badges.html" import command_chip %}
+{% from "components/badges.html" import command_chip, permission_badge %}
 {% from "components/feedback.html" import alert %}
-{#- One script command on the public page (Scripts section): its aliases, the source code in a read-only code viewer
-    (frontend/scripts_tab.js) and where it was pulled from. The broadcaster can refresh scripts pulled from a URL; htmx
+{#- One script command on the public page (Scripts section): its aliases, who may run it (a badge above viewer level),
+    the source code in a read-only code viewer (frontend/scripts_tab.js; only if the code is public) and where it was
+    pulled from. The broadcaster can refresh scripts pulled from a URL; htmx
     replaces the whole card with the answer (`refresh_failed`: the saved source is kept and an error is shown). -#}
 {%- set refresh_failed = refresh_failed is defined and refresh_failed -%}
 <article id="{{ script.dom_id }}" class="card flex min-w-0 flex-col gap-3" data-testid="script-card"
@@ -11,6 +12,9 @@
         <div class="flex min-w-0 flex-1 flex-wrap gap-1">
             {%- for alias in script.aliases %}{{ command_chip(alias) }}{% endfor %}
         </div>
+        {%- if script.permission_badge %}
+        <span class="flex-none" data-testid="script-permission">{{ permission_badge(script.permission_badge) }}</span>
+        {%- endif %}
         {%- if is_broadcaster and script.source_code_url %}
         {%- set refresh_url = request.app.url_path_for("refresh_source_code", script_name=script.command) %}
         <form method="post" action="{{ refresh_url }}" hx-post="{{ refresh_url }}" hx-target="#{{ script.dom_id }}"
@@ -24,7 +28,9 @@
         {%- endif %}
     </div>
 
-    {%- if script.source_code %}
+    {%- if not script.is_code_public %}
+    <p class="text-fg-secondary" data-testid="script-code-hidden">The code of this command isn't public.</p>
+    {%- elif script.source_code %}
     {%- set line_count = script.source_code.splitlines() | length %}
     <div class="code-viewer" data-code-viewer>
         <pre class="code-viewer-fallback" tabindex="0" aria-label="Source code of {{ script.aliases[0] if script.aliases else '!' ~ script.command }}"><code>{{ script.source_code }}</code></pre>
