@@ -347,13 +347,14 @@ async def test_a_connection_without_a_newly_required_scope_needs_a_reconnect(
 async def test_a_connection_without_an_optional_scope_keeps_working(
     manager: ChannelConnectionManager, database: Database
 ) -> None:
-    # Connected before the bot asked for `moderation:read` (#320): only the moderator check falls back.
+    # Connected before the bot asked for `moderation:read` (#320) and `moderator:read:blocked_terms` (#314): only the
+    # moderator check, AutoMod and the import of the blocked terms fall back.
     await manager.connect("good-code")
 
     await manager.validate()
 
     assert manager.status().state == ChannelConnectionState.CONNECTED
-    assert manager.missing_optional_scopes() == ("moderation:read",)
+    assert manager.missing_optional_scopes() == ("moderation:read", "moderator:read:blocked_terms")
     assert not manager.has_scope(AuthScope.MODERATION_READ)
     twitch: Final = await manager.get_twitch()
     try:
@@ -369,7 +370,7 @@ async def test_a_connection_without_an_optional_scope_keeps_working(
 @pytest.mark.asyncio
 async def test_connecting_grants_the_optional_scope(manager: ChannelConnectionManager, oauth: FakeTwitchOAuth) -> None:
     oauth.codes["good-code"] = TokenInfo(
-        user_id="42", login="streamer", scopes=frozenset({*_SCOPES, "moderation:read"})
+        user_id="42", login="streamer", scopes=frozenset({*_SCOPES, "moderation:read", "moderator:read:blocked_terms"})
     )
 
     await manager.connect("good-code")
@@ -379,6 +380,7 @@ async def test_connecting_grants_the_optional_scope(manager: ChannelConnectionMa
     twitch: Final = await manager.get_twitch()
     try:
         assert AuthScope.MODERATION_READ in twitch._user_auth_scope  # type: ignore[reportPrivateUsage]
+        assert AuthScope.MODERATOR_READ_BLOCKED_TERMS in twitch._user_auth_scope  # type: ignore[reportPrivateUsage]
     finally:
         await manager.close()
 
@@ -388,4 +390,9 @@ def test_the_bot_asks_for_the_optional_scopes() -> None:
 
     scopes: Final = parse_qs(urlparse(oauth.authorize_url("state")).query)["scope"][0].split()
 
-    assert set(scopes) == {"channel:read:redemptions", "channel:manage:redemptions", "moderation:read"}
+    assert set(scopes) == {
+        "channel:read:redemptions",
+        "channel:manage:redemptions",
+        "moderation:read",
+        "moderator:read:blocked_terms",
+    }

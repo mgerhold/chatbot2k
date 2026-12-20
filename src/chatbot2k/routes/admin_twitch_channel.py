@@ -23,6 +23,7 @@ from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
 from chatbot2k.builtins import get_timezone_and_locale
+from chatbot2k.channel_connection import OPTIONAL_SCOPE_PURPOSES
 from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.channel_connection import ConnectError
 from chatbot2k.channel_connection import ConnectFailure
@@ -138,6 +139,11 @@ async def admin_twitch_channel(
         # Behind the reverse proxy, the request's own URL can have the wrong scheme or host.
         callback_url=f"https://<your domain>{request.app.url_path_for('twitch_channel_callback')}",
         missing_optional_scopes=list(connection.missing_optional_scopes()),
+        missing_optional_scope_purposes=[
+            f"{scope.value}, to {purpose}"
+            for scope, purpose in OPTIONAL_SCOPE_PURPOSES.items()
+            if scope.value in connection.missing_optional_scopes()
+        ],
     )
     return templates.TemplateResponse(request=request, name="admin/twitch_channel.html", context=context.model_dump())
 

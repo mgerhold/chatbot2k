@@ -20,9 +20,11 @@ from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.moderation.checks import TermMatch
+from chatbot2k.moderation.input_check import AUTOMOD_HOLD_REASON
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.moderation.text_moderation import add_term
+from chatbot2k.moderation.twitch_moderation import TwitchModerationApi
 from chatbot2k.redemptions import REASON_BLOCKED
 from chatbot2k.redemptions import REASON_FAILED
 from chatbot2k.redemptions import REASON_MISSED
@@ -46,6 +48,7 @@ from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.value import NumberValue
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.types import TtsLanguage
+from test.fake_twitch_moderation import FakeTwitchModerationApi
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.mock_store import MockStore
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
@@ -99,6 +102,7 @@ class _Setup:
         *,
         twitch: Optional[FakeTwitchRewardsApi] = None,
         review_timeout_seconds: float = 5.0,
+        moderation_api: Optional[TwitchModerationApi] = None,
     ) -> None:
         self.database = database
         # Shared with another setup to simulate a restart of the bot.
@@ -140,6 +144,7 @@ class _Setup:
             tts_enabled=lambda: is_tts_enabled(database),
             review_timeout_seconds=review_timeout_seconds,
             now=self.clock,
+            moderation_api=moderation_api,
         )
 
     async def add_reward(self, source_code: str, title: str = "Read my message", **checks: str | bool) -> RewardScript:
@@ -541,6 +546,38 @@ async def test_an_uncertain_text_waits_for_a_moderator_who_allows_it(setup: _Set
     # Shown in the list of recent redemptions (#320).
     assert record.review_decided_by == "A_Mod"
     assert record.review_deadline is None
+
+
+@pytest.mark.asyncio
+async def test_a_text_twitchs_automod_would_hold_waits_for_a_moderator(database: Database) -> None:
+    automod: Final = FakeTwitchModerationApi(permits=False)
+    setup: Final = _Setup(database, moderation_api=automod)
+    reward_script: Final = await setup.add_reward(_TTS_SCRIPT)
+
+    setup.redeem(reward_script, user_input="Something AutoMod dislikes")
+    held: Final = await setup.until_held()
+
+    assert held.review_reason == AUTOMOD_HOLD_REASON
+    assert automod.asked == [["Something AutoMod dislikes"]]
+    setup.review_board.decide("redemption-1", allow=True)
+    await setup.handler.wait_until_idle()
+
+    # Not asked again after a moderator allowed it.
+    assert automod.asked == [["Something AutoMod dislikes"]]
+    assert setup.record().status == RedemptionStatus.FULFILLED
+
+
+@pytest.mark.asyncio
+async def test_automod_is_not_asked_about_texts_the_reward_does_not_check(database: Database) -> None:
+    automod: Final = FakeTwitchModerationApi(permits=False)
+    setup: Final = _Setup(database, moderation_api=automod)
+    reward_script: Final = await setup.add_reward(_TTS_SCRIPT, check_terms=False)
+
+    setup.redeem(reward_script, user_input="Something AutoMod dislikes")
+    await setup.handler.wait_until_idle()
+
+    assert automod.asked == []
+    assert setup.record().status == RedemptionStatus.FULFILLED
 
 
 @pytest.mark.asyncio

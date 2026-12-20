@@ -35,9 +35,15 @@ logger: Final = logging.getLogger(__name__)
 # `channel:read:redemptions` for reading them (e.g. `get_custom_reward`), so both are requested.
 REQUIRED_SCOPES: Final = (AuthScope.CHANNEL_READ_REDEMPTIONS, AuthScope.CHANNEL_MANAGE_REDEMPTIONS)
 # Requested as well, but the channel stays connected without them (e.g. a connection made before they were added):
-# the features that need them fall back or tell the broadcaster to reconnect. `moderation:read` lets the bot check
-# who moderates the channel (see `chatbot2k.moderators`).
-OPTIONAL_SCOPES: Final = (AuthScope.MODERATION_READ,)
+# the features that need them fall back or tell the broadcaster to reconnect. What each one is for, for the Twitch
+# Channel page.
+OPTIONAL_SCOPE_PURPOSES: Final = {
+    # `chatbot2k.moderators` and `chatbot2k.moderation.twitch_moderation`.
+    AuthScope.MODERATION_READ: "check who moderates your channel (also for moderators who log in with Discord), and "
+    + "check viewers' texts with Twitch's AutoMod",
+    AuthScope.MODERATOR_READ_BLOCKED_TERMS: "import your channel's blocked terms on the Text Moderation page",
+}
+OPTIONAL_SCOPES: Final = tuple(OPTIONAL_SCOPE_PURPOSES)
 REQUESTED_SCOPES: Final = (*REQUIRED_SCOPES, *OPTIONAL_SCOPES)
 
 VALIDATION_INTERVAL_SECONDS: Final = 60 * 60

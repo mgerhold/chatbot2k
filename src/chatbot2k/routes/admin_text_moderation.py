@@ -17,8 +17,10 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.templating import Jinja2Templates
+from twitchAPI.type import AuthScope
 
 from chatbot2k.app_state import AppState
+from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.database.tables import ModerationTerm
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
@@ -33,11 +35,16 @@ from chatbot2k.moderation.text_moderation import MAX_TERM_LENGTH
 from chatbot2k.moderation.text_moderation import add_term
 from chatbot2k.moderation.text_moderation import check_texts
 from chatbot2k.moderation.text_moderation import import_bundled_lists
+from chatbot2k.moderation.text_moderation import import_twitch_terms
+from chatbot2k.moderation.twitch_moderation import LiveTwitchModerationApi
+from chatbot2k.moderation.twitch_moderation import TwitchModerationApi
+from chatbot2k.moderation.twitch_moderation import TwitchModerationError
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminTextModerationContext
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import ModerationLanguageCard
 from chatbot2k.types.template_contexts import ModerationTermCard
+from chatbot2k.types.template_contexts import TwitchModerationCard
 from chatbot2k.utils.htmx import HX_RESWAP_HEADER
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
@@ -67,6 +74,7 @@ def _term_card(term: ModerationTerm) -> ModerationTermCard:
         match=term.match,
         action=term.action,
         language=None if term.language is None else LANGUAGES.get(term.language, term.language),
+        is_from_twitch=term.is_from_twitch,
     )
 
 
@@ -125,6 +133,21 @@ def _languages(app_state: AppState) -> list[ModerationLanguageCard]:
     ]
 
 
+def get_twitch_moderation_api(app_state: Annotated[AppState, Depends(get_app_state)]) -> TwitchModerationApi:
+    """Replaced by a fake in tests."""
+    return LiveTwitchModerationApi(app_state.channel_connection)
+
+
+def _twitch_card(app_state: AppState) -> TwitchModerationCard:
+    connection: Final = app_state.channel_connection
+    return TwitchModerationCard(
+        is_connected=connection.status().state == ChannelConnectionState.CONNECTED,
+        can_import=connection.has_scope(AuthScope.MODERATOR_READ_BLOCKED_TERMS),
+        uses_automod=connection.has_scope(AuthScope.MODERATION_READ),
+        imported_count=sum(1 for term in app_state.database.get_moderation_terms() if term.is_from_twitch),
+    )
+
+
 @router.get("", name="admin_text_moderation")
 async def admin_text_moderation(
     request: Request,
@@ -136,6 +159,7 @@ async def admin_text_moderation(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.TEXT_MODERATION,
         languages=_languages(app_state),
+        twitch=_twitch_card(app_state),
         max_term_length=MAX_TERM_LENGTH,
         max_try_length=_MAX_TRY_LENGTH,
     )
@@ -263,6 +287,49 @@ async def import_moderation_terms(
         f"{added:,} term{'' if added == 1 else 's'} added." if added else "All terms were on the list already."
     )
     return _redirect_or(request, trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=message)))
+
+
+@router.post("/import-twitch", name="import_twitch_blocked_terms")
+async def import_twitch_blocked_terms(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    api: Annotated[TwitchModerationApi, Depends(get_twitch_moderation_api)],
+) -> Response:
+    """Brings the terms imported from the channel's blocked terms on Twitch up to date (#314)."""
+    try:
+        twitch_terms: Final = await api.blocked_terms()
+    except TwitchModerationError as e:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=502, detail=str(e)) from e
+        return htmx_error_response(str(e), status_code=502)
+    result: Final = import_twitch_terms(app_state.database, twitch_terms)
+    # The section with the new count, and the term list out of band.
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/moderation_twitch.html",
+        context={
+            "twitch": _twitch_card(app_state).model_dump(),
+            **_list_context(app_state, "", ""),
+            "oob": True,
+            "with_term_list": True,
+        },
+    )
+    parts: Final = [
+        f"{result.added:,} term{'' if result.added == 1 else 's'} added" if result.added else "No new terms",
+        *([f"{result.removed:,} removed (gone on Twitch)"] if result.removed else []),
+        *(
+            [f"{len(result.skipped):,} skipped ({', '.join(f'“{term}”' for term in result.skipped[:3])})"]
+            if result.skipped
+            else []
+        ),
+    ]
+    toast: Final = Toast(
+        kind=ToastKind.SUCCESS,
+        title=f"Imported {len(twitch_terms):,} blocked term{'' if len(twitch_terms) == 1 else 's'} from Twitch",
+        message=". ".join(parts) + ".",
+    )
+    return _redirect_or(request, trigger_toast(response, toast))
 
 
 @router.post("/try", name="try_moderation_text")

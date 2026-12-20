@@ -75,12 +75,14 @@ only lets the app that created a reward fulfill or refund its redemptions. In th
 [Twitch developer console](https://dev.twitch.tv/console/apps), add `https://<your domain>/admin/twitch-channel/callback`
 as an OAuth redirect URL of that app, and set `TWITCH_CHANNEL_CONNECTION_REDIRECT_URI` to the same URL (see
 `.env.example`). The broadcaster then connects the channel in the admin area under **Twitch Channel**. The
-`channel:read:redemptions` and `channel:manage:redemptions` scopes are requested, and `moderation:read`, which lets the
-bot check who moderates the channel (see [Moderator Area](#moderator-area)). The bot checks the authorization every
-hour and refreshes the token when needed. If Twitch no longer accepts it, or one of the first two scopes is missing
-(e.g. after an update that needs another one), the admin area asks the broadcaster to connect again. Without
-`moderation:read` (e.g. connected before it was added), everything else keeps working, and the **Twitch Channel** page
-suggests reconnecting.
+`channel:read:redemptions` and `channel:manage:redemptions` scopes are requested, and two optional ones:
+`moderation:read`, which lets the bot check who moderates the channel (see [Moderator Area](#moderator-area)) and ask
+Twitch's AutoMod about viewers' texts, and `moderator:read:blocked_terms`, which lets it import the channel's blocked
+terms (see [Reward Script Functions](#reward-script-functions)). The bot checks the
+authorization every hour and refreshes the token when needed. If Twitch no longer accepts it, or one of the first two
+scopes is missing (e.g. after an update that needs another one), the admin area asks the broadcaster to connect again.
+Without an optional scope (e.g. connected before it was added), everything else keeps working, and the **Twitch
+Channel** page says what reconnecting would add.
 
 ### Moderator Area
 
@@ -573,6 +575,14 @@ endings) or anywhere in a word, and either blocks, always asks a moderator, or i
 that are similar to a blocked term). The page imports lists of offensive words in 14 languages
 ([LDNOOBW](https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words), CC BY 4.0) and lets you
 try a text. `'tts_say'` checks every text itself, too, whatever the reward's settings are.
+
+The channel's own moderation on Twitch counts as well. A text the bot's terms allow, but that Twitch's AutoMod would
+hold (with the channel's AutoMod settings), waits for a moderator too (needs `moderation:read`; not asked for fake
+redeems and the "try a text" box). AutoMod can only be asked a few times a minute: when that limit is reached or Twitch
+doesn't answer within 5 seconds, only the bot's terms apply, and the log says so. The **Text Moderation** page imports
+the channel's blocked terms from Twitch (needs `moderator:read:blocked_terms`) as blocking terms, marked "Twitch" (a
+`*` at the start or end matches anywhere in a word; terms with a `*` inside are skipped). Importing again adds the new
+ones and removes the ones that are gone on Twitch; terms that were on the list already keep their settings.
 
 These functions are only available in reward scripts; saving a command script that calls one of them fails.
 

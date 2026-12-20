@@ -10,6 +10,7 @@ from typing import Final
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.channel_connection import REQUESTED_SCOPES
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.redemptions import RedemptionStatus
@@ -56,6 +57,31 @@ def test_import_try_and_manage_terms(page: Page, data: E2EData) -> None:
 
     term.get_by_role("button", name="Remove “Spoiler”").click()
     expect(page.get_by_text("No matching terms")).to_be_visible()
+
+
+def test_import_the_blocked_terms_from_twitch(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    page.goto("/admin/text-moderation")
+    twitch = page.get_by_test_id("moderation-twitch")
+    # Not connected yet: the page says where to connect.
+    expect(twitch.get_by_test_id("moderation-automod")).to_contain_text("Off")
+    twitch.get_by_role("link", name="Connect it on the Twitch Channel page").click()
+
+    e2e_state.channel_oauth.scopes = frozenset(scope.value for scope in REQUESTED_SCOPES)
+    page.get_by_role("link", name="Connect with Twitch").click()
+    expect(page).to_have_url("/admin/twitch-channel?result=connected")
+    e2e_state.twitch_moderation.terms = ["darn", "*heck*"]
+
+    page.goto("/admin/text-moderation")
+    expect(twitch.get_by_test_id("moderation-automod")).to_contain_text("On")
+    assert_accessible(page)
+    twitch.get_by_role("button", name="Import from Twitch").click()
+
+    expect(page.get_by_role("status").filter(has_text="Imported 2 blocked terms from Twitch")).to_be_visible()
+    expect(twitch.get_by_test_id("moderation-twitch-terms")).to_contain_text("2 imported from Twitch")
+    darn = page.get_by_test_id("moderation-term").and_(page.locator('[data-term="darn"]'))
+    expect(darn).to_contain_text("Twitch")
+    expect(darn).to_have_attribute("data-action", "block")
+    assert {term.term for term in data.database.get_moderation_terms() if term.is_from_twitch} == {"darn", "heck"}
 
 
 def _held(data: E2EData) -> None:

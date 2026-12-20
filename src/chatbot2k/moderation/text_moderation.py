@@ -2,10 +2,12 @@
 
 from collections.abc import Iterable
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
 from typing import Final
 from typing import Optional
+from typing import final
 
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import ModerationTerm
@@ -66,3 +68,48 @@ def import_bundled_lists(database: Database, languages: Iterable[str]) -> int:
             for term in allowed_word_terms()
         )
     return database.add_moderation_terms(rows)
+
+
+@final
+@dataclass(frozen=True)
+class TwitchTermsImport:
+    added: int
+    removed: int
+    # Terms that can't be used (e.g. with a `*` inside a word, or too long).
+    skipped: list[str]
+
+
+def _from_twitch(text: str) -> Optional[tuple[str, TermMatch]]:
+    """A blocked term as Twitch has it, as the bot's term: `*` at the start or end (a wildcard) matches anywhere in a
+    word, otherwise the whole word. `None` if it can't be used."""
+    term: Final = " ".join(text.strip().strip("*").split())
+    if not term or "*" in term or len(term) > MAX_TERM_LENGTH:
+        return None
+    return term, TermMatch.ANYWHERE if "*" in text else TermMatch.WORD
+
+
+def import_twitch_terms(database: Database, twitch_terms: Iterable[str]) -> TwitchTermsImport:
+    """Brings the terms imported from Twitch up to date: adds the new ones (blocking), and removes the ones that are
+    gone on Twitch. Terms that are on the list already (added in the bot or from a bundled list) keep their settings,
+    and so do imported ones that are still on Twitch."""
+    wanted: dict[str, tuple[str, TermMatch]] = {}
+    skipped: Final[list[str]] = []
+    for text in twitch_terms:
+        converted = _from_twitch(text)
+        if converted is None:
+            skipped.append(text)
+        else:
+            wanted.setdefault(converted[0].casefold(), converted)
+    existing: Final = database.get_moderation_terms()
+    removed = 0
+    for term in existing:
+        if term.is_from_twitch and term.term.casefold() not in wanted and term.id is not None:
+            removed += int(database.delete_moderation_term(term.id))
+    now: Final = datetime.now(UTC)
+    added: Final = database.add_moderation_terms(
+        ModerationTerm(
+            term=term, match=match, action=TermAction.BLOCK, language=None, created_at=now, is_from_twitch=True
+        )
+        for term, match in wanted.values()
+    )
+    return TwitchTermsImport(added=added, removed=removed, skipped=skipped)
