@@ -266,6 +266,10 @@ class _SlowEffects(Effects):
         return TtsSayOutcome.PLAYED
 
     @override
+    async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
+        pass
+
+    @override
     async def request_review(self, text: str) -> ReviewDecision:
         return ReviewDecision.ALLOWED
 
@@ -448,7 +452,14 @@ async def test_tts_say_does_not_read_out_blocked_or_uncertain_texts() -> None:
         app_state=_with_terms(),
     )
     assert result.output == "blocked uncertain played"
-    assert effects.recorded == [TtsEffect(text="hi", language=None, outcome=TtsSayOutcome.PLAYED)]
+    # The texts that weren't read out are recorded with the reason (e.g. for fake redeems), but not synthesized.
+    said: Final = [effect for effect in effects.recorded if isinstance(effect, TtsEffect)]
+    assert len(said) == len(effects.recorded)
+    assert [(effect.text, effect.outcome, effect.reason is not None) for effect in said] == [
+        ("fuck you", TtsSayOutcome.BLOCKED, True),
+        ("a spoiler", TtsSayOutcome.UNCERTAIN, True),
+        ("hi", TtsSayOutcome.PLAYED, False),
+    ]
 
 
 @pytest.mark.asyncio

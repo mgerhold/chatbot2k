@@ -29,7 +29,14 @@ from chatbot2k.database.tables import RewardScript
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.fake_redeems import MAX_FAKE_USER_LENGTH
+from chatbot2k.fake_redeems import FakeRedeem
+from chatbot2k.fake_redeems import FakeRedeemBusyError
+from chatbot2k.fake_redeems import TimelineEntry
+from chatbot2k.fake_redeems import run_fake_redeem
 from chatbot2k.moderation.checks import TermAction
+from chatbot2k.moderation.input_check import TextChecks
+from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.reward_scripts import MAX_INPUT_LENGTH
 from chatbot2k.reward_scripts import MAX_PROMPT_LENGTH
@@ -38,6 +45,12 @@ from chatbot2k.reward_scripts import RewardScriptForm
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.reward_scripts import RewardScriptsOverview
 from chatbot2k.reward_scripts import SaveError
+from chatbot2k.reward_scripts import keep_store_values
+from chatbot2k.reward_scripts import validate_text_checks
+from chatbot2k.scripting_engine.analysis import ScriptKind
+from chatbot2k.scripting_engine.compiler import CompileError
+from chatbot2k.scripting_engine.compiler import compile_script
+from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminRewardScriptsContext
 from chatbot2k.types.template_contexts import CommonContext
@@ -64,6 +77,8 @@ LET result = 'tts_say'('redeem_user'() + says + 'redeem_input'(), language);
 PRINT result == 'played'
     ? 'redeem_fulfill'()
     : 'redeem_refund'('Sorry, that did not work (' + result + ').');"""
+# Who redeems in a fake redeem, unless the broadcaster enters someone.
+DEFAULT_FAKE_USER: Final = "TestViewer"
 # The description of new rewards: viewers should know that a computer voice reads their text.
 NEW_REWARD_PROMPT: Final = "Your text is read out by a computer voice."
 
@@ -184,6 +199,13 @@ def _editor_response(
             "max_title_length": MAX_TITLE_LENGTH,
             "max_prompt_length": MAX_PROMPT_LENGTH,
             "max_input_length": MAX_INPUT_LENGTH,
+            "default_fake_user": DEFAULT_FAKE_USER,
+            "max_fake_user_length": MAX_FAKE_USER_LENGTH,
+            "review_decisions": [
+                (ReviewDecision.ALLOWED.value, "Allows the text"),
+                (ReviewDecision.REFUSED.value, "Refuses the text"),
+                (ReviewDecision.TIMEOUT.value, "Doesn't decide in time"),
+            ],
         },
         status_code=422 if errors else 200,
     )
@@ -368,6 +390,88 @@ async def update_reward_script(
     return await _list_response(
         request, templates, service, Toast(kind=ToastKind.SUCCESS, message=f"“{reward_script.title}” saved.")
     )
+
+
+@router.post("/fake-redeem", name="fake_redeem_reward_script")
+async def fake_redeem_reward_script(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    reward_script_id: _Text = "",
+    title: _Title = "",
+    cost: _Text = "",
+    is_user_input_required: _Checkbox = None,
+    source_code: _Text = "",
+    max_input_length: _Text = "",
+    check_terms: _Checkbox = None,
+    remove_links: _Checkbox = None,
+    remove_noise: _Checkbox = None,
+    fake_user: _Text = "",
+    fake_text: _Text = "",
+    fake_review: _Text = "",
+) -> Response:
+    """Runs the editor's script (saved or not) for a fake redeem and shows what would happen (#302)."""
+
+    def result(*, timeline: Optional[list[TimelineEntry]] = None, errors: Optional[list[str]] = None) -> Response:
+        return templates.TemplateResponse(
+            request=request,
+            name="admin/partials/fake_redeem_result.html",
+            context={"timeline": timeline or [], "errors": errors or []},
+        )
+
+    form: Final = RewardScriptForm(
+        title=title,
+        cost=cost,
+        is_user_input_required=is_user_input_required is not None,
+        source_code=source_code.replace("\r\n", "\n"),
+        max_input_length=max_input_length,
+        check_terms=check_terms is not None,
+        remove_links=remove_links is not None,
+        remove_noise=remove_noise is not None,
+    )
+    errors: Final[list[str]] = []
+    checks: Final = validate_text_checks(form)
+    if not isinstance(checks, TextChecks):
+        errors.extend(f"Maximum length: {message}" for message in checks.values())
+    user: Final = " ".join(fake_user.split()) or DEFAULT_FAKE_USER
+    if len(user) > MAX_FAKE_USER_LENGTH:
+        errors.append(f"Viewer: use at most {MAX_FAKE_USER_LENGTH} characters.")
+    text: Final = fake_text.replace("\r\n", "\n").strip() if form.is_user_input_required else ""
+    if form.is_user_input_required and not text:
+        errors.append("Viewer's text: enter a text (viewers must enter one for this reward).")
+    if len(text) > MAX_INPUT_LENGTH:
+        errors.append(f"Viewer's text: use at most {MAX_INPUT_LENGTH:,} characters.")
+    try:
+        review_decision: Final = ReviewDecision(fake_review or ReviewDecision.ALLOWED)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Unknown moderator decision.") from None
+    reward_script: Final = app_state.database.get_reward_script(reward_script_id) if reward_script_id else None
+    compiled: Final = await compile_script(
+        reward_script_name(reward_script.id if reward_script is not None else "new"),
+        form.source_code,
+        ScriptKind.REWARD,
+        app_state,
+    )
+    if isinstance(compiled, CompileError):
+        errors.extend(f"Script: {message}" for message in compiled.messages)
+    if errors or isinstance(compiled, CompileError) or not isinstance(checks, TextChecks):
+        return result(errors=errors)
+    try:
+        timeline: Final = await run_fake_redeem(
+            app_state,
+            compiled=compiled,
+            stores=compiled.stores
+            if reward_script is None
+            else keep_store_values(app_state.database, reward_script.id, compiled),
+            checks=checks,
+            reward_title=form.title.strip() or "Untitled reward",
+            cost=int(form.cost) if form.cost.strip().isdigit() else 0,
+            twitch_reward_id=None if reward_script is None else reward_script.twitch_reward_id,
+            redeem=FakeRedeem(user_display_name=user, user_input=text, review_decision=review_decision),
+        )
+    except FakeRedeemBusyError as e:
+        return result(errors=[str(e)])
+    return result(timeline=timeline)
 
 
 @router.post("/{reward_script_id}/delete", name="delete_reward_script")

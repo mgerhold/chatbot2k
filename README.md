@@ -598,6 +598,13 @@ PRINT decision == 'allowed' ? 'chat_send'(text) : '';
 PRINT decision == 'allowed' ? 'redeem_fulfill'() : 'redeem_refund'('Not allowed (' + decision + ').');
 ```
 
+**Testing.** The editor's **Test** section redeems the reward as a viewer would, with the script in the editor (saved or
+not), and shows what would happen: the checks of the viewer's text, chat messages, texts read out (synthesized, so you
+can listen to them, but not played on stream), what `'tts_say'` returned, changes of stored values, errors with their
+line, and whether the redemption is fulfilled or refunded. Nothing happens on Twitch or on stream, and stored values
+stay as they are. You choose what a moderator would decide if one is asked. Only one test runs at a time, since
+synthesizing competes with the texts read out on stream.
+
 ---
 
 ### Complete Example Scripts

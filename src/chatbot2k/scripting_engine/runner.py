@@ -14,6 +14,7 @@ from chatbot2k.app_state import AppState
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import ExecutionBudget
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
+from chatbot2k.scripting_engine.environment import ExecutionTrace
 from chatbot2k.scripting_engine.environment import Redemption
 from chatbot2k.scripting_engine.environment import RedemptionContext
 from chatbot2k.scripting_engine.environment import RedemptionDecision
@@ -102,6 +103,8 @@ class RewardScriptResult:
     decision: Optional[RedemptionDecision]
     # The error message if the script failed or timed out.
     error: Optional[str]
+    # The line of the reward script that ran when it failed or timed out, if known.
+    error_line: Optional[int] = None
 
 
 async def run_reward_script(
@@ -119,11 +122,13 @@ async def run_reward_script(
     """Runs a reward script for a redemption. Errors are returned in the result, not raised. `approved_texts` are texts
     a moderator allowed (e.g. the viewer's text), which the text checks skip."""
     context: Final = RedemptionContext(redemption, approved_texts=approved_texts)
+    trace: Final = ExecutionTrace(script.name)
     environment: Final = ExecutionEnvironment(
         persistent_store=persistent_store,
         effects=effects,
         budget=ExecutionBudget(),
         redemption=context,
+        trace=trace,
     )
     try:
         output: Final = await run_script(
@@ -136,7 +141,9 @@ async def run_reward_script(
             max_waiting_seconds=max_waiting_seconds,
         )
     except ScriptTimeoutError as error:
-        return RewardScriptResult(output=None, decision=context.decision, error=f"Timed out: {error}")
+        return RewardScriptResult(
+            output=None, decision=context.decision, error=f"Timed out: {error}", error_line=trace.line
+        )
     except Exception as error:
-        return RewardScriptResult(output=None, decision=context.decision, error=str(error))
+        return RewardScriptResult(output=None, decision=context.decision, error=str(error), error_line=trace.line)
     return RewardScriptResult(output=output, decision=context.decision, error=None)

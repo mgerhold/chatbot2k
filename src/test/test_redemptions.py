@@ -81,6 +81,10 @@ class _RecordingEffects(Effects):
         return await self._preview.say(text, language)
 
     @override
+    async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
+        await self._preview.skip_say(text, language, outcome, reason)
+
+    @override
     async def request_review(self, text: str) -> ReviewDecision:
         return await self._request(text)
 
@@ -480,7 +484,9 @@ async def test_without_checks_the_script_still_cannot_read_out_blocked_terms(set
     await setup.handler.wait_until_idle()
 
     # 'tts_say' checks by itself: nothing is read out, and the script refunds.
-    assert setup.effects[0].recorded == []
+    assert [effect.outcome for effect in setup.effects[0].recorded if isinstance(effect, TtsEffect)] == [
+        TtsSayOutcome.BLOCKED
+    ]
     assert setup.record().reason == "Sorry, that did not work (blocked)."
 
 

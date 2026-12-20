@@ -58,6 +58,10 @@ class Effects(ABC):
         """Reads the text out and returns once it has been played (or failed)."""
 
     @abstractmethod
+    async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
+        """`tts_say()` doesn't read the text out, since it contains (or may contain) a blocked term: `reason`."""
+
+    @abstractmethod
     async def request_review(self, text: str) -> ReviewDecision:
         """Asks a moderator whether the text may be used, and waits for the decision."""
 
@@ -72,6 +76,10 @@ class UnavailableEffects(Effects):
 
     @override
     async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
+        raise ExecutionError("Text-to-speech is not available here.")
+
+    @override
+    async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
         raise ExecutionError("Text-to-speech is not available here.")
 
     @override
@@ -173,6 +181,20 @@ class ExecutionBudget:
 
 
 @final
+class ExecutionTrace:
+    """Which line of a script runs right now, so that an error or a timeout can tell where it happened. Only the lines
+    of `script_name` are recorded: the scripts it calls keep the line of the call."""
+
+    def __init__(self, script_name: str) -> None:
+        self.script_name: Final = script_name
+        self.line: Optional[int] = None
+
+    def record(self, script_name: str, line: Optional[int]) -> None:
+        if script_name == self.script_name:
+            self.line = line
+
+
+@final
 @dataclass(frozen=True)
 class ExecutionEnvironment:
     persistent_store: BasicPersistentStore
@@ -183,6 +205,8 @@ class ExecutionEnvironment:
     # Whether this script may fulfill or refund the redemption: only the reward script itself may,
     # not the scripts it calls or code it evaluates.
     may_decide: bool = True
+    # Where the script is, if someone wants to know (see `run_reward_script`).
+    trace: Optional[ExecutionTrace] = None
 
     def for_nested_script(self) -> "ExecutionEnvironment":
         """The environment for a script called by this one (or code evaluated by it)."""

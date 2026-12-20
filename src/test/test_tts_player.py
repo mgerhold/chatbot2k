@@ -245,3 +245,47 @@ def test_a_full_queue_rejects_new_texts() -> None:
     assert harness.player.pending_request_count == _SETTINGS.max_pending_requests
     with pytest.raises(TtsQueueFullError):
         harness.player.enqueue("One too many.")
+
+
+@pytest.mark.asyncio
+async def test_a_preview_synthesizes_the_chunks_without_reading_them_out() -> None:
+    harness = _Harness()
+
+    preview = await harness.player.preview("First sentence. Second one.")
+
+    assert preview.language == TtsLanguage.GERMAN
+    assert preview.is_language_detected
+    assert not preview.failed
+    assert preview.chunk_texts == ["First sentence.", "Second one."]
+    assert [chunk.text for chunk in preview.chunks] == preview.chunk_texts
+    assert [chunk.duration_seconds for chunk in preview.chunks] == [1.5, 1.1]
+    # The audio can be played from the store, but nothing went to the overlay or into the queue.
+    for chunk in preview.chunks:
+        audio_id = chunk.audio_url.removeprefix(f"{TTS_AUDIO_ROUTE_PREFIX}/").removesuffix(".wav")
+        assert harness.store.get(audio_id) == chunk.text.encode()
+    assert harness.events == []
+    assert harness.player.pending_request_count == 0
+    assert harness.engine.languages == [TtsLanguage.GERMAN, TtsLanguage.GERMAN]
+
+
+@pytest.mark.asyncio
+async def test_a_preview_takes_the_given_language_and_stops_at_a_failure() -> None:
+    harness = _Harness(fail_on=frozenset({"Second one."}))
+
+    preview = await harness.player.preview("First sentence. Second one. Third.", language=TtsLanguage.ENGLISH)
+
+    assert preview.language == TtsLanguage.ENGLISH
+    assert not preview.is_language_detected
+    assert harness.detector.calls == []
+    assert preview.failed
+    assert [chunk.text for chunk in preview.chunks] == ["First sentence."]
+    assert preview.chunk_texts == ["First sentence.", "Second one.", "Third."]
+
+
+@pytest.mark.asyncio
+async def test_a_preview_rejects_texts_like_the_queue() -> None:
+    harness = _Harness()
+    with pytest.raises(TtsInvalidTextError):
+        await harness.player.preview(" ")
+    with pytest.raises(TtsInvalidTextError):
+        await harness.player.preview("x" * (_SETTINGS.max_text_length + 1))

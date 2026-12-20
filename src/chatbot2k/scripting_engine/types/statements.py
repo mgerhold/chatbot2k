@@ -23,6 +23,10 @@ from chatbot2k.scripting_engine.types.expressions import VariableIdentifierExpre
 
 
 class BaseStatement(BaseModel, ABC):
+    # Where the statement starts in the source code (1-based), e.g. to tell where a script failed. `None` for scripts
+    # saved before it was recorded.
+    line: Optional[int] = None
+
     @abstractmethod
     async def execute(
         self,

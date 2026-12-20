@@ -1,0 +1,409 @@
+"""Fake redeems (#302): the broadcaster tries a reward script in the editor and sees what would happen, without
+anything happening on stream or on Twitch.
+
+A fake redeem takes the same steps as a real one (`chatbot2k.redemptions`): the checks of the viewer's text, then
+the script. The script runs with `PreviewEffects`: chat messages are only recorded, texts are synthesized (and can be
+played in the browser) but not read out on stream, and the stores' new values stay in memory. The result is a timeline
+of what would have happened.
+"""
+
+import asyncio
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final
+from typing import Optional
+from typing import assert_never
+from typing import final
+from typing import override
+from uuid import uuid4
+
+from pydantic import TypeAdapter
+
+from chatbot2k.app_state import AppState
+from chatbot2k.command_handlers.loader import make_script_caller
+from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
+from chatbot2k.database.engine import ScriptStoreData
+from chatbot2k.moderation.input_check import InputVerdict
+from chatbot2k.moderation.input_check import TextChecks
+from chatbot2k.moderation.input_check import check_input
+from chatbot2k.moderation.reviews import REVIEWS_PATH
+from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.redemptions import REASON_BLOCKED
+from chatbot2k.redemptions import REASON_FAILED
+from chatbot2k.redemptions import REASON_NOT_REVIEWED
+from chatbot2k.redemptions import REASON_REFUSED
+from chatbot2k.redemptions import held_message
+from chatbot2k.redemptions import reason_too_long
+from chatbot2k.redemptions import refund_message
+from chatbot2k.scripting_engine.compiler import CompiledScript
+from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
+from chatbot2k.scripting_engine.effects import ChatMessageEffect
+from chatbot2k.scripting_engine.effects import PreviewEffects
+from chatbot2k.scripting_engine.effects import PreviewPersistentStore
+from chatbot2k.scripting_engine.effects import RecordedEffect
+from chatbot2k.scripting_engine.effects import ReviewEffect
+from chatbot2k.scripting_engine.effects import TtsEffect
+from chatbot2k.scripting_engine.environment import Redemption
+from chatbot2k.scripting_engine.environment import RedemptionDecisionKind
+from chatbot2k.scripting_engine.environment import TtsSayOutcome
+from chatbot2k.scripting_engine.runner import run_reward_script
+from chatbot2k.scripting_engine.stores import BasicPersistentStore
+from chatbot2k.scripting_engine.stores import StoreKey
+from chatbot2k.scripting_engine.types.value import Value
+from chatbot2k.translation_key import TranslationKey
+from chatbot2k.tts.types import TtsLanguage
+from chatbot2k.utils.public_url import get_public_base_url
+
+# Waiting for effects (synthesizing the texts) may take this long in a fake redeem, instead of the minutes a real
+# redemption may wait for the TTS queue.
+FAKE_REDEEM_MAX_WAITING_SECONDS: Final = 2 * 60
+MAX_FAKE_USER_LENGTH: Final = 25
+
+# Only one fake redeem at a time: synthesizing texts costs CPU, which the texts read out on stream need.
+_running: Final = asyncio.Lock()
+
+_VALUE_ADAPTER: Final = TypeAdapter[Value](Value)
+_LANGUAGE_NAMES: Final = {TtsLanguage.ENGLISH: "English", TtsLanguage.GERMAN: "German"}
+_REVIEW_DECISION_LABELS: Final = {
+    ReviewDecision.ALLOWED: "A moderator allowed the text.",
+    ReviewDecision.REFUSED: "A moderator refused the text.",
+    ReviewDecision.TIMEOUT: "No moderator decided within 10 minutes.",
+}
+
+
+@final
+class FakeRedeemBusyError(Exception):
+    pass
+
+
+@final
+class EntryKind(StrEnum):
+    REDEEMED = "redeemed"
+    TEXT_CHECK = "text_check"
+    HELD = "held"
+    CHAT_MESSAGE = "chat_message"
+    TTS = "tts"
+    MODERATOR_REVIEW = "moderator_review"
+    STORE_CHANGES = "store_changes"
+    ERROR = "error"
+    FULFILLED = "fulfilled"
+    REFUNDED = "refunded"
+
+
+@final
+class Tone(StrEnum):
+    NEUTRAL = "neutral"
+    SUCCESS = "success"
+    WARNING = "warning"
+    DANGER = "danger"
+
+
+@final
+@dataclass(frozen=True)
+class AudioChunk:
+    text: str
+    url: str
+    duration_seconds: float
+
+
+@final
+@dataclass(frozen=True)
+class StoreChange:
+    name: str
+    # `None`: the store had no value before.
+    before: Optional[str]
+    after: str
+
+
+@final
+@dataclass(frozen=True)
+class TimelineEntry:
+    kind: EntryKind
+    title: str
+    # A text from the redemption or the script (shown as a quote).
+    text: Optional[str] = None
+    detail: Optional[str] = None
+    tone: Tone = Tone.NEUTRAL
+    audio: tuple[AudioChunk, ...] = ()
+    store_changes: tuple[StoreChange, ...] = ()
+
+
+@final
+@dataclass(frozen=True)
+class FakeRedeem:
+    """What the broadcaster enters for a fake redeem: who redeems, their text and what a moderator would decide."""
+
+    user_display_name: str
+    user_input: str
+    review_decision: ReviewDecision
+
+
+async def run_fake_redeem(
+    app_state: AppState,
+    *,
+    compiled: CompiledScript,
+    stores: Sequence[ScriptStoreData],
+    checks: TextChecks,
+    reward_title: str,
+    cost: int,
+    twitch_reward_id: Optional[str],
+    redeem: FakeRedeem,
+) -> list[TimelineEntry]:
+    """
+    Runs the compiled reward script for a fake redeem and returns what would have happened. `stores` are the
+    values of the reward script's own stores to start from. Raises `FakeRedeemBusyError` if another fake
+    redeem is running.
+    """
+    if _running.locked():
+        raise FakeRedeemBusyError("Another fake redeem is running. Try again in a moment.")
+    async with _running:
+        return await _run(
+            app_state,
+            compiled=compiled,
+            stores=stores,
+            checks=checks,
+            reward_title=reward_title,
+            cost=cost,
+            twitch_reward_id=twitch_reward_id,
+            redeem=redeem,
+        )
+
+
+async def _run(
+    app_state: AppState,
+    *,
+    compiled: CompiledScript,
+    stores: Sequence[ScriptStoreData],
+    checks: TextChecks,
+    reward_title: str,
+    cost: int,
+    twitch_reward_id: Optional[str],
+    redeem: FakeRedeem,
+) -> list[TimelineEntry]:
+    user: Final = redeem.user_display_name
+    timeline: Final[list[TimelineEntry]] = [
+        TimelineEntry(
+            EntryKind.REDEEMED,
+            f"{user} redeems “{reward_title}” ({cost:,} points)",
+            text=redeem.user_input or None,
+        )
+    ]
+
+    def refunded(reason: str, detail: Optional[str] = None) -> list[TimelineEntry]:
+        template: Final = app_state.translations_manager.get_translation(TranslationKey.REWARD_REDEMPTION_REFUNDED)
+        message: Final = refund_message(template, user=user.lower(), reward=reward_title, reason=reason)
+        return [
+            *timeline,
+            TimelineEntry(EntryKind.REFUNDED, "Refunded", text=reason, detail=detail, tone=Tone.WARNING),
+            TimelineEntry(EntryKind.CHAT_MESSAGE, "The bot tells the chat", text=message),
+        ]
+
+    checked: Final = check_input(app_state.database, checks, redeem.user_input)
+    approved_texts: list[str] = []
+    if redeem.user_input:
+        if checked.cleaned != checked.raw:
+            timeline.append(
+                TimelineEntry(
+                    EntryKind.TEXT_CHECK,
+                    "Text cleaned up",
+                    text=checked.cleaned,
+                    detail="The script gets this text with 'redeem_input'(); 'redeem_input_raw'() has the text as "
+                    + "entered.",
+                )
+            )
+        match checked.verdict:
+            case InputVerdict.TOO_LONG:
+                return refunded(reason_too_long(checks.max_input_length or 0), "The script doesn't run.")
+            case InputVerdict.BLOCKED:
+                timeline.append(
+                    TimelineEntry(EntryKind.TEXT_CHECK, "Blocked term found", detail=checked.hits, tone=Tone.DANGER)
+                )
+                return refunded(REASON_BLOCKED, "The script doesn't run.")
+            case InputVerdict.UNCERTAIN:
+                template = app_state.translations_manager.get_translation(TranslationKey.REWARD_REDEMPTION_HELD)
+                timeline.append(
+                    TimelineEntry(
+                        EntryKind.HELD,
+                        "Waits for a moderator",
+                        detail=f"The text may contain a blocked term: {checked.hits}",
+                        tone=Tone.WARNING,
+                    )
+                )
+                timeline.append(
+                    TimelineEntry(
+                        EntryKind.CHAT_MESSAGE,
+                        "The bot tells the chat",
+                        text=held_message(
+                            template,
+                            broadcaster=app_state.config.twitch_channel,
+                            user=user,
+                            reward=reward_title,
+                            url=get_public_base_url(app_state.config) + REVIEWS_PATH,
+                        ),
+                    )
+                )
+                timeline.append(_review_entry("Moderator decides", redeem.review_decision))
+                match redeem.review_decision:
+                    case ReviewDecision.ALLOWED:
+                        approved_texts = [checked.raw, checked.cleaned]
+                    case ReviewDecision.REFUSED:
+                        return refunded(REASON_REFUSED, "The script doesn't run.")
+                    case ReviewDecision.TIMEOUT:
+                        return refunded(REASON_NOT_REVIEWED, "The script doesn't run.")
+            case InputVerdict.ALLOWED:
+                timeline.append(
+                    TimelineEntry(EntryKind.TEXT_CHECK, "No blocked terms found", tone=Tone.SUCCESS)
+                    if checks.check_terms
+                    else TimelineEntry(
+                        EntryKind.TEXT_CHECK,
+                        "Not checked for blocked terms",
+                        detail="The check is off for this reward. 'tts_say' still checks the text it reads out.",
+                    )
+                )
+
+    effects: Final = PreviewEffects(review_decision=redeem.review_decision, tts_player=app_state.tts_player)
+    persistent_store: Final = PreviewPersistentStore(_StartingStores(compiled, stores, app_state))
+    result: Final = await run_reward_script(
+        compiled.script,
+        redemption=Redemption(
+            redemption_id=f"fake-{uuid4()}",
+            reward_id=twitch_reward_id or "fake",
+            reward_title=reward_title,
+            cost=cost,
+            user_id="fake",
+            user_login=user.lower(),
+            user_display_name=user,
+            user_input=checked.cleaned,
+            user_input_raw=checked.raw,
+        ),
+        effects=effects,
+        persistent_store=persistent_store,
+        call_script=make_script_caller(app_state),
+        app_state=app_state,
+        timeout_seconds=script_timeout_seconds(app_state.database),
+        max_waiting_seconds=FAKE_REDEEM_MAX_WAITING_SECONDS,
+        approved_texts=approved_texts,
+    )
+    timeline.extend(effect_entry(effect) for effect in effects.recorded)
+
+    changes: Final = persistent_store.changes()
+    if changes:
+        timeline.append(
+            TimelineEntry(
+                EntryKind.STORE_CHANGES,
+                "Stored values change",
+                detail="Only in this test: the stored values stay as they are.",
+                store_changes=tuple(
+                    StoreChange(
+                        name=_store_name(key, compiled),
+                        before=None if before is None else _shown(before),
+                        after=_shown(after),
+                    )
+                    for key, (before, after) in changes.items()
+                ),
+            )
+        )
+    if result.error is not None:
+        where: Final = "" if result.error_line is None else f" (line {result.error_line})"
+        timeline.append(
+            TimelineEntry(EntryKind.ERROR, f"The script failed{where}", text=result.error, tone=Tone.DANGER)
+        )
+
+    decision: Final = result.decision
+    if decision is None:
+        return refunded(REASON_FAILED, "The script didn't fulfill or refund the redemption.")
+    match decision.kind:
+        case RedemptionDecisionKind.FULFILL:
+            timeline.append(TimelineEntry(EntryKind.FULFILLED, "Fulfilled", tone=Tone.SUCCESS))
+            return timeline
+        case RedemptionDecisionKind.REFUND:
+            return refunded(decision.reason or REASON_FAILED, "The script refunded the redemption.")
+
+
+def effect_entry(effect: RecordedEffect) -> TimelineEntry:
+    """How an effect of the script shows up in the timeline. Every kind of effect needs one (see the tests)."""
+    match effect:
+        case ChatMessageEffect(text=text):
+            return TimelineEntry(EntryKind.CHAT_MESSAGE, "The script sends a chat message", text=text)
+        case TtsEffect():
+            return _tts_entry(effect)
+        case ReviewEffect(text=text, decision=decision):
+            return _review_entry("The script asks a moderator", decision, text=text)
+        case _:
+            assert_never(effect)
+
+
+def _tts_entry(effect: TtsEffect) -> TimelineEntry:
+    returned: Final = f"'tts_say' returns '{effect.outcome.value}'."
+    preview: Final = effect.preview
+    if preview is None:
+        match effect.outcome:
+            case TtsSayOutcome.BLOCKED:
+                title = "Not read out: blocked term"
+            case TtsSayOutcome.UNCERTAIN:
+                title = "Not read out: may contain a blocked term"
+            case _:
+                title = "Not read out"
+        reason: Final = "" if effect.reason is None else f"{effect.reason}. "
+        return TimelineEntry(EntryKind.TTS, title, text=effect.text, detail=reason + returned, tone=Tone.WARNING)
+    language: Final = _LANGUAGE_NAMES[preview.language] + (" (detected)" if preview.is_language_detected else "")
+    parts: Final = len(preview.chunk_texts)
+    split: Final = "" if parts == 1 else f", in {parts} parts"
+    failed: Final = " Synthesizing failed, so the rest isn't read out." if preview.failed else ""
+    return TimelineEntry(
+        EntryKind.TTS,
+        "Read out" if not preview.failed else "Read out partly",
+        text=effect.text,
+        detail=f"{language}{split}.{failed} Only here: nothing is read out on stream. {returned}",
+        tone=Tone.WARNING if preview.failed else Tone.NEUTRAL,
+        audio=tuple(
+            AudioChunk(text=chunk.text, url=chunk.audio_url, duration_seconds=chunk.duration_seconds)
+            for chunk in preview.chunks
+        ),
+    )
+
+
+def _review_entry(title: str, decision: ReviewDecision, *, text: Optional[str] = None) -> TimelineEntry:
+    return TimelineEntry(
+        EntryKind.MODERATOR_REVIEW,
+        title,
+        text=text,
+        detail=f"{_REVIEW_DECISION_LABELS[decision]} (as chosen for this test)",
+        tone=Tone.SUCCESS if decision == ReviewDecision.ALLOWED else Tone.WARNING,
+    )
+
+
+def _store_name(key: StoreKey, compiled: CompiledScript) -> str:
+    return key.store_name if key.script_name == compiled.script.name else f"{key.script_name}: {key.store_name}"
+
+
+def _shown(value: Value) -> str:
+    return value.to_string()
+
+
+@final
+class _StartingStores(BasicPersistentStore):
+    """The values a fake redeem starts from: the reward script's own stores from `stores`, the other scripts' stores
+    from the database. Never written to (`PreviewPersistentStore` keeps the writes)."""
+
+    def __init__(self, compiled: CompiledScript, stores: Sequence[ScriptStoreData], app_state: AppState) -> None:
+        self._name: Final = compiled.script.name
+        self._own: Final = {
+            store.store_name: _VALUE_ADAPTER.validate_python(json.loads(store.value_json)) for store in stores
+        }
+        self._others: Final = DatabasePersistentStore(app_state.database)
+
+    @override
+    def read_values(self, keys: set[StoreKey]) -> dict[StoreKey, Value]:
+        own: Final = {key for key in keys if key.script_name == self._name}
+        result: Final = self._others.read_values(keys - own)
+        for key in own:
+            if key.store_name in self._own:
+                result[key] = self._own[key.store_name]
+        return result
+
+    @override
+    def store_values(self, values: dict[StoreKey, Value]) -> None:
+        raise AssertionError("A fake redeem must not change stored values.")

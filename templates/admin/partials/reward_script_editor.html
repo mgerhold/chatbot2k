@@ -1,6 +1,6 @@
 {% from "components/buttons.html" import button %}
 {% from "components/feedback.html" import alert %}
-{% from "components/forms.html" import text_field, textarea_field, checkbox %}
+{% from "components/forms.html" import text_field, textarea_field, checkbox, select_field %}
 {% from "components/overlays.html" import confirm_dialog %}
 {#- Content of the reward script sheet (#record-editor-panel): adding (`reward_script_id` is none) or editing.
     Saving creates or updates the reward on Twitch, then closes the sheet and updates the list; problems come back
@@ -93,6 +93,29 @@
                           required=True, error=errors.get("source"),
                           help="Runs when a viewer redeems the reward. It must call 'redeem_fulfill'() or 'redeem_refund'(reason) exactly once on every path.",
                           attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
+
+        <fieldset class="flex flex-col gap-4" data-testid="fake-redeem">
+            <legend class="mb-2 text-h3">Test</legend>
+            <p class="text-small text-fg-secondary">Redeem the reward with the script above, saved or not. Nothing
+                happens on stream or on Twitch: texts are only synthesized for you to listen to, and stored values
+                stay as they are.</p>
+            {%- if editing %}<input type="hidden" name="reward_script_id" value="{{ reward_script_id }}">{% endif %}
+            <div class="grid gap-4 sm:grid-cols-2">
+                {{ text_field("fake_user", "Viewer", value=default_fake_user, id="fake-user",
+                              attrs={"maxlength": max_fake_user_length, "autocomplete": "off"}) }}
+                {{ select_field("fake_review", "If a moderator is asked", review_decisions, id="fake-review",
+                                help="Texts that may contain a blocked term, and 'moderator_review'.") }}
+            </div>
+            {{ textarea_field("fake_text", "Viewer's text", id="fake-text", rows=2,
+                              help="Only used if viewers enter a text.", attrs={"autocomplete": "off"}) }}
+            <div>
+                {{ button("Redeem (test)", icon="play",
+                          attrs={"hx-post": request.app.url_path_for("fake_redeem_reward_script"),
+                                 "hx-target": "#fake-redeem-result", "hx-swap": "innerHTML",
+                                 "hx-disabled-elt": "this", "data-testid": "fake-redeem-button"}) }}
+            </div>
+            <div id="fake-redeem-result" aria-live="polite"></div>
+        </fieldset>
 
         <div class="dialog-actions">
             {%- if editing %}

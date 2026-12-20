@@ -16,6 +16,7 @@ from typing import cast
 from typing import final
 from typing import override
 
+from chatbot2k.moderation.checks import CheckResult
 from chatbot2k.moderation.checks import Verdict
 from chatbot2k.moderation.cleaning import clean_text
 from chatbot2k.moderation.reviews import ReviewDecision
@@ -756,11 +757,11 @@ async def _evaluate_string(function_name: str, argument: "Expression", context: 
     return value.value
 
 
-def _check_text(text: str, context: "ExecutionContext") -> Verdict:
+def _check_text(text: str, context: "ExecutionContext") -> CheckResult:
     """Checks the text against the blocked terms. Texts a moderator allowed for this redemption are skipped."""
     redemption: Final = context.environment.redemption
     approved: Final = () if redemption is None else redemption.approved_texts
-    return check_texts(context.app_state.database, [text], approved=approved).verdict
+    return check_texts(context.app_state.database, [text], approved=approved)
 
 
 def _redemption_context(function_name: str, context: "ExecutionContext") -> RedemptionContext:
@@ -834,13 +835,17 @@ class _TtsSayFunction(BuiltinFunction):
                 raise ExecutionError(
                     f"'{self.name}' doesn't support the language '{language_code}' (supported: {supported})."
                 ) from None
-        match _check_text(text, context):
+        checked: Final = _check_text(text, context)
+        match checked.verdict:
             case Verdict.BLOCKED:
-                return TtsSayOutcome.BLOCKED.value
+                skipped = TtsSayOutcome.BLOCKED
             case Verdict.UNCERTAIN:
-                return TtsSayOutcome.UNCERTAIN.value
+                skipped = TtsSayOutcome.UNCERTAIN
             case Verdict.ALLOWED:
-                pass
+                skipped = None
+        if skipped is not None:
+            await context.environment.effects.skip_say(text, language, skipped, checked.describe())
+            return skipped.value
         async with context.environment.budget.waiting():
             outcome: Final = await context.environment.effects.say(text, language)
         return outcome.value
@@ -865,7 +870,7 @@ class _TextCheckFunction(BuiltinFunction):
 
     @override
     async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
-        return _check_text(await _evaluate_string(self.name, args[0], context), context).value
+        return _check_text(await _evaluate_string(self.name, args[0], context), context).verdict.value
 
 
 @final
