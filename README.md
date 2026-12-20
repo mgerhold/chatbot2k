@@ -74,8 +74,9 @@ only lets the app that created a reward fulfill or refund its redemptions. In th
 [Twitch developer console](https://dev.twitch.tv/console/apps), add `https://<your domain>/admin/twitch-channel/callback`
 as an OAuth redirect URL of that app, and set `TWITCH_CHANNEL_CONNECTION_REDIRECT_URI` to the same URL (see
 `.env.example`). The broadcaster then connects the channel in the admin area under **Twitch Channel**. Only the
-`channel:manage:redemptions` scope is requested. The bot checks the authorization every hour and refreshes the token
-when needed. If Twitch no longer accepts it, the admin area asks the broadcaster to connect again.
+`channel:read:redemptions` and `channel:manage:redemptions` scopes are requested. The bot checks the authorization
+every hour and refreshes the token when needed. If Twitch no longer accepts it, or a scope is missing (e.g. after an
+update that needs another one), the admin area asks the broadcaster to connect again.
 
 ### Development Tools
 

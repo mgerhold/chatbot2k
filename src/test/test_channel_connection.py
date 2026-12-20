@@ -23,8 +23,8 @@ from chatbot2k.channel_connection import TokenPair
 from chatbot2k.channel_connection import TwitchOAuth
 from chatbot2k.database.engine import Database
 
-_SCOPE: Final = "channel:manage:redemptions"
-_STREAMER: Final = TokenInfo(user_id="42", login="streamer", scopes=frozenset({_SCOPE}))
+_SCOPES: Final = ("channel:manage:redemptions", "channel:read:redemptions")
+_STREAMER: Final = TokenInfo(user_id="42", login="streamer", scopes=frozenset(_SCOPES))
 _START: Final = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
 
 
@@ -144,7 +144,7 @@ async def test_connect(manager: ChannelConnectionManager, database: Database) ->
     status: Final = manager.status()
     assert status.state == ChannelConnectionState.CONNECTED
     assert status.login == "streamer"
-    assert status.scopes == (_SCOPE,)
+    assert status.scopes == _SCOPES
     assert status.connected_at == _START
     assert status.last_validated_at == _START
     assert status.last_refreshed_at is None
@@ -159,7 +159,7 @@ async def test_connect(manager: ChannelConnectionManager, database: Database) ->
 
 @pytest.mark.asyncio
 async def test_connecting_another_account_is_refused(manager: ChannelConnectionManager, oauth: FakeTwitchOAuth) -> None:
-    oauth.codes["bot-code"] = TokenInfo(user_id="7", login="the_bot", scopes=frozenset({_SCOPE}))
+    oauth.codes["bot-code"] = TokenInfo(user_id="7", login="the_bot", scopes=frozenset(_SCOPES))
 
     with pytest.raises(ConnectError) as error:
         await manager.connect("bot-code")
@@ -174,12 +174,13 @@ async def test_connecting_another_account_is_refused(manager: ChannelConnectionM
 async def test_connecting_without_the_scope_is_refused(
     manager: ChannelConnectionManager, oauth: FakeTwitchOAuth
 ) -> None:
-    oauth.codes["code"] = TokenInfo(user_id="42", login="streamer", scopes=frozenset({"chat:read"}))
+    oauth.codes["code"] = TokenInfo(user_id="42", login="streamer", scopes=frozenset({"channel:manage:redemptions"}))
 
     with pytest.raises(ConnectError) as error:
         await manager.connect("code")
 
     assert error.value.failure == ConnectFailure.MISSING_SCOPES
+    assert str(error.value) == "Twitch didn't grant these permissions: channel:read:redemptions."
     assert oauth.revoked == ["access-1"]
     assert manager.status().state == ChannelConnectionState.NOT_CONNECTED
 
@@ -315,3 +316,24 @@ async def test_features_get_a_client_with_the_broadcasters_token(manager: Channe
         assert await manager.get_twitch() is twitch
     finally:
         await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_a_connection_without_a_newly_required_scope_needs_a_reconnect(
+    manager: ChannelConnectionManager, oauth: FakeTwitchOAuth, database: Database
+) -> None:
+    # Connected before the bot needed `channel:read:redemptions` too.
+    tokens: Final = oauth.issue(
+        TokenInfo(user_id="42", login="streamer", scopes=frozenset({"channel:manage:redemptions"}))
+    )
+    await manager.connect("good-code")
+    connection: Final = database.get_twitch_channel_connection()
+    assert connection is not None
+    connection.access_token = tokens.access_token
+    database.save_twitch_channel_connection(connection)
+
+    await manager.validate()
+
+    status: Final = manager.status()
+    assert status.state == ChannelConnectionState.NEEDS_RECONNECT
+    assert status.error == "The bot now also needs these permissions: channel:read:redemptions."

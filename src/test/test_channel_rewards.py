@@ -1,0 +1,175 @@
+"""Tests for `LiveTwitchRewardsApi` with the real twitchAPI client against a fake Helix server.
+
+twitchAPI checks the token's scopes itself before sending a request, with its own idea of which scope an endpoint
+needs. These tests make sure that the scopes the bot requests (`REQUIRED_SCOPES`) satisfy those checks.
+"""
+
+import json
+from collections.abc import AsyncIterator
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Final
+
+import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from sqlmodel import SQLModel
+
+from chatbot2k.channel_connection import REQUIRED_SCOPES
+from chatbot2k.channel_connection import ChannelConnectionManager
+from chatbot2k.channel_connection import ChannelConnectionState
+from chatbot2k.channel_connection import TokenInfo
+from chatbot2k.channel_rewards import LiveTwitchRewardsApi
+from chatbot2k.channel_rewards import RewardSettings
+from chatbot2k.channel_rewards import TwitchRewardsError
+from chatbot2k.database.engine import Database
+from test.test_channel_connection import FakeTwitchOAuth
+
+_BROADCASTER_ID: Final = "42"
+_SETTINGS: Final = RewardSettings(
+    title="Hydrate!",
+    cost=100,
+    prompt="Drink some water.",
+    background_color="#00C7AC",
+    is_user_input_required=False,
+    global_cooldown_seconds=60,
+    max_per_stream=None,
+    max_per_user_per_stream=None,
+    is_enabled=False,
+    is_paused=False,
+)
+
+
+def _reward_json(reward_id: str, settings: RewardSettings) -> dict[str, object]:
+    return {
+        "broadcaster_name": "Streamer",
+        "broadcaster_login": "streamer",
+        "broadcaster_id": _BROADCASTER_ID,
+        "id": reward_id,
+        "image": None,
+        "background_color": settings.background_color,
+        "is_enabled": settings.is_enabled,
+        "cost": settings.cost,
+        "title": settings.title,
+        "prompt": settings.prompt,
+        "is_user_input_required": settings.is_user_input_required,
+        "max_per_stream_setting": {"is_enabled": False, "max_per_stream": 0},
+        "max_per_user_per_stream_setting": {"is_enabled": False, "max_per_user_per_stream": 0},
+        "global_cooldown_setting": {
+            "is_enabled": settings.global_cooldown_seconds is not None,
+            "global_cooldown_seconds": settings.global_cooldown_seconds or 0,
+        },
+        "is_paused": settings.is_paused,
+        "is_in_stock": True,
+        "default_image": {"url_1x": "https://example.com/1x.png"},
+        "should_redemptions_skip_request_queue": False,
+        "redemptions_redeemed_current_stream": None,
+        "cooldown_expires_at": None,
+    }
+
+
+class _FakeHelix:
+    """Twitch's custom reward endpoints, with one reward that the bot manages and one that it doesn't."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, dict[str, str]]] = []
+        self.managed = _reward_json("managed-1", _SETTINGS)
+        self.other = _reward_json("other-1", _SETTINGS)
+
+    async def handle(self, request: web.Request) -> web.Response:
+        self.requests.append((request.method, dict(request.query)))
+        assert request.headers["Authorization"] == "Bearer access-1"
+        assert request.query["broadcaster_id"] == _BROADCASTER_ID
+        match request.method:
+            case "GET":
+                rewards = (
+                    [self.managed]
+                    if request.query.get("only_manageable_rewards", "").lower() == "true"
+                    else [
+                        self.managed,
+                        self.other,
+                    ]
+                )
+                return web.json_response({"data": rewards})
+            case "POST":
+                body = json.loads(await request.text())
+                return web.json_response({"data": [self.managed | body | {"id": "created-1"}]})
+            case "PATCH":
+                body = json.loads(await request.text())
+                return web.json_response({"data": [self.managed | body]})
+            case _:
+                return web.Response(status=204)
+
+
+@pytest.fixture
+def database(tmp_path: Path) -> Iterator[Database]:
+    database = Database(tmp_path / "test.db")
+    SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    yield database
+
+
+@pytest.fixture
+def helix() -> _FakeHelix:
+    return _FakeHelix()
+
+
+@pytest_asyncio.fixture
+async def manager(database: Database, helix: _FakeHelix) -> AsyncIterator[ChannelConnectionManager]:
+    oauth: Final = FakeTwitchOAuth()
+    # The token has exactly the scopes the bot asks Twitch for.
+    oauth.codes["code"] = TokenInfo(
+        user_id=_BROADCASTER_ID, login="streamer", scopes=frozenset(scope.value for scope in REQUIRED_SCOPES)
+    )
+    manager: Final = ChannelConnectionManager(
+        database=database, oauth=oauth, channel="streamer", client_id="client-id", client_secret="client-secret"
+    )
+    await manager.connect("code")
+    app: Final = web.Application()
+    app.router.add_route("*", "/helix/channel_points/custom_rewards", helix.handle)
+    server: Final = TestServer(app)
+    await server.start_server()
+    twitch: Final = await manager.get_twitch()
+    twitch.base_url = str(server.make_url("/helix/"))
+    yield manager
+    await manager.close()
+    await server.close()
+
+
+@pytest.mark.asyncio
+async def test_get_rewards(manager: ChannelConnectionManager, helix: _FakeHelix) -> None:
+    rewards: Final = await LiveTwitchRewardsApi(manager).get_rewards()
+
+    assert [reward.id for reward in rewards.managed] == ["managed-1"]
+    assert rewards.managed[0].settings == _SETTINGS
+    assert rewards.total_count == 2
+    assert manager.status().state == ChannelConnectionState.CONNECTED
+
+
+@pytest.mark.asyncio
+async def test_create_update_and_delete(manager: ChannelConnectionManager, helix: _FakeHelix) -> None:
+    api: Final = LiveTwitchRewardsApi(manager)
+
+    created: Final = await api.create_reward(_SETTINGS)
+    updated: Final = await api.update_reward("managed-1", _SETTINGS)
+    await api.delete_reward("managed-1")
+
+    assert created.id == "created-1"
+    assert updated.settings == _SETTINGS
+    assert [method for method, _ in helix.requests] == ["POST", "PATCH", "DELETE"]
+    assert helix.requests[1][1]["id"] == "managed-1"
+    assert manager.status().state == ChannelConnectionState.CONNECTED
+
+
+@pytest.mark.asyncio
+async def test_a_scope_that_the_bot_does_not_request_is_reported_without_breaking_the_connection(
+    manager: ChannelConnectionManager,
+) -> None:
+    twitch: Final = await manager.get_twitch()
+    # As if the bot requested too few scopes (twitchAPI then refuses before sending the request).
+    await twitch.set_user_authentication("access-1", [], "refresh-1", validate=False)
+
+    with pytest.raises(TwitchRewardsError, match="The bot lacks a Twitch permission"):
+        await LiveTwitchRewardsApi(manager).get_rewards()
+
+    assert manager.status().state == ChannelConnectionState.CONNECTED
