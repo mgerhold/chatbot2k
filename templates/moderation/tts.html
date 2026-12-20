@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+
+{% block title %}{{ bot_name }} — TTS queue{% endblock %}
+
+{% block content %}
+<div class="mx-auto flex w-full max-w-[70ch] flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Moderators / Text-to-speech</p>
+        <h1 class="text-h1 lg:text-display">TTS queue</h1>
+        <p class="text-fg-secondary">What viewers' channel point redemptions read out on stream, live. You hear the
+            stream with a delay: the buttons act on exactly the text they belong to, even if it has moved on meanwhile.
+            Skipped texts are usually refunded.</p>
+    </header>
+    {#- Reloaded whenever the queue changes (frontend/components/tts-queue.js). -#}
+    <div id="tts-queue" class="flex flex-col gap-6" data-tts-queue
+         data-events-url="{{ request.app.url_path_for('moderation_tts_events') }}"
+         hx-get="{{ request.app.url_path_for('moderation_tts_queue') }}" hx-trigger="tts-queue-changed"
+         hx-swap="innerHTML">
+        {% include "moderation/partials/tts_queue.html" %}
+    </div>
+</div>
+{% endblock %}

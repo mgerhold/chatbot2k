@@ -209,8 +209,7 @@ def test_tts_can_be_turned_off_and_on(page: Page, data: E2EData, e2e_state: E2EA
     expect(controls.get_by_role("switch", name="Read texts out")).not_to_be_checked()
     expect(controls).to_contain_text("Off: the rewards that read texts out are paused")
 
-    controls.get_by_role("button", name="Skip the current text").click()
-    expect(page.get_by_role("status").filter(has_text="No text is being read out right now.")).to_be_visible()
+    expect(controls.get_by_role("link", name="Open the TTS queue")).to_have_attribute("href", "/moderation/tts")
 
     controls.get_by_role("switch", name="Read texts out").check()
     expect(page.get_by_role("status").filter(has_text="TTS is on.")).to_be_visible()

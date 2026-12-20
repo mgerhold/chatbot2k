@@ -480,7 +480,7 @@ async def fake_redeem_reward_script(
     return result(timeline=timeline)
 
 
-# Who turned TTS on or off, or skipped a text, in the log.
+# Who turned TTS on or off, in the log.
 _BY_BROADCASTER: Final = "The broadcaster (Reward Scripts page)"
 
 
@@ -528,22 +528,6 @@ async def set_tts_enabled(
                 else "TTS is off. The rewards that read texts out are paused."
             ),
         ),
-    )
-
-
-@router.post("/tts/skip", name="skip_tts")
-async def skip_tts(
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    rewards_api: Annotated[TwitchRewardsApi, Depends(get_rewards_api)],
-) -> Response:
-    """Stops the text being read out. Answers with a toast only. (Not a chat command: moderators hear the stream with a
-    delay, so they can't tell which text a skip would hit.)"""
-    skipped: Final = await TtsSwitch.of(app_state, rewards_api).skip(by=_BY_BROADCASTER)
-    return trigger_toast(
-        Response(status_code=200),
-        Toast(kind=ToastKind.SUCCESS, message="Skipped the text that was being read out.")
-        if skipped
-        else Toast(kind=ToastKind.INFO, message="No text is being read out right now."),
     )
 
 

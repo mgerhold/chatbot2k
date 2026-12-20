@@ -1,8 +1,11 @@
 import asyncio
 import logging
+from collections import deque
 from collections.abc import Awaitable
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC
+from datetime import datetime
 from typing import Final
 from typing import Optional
 from typing import final
@@ -21,6 +24,7 @@ from chatbot2k.tts.text_splitting import split_into_chunks
 from chatbot2k.tts.types import SynthesizedAudio
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.tts.types import TtsOutcome
+from chatbot2k.utils.changes import ChangeSignal
 
 logger: Final = logging.getLogger(__name__)
 
@@ -53,19 +57,46 @@ class TtsPlayerSettings:
     audio_retention_seconds: float = 60.0
     # How long the audio of a preview (see `TtsPlayer.preview`) can be played in the browser.
     preview_retention_seconds: float = 30 * 60.0
+    # How many finished texts `TtsPlayer.queue_state` lists.
+    recent_requests: int = 10
+
+
+@final
+@dataclass(frozen=True)
+class TtsRequestInfo:
+    """Where a text comes from, for the moderators' view of the queue."""
+
+    redemption_id: str
+    user_display_name: str
+    reward_title: str
 
 
 @final
 class TtsRequest:
     """A text waiting to be, or being, read out. `wait()` returns once it has been played (or failed)."""
 
-    def __init__(self, text: str, language: Optional[TtsLanguage], volume: float) -> None:
+    def __init__(
+        self,
+        text: str,
+        language: Optional[TtsLanguage],
+        volume: float,
+        info: Optional[TtsRequestInfo] = None,
+    ) -> None:
         self.id: Final[UUID] = uuid4()
         self.text: Final = text
         self.language: Final = language
         self.volume: Final = volume
+        self.info: Final = info
+        self.queued_at: Final = datetime.now(UTC)
         self._finished: Final = asyncio.Event()
         self._outcome: Optional[TtsOutcome] = None
+        self.finished_at: Optional[datetime] = None
+        # Who skipped it (see `TtsPlayer.skip`).
+        self.skipped_by: Optional[str] = None
+        # The chunks (sentences) the text is read out in: known once synthesis started.
+        self.chunk_count: Optional[int] = None
+        # How many chunks have started playing.
+        self.chunks_started = 0
 
     @property
     def outcome(self) -> Optional[TtsOutcome]:
@@ -83,7 +114,21 @@ class TtsRequest:
         if self._outcome is not None:
             return
         self._outcome = outcome
+        self.finished_at = datetime.now(UTC)
         self._finished.set()
+
+
+@final
+@dataclass(frozen=True)
+class TtsQueueState:
+    """What the player does right now, for the moderators' view of the queue."""
+
+    is_enabled: bool
+    playing: Optional[TtsRequest]
+    # In the order they will be read out (the next one may already be synthesized).
+    waiting: list[TtsRequest]
+    # The latest finished texts, the newest first.
+    recent: list[TtsRequest]
 
 
 @final
@@ -139,8 +184,9 @@ class TtsPlayer:
     since there can be no overlay connected or several of them. The overlay additionally plays
     TTS audio in order, so network delays can't cause overlaps either.
 
-    Moderators can skip the text being played (`skip`) and turn TTS off (`set_enabled`), which also drops the waiting
-    texts. Skipped texts finish with `TtsOutcome.SKIPPED`, and so do texts queued while TTS is off.
+    Moderators can skip the text being played or a waiting one (`skip`), and turn TTS off (`set_enabled`), which also
+    drops the waiting texts. Skipped texts finish with `TtsOutcome.SKIPPED`, and so do texts queued while TTS is off.
+    `queue_state` shows what happens, and `changes` tells when that changed.
     """
 
     def __init__(
@@ -160,17 +206,30 @@ class TtsPlayer:
         self._publish: Final = publish
         self._settings: Final = settings or TtsPlayerSettings()
         self._sleep: Final = sleep
-        self._requests: Final = asyncio.Queue[TtsRequest](maxsize=self._settings.max_pending_requests)
+        # Unbounded: skipped requests stay in it until the synthesis gets to them; the limit counts `_active`.
+        self._requests: Final = asyncio.Queue[TtsRequest]()
+        # The requests that aren't finished yet, in order (including the one being played).
+        self._active: Final[list[TtsRequest]] = []
+        self._recent: Final = deque[TtsRequest](maxlen=self._settings.recent_requests)
+        self.changes: Final = ChangeSignal()
         self._is_enabled = enabled
         # The request whose audio the overlay plays, from its first chunk until it is finished.
         self._playing: Optional[TtsRequest] = None
-        self._synthesizing: Optional[TtsRequest] = None
         # Waits while a chunk plays; cancelled to skip the rest of it.
         self._waiting_for_chunk: Optional[asyncio.Future[None]] = None
 
     @property
     def is_enabled(self) -> bool:
         return self._is_enabled
+
+    def queue_state(self) -> TtsQueueState:
+        playing: Final = self._playing
+        return TtsQueueState(
+            is_enabled=self._is_enabled,
+            playing=playing,
+            waiting=[request for request in self._active if request is not playing],
+            recent=list(reversed(self._recent)),
+        )
 
     @property
     def is_playing(self) -> bool:
@@ -182,26 +241,48 @@ class TtsPlayer:
         with `TtsOutcome.SKIPPED`, like the texts queued while TTS is off."""
         self._is_enabled = enabled
         if enabled:
+            self.changes.notify()
             return
-        while not self._requests.empty():
-            self._requests.get_nowait()._finish(TtsOutcome.SKIPPED)  # pyright: ignore[reportPrivateUsage]
-        if self._synthesizing is not None:
-            self._synthesizing._finish(TtsOutcome.SKIPPED)  # pyright: ignore[reportPrivateUsage]
-        await self.skip()
+        for request in list(self._active):
+            if request is not self._playing:
+                self._complete(request, TtsOutcome.SKIPPED)
+        if not await self.skip():
+            self.changes.notify()
 
-    async def skip(self) -> bool:
-        """Stops the text being read out: it finishes with `TtsOutcome.SKIPPED`. Returns `False` if no text is being
-        read out."""
-        request: Final = self._playing
-        if request is None:
+    async def skip(self, request_id: Optional[UUID] = None, *, by: Optional[str] = None) -> bool:
+        """
+        Skips a text: it finishes with `TtsOutcome.SKIPPED`. Without `request_id`, the text being read out; with one,
+        that text, whether it is being read out or waits. Returns `False` if there is no such text (anymore), e.g.
+        because it has ended meanwhile: then nothing is skipped.
+        """
+        playing: Final = self._playing
+        if request_id is None or (playing is not None and playing.id == request_id):
+            if playing is None:
+                return False
+            playing.skipped_by = by
+            self._complete(playing, TtsOutcome.SKIPPED)
+            # Also if it is skipped between two of its chunks: the chunks still coming are dropped.
+            self._playing = None
+            if self._waiting_for_chunk is not None:
+                self._waiting_for_chunk.cancel()
+            await self._publish(TtsStopEvent())
+            return True
+        waiting: Final = next((request for request in self._active if request.id == request_id), None)
+        if waiting is None:
             return False
-        request._finish(TtsOutcome.SKIPPED)  # pyright: ignore[reportPrivateUsage]
-        # Also if it is skipped between two of its chunks: the chunks still coming are dropped.
-        self._playing = None
-        if self._waiting_for_chunk is not None:
-            self._waiting_for_chunk.cancel()
-        await self._publish(TtsStopEvent())
+        waiting.skipped_by = by
+        # The synthesis and the playback drop it when they get to it.
+        self._complete(waiting, TtsOutcome.SKIPPED)
         return True
+
+    def _complete(self, request: TtsRequest, outcome: TtsOutcome) -> None:
+        if request.outcome is not None:
+            return
+        request._finish(outcome)  # pyright: ignore[reportPrivateUsage]
+        if request in self._active:
+            self._active.remove(request)
+        self._recent.append(request)
+        self.changes.notify()
 
     def detect_language(self, text: str) -> TtsLanguage:
         """The language a text is read out in if `enqueue` doesn't get one."""
@@ -209,7 +290,8 @@ class TtsPlayer:
 
     @property
     def pending_request_count(self) -> int:
-        return self._requests.qsize()
+        """The texts waiting to be read out (the one being read out doesn't count)."""
+        return sum(request is not self._playing for request in self._active)
 
     def enqueue(
         self,
@@ -217,6 +299,7 @@ class TtsPlayer:
         *,
         language: Optional[TtsLanguage] = None,
         volume: float = 1.0,
+        info: Optional[TtsRequestInfo] = None,
     ) -> TtsRequest:
         """
         Queues a text to be read out and returns immediately. Without a `language`, it is detected.
@@ -224,14 +307,15 @@ class TtsPlayer:
         Raises `TtsInvalidTextError` for empty or too long texts and `TtsQueueFullError` if too many
         texts are already waiting. While TTS is off, the request is finished (`TtsOutcome.SKIPPED`) right away.
         """
-        request: Final = TtsRequest(self._normalized(text), language, max(0.0, min(1.0, volume)))
+        request: Final = TtsRequest(self._normalized(text), language, max(0.0, min(1.0, volume)), info)
         if not self._is_enabled:
             request._finish(TtsOutcome.SKIPPED)  # pyright: ignore[reportPrivateUsage]
             return request
-        try:
-            self._requests.put_nowait(request)
-        except asyncio.QueueFull:
-            raise TtsQueueFullError(f"There are already {self._settings.max_pending_requests} texts waiting.") from None
+        if self.pending_request_count >= self._settings.max_pending_requests:
+            raise TtsQueueFullError(f"There are already {self._settings.max_pending_requests} texts waiting.")
+        self._requests.put_nowait(request)
+        self._active.append(request)
+        self.changes.notify()
         return request
 
     async def preview(self, text: str, *, language: Optional[TtsLanguage] = None) -> TtsPreview:
@@ -295,10 +379,10 @@ class TtsPlayer:
             if request.outcome is not None:
                 # Skipped while waiting.
                 continue
-            self._synthesizing = request
             try:
                 language = request.language or self._language_detector.detect(request.text)
                 chunks = self._chunks(request.text)
+                request.chunk_count = len(chunks)
                 for i, chunk in enumerate(chunks):
                     audio = await self._engine.synthesize(chunk, language)
                     if request.outcome is not None:
@@ -308,21 +392,22 @@ class TtsPlayer:
                 # One failing text must not stop the queue.
                 logger.exception(f"Failed to synthesize TTS request {request.id}.")
                 await ready.put(_RequestFailed(request))
-            finally:
-                self._synthesizing = None
 
     async def _play(self, ready: asyncio.Queue[_Chunk | _RequestFailed]) -> None:
         while True:
             item = await ready.get()
             match item:
                 case _RequestFailed(request=request):
-                    request._finish(TtsOutcome.FAILED)  # pyright: ignore[reportPrivateUsage]
-                    self._playing = None
+                    if self._playing is request:
+                        self._playing = None
+                    self._complete(request, TtsOutcome.FAILED)
                 case _Chunk(request=request, audio=audio, is_last=is_last):
                     if request.outcome is not None:
                         # Skipped: the rest of it isn't played.
                         continue
                     self._playing = request
+                    request.chunks_started += 1
+                    self.changes.notify()
                     audio_id = self._audio_store.add(
                         audio.wav,
                         keep_for_seconds=audio.duration_seconds + self._settings.audio_retention_seconds,
@@ -335,8 +420,8 @@ class TtsPlayer:
                         self._playing = None
                         await self._sleep(self._settings.pause_between_requests_seconds)
                     elif is_last:
-                        request._finish(TtsOutcome.PLAYED)  # pyright: ignore[reportPrivateUsage]
                         self._playing = None
+                        self._complete(request, TtsOutcome.PLAYED)
                         await self._sleep(self._settings.pause_between_requests_seconds)
                     else:
                         await self._sleep(self._settings.pause_between_chunks_seconds)

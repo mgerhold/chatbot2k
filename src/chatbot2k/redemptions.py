@@ -55,6 +55,7 @@ from chatbot2k.scripting_engine.runner import run_reward_script
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.translation_key import TranslationKey
+from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.state import is_tts_reward
 from chatbot2k.utils.public_url import get_public_base_url
@@ -113,7 +114,8 @@ class RedemptionHandler:
         database: Database,
         rewards_api: TwitchRewardsApi,
         is_channel_connected: Callable[[], bool],
-        make_effects: Callable[[RequestReview], Effects],
+        # The effects of one redemption's script: asking moderators about it, and the redemption itself.
+        make_effects: Callable[[RequestReview, RewardRedemption], Effects],
         send_chat_message: Callable[[str], Awaitable[None]],
         refund_message_template: Callable[[], str],
         held_message_template: Callable[[], str],
@@ -339,7 +341,7 @@ class RedemptionHandler:
             result = await run_reward_script(
                 Script.model_validate_json(reward_script.script_json),
                 redemption=redemption,
-                effects=self._make_effects(request_review),
+                effects=self._make_effects(request_review, record),
                 persistent_store=RewardScriptPersistentStore(
                     self._database, reward_script.id, DatabasePersistentStore(self._database)
                 ),
@@ -504,8 +506,15 @@ def create_redemption_handler(
         database=app_state.database,
         rewards_api=LiveTwitchRewardsApi(app_state.channel_connection),
         is_channel_connected=lambda: app_state.channel_connection.status().state == ChannelConnectionState.CONNECTED,
-        make_effects=lambda request_review: LiveEffects(
-            send_chat_message=send_chat_message, tts_player=app_state.tts_player, request_review=request_review
+        make_effects=lambda request_review, record: LiveEffects(
+            send_chat_message=send_chat_message,
+            tts_player=app_state.tts_player,
+            request_review=request_review,
+            tts_info=TtsRequestInfo(
+                redemption_id=record.id,
+                user_display_name=record.user_display_name,
+                reward_title=record.reward_title,
+            ),
         ),
         send_chat_message=send_chat_message,
         refund_message_template=lambda: app_state.translations_manager.get_translation(

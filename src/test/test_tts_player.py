@@ -26,6 +26,7 @@ from chatbot2k.tts.player import TtsInvalidTextError
 from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.tts.player import TtsPlayerSettings
 from chatbot2k.tts.player import TtsQueueFullError
+from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.tts.types import SynthesizedAudio
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.tts.types import TtsOutcome
@@ -364,3 +365,107 @@ async def test_a_player_can_start_turned_off() -> None:
     )
     assert not player.is_enabled
     assert player.enqueue("Hello.").outcome == TtsOutcome.SKIPPED
+
+
+_INFO: Final = TtsRequestInfo(redemption_id="redemption-1", user_display_name="Alice", reward_title="Read my message")
+
+
+@pytest.mark.asyncio
+async def test_the_queue_state_shows_the_playing_the_waiting_and_the_recent_texts() -> None:
+    gate = asyncio.Event()
+    harness = _Harness(sleep_gate=gate)
+    version: Final = harness.player.changes.version
+    async with harness.running():
+        playing = harness.player.enqueue("One. Two.", info=_INFO)
+        waiting = harness.player.enqueue("Waiting.")
+        assert harness.player.changes.version > version
+        await _wait_until(lambda: ("wait", 0.4) in harness.log)
+
+        state = harness.player.queue_state()
+        assert state.is_enabled
+        assert state.playing is playing
+        assert playing.info == _INFO
+        assert (playing.chunks_started, playing.chunk_count) == (1, 2)
+        assert state.waiting == [waiting]
+        assert state.recent == []
+        assert harness.player.pending_request_count == 1
+
+        gate.set()
+        await waiting.wait()
+        state = harness.player.queue_state()
+        assert state.playing is None
+        assert state.waiting == []
+        # The newest first.
+        assert state.recent == [waiting, playing]
+        assert playing.finished_at is not None
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_text_can_be_skipped_by_its_id() -> None:
+    gate = asyncio.Event()
+    harness = _Harness(sleep_gate=gate)
+    async with harness.running():
+        playing = harness.player.enqueue("One.")
+        removed = harness.player.enqueue("Removed.")
+        kept = harness.player.enqueue("Kept.")
+        await _wait_until(lambda: ("wait", 0.4) in harness.log)
+
+        assert await harness.player.skip(removed.id, by="Mod")
+
+        assert removed.outcome == TtsOutcome.SKIPPED
+        assert removed.skipped_by == "Mod"
+        # The text being read out goes on, and nothing is stopped on the overlay.
+        assert playing.outcome is None
+        assert ("stop", "") not in harness.log
+        assert harness.player.queue_state().waiting == [kept]
+        gate.set()
+        assert await kept.wait() == TtsOutcome.PLAYED
+    assert ("play", "Removed.") not in harness.log
+
+
+@pytest.mark.asyncio
+async def test_skipping_by_id_does_not_hit_another_text() -> None:
+    """A moderator hears the stream with a delay: by the time they skip a text, it may have ended."""
+    gate = asyncio.Event()
+    harness = _Harness(sleep_gate=gate)
+    async with harness.running():
+        first = harness.player.enqueue("First.")
+        second = harness.player.enqueue("Second.")
+        gate.set()
+        await first.wait()
+        gate.clear()
+        await _wait_until(lambda: harness.player.queue_state().playing is second)
+
+        assert not await harness.player.skip(first.id, by="Mod")
+
+        assert second.outcome is None
+        gate.set()
+        assert await second.wait() == TtsOutcome.PLAYED
+
+
+@pytest.mark.asyncio
+async def test_the_playing_text_can_be_skipped_by_its_id() -> None:
+    gate = asyncio.Event()
+    harness = _Harness(sleep_gate=gate)
+    async with harness.running():
+        playing = harness.player.enqueue("One.")
+        await _wait_until(lambda: ("wait", 0.4) in harness.log)
+
+        assert await harness.player.skip(playing.id, by="Mod")
+
+        assert playing.outcome == TtsOutcome.SKIPPED
+        assert ("stop", "") in harness.log
+        gate.set()
+
+
+@pytest.mark.asyncio
+async def test_removed_texts_free_their_place_in_the_queue() -> None:
+    harness = _Harness()
+    # Not running: the texts stay queued.
+    requests = [harness.player.enqueue(f"Text {i}.") for i in range(_SETTINGS.max_pending_requests)]
+    with pytest.raises(TtsQueueFullError):
+        harness.player.enqueue("One too many.")
+
+    assert await harness.player.skip(requests[0].id)
+
+    assert harness.player.enqueue("Fits now.").outcome is None

@@ -9,10 +9,12 @@ from enum import StrEnum
 from typing import Final
 from typing import final
 
+from chatbot2k.utils.changes import ChangeSignal
+
 # How long a redemption waits for a moderator.
 REVIEW_TIMEOUT_SECONDS: Final = 10 * 60
-# The page where moderators decide (see `chatbot2k.routes.moderation`).
-REVIEWS_PATH: Final = "/moderation/reviews"
+# The page where moderators decide: the TTS queue page (see `chatbot2k.routes.moderation`).
+REVIEWS_PATH: Final = "/moderation/tts"
 
 
 @final
@@ -31,6 +33,8 @@ class ReviewDecision(StrEnum):
 class ReviewBoard:
     def __init__(self) -> None:
         self._waiting: Final[dict[str, asyncio.Future[ReviewDecision]]] = {}
+        # Redemptions start or stop waiting (for the moderators' live view).
+        self.changes: Final = ChangeSignal()
 
     async def wait(self, redemption_id: str, *, timeout_seconds: float) -> ReviewDecision:
         """Waits for a moderator's decision about the redemption."""
@@ -38,12 +42,14 @@ class ReviewBoard:
             raise AssertionError(f"Redemption {redemption_id} already waits for a moderator.")
         future: Final[asyncio.Future[ReviewDecision]] = asyncio.get_running_loop().create_future()
         self._waiting[redemption_id] = future
+        self.changes.notify()
         try:
             return await asyncio.wait_for(future, timeout=max(0.0, timeout_seconds))
         except TimeoutError:
             return ReviewDecision.TIMEOUT
         finally:
             del self._waiting[redemption_id]
+            self.changes.notify()
 
     def decide(self, redemption_id: str, *, allow: bool) -> bool:
         """Passes on a moderator's decision. Returns `False` if the redemption doesn't wait (anymore)."""

@@ -20,6 +20,7 @@ import { initReviewQueueContent, initReviewQueues } from "./components/review-qu
 import { initSettingsFormContent, initSettingsForms } from "./components/settings-form.js";
 import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
 import { showInitialToasts, showToast } from "./components/toast.js";
+import { initTtsQueues } from "./components/tts-queue.js";
 import { initTwitchLookupContent } from "./components/twitch-lookup.js";
 
 window.htmx = htmx;
@@ -51,6 +52,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initReviewQueues();
     initCommandNameChecks();
     initSettingsForms();
+    initTtsQueues();
 
     document.body.addEventListener("toast", (event) => showToast(event.detail));
 

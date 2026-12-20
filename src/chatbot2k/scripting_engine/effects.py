@@ -19,6 +19,7 @@ from chatbot2k.scripting_engine.types.value import Value
 from chatbot2k.tts.player import TtsError
 from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.tts.player import TtsPreview
+from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.tts.types import TtsOutcome
 
@@ -34,10 +35,13 @@ class LiveEffects(Effects):
         tts_player: TtsPlayer,
         # Only for reward scripts, which can ask moderators about a redemption.
         request_review: Optional[Callable[[str], Awaitable[ReviewDecision]]] = None,
+        # Where the texts read out come from (the redemption), for the moderators' view of the queue.
+        tts_info: Optional[TtsRequestInfo] = None,
     ) -> None:
         self._send_chat_message: Final = send_chat_message
         self._tts_player: Final = tts_player
         self._request_review: Final = request_review
+        self._tts_info: Final = tts_info
         self._messages_sent = 0
 
     @override
@@ -49,7 +53,7 @@ class LiveEffects(Effects):
     @override
     async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
         try:
-            request: Final = self._tts_player.enqueue(text, language=language)
+            request: Final = self._tts_player.enqueue(text, language=language, info=self._tts_info)
         except TtsError:
             return TtsSayOutcome.REJECTED
         match await request.wait():

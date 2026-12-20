@@ -41,7 +41,7 @@ class TtsSayOutcome(StrEnum):
     FAILED = "failed"
     # Not queued at all: empty or too long text, or too many texts waiting.
     REJECTED = "rejected"
-    # Skipped on the Reward Scripts page, possibly after some sentences were played, or TTS is off ('!tts off').
+    # Skipped on the TTS queue page, possibly after some sentences were played, or TTS is off ('!tts off').
     SKIPPED = "skipped"
     # Not queued, since the text contains a blocked term (see `chatbot2k.moderation`).
     BLOCKED = "blocked"

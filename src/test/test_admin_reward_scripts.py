@@ -6,7 +6,6 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Final
-from typing import override
 
 import pytest
 from fastapi import FastAPI
@@ -19,25 +18,20 @@ from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.models.tts_event import TtsOverlayEvent
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import commands as commands_routes
+from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
-from chatbot2k.tts.audio_store import TtsAudioStore
-from chatbot2k.tts.engine import TtsEngine
-from chatbot2k.tts.language_detection import LanguageDetector
-from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.tts.state import is_tts_enabled
-from chatbot2k.tts.types import SynthesizedAudio
-from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.html_helpers import find_all_by_test_id
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
+from test.tts_fakes import RecordingPlayer
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _HTMX: Final = {"HX-Request": "true"}
@@ -62,31 +56,12 @@ class _ChannelConnection:
         return SimpleNamespace(state=self.state)
 
 
-class _SilentEngine(TtsEngine):
-    @override
-    async def synthesize(self, text: str, language: TtsLanguage) -> SynthesizedAudio:
-        return SynthesizedAudio(wav=b"", duration_seconds=0.0)
-
-
-class _EnglishDetector(LanguageDetector):
-    @override
-    def detect(self, text: str) -> TtsLanguage:
-        return TtsLanguage.ENGLISH
-
-
 class _AppState:
     def __init__(self, database: Database) -> None:
         self.database = database
         self.channel_connection = _ChannelConnection()
         self.review_board = ReviewBoard()
-        self.overlay: list[TtsOverlayEvent] = []
-
-        async def publish(event: TtsOverlayEvent) -> None:
-            self.overlay.append(event)
-
-        self.tts_player = TtsPlayer(
-            engine=_SilentEngine(), language_detector=_EnglishDetector(), audio_store=TtsAudioStore(), publish=publish
-        )
+        self.tts_player = RecordingPlayer().player
 
 
 @pytest.fixture
@@ -112,6 +87,7 @@ def client(app_state: _AppState, twitch: FakeTwitchRewardsApi) -> TestClient:
     app.include_router(admin.router)
     app.include_router(viewer.router)
     app.include_router(commands_routes.router)
+    app.include_router(moderation.router)
     service: Final = RewardScriptService(database=app_state.database, rewards_api=twitch, app_state=_app_state())
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
@@ -413,7 +389,7 @@ def test_the_page_has_the_tts_switch_and_marks_tts_rewards(client: TestClient, d
     (tts_switch,) = find_all_by_test_id(html, "tts-switch")
     assert "checked" in tts_switch
     assert "Reads texts out" in html
-    assert len(find_all_by_test_id(html, "tts-skip")) == 1
+    assert len(find_all_by_test_id(html, "tts-queue-link")) == 1
 
 
 def test_turning_tts_off_and_on_on_the_page(
@@ -455,10 +431,3 @@ def test_turning_tts_off_tells_which_rewards_twitch_did_not_pause(
     assert not is_tts_enabled(database)
     assert "didn't update every reward" in response.headers["HX-Trigger"]
     assert "Read my message" in response.headers["HX-Trigger"]
-
-
-def test_skip_on_the_page(client: TestClient) -> None:
-    response: Final = client.post("/admin/reward-scripts/tts/skip", headers=_HTMX)
-
-    assert response.status_code == 200
-    assert "No text is being read out right now." in response.headers["HX-Trigger"]

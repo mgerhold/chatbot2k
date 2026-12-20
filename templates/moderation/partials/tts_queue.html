@@ -1,0 +1,104 @@
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import empty_state %}
+{% from "components/badges.html" import pill %}
+{% from "components/forms.html" import switch %}
+{#- The content of the TTS queue page. Every form replaces it with the state after the action. -#}
+{% macro origin(item) -%}
+<div class="flex flex-wrap items-center gap-2">
+    {%- if item.user_display_name %}
+    <span class="font-medium">{{ item.user_display_name }}</span>
+    <span class="text-fg-secondary">redeemed</span>
+    <span class="font-medium">{{ item.reward_title }}</span>
+    {%- else %}
+    <span class="text-fg-secondary">Not from a redemption</span>
+    {%- endif %}
+    <time class="ml-auto text-small text-fg-secondary">{{ item.time }}</time>
+</div>
+{%- endmacro %}
+{% macro skip_form(item, label, variant="secondary") -%}
+<form method="post" action="{{ request.app.url_path_for('skip_tts_request', request_id=item.id) }}"
+      hx-post="{{ request.app.url_path_for('skip_tts_request', request_id=item.id) }}"
+      hx-target="#tts-queue" hx-swap="innerHTML" hx-disabled-elt="find button">
+    {{ button(label, variant=variant, icon="x", type="submit",
+              attrs={"aria-label": label ~ ((": " ~ item.user_display_name) if item.user_display_name else "")}) }}
+</form>
+{%- endmacro %}
+
+<form class="card flex flex-col gap-2 py-2" data-testid="tts-switch-card"
+      hx-post="{{ request.app.url_path_for('set_tts_enabled_by_moderator') }}" hx-trigger="change"
+      hx-target="#tts-queue" hx-swap="innerHTML">
+    {{ switch("is_enabled", "Read texts out", checked=queue.is_enabled, id="tts-switch",
+              status=("On" if queue.is_enabled else "Off: the rewards that read texts out are paused"),
+              attrs={"data-testid": "tts-switch"}) }}
+</form>
+
+<section class="flex flex-col gap-3" aria-labelledby="tts-playing-heading">
+    <h2 class="text-h2" id="tts-playing-heading">Now playing</h2>
+    {%- if queue.playing %}
+    {%- set item = queue.playing %}
+    <div class="card flex flex-col gap-3 border-accent" data-testid="tts-playing" data-request="{{ item.id }}">
+        {{ origin(item) }}
+        <p class="break-words text-body">“{{ item.text }}”</p>
+        <div class="flex flex-wrap items-center gap-3">
+            {{ skip_form(item, "Skip", variant="danger") }}
+            {%- if item.progress %}<span class="text-small text-fg-secondary">{{ item.progress }}</span>{% endif %}
+        </div>
+    </div>
+    {%- else %}
+    <p class="text-fg-secondary" data-testid="tts-playing-empty">Nothing is being read out right now.</p>
+    {%- endif %}
+</section>
+
+<section class="flex flex-col gap-3" aria-labelledby="tts-waiting-heading">
+    <div class="flex flex-wrap items-center gap-3">
+        <h2 class="text-h2" id="tts-waiting-heading">Waiting</h2>
+        <span class="pill">{{ queue.waiting | length }}</span>
+    </div>
+    {%- if queue.waiting %}
+    <ol class="flex flex-col gap-3" data-testid="tts-waiting">
+        {%- for item in queue.waiting %}
+        <li class="card flex flex-col gap-3" data-testid="tts-waiting-item" data-request="{{ item.id }}">
+            {{ origin(item) }}
+            <p class="break-words text-body">“{{ item.text }}”</p>
+            <div>{{ skip_form(item, "Remove") }}</div>
+        </li>
+        {%- endfor %}
+    </ol>
+    {%- else %}
+    <p class="text-fg-secondary">No texts are waiting.</p>
+    {%- endif %}
+</section>
+
+<section class="flex flex-col gap-3" aria-labelledby="reviews-heading" id="reviews">
+    <div class="flex flex-col gap-1">
+        <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-h2" id="reviews-heading">Waiting for a moderator</h2>
+            <span class="pill{% if queue.reviews %} pill-warning{% endif %}">{{ queue.reviews | length }}</span>
+        </div>
+        <p class="text-small text-fg-secondary">Texts that may contain a blocked term. Allow a text, and the reward's
+            script runs (e.g. reads it out); refuse it, and the viewer gets their points back. Without a decision, the
+            redemption is refunded after 10 minutes.</p>
+    </div>
+    <div id="review-list">{% with reviews = queue.reviews %}{% include "moderation/partials/review_list.html" %}{% endwith %}</div>
+</section>
+
+<section class="flex flex-col gap-3" aria-labelledby="tts-recent-heading">
+    <h2 class="text-h2" id="tts-recent-heading">Recently read out</h2>
+    {%- if queue.recent %}
+    <ul class="flex flex-col gap-3" data-testid="tts-recent">
+        {%- for item in queue.recent %}
+        <li class="card flex flex-col gap-2" data-testid="tts-recent-item" data-outcome="{{ item.outcome }}">
+            {{ origin(item) }}
+            <p class="break-words text-fg-secondary">“{{ item.text }}”</p>
+            <div>
+                {%- if item.outcome == "played" %}{{ pill("Played", tone="success", icon_name="check") }}
+                {%- elif item.outcome == "skipped" %}{{ pill("Skipped" ~ ((" by " ~ item.skipped_by) if item.skipped_by else ""), tone="warning") }}
+                {%- else %}{{ pill("Failed", tone="danger", icon_name="alert") }}{% endif %}
+            </div>
+        </li>
+        {%- endfor %}
+    </ul>
+    {%- else %}
+    <p class="text-fg-secondary">Nothing was read out since the bot started.</p>
+    {%- endif %}
+</section>

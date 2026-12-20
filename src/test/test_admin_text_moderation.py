@@ -34,6 +34,7 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from test.html_helpers import find_all_by_test_id
 from test.html_helpers import find_by_test_id
+from test.tts_fakes import RecordingPlayer
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _MODERATOR: Final = UserInfo(id="2", login="mod", display_name="Mod")
@@ -44,6 +45,7 @@ class _AppState:
     def __init__(self, database: Database) -> None:
         self.database = database
         self.review_board = ReviewBoard()
+        self.tts_player = RecordingPlayer().player
 
 
 @pytest.fixture
@@ -171,11 +173,11 @@ def _held(database: Database, redemption_id: str = "redemption-1") -> None:
 
 
 def test_moderators_see_the_held_redemptions(client: TestClient, database: Database) -> None:
-    empty: Final = client.get("/moderation/reviews")
+    empty: Final = client.get("/moderation/tts")
     assert "Nothing to decide" in empty.text
 
     _held(database)
-    response: Final = client.get("/moderation/reviews")
+    response: Final = client.get("/moderation/tts")
 
     (review,) = find_all_by_test_id(response.text, "review")
     assert review["data-redemption"] == "redemption-1"
@@ -191,7 +193,7 @@ async def test_a_moderator_decides(client: TestClient, app_state: _AppState) -> 
     waiting: Final = asyncio.create_task(app_state.review_board.wait("redemption-1", timeout_seconds=5))
     await asyncio.sleep(0)
 
-    page: Final = client.get("/moderation/reviews/list")
+    page: Final = client.get("/moderation/tts/queue")
     assert "Refuse and refund" in page.text
     response: Final = client.post("/moderation/reviews/redemption-1/allow", headers=_HTMX)
 
@@ -199,3 +201,10 @@ async def test_a_moderator_decides(client: TestClient, app_state: _AppState) -> 
     assert await waiting == ReviewDecision.ALLOWED
     late: Final = client.post("/moderation/reviews/redemption-1/refuse", headers=_HTMX)
     assert "isn't waiting anymore" in late.headers["HX-Trigger"]
+
+
+def test_the_former_review_page_leads_to_the_tts_queue(client: TestClient) -> None:
+    response: Final = client.get("/moderation/reviews")
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/moderation/tts"

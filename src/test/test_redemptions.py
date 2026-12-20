@@ -117,7 +117,7 @@ class _Setup:
         async def call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
             raise ExecutionError(f"Script '{script_name}' not found.")
 
-        def make_effects(request_review: RequestReview) -> Effects:
+        def make_effects(request_review: RequestReview, record: RewardRedemption) -> Effects:
             effects: Final = _RecordingEffects(tts_outcome=self.tts_outcome, request_review=request_review)
             self.effects.append(effects)
             return effects

@@ -543,7 +543,7 @@ kept for 30 days. Receiving redemptions needs the EventSub webhook (production o
 are refunded, links and noise are removed, and the text is checked against the terms on the admin page **Text
 Moderation**. A text with a blocked term is refunded (the viewer isn't told which term). A text that *may* contain one
 waits for a moderator: the bot asks in chat (translation `REWARD_REDEMPTION_HELD`, which mentions the broadcaster and
-links the review page `/moderation/reviews`, open to the channel's moderators). Allowed, the script runs; refused, or
+links the TTS queue page `/moderation/tts`, open to the channel's moderators). Allowed, the script runs; refused, or
 without a decision within 10 minutes, the redemption is refunded. Texts are compared normalized, so creative spellings
 are found too: leetspeak (`sh1t`), stretched letters (`fuuuck`), spelled out (`f u c k`, `f.u.c.k`) and similar sounds
 (`phuck`) block; a word split in two (`fu ck`), hidden letters (`f*ck`), one vowel more or less (`biatch`) and words
@@ -562,8 +562,8 @@ These functions are only available in reward scripts; saving a command script th
 - **`'redeem_reward'()`**, **`'redeem_cost'()`** – Title and cost of the reward
 - **`'tts_say'(text)`**, **`'tts_say'(text, language)`** – Reads the text out on the overlay and waits until it
   has been played. The language (`'en'` or `'de'`) is detected if left out. Returns `'played'`, `'failed'`,
-  `'rejected'` (e.g. empty or too long text, or too many texts waiting), `'skipped'` (skipped on the Reward
-  Scripts page, or TTS is off), or, without reading anything out,
+  `'rejected'` (e.g. empty or too long text, or too many texts waiting), `'skipped'` (a moderator skipped it on the
+  TTS queue page, or TTS is off), or, without reading anything out,
   `'blocked'` or `'uncertain'` if the text contains or may contain a blocked term. Texts a moderator allowed count as
   allowed, also as part of a longer text.
 - **`'moderator_review'(text)`** – Asks a moderator whether the text may be used (in chat, like above) and waits for
@@ -614,10 +614,14 @@ synthesizing competes with the texts read out on stream.
   meanwhile; a redemption that still comes in is refunded. A **TTS reward** is a reward whose script calls `'tts_say'`.
 - `!tts on` turns TTS on again and resumes the rewards the bot paused. Rewards you paused yourself stay paused.
 
-The **Reward Scripts** page has the same switch, and a button that skips the text being read out: its `'tts_say'`
-returns `'skipped'`, and the script decides (the script above refunds). There is no chat command for skipping, since
-moderators hear the stream with a delay and couldn't tell which text a skip would hit. TTS stays off after the bot
-restarts.
+The **Reward Scripts** page has the same switch. TTS stays off after the bot restarts.
+
+**TTS queue.** The page `/moderation/tts` (for moderators and the broadcaster, logged in with Twitch) shows live what is
+read out, what waits, the texts that wait for a moderator's decision, and what was read out recently. Moderators can skip
+the text being read out or remove a waiting one: its `'tts_say'` returns `'skipped'`, and the script decides (the script
+above refunds). The buttons act on exactly the text they belong to, so the stream delay doesn't matter: if the text has
+ended meanwhile, nothing is skipped. That's also why there is no chat command for skipping. The page has the TTS switch
+as well.
 
 ---
 
