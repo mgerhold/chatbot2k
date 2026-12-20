@@ -7,6 +7,7 @@ from typing import override
 
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.command_handler import CommandHandler
+from chatbot2k.database.engine import Database
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import LiveEffects
 from chatbot2k.scripting_engine.environment import ExecutionBudget
@@ -22,6 +23,14 @@ from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.utils.command_aliases import get_aliases
 
 logger: Final = logging.getLogger(__name__)
+
+
+def script_timeout_seconds(database: Database) -> int:
+    """The time a script may run by itself (General Settings)."""
+    timeout_string: Final = database.retrieve_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT)
+    if timeout_string is None or not timeout_string or not timeout_string.isdigit():
+        raise AssertionError("Invalid script timeout configuration - this should never happen")
+    return int(timeout_string)
 
 
 @final
@@ -44,12 +53,7 @@ class ScriptCommandHandler(CommandHandler):
 
     @override
     async def handle_command(self, chat_command: ChatCommand) -> Optional[list[ChatResponse]]:
-        timeout_string: Final = self._app_state.database.retrieve_configuration_setting(
-            ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT
-        )
-        if timeout_string is None or not timeout_string or not timeout_string.isdigit():
-            raise AssertionError("Invalid script timeout configuration - this should never happen")
-        timeout_seconds: Final = int(timeout_string)
+        timeout_seconds: Final = script_timeout_seconds(self._app_state.database)
 
         def respond(text: str) -> ChatResponse:
             return ChatResponse(text=text, chat_message=chat_command.source_message, attachment=None)

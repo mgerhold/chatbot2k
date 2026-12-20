@@ -64,7 +64,7 @@
         <fieldset class="flex flex-col gap-2">
             <legend class="mb-2 text-h3">On Twitch</legend>
             {{ checkbox("is_enabled", "Visible to viewers", checked=form.is_enabled, id="reward-enabled",
-                        help="The bot doesn't run reward scripts yet. Keep the reward hidden for now.") }}
+                        help="Viewers can redeem it. Texts viewers enter aren't checked yet: keep rewards that read them out hidden.") }}
             {{ checkbox("is_paused", "Paused", checked=form.is_paused, id="reward-paused",
                         help="Viewers see the reward but can't redeem it.") }}
         </fieldset>

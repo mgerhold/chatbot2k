@@ -34,6 +34,7 @@ from chatbot2k.personal_data import delete_pending_clip
 from chatbot2k.personal_data import delete_personal_data
 from chatbot2k.personal_data import export_personal_data
 from chatbot2k.personal_data import remove_clip_credit
+from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.routes.auth_constants import SESSION_COOKIE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import BroadcasterEntriesDeletedContext
@@ -63,6 +64,7 @@ class PrivacyMessage(StrEnum):
 
     EMAIL_DELETED = "email_deleted"
     NOTIFICATIONS_DELETED = "notifications_deleted"
+    REDEMPTIONS_DELETED = "redemptions_deleted"
     CLIP_DELETED = "clip_deleted"
     CREDIT_REMOVED = "credit_removed"
     ENTRY_DELETED = "entry_deleted"
@@ -78,6 +80,8 @@ def _notice(message: PrivacyMessage) -> ProfileNotice:
             )
         case PrivacyMessage.NOTIFICATIONS_DELETED:
             return ProfileNotice(tone="success", title="Notifications deleted")
+        case PrivacyMessage.REDEMPTIONS_DELETED:
+            return ProfileNotice(tone="success", title="Channel point redemptions deleted")
         case PrivacyMessage.CLIP_DELETED:
             return ProfileNotice(tone="success", title="Clip suggestion deleted", text="Its file was deleted, too.")
         case PrivacyMessage.CREDIT_REMOVED:
@@ -124,6 +128,7 @@ async def viewer_privacy(
         data=data,
         dates=_dates(app_state, data),
         kept_after_deletion=list(KEPT_AFTER_DELETION),
+        redemption_retention_days=REDEMPTION_RETENTION_DAYS,
         logged_in_viewer=viewer,
         notice=None if message is None else _notice(message),
     )
@@ -134,6 +139,7 @@ def _dates(app_state: AppState, data: PersonalData) -> PrivacyPageDates:
     """The dates shown on the page (in the configured time zone and locale)."""
     timezone, locale = get_timezone_and_locale(app_state)
     sent_at: Final = sorted(notification.sent_at for notification in data.notifications)
+    redeemed_at: Final = sorted(redemption.redeemed_at for redemption in data.redemptions)
     return PrivacyPageDates(
         pending_clips={
             clip.id: date
@@ -152,6 +158,8 @@ def _dates(app_state: AppState, data: PersonalData) -> PrivacyPageDates:
         ),
         oldest_notification=format_upload_date(sent_at[0], timezone, locale) if sent_at else None,
         newest_notification=format_upload_date(sent_at[-1], timezone, locale) if sent_at else None,
+        oldest_redemption=format_upload_date(redeemed_at[0], timezone, locale) if redeemed_at else None,
+        newest_redemption=format_upload_date(redeemed_at[-1], timezone, locale) if redeemed_at else None,
     )
 
 
@@ -189,6 +197,16 @@ async def privacy_delete_notifications(
 ) -> Response:
     app_state.database.delete_notifications(twitch_user_id=current_user.id)
     return _back(request, PrivacyMessage.NOTIFICATIONS_DELETED)
+
+
+@router.post("/redemptions/delete", name="privacy_delete_redemptions")
+async def privacy_delete_redemptions(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+) -> Response:
+    deleted: Final = app_state.database.delete_reward_redemptions_by_user(user_id=current_user.id)
+    return _back(request, PrivacyMessage.REDEMPTIONS_DELETED if deleted else PrivacyMessage.ALREADY_GONE)
 
 
 @router.post("/pending-clips/{clip_id}/delete", name="privacy_delete_pending_clip")

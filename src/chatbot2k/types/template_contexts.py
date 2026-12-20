@@ -286,6 +286,26 @@ class AdminSectionSummary(BaseModel):
 
 
 @final
+class RedemptionCard(BaseModel):
+    """A channel point redemption in the list of the reward scripts page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    reward_title: str
+    user_display_name: str
+    user_input: str
+    redeemed_at: str  # Formatted for the broadcaster's locale and time zone.
+    redeemed_at_iso: str
+    # A `RedemptionStatus` value: "running", "fulfilled" or "refunded".
+    status: str
+    # Why it was refunded, as the viewer was told.
+    reason: Optional[str]
+    # What went wrong, for the broadcaster.
+    error: Optional[str]
+
+
+@final
 class RewardScriptCard(BaseModel):
     """A reward script in the list of the admin page."""
 
@@ -308,6 +328,9 @@ class AdminRewardScriptsContext(AdminContext):
     model_config = ConfigDict(frozen=True)
 
     reward_scripts: list[RewardScriptCard]
+    # The latest redemptions, the newest first.
+    redemptions: list[RedemptionCard]
+    redemption_retention_days: int
     is_channel_connected: bool
     # All custom rewards of the channel, or `None` if Twitch couldn't be asked.
     total_rewards: Optional[int]
@@ -505,6 +528,8 @@ class PrivacyPageDates(BaseModel):
     entrance_sound: Optional[str]
     oldest_notification: Optional[str]
     newest_notification: Optional[str]
+    oldest_redemption: Optional[str]
+    newest_redemption: Optional[str]
 
 
 @final
@@ -515,6 +540,7 @@ class ViewerPrivacyContext(ViewerContext):
     dates: PrivacyPageDates
     # What is kept after deleting (see `KEPT_AFTER_DELETION`).
     kept_after_deletion: list[str]
+    redemption_retention_days: int
     # The same as `viewer`, which is optional in every other context.
     logged_in_viewer: Viewer
     notice: Optional[ProfileNotice] = None

@@ -1,5 +1,6 @@
 """Tests for the admin page "Twitch Channel" (/admin/twitch-channel) and its OAuth flow."""
 
+import asyncio
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -55,6 +56,7 @@ def _client(database: Database, oauth: FakeTwitchOAuth | None) -> TestClient:
         channel_connection=ChannelConnectionManager(
             database=database, oauth=oauth, channel="streamer", client_id="id", client_secret="secret"
         ),
+        monitored_channels_changed=asyncio.Event(),
     )
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
@@ -75,6 +77,10 @@ def _client(database: Database, oauth: FakeTwitchOAuth | None) -> TestClient:
 @pytest.fixture
 def client(database: Database, oauth: FakeTwitchOAuth) -> TestClient:
     return _client(database, oauth)
+
+
+def app_state_of(client: TestClient) -> SimpleNamespace:
+    return client.app.dependency_overrides[get_app_state]()  # type: ignore[attr-defined, no-any-return]
 
 
 def _visible_text(html: str) -> str:
@@ -135,6 +141,8 @@ def test_connect(client: TestClient, database: Database) -> None:
     assert "Permissions channel:manage:redemptions, channel:read:redemptions" in details
     assert "Last token refresh Never" in details
     assert database.get_twitch_channel_connection() is not None
+    # The EventSub subscriptions are set up again, now with the channel point redemptions.
+    assert app_state_of(client).monitored_channels_changed.is_set()
 
 
 def test_connect_sends_the_broadcaster_to_twitch_with_a_state_cookie(client: TestClient) -> None:

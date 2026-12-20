@@ -1,11 +1,14 @@
 """End-to-end tests for the reward scripts (/admin/reward-scripts): channel point rewards that run a script."""
 
 import re
+from datetime import UTC
+from datetime import datetime
 from typing import Final
 
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.database.tables import RewardRedemption
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.server import E2EAppState
@@ -108,3 +111,38 @@ def test_changes_on_twitch_can_be_taken_over(page: Page, data: E2EData, e2e_stat
     expect(page.get_by_role("status").filter(has_text="Took over the settings")).to_be_visible()
     expect(card).to_contain_text("500 points")
     expect(card).not_to_contain_text("Changed on Twitch")
+
+
+def test_recent_redemptions_are_listed(page: Page, data: E2EData) -> None:
+    for redemption_id, status, reason, error in (
+        ("redemption-1", "fulfilled", None, None),
+        ("redemption-2", "refunded", "Sorry, that did not work (rejected).", "Twitch didn't accept the outcome yet."),
+    ):
+        data.database.add_reward_redemption(
+            RewardRedemption(
+                id=redemption_id,
+                twitch_reward_id="reward-1",
+                reward_script_id=None,
+                reward_title="Read my message",
+                cost=500,
+                user_id="7",
+                user_login="viewer",
+                user_display_name="Viewer",
+                user_input="Hello stream!",
+                redeemed_at=datetime(2026, 12, 20, 12, int(redemption_id[-1]), tzinfo=UTC),
+                status=status,
+                reason=reason,
+                error=error,
+            )
+        )
+    page.goto("/admin/reward-scripts")
+
+    redemptions = page.get_by_test_id("redemption")
+    expect(redemptions).to_have_count(2)
+    # The newest first.
+    expect(redemptions.first).to_have_attribute("data-status", "refunded")
+    expect(redemptions.first).to_contain_text("Refunded: Sorry, that did not work (rejected).")
+    expect(redemptions.first).to_contain_text("Twitch didn't accept the outcome yet.")
+    expect(redemptions.last).to_contain_text("Fulfilled")
+    expect(redemptions.last).to_contain_text("“Hello stream!”")
+    assert_accessible(page)

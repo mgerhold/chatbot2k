@@ -13,16 +13,20 @@ from typing import final
 
 from twitchAPI.eventsub.webhook import EventSubWebhook
 from twitchAPI.helper import first
+from twitchAPI.object.eventsub import ChannelPointsCustomRewardRedemptionAddEvent
 from twitchAPI.object.eventsub import ChannelRaidEvent
 from twitchAPI.object.eventsub import StreamOnlineEvent
 from twitchAPI.twitch import Twitch
 from twitchAPI.type import AuthType
 
 from chatbot2k.app_state import AppState
+from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.config import Environment
 from chatbot2k.types.live_notification import StreamLiveEvent
 
 logger: Final = logging.getLogger(__name__)
+
+type _Event = StreamOnlineEvent | ChannelRaidEvent | ChannelPointsCustomRewardRedemptionAddEvent
 
 
 @final
@@ -45,6 +49,7 @@ class MonitoredStreamsManager:
         eventsub: EventSubWebhook,
         stream_live_callback: Callable[[StreamLiveEvent], Awaitable[None]],
         channel_raid_callback: Callable[[ChannelRaidEvent], Awaitable[None]],
+        redemption_callback: Callable[[ChannelPointsCustomRewardRedemptionAddEvent], Awaitable[None]],
         app_state: AppState,
         _: _Passkey,
     ) -> None:
@@ -52,8 +57,9 @@ class MonitoredStreamsManager:
         self._eventsub: Final = eventsub
         self._stream_live_callback: Final = stream_live_callback
         self._channel_raid_callback: Final = channel_raid_callback
+        self._redemption_callback: Final = redemption_callback
         self._app_state: Final = app_state
-        self._event_queue: Final[asyncio.Queue[StreamOnlineEvent | ChannelRaidEvent]] = asyncio.Queue()
+        self._event_queue: Final[asyncio.Queue[_Event]] = asyncio.Queue()
         self._event_handling_task: Final = asyncio.create_task(self._handle_events())
 
     @classmethod
@@ -62,6 +68,7 @@ class MonitoredStreamsManager:
         app_state: AppState,
         stream_live_callback: Callable[[StreamLiveEvent], Awaitable[None]],
         channel_raid_callback: Callable[[ChannelRaidEvent], Awaitable[None]],
+        redemption_callback: Callable[[ChannelPointsCustomRewardRedemptionAddEvent], Awaitable[None]],
     ) -> Optional[Self]:
         if app_state.config.environment != Environment.PRODUCTION:
             # Twitch needs a publicly accessible URL supporting HTTPS for EventSub webhooks. We cannot
@@ -92,6 +99,7 @@ class MonitoredStreamsManager:
             eventsub,
             stream_live_callback,
             channel_raid_callback,
+            redemption_callback,
             app_state,
             cls._Passkey(),
         )
@@ -166,12 +174,14 @@ class MonitoredStreamsManager:
                             await self._stream_live_callback(await self._fetch_stream_info_with_retries(event))
                         case ChannelRaidEvent():
                             await self._channel_raid_callback(event)
+                        case ChannelPointsCustomRewardRedemptionAddEvent():
+                            await self._redemption_callback(event)
                 except Exception as e:
                     logger.exception(f"Error while processing stream live event: {e}")
             finally:
                 self._event_queue.task_done()
 
-    async def _enqueue_event(self, event: StreamOnlineEvent | ChannelRaidEvent) -> None:
+    async def _enqueue_event(self, event: _Event) -> None:
         # We use `put_nowait` here to avoid blocking the EventSub webhook processing. Twitch
         # expects a quick response to webhook notifications, and blocking here could lead to
         # timeouts and failed notifications. Events are processed asynchronously in a separate
@@ -216,6 +226,22 @@ class MonitoredStreamsManager:
             thumbnail_url=None,
         )
 
+    async def _subscribe_to_redemptions(self, broadcaster_id: str) -> None:
+        """Channel point redemptions (for the reward scripts). Twitch only allows this subscription while the
+        broadcaster has authorized the bot's app (see `ChannelConnectionManager`), so it is set up again after
+        connecting the channel (`monitored_channels_changed`)."""
+        if self._app_state.channel_connection.status().state != ChannelConnectionState.CONNECTED:
+            logger.info("Not listening for channel point redemptions, since the Twitch channel isn't connected.")
+            return
+        try:
+            subscription_id: Final = await self._eventsub.listen_channel_points_custom_reward_redemption_add(
+                broadcaster_user_id=broadcaster_id,
+                callback=self._enqueue_event,
+            )
+            logger.info(f"Listening for channel point redemptions, subscription ID: {subscription_id}")
+        except Exception as e:
+            logger.exception(f"Failed to set up listener for channel point redemptions: {e}")
+
     async def _get_broadcaster_id(self) -> Optional[str]:
         broadcaster_name: Final = self._app_state.config.twitch_channel
         user: Final = await first(self._twitch.get_users(logins=[broadcaster_name]))
@@ -256,6 +282,7 @@ class MonitoredStreamsManager:
             logging.info(f"Existing subscription: {existing_subscription}")
 
         raid_event_subscription_exists = False
+        redemption_subscription_exists = False
 
         for existing_subscription in existing_subscriptions.data:
             # > The callback URL where the notifications are sent. Included only if method is set to webhook.
@@ -345,6 +372,19 @@ class MonitoredStreamsManager:
                             c_id=existing_subscription.id,
                         )
                     logger.info("Channel raid subscription does already exist.")
+                case "channel.channel_points_custom_reward_redemption.add":
+                    redemption_subscription_exists = True
+                    if initial_startup:
+                        # See comment above about hacky re-activation of existing subscriptions.
+                        self._eventsub._add_callback(  # type: ignore [reportPrivateUsage, reportUnknownMemberType]
+                            c_id=existing_subscription.id,
+                            callback=self._enqueue_event,
+                            event=ChannelPointsCustomRewardRedemptionAddEvent,
+                        )
+                        await self._eventsub._activate_callback(  # type: ignore[reportPrivateUsage]
+                            c_id=existing_subscription.id,
+                        )
+                    logger.info("Channel point redemption subscription does already exist.")
                 case _:
                     logger.info(f"Skipping unsupported subscription type: {existing_subscription.type}")
 
@@ -368,6 +408,8 @@ class MonitoredStreamsManager:
                     )
                 except Exception as e:
                     logger.exception(f"Failed to set up listener for channel raid events: {e}")
+            if not redemption_subscription_exists:
+                await self._subscribe_to_redemptions(broadcaster_id)
         else:
             logger.error("Cannot set up EventSub subscriptions without broadcaster ID.")
 

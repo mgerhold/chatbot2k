@@ -356,3 +356,28 @@ class RewardScriptStore(SQLModel, table=True):
     value_json: str
 
     reward_script: RewardScript = Relationship(back_populates="stores")
+
+
+@final
+class RewardRedemption(SQLModel, table=True):
+    """A viewer's redemption of a reward of a reward script, and what the bot did with it. Kept for a while, so the
+    broadcaster can see what happened (see `REDEMPTION_RETENTION_DAYS`)."""
+
+    id: str = Field(primary_key=True)  # The redemption's ID on Twitch.
+    twitch_reward_id: str
+    # `None` if the reward script was deleted since.
+    reward_script_id: Optional[str]
+    reward_title: str
+    cost: int
+    user_id: str = Field(index=True)
+    user_login: str
+    user_display_name: str
+    user_input: str
+    redeemed_at: datetime = Field(index=True)
+    # A `RedemptionStatus` value: "running", "fulfilled" or "refunded".
+    status: str
+    # Why the redemption was refunded, as the viewer is told.
+    reason: Optional[str] = None
+    # What went wrong, for the broadcaster (e.g. a script error, or Twitch not accepting the status).
+    error: Optional[str] = None
+    finished_at: Optional[datetime] = None

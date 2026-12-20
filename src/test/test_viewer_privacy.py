@@ -17,6 +17,7 @@ from sqlmodel import SQLModel
 
 from chatbot2k import personal_data
 from chatbot2k.database.engine import Database
+from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.dependencies import NotAuthenticatedException
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
@@ -238,6 +239,44 @@ def test_delete_notifications(client: TestClient, database: Database) -> None:
 
     assert database.get_notifications(twitch_user_id=_VIEWER.id) == []
     assert len(database.get_notifications(twitch_user_id="8")) == 1
+
+
+def _add_redemption(database: Database, redemption_id: str, user_id: str) -> None:
+    database.add_reward_redemption(
+        RewardRedemption(
+            id=redemption_id,
+            twitch_reward_id="reward-1",
+            reward_script_id=None,
+            reward_title="Read my message",
+            cost=500,
+            user_id=user_id,
+            user_login="viewer",
+            user_display_name="Viewer",
+            user_input="Hello!",
+            redeemed_at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+            status="fulfilled",
+        )
+    )
+
+
+def test_redemptions_are_listed_and_can_be_deleted(client: TestClient, database: Database) -> None:
+    assert "No channel point redemptions are stored." in _section(
+        client.get("/viewer/privacy").text, "privacy-redemptions"
+    )
+    _add_redemption(database, "mine", _VIEWER.id)
+    _add_redemption(database, "not-mine", "8")
+
+    section = _section(client.get("/viewer/privacy").text, "privacy-redemptions")
+    assert "1 redemption of rewards that run a script" in " ".join(section.split())
+    assert "deleted automatically after 30 days" in " ".join(section.split())
+
+    response = client.post("/viewer/privacy/redemptions/delete")
+
+    assert response.headers["location"].endswith("?message=redemptions_deleted")
+    assert database.get_reward_redemptions_by_user(user_id=_VIEWER.id) == []
+    assert len(database.get_reward_redemptions_by_user(user_id="8")) == 1
+    again = client.post("/viewer/privacy/redemptions/delete")
+    assert again.headers["location"].endswith("?message=already_gone")
 
 
 def test_delete_pending_clip(client: TestClient, database: Database, clips: Path) -> None:

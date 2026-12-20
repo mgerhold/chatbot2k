@@ -10,6 +10,7 @@ from chatbot2k.command_handlers.static_response_command import StaticResponseCom
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.parser import Script
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
+from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 
 
 def load_commands(app_state: AppState) -> list[CommandHandler]:
@@ -57,6 +58,27 @@ def load_commands(app_state: AppState) -> list[CommandHandler]:
             )
         )
 
+    call_script: Final = make_script_caller(app_state)
+
+    for script in app_state.database.get_scripts():
+        if script.command.lower() in (script.name.lower() for script in result):
+            raise AssertionError
+        logging.info(f"Loaded script command: !{script.command}")
+        result.append(
+            ScriptCommandHandler(
+                app_state=app_state,
+                name=script.command,
+                script_json=script.script_json,
+                call_script=call_script,
+            )
+        )
+
+    return result
+
+
+def make_script_caller(app_state: AppState) -> ScriptCaller:
+    """How a script calls a command script by name (e.g. `'!other'(arg)`), for command and reward scripts."""
+
     async def _call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
         script_name = script_name.removeprefix("!").lower()
         database_script: Final = app_state.database.get_script(script_name)
@@ -76,17 +98,4 @@ def load_commands(app_state: AppState) -> list[CommandHandler]:
             raise ExecutionError(msg)
         return script_output
 
-    for script in app_state.database.get_scripts():
-        if script.command.lower() in (script.name.lower() for script in result):
-            raise AssertionError
-        logging.info(f"Loaded script command: !{script.command}")
-        result.append(
-            ScriptCommandHandler(
-                app_state=app_state,
-                name=script.command,
-                script_json=script.script_json,
-                call_script=_call_script,
-            )
-        )
-
-    return result
+    return _call_script

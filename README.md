@@ -527,7 +527,11 @@ Reward scripts run when a viewer redeems a channel point reward. The broadcaster
 script. The bot creates the reward hidden and keeps it up to date when it is saved. Changes made in the Twitch dashboard
 are shown there; visibility and pausing are taken over, other changes can be taken over or overwritten. Twitch doesn't
 let the bot set reward images, so upload them in the Twitch dashboard. A reward script's stores belong to it alone.
-**The bot doesn't run reward scripts on redemptions yet**, so keep the rewards hidden for now.
+When a viewer redeems a reward, the bot runs its script and tells Twitch the outcome. A refund is announced in chat
+with its reason (translation `REWARD_REDEMPTION_REFUNDED`); a script that fails before deciding is refunded. Redemptions
+the bot missed (e.g. while it was offline) are refunded after 10 minutes. The page lists recent redemptions, which are
+kept for 30 days. Receiving redemptions needs the EventSub webhook (production only), like the live notifications.
+**Texts viewers enter aren't checked for offensive content yet**, so keep rewards that read them out hidden for now.
 
 These functions are only available in reward scripts; saving a command script that calls one of them fails.
 

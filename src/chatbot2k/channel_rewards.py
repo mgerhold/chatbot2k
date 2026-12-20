@@ -9,6 +9,7 @@ from abc import ABC
 from abc import abstractmethod
 from collections.abc import Coroutine
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final
 from typing import Optional
 from typing import final
@@ -16,6 +17,7 @@ from typing import override
 
 from twitchAPI.object.api import CustomReward
 from twitchAPI.twitch import Twitch
+from twitchAPI.type import CustomRewardRedemptionStatus
 from twitchAPI.type import InvalidRefreshTokenException
 from twitchAPI.type import MissingScopeException
 from twitchAPI.type import TwitchAPIException
@@ -64,6 +66,20 @@ class ChannelRewards:
     total_count: int
 
 
+@final
+@dataclass(frozen=True)
+class PendingRedemption:
+    """A redemption that is still waiting in the reward's queue (unfulfilled)."""
+
+    id: str
+    redeemed_at: datetime
+    user_id: str
+    user_display_name: str
+    user_input: str
+    reward_title: str
+    cost: int
+
+
 class TwitchRewardsError(Exception):
     """A request to Twitch failed. The message is meant for the broadcaster."""
 
@@ -91,6 +107,14 @@ class TwitchRewardsApi(ABC):
     @abstractmethod
     async def delete_reward(self, reward_id: str) -> None:
         """Does nothing if the reward doesn't exist (anymore)."""
+
+    @abstractmethod
+    async def get_unfulfilled_redemptions(self, reward_id: str) -> list[PendingRedemption]:
+        """The redemptions of the reward that are neither fulfilled nor refunded yet, the oldest first."""
+
+    @abstractmethod
+    async def complete_redemption(self, reward_id: str, redemption_id: str, *, fulfill: bool) -> None:
+        """Marks an unfulfilled redemption as fulfilled, or refunds it (`fulfill=False`)."""
 
 
 def _settings(reward: CustomReward) -> RewardSettings:
@@ -177,6 +201,40 @@ class LiveTwitchRewardsApi(TwitchRewardsApi):
                 await twitch.delete_custom_reward(broadcaster_id, reward_id)
             except TwitchResourceNotFound:
                 pass
+
+        await self._call(request())
+
+    @override
+    async def get_unfulfilled_redemptions(self, reward_id: str) -> list[PendingRedemption]:
+        async def request() -> list[PendingRedemption]:
+            twitch, broadcaster_id = await self._twitch()
+            return [
+                PendingRedemption(
+                    id=redemption.id,
+                    redeemed_at=redemption.redeemed_at,
+                    user_id=redemption.user_id,
+                    user_display_name=redemption.user_name,
+                    user_input=redemption.user_input,
+                    reward_title=redemption.reward.title,
+                    cost=redemption.reward.cost,
+                )
+                async for redemption in twitch.get_custom_reward_redemption(
+                    broadcaster_id, reward_id, status=CustomRewardRedemptionStatus.UNFULFILLED, first=50
+                )
+            ]
+
+        return await self._call(request())
+
+    @override
+    async def complete_redemption(self, reward_id: str, redemption_id: str, *, fulfill: bool) -> None:
+        async def request() -> None:
+            twitch, broadcaster_id = await self._twitch()
+            await twitch.update_redemption_status(
+                broadcaster_id,
+                reward_id,
+                redemption_id,
+                CustomRewardRedemptionStatus.FULFILLED if fulfill else CustomRewardRedemptionStatus.CANCELED,
+            )
 
         await self._call(request())
 
