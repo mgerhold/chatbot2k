@@ -75,14 +75,23 @@ only lets the app that created a reward fulfill or refund its redemptions. In th
 [Twitch developer console](https://dev.twitch.tv/console/apps), add `https://<your domain>/admin/twitch-channel/callback`
 as an OAuth redirect URL of that app, and set `TWITCH_CHANNEL_CONNECTION_REDIRECT_URI` to the same URL (see
 `.env.example`). The broadcaster then connects the channel in the admin area under **Twitch Channel**. The
-`channel:read:redemptions` and `channel:manage:redemptions` scopes are requested, and two optional ones:
-`moderation:read`, which lets the bot check who moderates the channel (see [Moderator Area](#moderator-area)) and ask
-Twitch's AutoMod about viewers' texts, and `moderator:read:blocked_terms`, which lets it import the channel's blocked
-terms (see [Reward Script Functions](#reward-script-functions)). The bot checks the
-authorization every hour and refreshes the token when needed. If Twitch no longer accepts it, or one of the first two
-scopes is missing (e.g. after an update that needs another one), the admin area asks the broadcaster to connect again.
-Without an optional scope (e.g. connected before it was added), everything else keeps working, and the **Twitch
-Channel** page says what reconnecting would add.
+`channel:read:redemptions` and `channel:manage:redemptions` scopes are requested, and these optional ones:
+
+- `moderation:read`, which lets the bot check who moderates the channel (see [Moderator Area](#moderator-area)) and ask
+  Twitch's AutoMod about viewers' texts;
+- `moderator:read:blocked_terms`, which lets it import the channel's blocked terms (see
+  [Reward Script Functions](#reward-script-functions));
+- `moderator:read:followers` (follows), `channel:read:subscriptions` (subs, resubs and gift subs), `bits:read` (cheers)
+  and `channel:read:hype_train` (hype trains), which let the bot receive these Twitch events of the channel with
+  EventSub, along with stream online/offline and incoming raids, which need no scope. The bot subscribes only to the
+  events whose scope was granted. For now the events are only logged; event scripts will react to them;
+- `channel:manage:raids`, which isn't used yet: it's asked for now, so the broadcaster won't have to reconnect again
+  when scripts can start raids.
+
+The bot checks the authorization every hour and refreshes the token when needed. If Twitch no longer accepts it, or
+one of the first two scopes is missing (e.g. after an update that needs another one), the admin area asks the
+broadcaster to connect again. Without an optional scope (e.g. connected before it was added), everything else keeps
+working, and the **Twitch Channel** page says what reconnecting would add.
 
 ### Moderator Area
 

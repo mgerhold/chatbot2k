@@ -34,6 +34,7 @@ from chatbot2k.tts.language_detection import LinguaLanguageDetector
 from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.types import TtsLanguage
+from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
 from chatbot2k.types.commands import Command
 from chatbot2k.types.commands import ReloadBroadcastersCommand
 from chatbot2k.utils.changes import ChangeSignal
@@ -58,6 +59,7 @@ class Globals(AppState):
         self._is_shutting_down: Final = asyncio.Event()
         self._review_board: Final = ReviewBoard()
         self._redemption_changes: Final = ChangeSignal()
+        self._twitch_events: Final = TwitchEventDispatcher()
         self._tts_audio_store: Final = TtsAudioStore()
         self._tts_player: Final = TtsPlayer(
             engine=SupertonicEngine(self.config.data_root_path / "tts" / "supertonic-3"),
@@ -139,6 +141,11 @@ class Globals(AppState):
     @override
     def redemption_changes(self) -> ChangeSignal:
         return self._redemption_changes
+
+    @property
+    @override
+    def twitch_events(self) -> TwitchEventDispatcher:
+        return self._twitch_events
 
     @property
     @override

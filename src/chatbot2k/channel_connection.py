@@ -42,6 +42,13 @@ OPTIONAL_SCOPE_PURPOSES: Final = {
     AuthScope.MODERATION_READ: "check who moderates your channel (also for moderators who log in with Discord), and "
     + "check viewers' texts with Twitch's AutoMod",
     AuthScope.MODERATOR_READ_BLOCKED_TERMS: "import your channel's blocked terms on the Text Moderation page",
+    # The Twitch events of the channel (`chatbot2k.twitch_events`).
+    AuthScope.MODERATOR_READ_FOLLOWERS: "learn about new followers",
+    AuthScope.CHANNEL_READ_SUBSCRIPTIONS: "learn about subs, resubs and gift subs",
+    AuthScope.BITS_READ: "learn about cheers",
+    AuthScope.CHANNEL_READ_HYPE_TRAIN: "follow hype trains",
+    # Not used yet: asked for now, so the broadcaster doesn't have to reconnect again when scripts can raid (#362).
+    AuthScope.CHANNEL_MANAGE_RAIDS: "start and cancel raids",
 }
 OPTIONAL_SCOPES: Final = tuple(OPTIONAL_SCOPE_PURPOSES)
 REQUESTED_SCOPES: Final = (*REQUIRED_SCOPES, *OPTIONAL_SCOPES)
