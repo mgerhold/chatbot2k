@@ -21,8 +21,10 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands as commands_routes
+from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
@@ -76,10 +78,12 @@ def app_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_AppS
 def _make_client(app_state: _AppState) -> TestClient:
     app = FastAPI()
     app.include_router(admin.router)
+    app.include_router(moderation.router)
     app.include_router(viewer.router)
     app.include_router(commands_routes.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
+    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",

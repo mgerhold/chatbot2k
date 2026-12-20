@@ -37,6 +37,8 @@ class CommonContext(BaseModel):
     connectable_platform: Optional[LoginPlatform] = None
     # The broadcaster logged in with Discord (linked to their Twitch account): the admin area needs a Twitch login.
     admin_needs_twitch_login: bool = False
+    # Whether the moderator area is open to whoever is logged in (moderators and the broadcaster).
+    is_moderator: bool = False
 
 
 @final
@@ -308,6 +310,8 @@ class RedemptionCard(BaseModel):
     # Why a moderator was asked, and what they decided (a `ReviewDecision` value).
     review_reason: Optional[str] = None
     review_decision: Optional[str] = None
+    # The moderator who allowed or refused the text.
+    review_decided_by: Optional[str] = None
 
 
 @final
@@ -446,10 +450,53 @@ class TtsQueueView(BaseModel):
 
 
 @final
-class ModerationTtsContext(CommonContext):
+class ModerationActivePage(StrEnum):
+    """The pages of the moderator area (#320)."""
+
+    DASHBOARD = "dashboard"
+    # The same value as on the broadcaster's page: both use `admin/pending_clips.html`.
+    PENDING_CLIPS = "pending_clips"
+    TTS_QUEUE = "tts_queue"
+
+
+class ModerationContext(CommonContext):
+    model_config = ConfigDict(frozen=True)
+
+    active_page: ModerationActivePage
+    # Texts that wait for a moderator (the badge of the TTS queue).
+    held_texts_count: int = 0
+
+
+@final
+class ModerationTtsContext(ModerationContext):
     model_config = ConfigDict(frozen=True)
 
     queue: TtsQueueView
+
+
+@final
+class ModeratorActivityEntry(BaseModel):
+    """A line of "Who did what" in the moderator area."""
+
+    model_config = ConfigDict(frozen=True)
+
+    moderator_name: str
+    # "web" or "chat".
+    source: str
+    description: str
+    happened_at: str  # Formatted for the broadcaster's locale and time zone.
+    happened_at_iso: str
+
+
+@final
+class ModerationDashboardContext(ModerationContext):
+    model_config = ConfigDict(frozen=True)
+
+    is_soundboard_enabled: bool
+    is_tts_enabled: bool
+    redemptions: list[RedemptionCard]
+    activities: list[ModeratorActivityEntry]
+    activity_retention_days: int
 
 
 @final
@@ -485,6 +532,8 @@ class AdminTwitchChannelContext(AdminContext):
     notice: Optional[PageNotice]
     # The URL to register with the bot's Twitch app (shown while connecting isn't set up), with a placeholder host.
     callback_url: str
+    # Permissions the connection lacks that features would like (e.g. `moderation:read`): reconnecting grants them.
+    missing_optional_scopes: list[str] = []
 
 
 @final
@@ -528,6 +577,9 @@ class AdminPendingClipsContext(AdminContext):
 
     pending_clips: list[PendingClip]
     existing_commands: list[str]
+    # The page is shown in the broadcaster's area and in the moderators' (#320).
+    layout: str = "admin/base.html"
+    eyebrow: str = "Broadcaster / Clip review"
 
 
 @final

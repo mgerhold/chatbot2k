@@ -21,6 +21,7 @@ from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.fake_redeems import EntryKind
 from chatbot2k.fake_redeems import FakeRedeem
 from chatbot2k.fake_redeems import FakeRedeemBusyError
@@ -41,6 +42,7 @@ from chatbot2k.redemptions import REASON_NOT_REVIEWED
 from chatbot2k.redemptions import REASON_REFUSED
 from chatbot2k.redemptions import reason_too_long
 from chatbot2k.routes import admin
+from chatbot2k.routes import moderation
 from chatbot2k.scripting_engine.analysis import ScriptKind
 from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.compiler import compile_script
@@ -378,8 +380,10 @@ _FIELDS: Final = {
 def client(setup: _Setup) -> TestClient:
     app = FastAPI()
     app.include_router(admin.router)
+    app.include_router(moderation.router)
     app.dependency_overrides[get_app_state] = lambda: setup.app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
+    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
     return TestClient(app, follow_redirects=False)
 
 

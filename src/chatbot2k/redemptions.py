@@ -315,6 +315,7 @@ class RedemptionHandler:
         record.review_reason = reason
         record.review_deadline = self._now() + timedelta(seconds=self._review_timeout_seconds)
         record.review_decision = None
+        record.review_decided_by = None
         record.is_review_by_script = by_script
         self._database.update_reward_redemption(record)
         logger.info(f"The redemption {record.id} waits for a moderator: {reason}")
@@ -326,6 +327,7 @@ class RedemptionHandler:
         logger.info(f"Review of the redemption {record.id}: {decision.value}.")
         record.status = RedemptionStatus.RUNNING
         record.review_decision = decision
+        record.review_decided_by = self._review_board.take_decided_by(record.id)
         record.review_deadline = None
         self._database.update_reward_redemption(record)
         return decision

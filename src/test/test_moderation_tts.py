@@ -1,19 +1,16 @@
 """Tests for the moderators' TTS queue page (/moderation/tts, #322): what it shows, skipping and removing texts, the
-switch, the live updates' signal, and the cached moderator check."""
+switch, the live updates' signal. The moderator check itself: test_moderators.py."""
 
 import asyncio
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
-from unittest.mock import AsyncMock
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
-from chatbot2k import dependencies
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
@@ -185,23 +182,6 @@ async def test_change_signals() -> None:
     # A change before waiting counts as well.
     assert await wait_for_any(since, timeout_seconds=5)
     assert await first.wait(since=-1, timeout_seconds=5) == first.version
-
-
-@pytest.mark.asyncio
-async def test_the_moderator_check_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
-    dependencies._MODERATOR_CHECK_CACHE.clear()  # type: ignore[reportPrivateUsage]
-    twitch: Final = MagicMock(close=AsyncMock())
-    is_moderator: Final = AsyncMock(side_effect=[True, False])
-    monkeypatch.setattr(dependencies, "get_authenticated_twitch_client", AsyncMock(return_value=twitch))
-    monkeypatch.setattr(dependencies, "get_broadcaster_id", AsyncMock(return_value="1"))
-    monkeypatch.setattr(dependencies, "is_user_moderator", is_moderator)
-    app_state: Final = MagicMock()
-
-    for _ in range(3):
-        assert await get_moderator_user(_MODERATOR, viewer=None, app_state=app_state) == _MODERATOR
-
-    assert is_moderator.await_count == 1
-    dependencies._MODERATOR_CHECK_CACHE.clear()  # type: ignore[reportPrivateUsage]
 
 
 def test_the_text_being_read_out_shows_its_progress(app_state: _AppState) -> None:

@@ -7,6 +7,7 @@ review page, or until the time runs out. The waiting happens in this process, so
 import asyncio
 from enum import StrEnum
 from typing import Final
+from typing import Optional
 from typing import final
 
 from chatbot2k.utils.changes import ChangeSignal
@@ -33,6 +34,8 @@ class ReviewDecision(StrEnum):
 class ReviewBoard:
     def __init__(self) -> None:
         self._waiting: Final[dict[str, asyncio.Future[ReviewDecision]]] = {}
+        # Who decided, until the waiting redemption takes it (see `take_decided_by`).
+        self._decided_by: Final[dict[str, str]] = {}
         # Redemptions start or stop waiting (for the moderators' live view).
         self.changes: Final = ChangeSignal()
 
@@ -51,9 +54,17 @@ class ReviewBoard:
             del self._waiting[redemption_id]
             self.changes.notify()
 
-    def decide(self, redemption_id: str, *, allow: bool) -> bool:
-        """Passes on a moderator's decision. Returns `False` if the redemption doesn't wait (anymore)."""
-        return self._resolve(redemption_id, ReviewDecision.ALLOWED if allow else ReviewDecision.REFUSED)
+    def decide(self, redemption_id: str, *, allow: bool, by: Optional[str] = None) -> bool:
+        """Passes on a moderator's decision (`by`: the moderator's name). Returns `False` if the redemption doesn't
+        wait (anymore)."""
+        decided: Final = self._resolve(redemption_id, ReviewDecision.ALLOWED if allow else ReviewDecision.REFUSED)
+        if decided and by is not None:
+            self._decided_by[redemption_id] = by
+        return decided
+
+    def take_decided_by(self, redemption_id: str) -> Optional[str]:
+        """The name of the moderator who decided about the redemption, once (`None` if nobody did)."""
+        return self._decided_by.pop(redemption_id, None)
 
     def withdraw(self, redemption_id: str) -> bool:
         """Ends the waiting without a moderator's decision (`ReviewDecision.WITHDRAWN`). Returns `False` if the

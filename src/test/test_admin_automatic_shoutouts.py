@@ -16,8 +16,10 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands
+from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
@@ -65,9 +67,11 @@ def client(app_state: _AppState) -> TestClient:
     app = FastAPI()
     app.include_router(commands.router)
     app.include_router(admin.router)
+    app.include_router(moderation.router)
     app.include_router(viewer.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
+    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",
@@ -164,9 +168,9 @@ def test_delete_updates_the_list(client: TestClient, app_state: _AppState) -> No
 
 
 def test_reset_session_from_the_page(client: TestClient, app_state: _AppState) -> None:
-    response = client.post("/admin/automatic-shoutouts/reset-session", headers=_HTMX)
+    response = client.post("/moderation/automatic-shoutouts/reset-session", headers=_HTMX)
 
     assert response.status_code == 200
     assert app_state.resets == 1
-    location = client.post("/admin/automatic-shoutouts/reset-session").headers["location"]
+    location = client.post("/moderation/automatic-shoutouts/reset-session").headers["location"]
     assert location.endswith("/admin/automatic-shoutouts")

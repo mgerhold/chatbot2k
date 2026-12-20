@@ -399,6 +399,8 @@ class RewardRedemption(SQLModel, table=True):
     review_decision: Optional[str] = None
     # Whether the script asked (`moderator_review`): then the script can't continue after a restart of the bot.
     is_review_by_script: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+    # The moderator who allowed or refused the text (their Twitch display name).
+    review_decided_by: Optional[str] = None
 
 
 @final
@@ -414,3 +416,19 @@ class ModerationTerm(SQLModel, table=True):
     # The language of the bundled list it was imported from, or `None` if it was added by hand.
     language: Optional[str] = None
     created_at: datetime
+
+
+@final
+class ModeratorActivity(SQLModel, table=True):
+    """Something a moderator (or the broadcaster) did during a stream, e.g. approving a clip or turning TTS off. Shown
+    in the moderator area, so everyone sees who did what. Kept for a while (see `MODERATOR_ACTIVITY_RETENTION_DAYS`)."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    happened_at: datetime = Field(index=True)
+    # `None` if done in a chat (the chat message doesn't tell the Twitch user ID on every platform).
+    moderator_twitch_user_id: Optional[str] = Field(default=None, index=True)
+    moderator_name: str
+    # A `ModeratorActivitySource` value: "web" or "chat".
+    source: str
+    # What they did, as a sentence without the subject, e.g. "approved the clip !hello". Doesn't name viewers.
+    description: str

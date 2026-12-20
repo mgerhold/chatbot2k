@@ -18,6 +18,7 @@ from pydantic import ConfigDict
 
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import Database
+from chatbot2k.moderator_activity import MODERATOR_ACTIVITY_RETENTION_DAYS
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import Viewer
@@ -66,15 +67,24 @@ _CHANNEL_CONNECTION_REASON: Final = (
     "The broadcaster's own channel, connected to the bot in the admin area (Twitch Channel), where the broadcaster "
     + "can disconnect it, which deletes it."
 )
+_MODERATOR_ACTIVITY_REASON: Final = (
+    "What a moderator did in their role (e.g. approving a clip), so the broadcaster and the other moderators see who "
+    + f"did what. Kept for {MODERATOR_ACTIVITY_RETENTION_DAYS} days, also after the moderator deletes their data (see "
+    + "`KEPT_AFTER_DELETION`)."
+)
 NOT_PERSONAL_DATA_COLUMNS: Final[dict[str, str]] = {
     "twitchchannelconnection.twitch_user_id": _CHANNEL_CONNECTION_REASON,
     "twitchchannelconnection.twitch_login": _CHANNEL_CONNECTION_REASON,
+    "moderatoractivity.moderator_twitch_user_id": _MODERATOR_ACTIVITY_REASON,
 }
 
 # Data about a user that is deliberately kept after "Delete everything", with the reason. Shown on the privacy page.
 KEPT_AFTER_DELETION: Final = (
     "When you delete something the broadcaster set up for you, the broadcaster gets a notification with your Twitch "
     + "name and user ID, so they know not to set it up again. It stays in the broadcaster's notifications.",
+    "If you are a moderator: what you did in the moderator area or with the moderator chat commands (e.g. approving a "
+    + "clip) is shown there with your Twitch name, so everyone sees who did what. It is deleted automatically after "
+    + f"{MODERATOR_ACTIVITY_RETENTION_DAYS} days.",
 )
 
 _NOTES: Final = (

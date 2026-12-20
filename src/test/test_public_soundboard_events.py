@@ -1,7 +1,7 @@
 """Tests for the public soundboard status SSE stream (GET /soundboard/events).
 Whether the soundboard is enabled isn't sensitive information, so this stream lives
 outside the broadcaster-gated /admin router and is reachable by anyone - only
-actually changing the state (POST /admin/soundboard/enabled) requires admin auth."""
+actually changing the state (POST /moderation/soundboard/enabled) requires admin auth."""
 
 import asyncio
 from collections.abc import AsyncIterator

@@ -37,6 +37,7 @@ from chatbot2k.database.tables import EmailVerificationToken
 from chatbot2k.database.tables import EntranceSound
 from chatbot2k.database.tables import LiveNotificationChannel
 from chatbot2k.database.tables import ModerationTerm
+from chatbot2k.database.tables import ModeratorActivity
 from chatbot2k.database.tables import Notification
 from chatbot2k.database.tables import Parameter
 from chatbot2k.database.tables import ParameterizedCommand
@@ -1464,3 +1465,25 @@ class Database:
                 .execution_options(synchronize_session=False)
             )
             s.commit()
+
+    def add_moderator_activity(self, activity: ModeratorActivity, *, purge_before: datetime) -> None:
+        """Records what a moderator did, and deletes the records older than `purge_before`."""
+        with self._session() as s:
+            s.exec(
+                delete(ModeratorActivity)
+                .where(col(ModeratorActivity.happened_at) < purge_before)
+                .execution_options(synchronize_session=False)
+            )
+            s.add(activity)
+            s.commit()
+
+    def get_recent_moderator_activities(self, *, limit: int) -> list[ModeratorActivity]:
+        """The latest activities, the newest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(ModeratorActivity)
+                    .order_by(desc(ModeratorActivity.happened_at), desc(ModeratorActivity.id))  # type: ignore[arg-type]
+                    .limit(limit)
+                ).all()
+            )

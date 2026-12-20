@@ -4,6 +4,8 @@ from typing import override
 
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.command_handler import CommandHandler
+from chatbot2k.moderator_activity import Moderator
+from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
@@ -26,6 +28,7 @@ class SoundboardHandler(CommandHandler):
         match command:
             case SoundboardHandler._ENABLE_COMMAND:
                 self._app_state.is_soundboard_enabled = True
+                self._record(chat_command, "turned the soundboard on")
                 return [
                     ChatResponse(
                         text=self._app_state.translations_manager.get_translation(TranslationKey.SOUNDBOARD_ENABLED),
@@ -35,6 +38,7 @@ class SoundboardHandler(CommandHandler):
                 ]
             case SoundboardHandler._DISABLE_COMMAND:
                 self._app_state.is_soundboard_enabled = False
+                self._record(chat_command, "turned the soundboard off")
                 return [
                     ChatResponse(
                         text=self._app_state.translations_manager.get_translation(TranslationKey.SOUNDBOARD_DISABLED),
@@ -45,6 +49,11 @@ class SoundboardHandler(CommandHandler):
             case _:
                 # Unknown subcommand.
                 return None
+
+    def _record(self, chat_command: ChatCommand, description: str) -> None:
+        record_moderator_activity(
+            self._app_state.database, Moderator.in_chat(chat_command.source_message.sender_name), description
+        )
 
     @property
     def min_required_permission_level(self) -> PermissionLevel:

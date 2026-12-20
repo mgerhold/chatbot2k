@@ -17,6 +17,7 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.routes import admin
+from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.commands import Command
@@ -97,6 +98,7 @@ def _make_client(
     app = FastAPI()
     app.include_router(viewer.router)
     app.include_router(admin.router)
+    app.include_router(moderation.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_authenticated_user] = lambda: _UPLOADER
     app.dependency_overrides[get_common_context] = lambda: CommonContext(

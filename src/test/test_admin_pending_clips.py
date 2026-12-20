@@ -17,7 +17,9 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.routes import admin
+from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
@@ -62,9 +64,11 @@ def app_state(tmp_path: Path) -> Iterator[_AppState]:
 def _make_client(app_state: _AppState) -> TestClient:
     app = FastAPI()
     app.include_router(admin.router)
+    app.include_router(moderation.router)
     app.include_router(viewer.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
+    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",
@@ -119,7 +123,7 @@ def test_approving_with_htmx_removes_the_card_and_updates_the_counts(app_state: 
     clip_id = _clip_id(app_state, "airhorn")
 
     response = _make_client(app_state).post(
-        f"/admin/pending-clips/approve/{clip_id}", data={"command_name": "!Airhorn "}, headers=_HTMX
+        f"/moderation/pending-clips/approve/{clip_id}", data={"command_name": "!Airhorn "}, headers=_HTMX
     )
 
     assert response.status_code == 200
@@ -142,7 +146,7 @@ def test_approving_a_taken_name_returns_the_card_with_the_error(app_state: _AppS
     clip_id = _clip_id(app_state, "hello")
 
     response = _make_client(app_state).post(
-        f"/admin/pending-clips/approve/{clip_id}", data={"command_name": "hello"}, headers=_HTMX
+        f"/moderation/pending-clips/approve/{clip_id}", data={"command_name": "hello"}, headers=_HTMX
     )
 
     assert response.status_code == 422
@@ -156,7 +160,7 @@ def test_approving_without_a_name_keeps_the_card(app_state: _AppState) -> None:
     clip_id = _clip_id(app_state, "airhorn")
 
     response = _make_client(app_state).post(
-        f"/admin/pending-clips/approve/{clip_id}", data={"command_name": "  "}, headers=_HTMX
+        f"/moderation/pending-clips/approve/{clip_id}", data={"command_name": "  "}, headers=_HTMX
     )
 
     assert response.status_code == 422
@@ -167,7 +171,7 @@ def test_approving_with_an_invalid_regular_expression_keeps_the_card(app_state: 
     clip_id = _clip_id(app_state, "airhorn")
 
     response = _make_client(app_state).post(
-        f"/admin/pending-clips/approve/{clip_id}", data={"command_name": "air(horn"}, headers=_HTMX
+        f"/moderation/pending-clips/approve/{clip_id}", data={"command_name": "air(horn"}, headers=_HTMX
     )
 
     assert response.status_code == 422
@@ -178,10 +182,10 @@ def test_approving_with_an_invalid_regular_expression_keeps_the_card(app_state: 
 def test_rejecting_the_last_clip_shows_the_empty_state(app_state: _AppState) -> None:
     client = _make_client(app_state)
     for name in ("airhorn", "hello"):
-        client.post(f"/admin/pending-clips/reject/{_clip_id(app_state, name)}", headers=_HTMX)
+        client.post(f"/moderation/pending-clips/reject/{_clip_id(app_state, name)}", headers=_HTMX)
 
     response = client.post(
-        f"/admin/pending-clips/reject/{_clip_id(app_state, 'old')}", data={"reason": "Too loud"}, headers=_HTMX
+        f"/moderation/pending-clips/reject/{_clip_id(app_state, 'old')}", data={"reason": "Too loud"}, headers=_HTMX
     )
 
     assert response.status_code == 200
@@ -196,7 +200,7 @@ def test_rejecting_the_last_clip_shows_the_empty_state(app_state: _AppState) -> 
 
 def test_reviewing_a_clip_that_is_gone_just_removes_it(app_state: _AppState) -> None:
     response = _make_client(app_state).post(
-        "/admin/pending-clips/approve/999", data={"command_name": "x"}, headers=_HTMX
+        "/moderation/pending-clips/approve/999", data={"command_name": "x"}, headers=_HTMX
     )
 
     assert response.status_code == 200
@@ -206,16 +210,31 @@ def test_reviewing_a_clip_that_is_gone_just_removes_it(app_state: _AppState) -> 
 def test_without_htmx_approving_redirects_back(app_state: _AppState) -> None:
     clip_id = _clip_id(app_state, "airhorn")
 
-    response = _make_client(app_state).post(f"/admin/pending-clips/approve/{clip_id}", data={"command_name": "airhorn"})
+    response = _make_client(app_state).post(
+        f"/moderation/pending-clips/approve/{clip_id}",
+        data={"command_name": "airhorn"},
+        headers={"Referer": "http://testserver/admin/pending-clips"},
+    )
 
     assert response.status_code == 303
     assert response.headers["location"].endswith("/admin/pending-clips")
 
 
+def test_without_htmx_rejecting_from_the_moderator_area_redirects_there(app_state: _AppState) -> None:
+    clip_id = _clip_id(app_state, "airhorn")
+
+    response = _make_client(app_state).post(f"/moderation/pending-clips/reject/{clip_id}")
+
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("/moderation/pending-clips")
+
+
 def test_without_htmx_a_taken_name_shows_the_error_page(app_state: _AppState) -> None:
     clip_id = _clip_id(app_state, "hello")
 
-    response = _make_client(app_state).post(f"/admin/pending-clips/approve/{clip_id}", data={"command_name": "hello"})
+    response = _make_client(app_state).post(
+        f"/moderation/pending-clips/approve/{clip_id}", data={"command_name": "hello"}
+    )
 
     assert response.status_code == 400
 

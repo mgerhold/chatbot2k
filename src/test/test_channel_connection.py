@@ -9,15 +9,19 @@ from typing import Final
 from typing import Optional
 from typing import final
 from typing import override
+from urllib.parse import parse_qs
+from urllib.parse import urlparse
 
 import pytest
 from sqlmodel import SQLModel
+from twitchAPI.type import AuthScope
 
 from chatbot2k.channel_connection import ChannelConnectionManager
 from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.channel_connection import ChannelNotConnectedError
 from chatbot2k.channel_connection import ConnectError
 from chatbot2k.channel_connection import ConnectFailure
+from chatbot2k.channel_connection import LiveTwitchOAuth
 from chatbot2k.channel_connection import TokenInfo
 from chatbot2k.channel_connection import TokenPair
 from chatbot2k.channel_connection import TwitchOAuth
@@ -337,3 +341,51 @@ async def test_a_connection_without_a_newly_required_scope_needs_a_reconnect(
     status: Final = manager.status()
     assert status.state == ChannelConnectionState.NEEDS_RECONNECT
     assert status.error == "The bot now also needs these permissions: channel:read:redemptions."
+
+
+@pytest.mark.asyncio
+async def test_a_connection_without_an_optional_scope_keeps_working(
+    manager: ChannelConnectionManager, database: Database
+) -> None:
+    # Connected before the bot asked for `moderation:read` (#320): only the moderator check falls back.
+    await manager.connect("good-code")
+
+    await manager.validate()
+
+    assert manager.status().state == ChannelConnectionState.CONNECTED
+    assert manager.missing_optional_scopes() == ("moderation:read",)
+    assert not manager.has_scope(AuthScope.MODERATION_READ)
+    twitch: Final = await manager.get_twitch()
+    try:
+        # The client only claims the permissions the broadcaster granted.
+        assert set(twitch._user_auth_scope) == {  # type: ignore[reportPrivateUsage]
+            AuthScope.CHANNEL_READ_REDEMPTIONS,
+            AuthScope.CHANNEL_MANAGE_REDEMPTIONS,
+        }
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_connecting_grants_the_optional_scope(manager: ChannelConnectionManager, oauth: FakeTwitchOAuth) -> None:
+    oauth.codes["good-code"] = TokenInfo(
+        user_id="42", login="streamer", scopes=frozenset({*_SCOPES, "moderation:read"})
+    )
+
+    await manager.connect("good-code")
+
+    assert manager.missing_optional_scopes() == ()
+    assert manager.has_scope(AuthScope.MODERATION_READ)
+    twitch: Final = await manager.get_twitch()
+    try:
+        assert AuthScope.MODERATION_READ in twitch._user_auth_scope  # type: ignore[reportPrivateUsage]
+    finally:
+        await manager.close()
+
+
+def test_the_bot_asks_for_the_optional_scopes() -> None:
+    oauth: Final = LiveTwitchOAuth(client_id="id", client_secret="secret", redirect_uri="https://bot.example/callback")
+
+    scopes: Final = parse_qs(urlparse(oauth.authorize_url("state")).query)["scope"][0].split()
+
+    assert set(scopes) == {"channel:read:redemptions", "channel:manage:redemptions", "moderation:read"}

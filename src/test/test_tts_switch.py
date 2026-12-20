@@ -19,6 +19,7 @@ from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.models.tts_event import TtsOverlayEvent
 from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.moderator_activity import Moderator
 from chatbot2k.redemptions import REASON_TTS_OFF
 from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.reward_scripts import RewardScriptForm
@@ -42,7 +43,7 @@ from test.test_redemptions import _TTS_SCRIPT  # type: ignore[reportPrivateUsage
 from test.test_redemptions import _Setup  # type: ignore[reportPrivateUsage]
 
 _FULFILL_SCRIPT: Final = "PRINT 'redeem_fulfill'();"
-_BY: Final = "A moderator (test)"
+_BY: Final = Moderator.in_chat("A_Moderator")
 
 
 @final
