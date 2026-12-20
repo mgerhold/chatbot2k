@@ -132,7 +132,7 @@ def test_connect(client: TestClient, database: Database) -> None:
     assert "Channel connected" in html
     details: Final = _visible_text(html.split('data-testid="twitch-channel-details"', 1)[1].split("</dl>", 1)[0])
     assert "Account streamer" in details
-    assert "Permissions channel:manage:redemptions" in details
+    assert "Permissions channel:manage:redemptions, channel:read:redemptions" in details
     assert "Last token refresh Never" in details
     assert database.get_twitch_channel_connection() is not None
 
@@ -160,7 +160,9 @@ def test_cancelled_authorization(client: TestClient) -> None:
 
 
 def test_wrong_account(client: TestClient, oauth: FakeTwitchOAuth) -> None:
-    oauth.codes["bot-code"] = TokenInfo(user_id="7", login="the_bot", scopes=frozenset({"channel:manage:redemptions"}))
+    oauth.codes["bot-code"] = TokenInfo(
+        user_id="7", login="the_bot", scopes=frozenset({"channel:manage:redemptions", "channel:read:redemptions"})
+    )
     state: Final = _start_connecting(client)
 
     assert _callback(client, code="bot-code", state=state) == "wrong_account"

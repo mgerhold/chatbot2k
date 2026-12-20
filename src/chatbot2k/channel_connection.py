@@ -31,8 +31,9 @@ from chatbot2k.database.tables import TwitchChannelConnection
 
 logger: Final = logging.getLogger(__name__)
 
-# `channel:manage:redemptions` also allows reading rewards and redemptions.
-REQUIRED_SCOPES: Final = (AuthScope.CHANNEL_MANAGE_REDEMPTIONS,)
+# On Twitch, `channel:manage:redemptions` also allows reading rewards and redemptions, but twitchAPI insists on
+# `channel:read:redemptions` for reading them (e.g. `get_custom_reward`), so both are requested.
+REQUIRED_SCOPES: Final = (AuthScope.CHANNEL_READ_REDEMPTIONS, AuthScope.CHANNEL_MANAGE_REDEMPTIONS)
 
 VALIDATION_INTERVAL_SECONDS: Final = 60 * 60
 
@@ -288,7 +289,8 @@ class ChannelConnectionManager:
             if missing:
                 await self._revoke_quietly(tokens.access_token)
                 raise ConnectError(
-                    ConnectFailure.MISSING_SCOPES, f"The permission {', '.join(sorted(missing))} wasn't granted."
+                    ConnectFailure.MISSING_SCOPES,
+                    f"Twitch didn't grant these permissions: {', '.join(sorted(missing))}.",
                 )
             now: Final = self._now()
             self._database.save_twitch_channel_connection(
@@ -352,6 +354,14 @@ class ChannelConnectionManager:
                 self._mark_needs_reconnect(connection, "The authorization belongs to a different Twitch account.")
                 return
             connection.scopes = " ".join(sorted(info.scopes))
+            missing: Final = {scope.value for scope in REQUIRED_SCOPES} - info.scopes
+            if missing:
+                # E.g. after an update that needs another permission.
+                self._mark_needs_reconnect(
+                    connection, f"The bot now also needs these permissions: {', '.join(sorted(missing))}."
+                )
+                await self._close_client()
+                return
             connection.last_validated_at = self._now()
             self._database.save_twitch_channel_connection(connection)
 

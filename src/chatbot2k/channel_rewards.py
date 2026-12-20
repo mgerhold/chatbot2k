@@ -17,6 +17,7 @@ from typing import override
 from twitchAPI.object.api import CustomReward
 from twitchAPI.twitch import Twitch
 from twitchAPI.type import InvalidRefreshTokenException
+from twitchAPI.type import MissingScopeException
 from twitchAPI.type import TwitchAPIException
 from twitchAPI.type import TwitchAuthorizationException
 from twitchAPI.type import TwitchResourceNotFound
@@ -219,7 +220,13 @@ class LiveTwitchRewardsApi(TwitchRewardsApi):
             raise
         except ChannelNotConnectedError as e:
             raise TwitchRewardsError("Connect your Twitch channel first (Twitch Channel).") from e
+        except MissingScopeException as e:
+            # twitchAPI checks the scopes before sending the request. The hourly validation already asks for a
+            # reconnect if the token lacks one of `REQUIRED_SCOPES`, so this is a scope missing from that list.
+            logger.exception("A Twitch reward request needs a scope that the bot doesn't request.")
+            raise TwitchRewardsError(f"The bot lacks a Twitch permission: {e}") from e
         except (InvalidRefreshTokenException, TwitchAuthorizationException) as e:
+            logger.warning(f"Twitch refused the channel's authorization: {e!r}")
             self._channel_connection.mark_needs_reconnect("Twitch refused the authorization.")
             raise TwitchRewardsError(
                 "Twitch refused the authorization. Reconnect your channel (Twitch Channel)."
