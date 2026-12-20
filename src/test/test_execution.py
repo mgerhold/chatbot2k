@@ -1,6 +1,8 @@
 import asyncio
 import re
+import tempfile
 from dataclasses import replace
+from pathlib import Path
 from typing import Final
 from typing import NamedTuple
 from typing import Optional
@@ -9,6 +11,7 @@ from typing import override
 from uuid import UUID
 
 import pytest
+from sqlmodel import SQLModel
 
 from chatbot2k.app_state import AppState
 from chatbot2k.automatic_shoutouts import AutomaticShoutoutHandler
@@ -21,6 +24,7 @@ from chatbot2k.dictionary import Dictionary
 from chatbot2k.entrance_sounds import EntranceSoundHandler
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
+from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.scripting_engine.environment import ExecutionBudget
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.environment import UnavailableEffects
@@ -89,8 +93,11 @@ async def _execute(
 
 @final
 class _MockAppState(AppState):
-    def __init__(self) -> None:
+    def __init__(self, database: Optional[Database] = None, tts_player: Optional[TtsPlayer] = None) -> None:
         self._config: Final = Config()
+        self._database = database
+        self._tts_player: Final = tts_player
+        self._review_board: Final = ReviewBoard()
 
     @property
     @override
@@ -100,7 +107,16 @@ class _MockAppState(AppState):
     @property
     @override
     def database(self) -> Database:
-        raise NotImplementedError
+        """An empty database (e.g. without blocked terms) unless the test passes one."""
+        if self._database is None:
+            self._database = Database(Path(tempfile.mkdtemp()) / "test.db")
+            SQLModel.metadata.create_all(self._database._engine)  # type: ignore[reportPrivateUsage]
+        return self._database
+
+    @property
+    @override
+    def review_board(self) -> ReviewBoard:
+        return self._review_board
 
     @property
     @override
@@ -135,7 +151,9 @@ class _MockAppState(AppState):
     @property
     @override
     def tts_player(self) -> TtsPlayer:
-        raise NotImplementedError
+        if self._tts_player is None:
+            raise NotImplementedError
+        return self._tts_player
 
     @property
     @override
@@ -205,8 +223,8 @@ class _MockAppState(AppState):
         raise NotImplementedError
 
 
-def _app_state() -> AppState:
-    return _MockAppState()
+def _app_state(database: Optional[Database] = None, tts_player: Optional[TtsPlayer] = None) -> AppState:
+    return _MockAppState(database, tts_player)
 
 
 def _environment(store: MockStore) -> ExecutionEnvironment:

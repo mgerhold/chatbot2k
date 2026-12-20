@@ -1,0 +1,25 @@
+{% from "components/buttons.html" import button %}
+{#- The bundled lists with how many of their terms are on the list. After an import, also the term list (out of
+    band). -#}
+<form method="post" action="{{ request.app.url_path_for('import_moderation_terms') }}"
+      hx-post="{{ request.app.url_path_for('import_moderation_terms') }}" hx-target="#moderation-import"
+      hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]" class="card flex flex-col gap-4"
+      data-testid="moderation-import">
+    <fieldset class="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-3">
+        <legend class="sr-only">Lists</legend>
+        {%- for language in languages %}
+        <label class="check" for="import-{{ language.code }}">
+            <input type="checkbox" id="import-{{ language.code }}" name="languages" value="{{ language.code }}"
+                   {%- if language.code in ("en", "de") and not language.imported_count %} checked{% endif %}>
+            <span>{{ language.name }}
+                <span class="text-small text-fg-secondary">
+                    {%- if language.imported_count %} ({{ language.imported_count }} of {{ language.term_count }} on the list)
+                    {%- else %} ({{ language.term_count }} terms){% endif %}</span></span>
+        </label>
+        {%- endfor %}
+    </fieldset>
+    <div>{{ button("Import", variant="primary", icon="download", type="submit") }}</div>
+</form>
+{%- if with_term_list is defined and with_term_list %}
+{% include "admin/partials/moderation_term_list.html" %}
+{%- endif %}

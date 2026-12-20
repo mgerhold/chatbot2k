@@ -160,6 +160,45 @@ def test_adding_creates_the_reward_hidden_on_twitch(
     assert not settings.is_enabled
 
 
+def test_the_new_editor_discloses_the_computer_voice_and_its_script_compiles(
+    client: TestClient, database: Database, twitch: FakeTwitchRewardsApi
+) -> None:
+    response: Final = client.get("/admin/reward-scripts/new", headers=_HTMX)
+
+    assert admin_reward_scripts.NEW_REWARD_PROMPT in response.text
+    # The text checks are on by default.
+    for name in ("check_terms", "remove_links", "remove_noise"):
+        assert f'name="{name}" value="on" checked' in response.text
+    added: Final = client.post(
+        "/admin/reward-scripts/add",
+        data=_FIELDS | {"source_code": admin_reward_scripts.NEW_REWARD_SCRIPT_SOURCE},
+        headers=_HTMX,
+    )
+    assert added.status_code == 200, added.text
+
+
+def test_the_text_checks_are_saved(client: TestClient, database: Database) -> None:
+    response: Final = client.post(
+        "/admin/reward-scripts/add",
+        data=_FIELDS | {"max_input_length": "120", "check_terms": "on", "remove_noise": "on"},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 200, response.text
+    (reward_script,) = database.get_reward_scripts()
+    assert (
+        reward_script.max_input_length,
+        reward_script.check_terms,
+        reward_script.remove_links,
+        reward_script.remove_noise,
+    ) == (120, True, False, True)
+    too_long: Final = client.post(
+        f"/admin/reward-scripts/{reward_script.id}/update", data=_FIELDS | {"max_input_length": "501"}, headers=_HTMX
+    )
+    assert too_long.status_code == 422
+    assert "Use at most 500." in too_long.text
+
+
 def test_invalid_fields_come_back_in_the_editor(client: TestClient, database: Database) -> None:
     response: Final = client.post(
         "/admin/reward-scripts/add",

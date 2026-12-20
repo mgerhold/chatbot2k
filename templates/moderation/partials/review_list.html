@@ -1,0 +1,41 @@
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import empty_state %}
+{% from "components/badges.html" import pill %}
+{#- The redemptions waiting for a moderator. The buttons replace the list with the list after the decision. -#}
+{%- if reviews %}
+<ul class="flex flex-col gap-3" data-testid="reviews">
+    {%- for review in reviews %}
+    <li class="card flex flex-col gap-3" data-testid="review" data-redemption="{{ review.id }}">
+        <div class="flex flex-wrap items-center gap-2">
+            <span class="font-medium">{{ review.user_display_name }}</span>
+            <span class="text-fg-secondary">redeemed</span>
+            <span class="font-medium">{{ review.reward_title }}</span>
+            {%- if review.minutes_left is not none %}
+            <span class="ml-auto">{{ pill(("less than a minute" if review.minutes_left < 1 else review.minutes_left ~ " min") ~ " left", tone="warning") }}</span>
+            {%- endif %}
+        </div>
+        <p class="break-words text-body">“{{ review.text }}”</p>
+        {%- if review.reason %}<p class="text-small break-words text-fg-secondary">Why: {{ review.reason }}</p>{% endif %}
+        {%- if review.is_waiting %}
+        <div class="flex flex-wrap gap-2">
+            <form method="post" action="{{ request.app.url_path_for('allow_review', redemption_id=review.id) }}"
+                  hx-post="{{ request.app.url_path_for('allow_review', redemption_id=review.id) }}"
+                  hx-target="#review-list" hx-swap="innerHTML" hx-disabled-elt="find button">
+                {{ button("Allow", variant="primary", icon="check", type="submit") }}
+            </form>
+            <form method="post" action="{{ request.app.url_path_for('refuse_review', redemption_id=review.id) }}"
+                  hx-post="{{ request.app.url_path_for('refuse_review', redemption_id=review.id) }}"
+                  hx-target="#review-list" hx-swap="innerHTML" hx-disabled-elt="find button">
+                {{ button("Refuse and refund", variant="danger", icon="x", type="submit") }}
+            </form>
+        </div>
+        {%- else %}
+        <p class="text-small text-fg-secondary">The bot is restarting; you can decide in a moment.</p>
+        {%- endif %}
+    </li>
+    {%- endfor %}
+</ul>
+{%- else %}
+{{ empty_state("Nothing to decide", "When a viewer's text needs a decision, it shows up here and the bot asks in the chat.",
+               icon_name="check") }}
+{%- endif %}

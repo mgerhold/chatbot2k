@@ -7,6 +7,7 @@ from abc import ABC
 from abc import abstractmethod
 from collections.abc import AsyncGenerator
 from collections.abc import Callable
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from dataclasses import replace
@@ -16,6 +17,7 @@ from typing import Optional
 from typing import final
 from typing import override
 
+from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.scripting_engine.stores import BasicPersistentStore
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.tts.types import TtsLanguage
@@ -39,6 +41,10 @@ class TtsSayOutcome(StrEnum):
     FAILED = "failed"
     # Not queued at all: empty or too long text, or too many texts waiting.
     REJECTED = "rejected"
+    # Not queued, since the text contains a blocked term (see `chatbot2k.moderation`).
+    BLOCKED = "blocked"
+    # Not queued, since the text may contain a blocked term. The script can ask a moderator ('moderator_review').
+    UNCERTAIN = "uncertain"
 
 
 class Effects(ABC):
@@ -50,6 +56,10 @@ class Effects(ABC):
     @abstractmethod
     async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
         """Reads the text out and returns once it has been played (or failed)."""
+
+    @abstractmethod
+    async def request_review(self, text: str) -> ReviewDecision:
+        """Asks a moderator whether the text may be used, and waits for the decision."""
 
 
 @final
@@ -64,6 +74,10 @@ class UnavailableEffects(Effects):
     async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
         raise ExecutionError("Text-to-speech is not available here.")
 
+    @override
+    async def request_review(self, text: str) -> ReviewDecision:
+        raise ExecutionError("Asking a moderator is not available here.")
+
 
 @final
 @dataclass(frozen=True)
@@ -77,8 +91,10 @@ class Redemption:
     user_id: str
     user_login: str
     user_display_name: str
-    # Empty if the reward doesn't take any input.
+    # Empty if the reward doesn't take any input. Cleaned up (e.g. without links) as the reward's settings say.
     user_input: str
+    # The text as the viewer entered it.
+    user_input_raw: str = ""
 
 
 @final
@@ -99,9 +115,11 @@ class RedemptionDecision:
 class RedemptionContext:
     """The redemption a reward script runs for, and the decision the script made about it."""
 
-    def __init__(self, redemption: Redemption) -> None:
+    def __init__(self, redemption: Redemption, *, approved_texts: Sequence[str] = ()) -> None:
         self.redemption: Final = redemption
         self._decision: Optional[RedemptionDecision] = None
+        # Texts a moderator allowed: the text checks ('text_check', 'tts_say') skip them.
+        self.approved_texts: Final = list(approved_texts)
 
     @property
     def decision(self) -> Optional[RedemptionDecision]:

@@ -127,6 +127,10 @@ class TtsPlayer:
         self._sleep: Final = sleep
         self._requests: Final = asyncio.Queue[TtsRequest](maxsize=self._settings.max_pending_requests)
 
+    def detect_language(self, text: str) -> TtsLanguage:
+        """The language a text is read out in if `enqueue` doesn't get one."""
+        return self._language_detector.detect(text)
+
     @property
     def pending_request_count(self) -> int:
         return self._requests.qsize()

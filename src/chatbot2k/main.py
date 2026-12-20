@@ -39,6 +39,7 @@ from chatbot2k.routes import auth_discord
 from chatbot2k.routes import commands
 from chatbot2k.routes import imprint
 from chatbot2k.routes import login
+from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import ErrorContext
@@ -209,6 +210,7 @@ async def not_authenticated_exception_handler(request: Request, exc: NotAuthenti
 app.include_router(commands.router)
 app.include_router(imprint.router)
 app.include_router(login.router)
+app.include_router(moderation.router)
 app.include_router(overlay.router)
 app.include_router(auth.router)
 app.include_router(auth_discord.router)

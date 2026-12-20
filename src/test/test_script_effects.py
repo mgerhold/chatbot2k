@@ -1,6 +1,7 @@
 """Tests for script effects, the redemption functions, their guards and the time limits of the runner."""
 
 import asyncio
+from collections.abc import Sequence
 from typing import Final
 from typing import Optional
 from typing import final
@@ -8,11 +9,17 @@ from typing import override
 
 import pytest
 
+from chatbot2k.app_state import AppState
 from chatbot2k.models.tts_event import TtsEvent
+from chatbot2k.moderation.checks import TermAction
+from chatbot2k.moderation.checks import TermMatch
+from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.moderation.text_moderation import add_term
 from chatbot2k.scripting_engine.effects import ChatMessageEffect
 from chatbot2k.scripting_engine.effects import LiveEffects
 from chatbot2k.scripting_engine.effects import PreviewEffects
 from chatbot2k.scripting_engine.effects import PreviewPersistentStore
+from chatbot2k.scripting_engine.effects import ReviewEffect
 from chatbot2k.scripting_engine.effects import TtsEffect
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import ExecutionBudget
@@ -79,6 +86,8 @@ async def _run_reward(
     scripts: Optional[dict[str, str]] = None,
     timeout_seconds: float = 5.0,
     max_waiting_seconds: float = 5.0,
+    app_state: Optional[AppState] = None,
+    approved_texts: Sequence[str] = (),
 ) -> RewardScriptResult:
     return await run_reward_script(
         _parse(source),
@@ -86,9 +95,10 @@ async def _run_reward(
         effects=PreviewEffects() if effects is None else effects,
         persistent_store=MockStore(),
         call_script=_no_scripts if scripts is None else _script_caller(scripts),
-        app_state=_app_state(),
+        app_state=_app_state() if app_state is None else app_state,
         timeout_seconds=timeout_seconds,
         max_waiting_seconds=max_waiting_seconds,
+        approved_texts=approved_texts,
     )
 
 
@@ -255,6 +265,10 @@ class _SlowEffects(Effects):
         await asyncio.sleep(self._say_seconds)
         return TtsSayOutcome.PLAYED
 
+    @override
+    async def request_review(self, text: str) -> ReviewDecision:
+        return ReviewDecision.ALLOWED
+
 
 @pytest.mark.asyncio
 async def test_waiting_for_tts_does_not_count_against_the_script_timeout() -> None:
@@ -400,3 +414,89 @@ async def test_live_effects_report_the_tts_outcome(text: str, expected: TtsSayOu
         assert sent == ["hi"]
     finally:
         player_task.cancel()
+
+
+# The text moderation (#303).
+
+
+def _with_terms() -> AppState:
+    app_state: Final = _app_state()
+    add_term(app_state.database, "fuck", match=TermMatch.WORD, action=TermAction.BLOCK)
+    add_term(app_state.database, "spoiler", match=TermMatch.WORD, action=TermAction.REVIEW)
+    return app_state
+
+
+@pytest.mark.asyncio
+async def test_text_check_and_text_clean() -> None:
+    result: Final = await _run_reward(
+        "PRINT 'text_check'('f u c k') + ' ' + 'text_check'('a spoiler') + ' ' + 'text_check'('hi') + ' | ';"
+        + "PRINT 'text_clean'('see https://example.com !!!!!!');"
+        + "PRINT 'redeem_fulfill'();",
+        app_state=_with_terms(),
+    )
+    assert result.error is None
+    assert result.output == "blocked uncertain allowed | see !"
+
+
+@pytest.mark.asyncio
+async def test_tts_say_does_not_read_out_blocked_or_uncertain_texts() -> None:
+    effects: Final = PreviewEffects()
+    result: Final = await _run_reward(
+        "PRINT 'tts_say'('fuck you') + ' ' + 'tts_say'('a spoiler') + ' ' + 'tts_say'('hi');"
+        + "PRINT 'redeem_fulfill'();",
+        effects=effects,
+        app_state=_with_terms(),
+    )
+    assert result.output == "blocked uncertain played"
+    assert effects.recorded == [TtsEffect(text="hi", language=None, outcome=TtsSayOutcome.PLAYED)]
+
+
+@pytest.mark.asyncio
+async def test_texts_a_moderator_allowed_pass_the_checks() -> None:
+    effects: Final = PreviewEffects()
+    result: Final = await _run_reward(
+        "PRINT 'text_check'('a spoiler') + ' ';"
+        + "PRINT 'moderator_review'('another spoiler') + ' ';"
+        + "PRINT 'tts_say'('Viewer says: another spoiler');"
+        + "PRINT 'redeem_fulfill'();",
+        effects=effects,
+        app_state=_with_terms(),
+        approved_texts=["a spoiler"],
+    )
+    assert result.error is None
+    assert result.output == "allowed allowed played"
+    assert effects.recorded == [
+        ReviewEffect(text="another spoiler", decision=ReviewDecision.ALLOWED),
+        TtsEffect(text="Viewer says: another spoiler", language=None, outcome=TtsSayOutcome.PLAYED),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_text_stays_uncertain() -> None:
+    result: Final = await _run_reward(
+        "PRINT 'moderator_review'('a spoiler') + ' ' + 'tts_say'('a spoiler'); PRINT 'redeem_fulfill'();",
+        effects=PreviewEffects(review_decision=ReviewDecision.REFUSED),
+        app_state=_with_terms(),
+    )
+    assert result.output == "refused uncertain"
+
+
+@pytest.mark.asyncio
+async def test_only_the_reward_script_can_ask_a_moderator() -> None:
+    result: Final = await _run_reward(
+        "PRINT '!helper'(); PRINT 'redeem_fulfill'();",
+        scripts={"!helper": "PRINT 'moderator_review'('hi');"},
+    )
+    assert result.error is not None and "can only be called by the reward script itself" in result.error
+
+
+@pytest.mark.asyncio
+async def test_text_language() -> None:
+    player: Final = TtsPlayer(
+        engine=_FakeEngine(), language_detector=_FakeDetector(), audio_store=TtsAudioStore(), publish=_no_overlay
+    )
+    result: Final = await _run_reward(
+        "PRINT 'text_language'('Hello there'); PRINT 'redeem_fulfill'();",
+        app_state=_app_state(tts_player=player),
+    )
+    assert result.output == "en"

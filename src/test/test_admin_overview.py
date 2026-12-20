@@ -110,6 +110,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "/admin/automatic-shoutouts",
         "/admin/event-actions",
         "/admin/reward-scripts",
+        "/admin/text-moderation",
         "/admin/twitch-channel",
     ]
     all_sections: Final = _visible_text(response.text).split("All sections", 1)[1].strip()
@@ -124,6 +125,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "Automatic Shoutouts 0 users",
         "Event Actions 0 actions",
         "Reward Scripts 0 rewards",
+        "Text Moderation 0 terms",
         "Twitch Channel not set up",
     ]
     assert all_sections.startswith(" ".join(expected))

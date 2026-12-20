@@ -57,6 +57,7 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
         "rewardredemption.user_login",
         "rewardredemption.user_display_name",
         "rewardredemption.user_input",
+        "rewardredemption.review_text",
     }
 )
 
@@ -212,9 +213,13 @@ class RedemptionData(BaseModel):
     reward: str
     text: str
     redeemed_at: datetime
-    # "running", "fulfilled" or "refunded".
+    # "running", "held" (waiting for a moderator), "fulfilled" or "refunded".
     outcome: str
     refund_reason: Optional[str]
+    # The text a moderator was asked about (the viewer's text, or one the reward script made of it), and what they
+    # decided ("allowed", "refused" or "timeout").
+    reviewed_text: Optional[str] = None
+    review_decision: Optional[str] = None
 
 
 @final
@@ -347,6 +352,8 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
                 redeemed_at=_as_utc(redemption.redeemed_at),
                 outcome=redemption.status,
                 refund_reason=redemption.reason,
+                reviewed_text=redemption.review_text,
+                review_decision=redemption.review_decision,
             )
             for redemption in database.get_reward_redemptions_by_user(user_id=user_id)
         ],

@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import computed_field
 
+from chatbot2k.moderation.reviews import REVIEWS_PATH
 from chatbot2k.personal_data import PersonalData
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
@@ -179,6 +180,7 @@ class AdminDashboardActivePage(StrEnum):
     EVENT_ACTIONS = "event_actions"
     TWITCH_CHANNEL = "twitch_channel"
     REWARD_SCRIPTS = "reward_scripts"
+    TEXT_MODERATION = "text_moderation"
     COMPONENTS = "components"
 
 
@@ -297,12 +299,15 @@ class RedemptionCard(BaseModel):
     user_input: str
     redeemed_at: str  # Formatted for the broadcaster's locale and time zone.
     redeemed_at_iso: str
-    # A `RedemptionStatus` value: "running", "fulfilled" or "refunded".
+    # A `RedemptionStatus` value: "running", "held", "fulfilled" or "refunded".
     status: str
     # Why it was refunded, as the viewer was told.
     reason: Optional[str]
     # What went wrong, for the broadcaster.
     error: Optional[str]
+    # Why a moderator was asked, and what they decided (a `ReviewDecision` value).
+    review_reason: Optional[str] = None
+    review_decision: Optional[str] = None
 
 
 @final
@@ -337,6 +342,75 @@ class AdminRewardScriptsContext(AdminContext):
     max_rewards: int
     # Why Twitch couldn't be asked.
     error: Optional[str]
+    # Whether there are terms for the text moderation (without any, texts aren't really checked).
+    has_terms: bool = True
+    # The moderators' page for uncertain texts (outside the admin area).
+    reviews_path: str = REVIEWS_PATH
+
+
+@final
+class ModerationTermCard(BaseModel):
+    """A term in the list of the text moderation page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    term: str
+    # A `TermMatch` value.
+    match: str
+    # A `TermAction` value.
+    action: str
+    # The name of the language of the bundled list it was imported from, or `None` if it was added by hand.
+    language: Optional[str]
+
+
+@final
+class ModerationLanguageCard(BaseModel):
+    """A bundled term list that can be imported."""
+
+    model_config = ConfigDict(frozen=True)
+
+    code: str
+    name: str
+    term_count: int
+    imported_count: int
+
+
+@final
+class AdminTextModerationContext(AdminContext):
+    model_config = ConfigDict(frozen=True)
+
+    languages: list[ModerationLanguageCard]
+    max_term_length: int
+    max_try_length: int
+    # The moderators' page for uncertain texts (outside the admin area).
+    reviews_path: str = REVIEWS_PATH
+
+
+@final
+class ReviewCard(BaseModel):
+    """A redemption that waits for a moderator's decision."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    reward_title: str
+    user_display_name: str
+    # The text the moderator decides about.
+    text: str
+    # Why the check wasn't sure (e.g. the term and what was found).
+    reason: str
+    # `None` if unknown.
+    minutes_left: Optional[int]
+    # Whether the bot is waiting for the decision right now (not e.g. while it restarts).
+    is_waiting: bool
+
+
+@final
+class ModerationReviewsContext(CommonContext):
+    model_config = ConfigDict(frozen=True)
+
+    reviews: list[ReviewCard]
 
 
 @final

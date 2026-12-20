@@ -520,6 +520,13 @@ PRINT 'date'('%Y-%m-%d');             // 2026-01-02
 - **`'chat_send'(text)`** – Sends a chat message right away (before the script's output). Returns `''`. A script
   can send at most 5 messages this way.
 
+#### Text Functions
+
+- **`'text_check'(text)`** – Checks the text against the terms of the text moderation (see below). Returns
+  `'allowed'`, `'blocked'` or `'uncertain'` (it may contain a blocked term, and a moderator should decide).
+- **`'text_clean'(text)`** – Removes links and noise (long runs of digits or symbols), like before reading a text out
+- **`'text_language'(text)`** – Guesses the language of the text: `'en'` or `'de'`, the languages TTS reads
+
 #### Reward Script Functions
 
 Reward scripts run when a viewer redeems a channel point reward. The broadcaster creates them in the admin area under
@@ -531,16 +538,35 @@ When a viewer redeems a reward, the bot runs its script and tells Twitch the out
 with its reason (translation `REWARD_REDEMPTION_REFUNDED`); a script that fails before deciding is refunded. Redemptions
 the bot missed (e.g. while it was offline) are refunded after 10 minutes. The page lists recent redemptions, which are
 kept for 30 days. Receiving redemptions needs the EventSub webhook (production only), like the live notifications.
-**Texts viewers enter aren't checked for offensive content yet**, so keep rewards that read them out hidden for now.
+
+**Text moderation.** Before the script runs, the viewer's text is checked as the reward's settings say: too long texts
+are refunded, links and noise are removed, and the text is checked against the terms on the admin page **Text
+Moderation**. A text with a blocked term is refunded (the viewer isn't told which term). A text that *may* contain one
+waits for a moderator: the bot asks in chat (translation `REWARD_REDEMPTION_HELD`, which mentions the broadcaster and
+links the review page `/moderation/reviews`, open to the channel's moderators). Allowed, the script runs; refused, or
+without a decision within 10 minutes, the redemption is refunded. Texts are compared normalized, so creative spellings
+are found too: leetspeak (`sh1t`), stretched letters (`fuuuck`), spelled out (`f u c k`, `f.u.c.k`) and similar sounds
+(`phuck`) block; a word split in two (`fu ck`), hidden letters (`f*ck`), one vowel more or less (`biatch`) and words
+between the words of a term make the text uncertain. Each term matches as a whole word (with common English and German
+endings) or anywhere in a word, and either blocks, always asks a moderator, or is always allowed (for harmless words
+that are similar to a blocked term). The page imports lists of offensive words in 14 languages
+([LDNOOBW](https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words), CC BY 4.0) and lets you
+try a text. `'tts_say'` checks every text itself, too, whatever the reward's settings are.
 
 These functions are only available in reward scripts; saving a command script that calls one of them fails.
 
 - **`'redeem_user'()`**, **`'redeem_user_login'()`** – Display name and login of the viewer
-- **`'redeem_input'()`** – The text the viewer entered (empty if the reward takes no input)
+- **`'redeem_input'()`** – The text the viewer entered (empty if the reward takes no input), cleaned up as the
+  reward's settings say (e.g. without links)
+- **`'redeem_input_raw'()`** – The text exactly as the viewer entered it
 - **`'redeem_reward'()`**, **`'redeem_cost'()`** – Title and cost of the reward
 - **`'tts_say'(text)`**, **`'tts_say'(text, language)`** – Reads the text out on the overlay and waits until it
-  has been played. The language (`'en'` or `'de'`) is detected if left out. Returns `'played'`, `'failed'`
-  or `'rejected'` (e.g. empty or too long text, or too many texts waiting).
+  has been played. The language (`'en'` or `'de'`) is detected if left out. Returns `'played'`, `'failed'`,
+  `'rejected'` (e.g. empty or too long text, or too many texts waiting), or, without reading anything out,
+  `'blocked'` or `'uncertain'` if the text contains or may contain a blocked term. Texts a moderator allowed count as
+  allowed, also as part of a longer text.
+- **`'moderator_review'(text)`** – Asks a moderator whether the text may be used (in chat, like above) and waits for
+  the decision: `'allowed'`, `'refused'` or `'timeout'` (after 10 minutes). Only the reward script itself may call it.
 - **`'redeem_fulfill'()`** – Marks the redemption as fulfilled. Returns `''`.
 - **`'redeem_refund'(reason)`** – Refunds the channel points. Returns `''`.
 
@@ -549,11 +575,27 @@ checked when the script is saved, so these calls can't be inside `for`, `fold` o
 their literal name. Scripts called by a reward script (and code run with `!`) can't call them, but can use the other
 functions above. Waiting for `'tts_say'` doesn't count against the script timeout.
 
+New rewards start with this script and the description "Your text is read out by a computer voice.": reading the
+viewer's name first makes clear who wrote the text and that a computer voice reads it (the license of the TTS model
+asks for that).
+
 ```
-LET result = 'tts_say'('redeem_input'());
+LET language = 'text_language'('redeem_input'());
+LET says = language == 'de' ? ' sagt: ' : ' says: ';
+LET result = 'tts_say'('redeem_user'() + says + 'redeem_input'(), language);
 PRINT result == 'played'
     ? 'redeem_fulfill'()
     : 'redeem_refund'('Sorry, that did not work (' + result + ').');
+```
+
+A script that builds its own text can ask a moderator when the check isn't sure:
+
+```
+LET text = 'Today\'s question: ' + 'redeem_input'();
+LET verdict = 'text_check'(text);
+LET decision = verdict == 'uncertain' ? 'moderator_review'(text) : verdict;
+PRINT decision == 'allowed' ? 'chat_send'(text) : '';
+PRINT decision == 'allowed' ? 'redeem_fulfill'() : 'redeem_refund'('Not allowed (' + decision + ').');
 ```
 
 ---

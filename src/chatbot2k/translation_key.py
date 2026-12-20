@@ -24,3 +24,6 @@ class TranslationKey(StrEnum):
     SOUNDBOARD_CLIP_SUGGESTED_BY_USER = "SOUNDBOARD_CLIP_SUGGESTED_BY_USER"
     # Sent to the chat when a channel point redemption is refunded. Placeholders: {user}, {reward}, {reason}
     REWARD_REDEMPTION_REFUNDED = "REWARD_REDEMPTION_REFUNDED"
+    # Sent to the chat when a redemption's text waits for a moderator. Placeholders: {broadcaster}, {user}, {reward},
+    # {url} (the review page)
+    REWARD_REDEMPTION_HELD = "REWARD_REDEMPTION_HELD"

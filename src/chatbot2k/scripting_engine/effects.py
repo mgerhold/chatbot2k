@@ -8,11 +8,13 @@ from typing import Optional
 from typing import final
 from typing import override
 
+from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
 from chatbot2k.scripting_engine.environment import check_chat_message_limit
 from chatbot2k.scripting_engine.stores import BasicPersistentStore
 from chatbot2k.scripting_engine.stores import StoreKey
+from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.value import Value
 from chatbot2k.tts.player import TtsError
 from chatbot2k.tts.player import TtsPlayer
@@ -29,9 +31,12 @@ class LiveEffects(Effects):
         *,
         send_chat_message: Callable[[str], Awaitable[None]],
         tts_player: TtsPlayer,
+        # Only for reward scripts, which can ask moderators about a redemption.
+        request_review: Optional[Callable[[str], Awaitable[ReviewDecision]]] = None,
     ) -> None:
         self._send_chat_message: Final = send_chat_message
         self._tts_player: Final = tts_player
+        self._request_review: Final = request_review
         self._messages_sent = 0
 
     @override
@@ -52,6 +57,12 @@ class LiveEffects(Effects):
             case TtsOutcome.FAILED:
                 return TtsSayOutcome.FAILED
 
+    @override
+    async def request_review(self, text: str) -> ReviewDecision:
+        if self._request_review is None:
+            raise ExecutionError("Asking a moderator is only available in reward scripts.")
+        return await self._request_review(text)
+
 
 @final
 @dataclass(frozen=True)
@@ -68,18 +79,33 @@ class TtsEffect:
     outcome: TtsSayOutcome
 
 
-type RecordedEffect = ChatMessageEffect | TtsEffect
+@final
+@dataclass(frozen=True)
+class ReviewEffect:
+    text: str
+    # What `moderator_review()` returned to the script.
+    decision: ReviewDecision
+
+
+type RecordedEffect = ChatMessageEffect | TtsEffect | ReviewEffect
 
 
 @final
 class PreviewEffects(Effects):
     """
     Records the effects instead of executing them, e.g. for testing a reward script in the admin
-    interface. `tts_say()` returns `tts_outcome` immediately, so both branches of a script can be tried.
+    interface. `tts_say()` returns `tts_outcome` and `moderator_review()` returns `review_decision` immediately, so all
+    branches of a script can be tried.
     """
 
-    def __init__(self, *, tts_outcome: TtsSayOutcome = TtsSayOutcome.PLAYED) -> None:
+    def __init__(
+        self,
+        *,
+        tts_outcome: TtsSayOutcome = TtsSayOutcome.PLAYED,
+        review_decision: ReviewDecision = ReviewDecision.ALLOWED,
+    ) -> None:
         self._tts_outcome: Final = tts_outcome
+        self._review_decision: Final = review_decision
         self.recorded: Final[list[RecordedEffect]] = []
 
     @override
@@ -91,6 +117,11 @@ class PreviewEffects(Effects):
     async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
         self.recorded.append(TtsEffect(text=text, language=language, outcome=self._tts_outcome))
         return self._tts_outcome
+
+    @override
+    async def request_review(self, text: str) -> ReviewDecision:
+        self.recorded.append(ReviewEffect(text=text, decision=self._review_decision))
+        return self._review_decision
 
 
 @final

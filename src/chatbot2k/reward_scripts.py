@@ -36,6 +36,8 @@ from chatbot2k.scripting_engine.types.ast import Store
 MAX_TITLE_LENGTH: Final = 45
 MAX_PROMPT_LENGTH: Final = 200
 MAX_GLOBAL_COOLDOWN_SECONDS: Final = 7 * 24 * 60 * 60
+# The longest text the bot reads out (see `TtsPlayerSettings.max_text_length`).
+MAX_INPUT_LENGTH: Final = 500
 DEFAULT_BACKGROUND_COLOR: Final = "#9147FF"
 _COLOR: Final = re.compile(r"#[0-9A-Fa-f]{6}")
 
@@ -69,6 +71,11 @@ class RewardScriptForm:
     is_enabled: bool = False
     is_paused: bool = False
     source_code: str = ""
+    # The checks of the viewer's text (see `TextChecks`).
+    max_input_length: str = ""
+    check_terms: bool = True
+    remove_links: bool = True
+    remove_noise: bool = True
 
     @classmethod
     def of(cls, reward_script: RewardScript) -> "RewardScriptForm":
@@ -87,7 +94,22 @@ class RewardScriptForm:
             is_enabled=reward_script.is_enabled,
             is_paused=reward_script.is_paused,
             source_code=reward_script.source_code,
+            max_input_length=number(reward_script.max_input_length),
+            check_terms=reward_script.check_terms,
+            remove_links=reward_script.remove_links,
+            remove_noise=reward_script.remove_noise,
         )
+
+
+@final
+@dataclass(frozen=True)
+class TextChecks:
+    """What happens to the viewer's text before the script runs (#303). These are the bot's settings, not Twitch's."""
+
+    max_input_length: Optional[int]
+    check_terms: bool
+    remove_links: bool
+    remove_noise: bool
 
 
 @final
@@ -157,6 +179,31 @@ def _apply(reward_script: RewardScript, settings: RewardSettings) -> None:
 
 def _differences(ours: RewardSettings, twitch: RewardSettings) -> list[str]:
     return [label for name, label in _COMPARED_SETTINGS if getattr(ours, name) != getattr(twitch, name)]
+
+
+def validate_text_checks(form: RewardScriptForm) -> TextChecks | dict[str, str]:
+    """The text checks of the form, or the errors by field name."""
+    text: Final = form.max_input_length.strip()
+    max_input_length: Optional[int] = None
+    if text:
+        if not text.isdigit() or int(text) < 1:
+            return {"max_input_length": "Enter a whole number of at least 1."}
+        if int(text) > MAX_INPUT_LENGTH:
+            return {"max_input_length": f"Use at most {MAX_INPUT_LENGTH:,}."}
+        max_input_length = int(text)
+    return TextChecks(
+        max_input_length=max_input_length,
+        check_terms=form.check_terms,
+        remove_links=form.remove_links,
+        remove_noise=form.remove_noise,
+    )
+
+
+def _apply_text_checks(reward_script: RewardScript, checks: TextChecks) -> None:
+    reward_script.max_input_length = checks.max_input_length
+    reward_script.check_terms = checks.check_terms
+    reward_script.remove_links = checks.remove_links
+    reward_script.remove_noise = checks.remove_noise
 
 
 def validate_settings(form: RewardScriptForm) -> RewardSettings | dict[str, str]:
@@ -239,7 +286,9 @@ class RewardScriptService:
         """Creates the reward on Twitch (hidden from viewers until the broadcaster makes it visible) and saves the
         reward script. Raises `SaveError`."""
         reward_script_id: Final = uuid4().hex
-        settings, compiled = await self._validate(reward_script_id, replace(form, is_enabled=False, is_paused=False))
+        settings, checks, compiled = await self._validate(
+            reward_script_id, replace(form, is_enabled=False, is_paused=False)
+        )
         try:
             reward: Final = await self._rewards_api.create_reward(settings)
         except TwitchRewardsError as e:
@@ -262,6 +311,7 @@ class RewardScriptService:
             twitch_reward_id=reward.id,
             created_at=datetime.now(UTC),
         )
+        _apply_text_checks(reward_script, checks)
         self._database.add_reward_script(reward_script, compiled.stores)
         return reward_script
 
@@ -269,7 +319,7 @@ class RewardScriptService:
         """Updates the reward on Twitch and saves the reward script. Stores keep their values if their type stays the
         same. Raises `SaveError` and `KeyError` (if the reward script doesn't exist)."""
         reward_script: Final = self._get(reward_script_id)
-        settings, compiled = await self._validate(reward_script_id, form)
+        settings, checks, compiled = await self._validate(reward_script_id, form)
         if reward_script.twitch_reward_id is None:
             raise SaveError({"twitch": "The reward doesn't exist on Twitch. Recreate it first."})
         try:
@@ -279,6 +329,7 @@ class RewardScriptService:
         except TwitchRewardsError as e:
             raise SaveError({"twitch": str(e)}) from e
         _apply(reward_script, reward.settings)
+        _apply_text_checks(reward_script, checks)
         reward_script.source_code = form.source_code
         reward_script.script_json = compiled.script_json
         self._database.update_reward_script(reward_script, self._keep_store_values(reward_script_id, compiled))
@@ -336,17 +387,27 @@ class RewardScriptService:
             raise KeyError(reward_script_id)
         return reward_script
 
-    async def _validate(self, reward_script_id: str, form: RewardScriptForm) -> tuple[RewardSettings, CompiledScript]:
+    async def _validate(
+        self, reward_script_id: str, form: RewardScriptForm
+    ) -> tuple[RewardSettings, TextChecks, CompiledScript]:
         settings: Final = validate_settings(form)
         errors: Final = {} if isinstance(settings, RewardSettings) else dict(settings)
+        checks: Final = validate_text_checks(form)
+        if not isinstance(checks, TextChecks):
+            errors.update(checks)
         compiled: Final = await compile_script(
             reward_script_name(reward_script_id), form.source_code, ScriptKind.REWARD, self._app_state
         )
         if isinstance(compiled, CompileError):
             errors["source"] = "\n".join(compiled.messages)
-        if errors or not isinstance(settings, RewardSettings) or isinstance(compiled, CompileError):
+        if (
+            errors
+            or not isinstance(settings, RewardSettings)
+            or not isinstance(checks, TextChecks)
+            or isinstance(compiled, CompileError)
+        ):
             raise SaveError(errors)
-        return settings, compiled
+        return settings, checks, compiled
 
     def _compare(self, reward_script: RewardScript, rewards: ChannelRewards) -> RewardScriptStatus:
         reward: Final = next(

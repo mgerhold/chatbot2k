@@ -16,10 +16,15 @@ from typing import cast
 from typing import final
 from typing import override
 
+from chatbot2k.moderation.checks import Verdict
+from chatbot2k.moderation.cleaning import clean_text
+from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.moderation.text_moderation import check_texts
 from chatbot2k.scripting_engine.environment import Redemption
 from chatbot2k.scripting_engine.environment import RedemptionContext
 from chatbot2k.scripting_engine.environment import RedemptionDecision
 from chatbot2k.scripting_engine.environment import RedemptionDecisionKind
+from chatbot2k.scripting_engine.environment import TtsSayOutcome
 from chatbot2k.scripting_engine.types.data_types import ListType
 from chatbot2k.scripting_engine.types.data_types import NumberType
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
@@ -751,6 +756,13 @@ async def _evaluate_string(function_name: str, argument: "Expression", context: 
     return value.value
 
 
+def _check_text(text: str, context: "ExecutionContext") -> Verdict:
+    """Checks the text against the blocked terms. Texts a moderator allowed for this redemption are skipped."""
+    redemption: Final = context.environment.redemption
+    approved: Final = () if redemption is None else redemption.approved_texts
+    return check_texts(context.app_state.database, [text], approved=approved).verdict
+
+
 def _redemption_context(function_name: str, context: "ExecutionContext") -> RedemptionContext:
     redemption: Final = context.environment.redemption
     if redemption is None:
@@ -785,6 +797,9 @@ class _TtsSayFunction(BuiltinFunction):
     Reads a text out on the overlay and waits until it has been played. Returns 'played', 'failed'
     or 'rejected' (e.g. too long or too many texts waiting). The language ('en' or 'de') is optional;
     without it, it is detected. Only available in reward scripts, so that TTS is gated by channel points.
+
+    The text is checked against the blocked terms first, whatever the script did before: if it contains
+    one, nothing is read out and 'blocked' (or 'uncertain', if a moderator could allow it) is returned.
     """
 
     @property
@@ -819,9 +834,111 @@ class _TtsSayFunction(BuiltinFunction):
                 raise ExecutionError(
                     f"'{self.name}' doesn't support the language '{language_code}' (supported: {supported})."
                 ) from None
+        match _check_text(text, context):
+            case Verdict.BLOCKED:
+                return TtsSayOutcome.BLOCKED.value
+            case Verdict.UNCERTAIN:
+                return TtsSayOutcome.UNCERTAIN.value
+            case Verdict.ALLOWED:
+                pass
         async with context.environment.budget.waiting():
             outcome: Final = await context.environment.effects.say(text, language)
         return outcome.value
+
+
+@final
+class _TextCheckFunction(BuiltinFunction):
+    """
+    Checks a text against the blocked terms of the text moderation. Returns 'allowed', 'blocked' or
+    'uncertain' (it may contain a blocked term; 'moderator_review' can ask a moderator).
+    """
+
+    @property
+    @override
+    def name(self) -> str:
+        return "text_check"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 1
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        return _check_text(await _evaluate_string(self.name, args[0], context), context).value
+
+
+@final
+class _TextCleanFunction(BuiltinFunction):
+    """Removes links and noise (long runs of digits or symbols) from a text, as before reading it out."""
+
+    @property
+    @override
+    def name(self) -> str:
+        return "text_clean"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 1
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        return clean_text(await _evaluate_string(self.name, args[0], context))
+
+
+@final
+class _TextLanguageFunction(BuiltinFunction):
+    """Guesses the language of a text: 'en' or 'de' (the languages TTS reads), like 'tts_say' does."""
+
+    @property
+    @override
+    def name(self) -> str:
+        return "text_language"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 1
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        text: Final = await _evaluate_string(self.name, args[0], context)
+        return context.app_state.tts_player.detect_language(text).value
+
+
+@final
+class _ModeratorReviewFunction(BuiltinFunction):
+    """
+    Asks a moderator whether a text may be used, and waits for the decision: 'allowed', 'refused' or
+    'timeout' (nobody decided within 10 minutes). Afterwards, 'text_check' and 'tts_say' accept an
+    allowed text. Only the reward script itself may ask.
+    """
+
+    @property
+    @override
+    def name(self) -> str:
+        return "moderator_review"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 1
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        redemption: Final = _redemption_context(self.name, context)
+        if not context.environment.may_decide:
+            raise ExecutionError(
+                f"'{self.name}' can only be called by the reward script itself, "
+                + "not by scripts it calls or code it evaluates."
+            )
+        text: Final = await _evaluate_string(self.name, args[0], context)
+        async with context.environment.budget.waiting():
+            decision: Final = await context.environment.effects.request_review(text)
+        if decision == ReviewDecision.ALLOWED:
+            redemption.approved_texts.append(text)
+        return decision.value
 
 
 @final
@@ -906,9 +1023,14 @@ _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _ReadFileFunction(),
     _ChatSendFunction(),
     _TtsSayFunction(),
+    _TextCheckFunction(),
+    _TextCleanFunction(),
+    _TextLanguageFunction(),
+    _ModeratorReviewFunction(),
     _RedemptionInfoFunction("redeem_user", lambda redemption: redemption.user_display_name),
     _RedemptionInfoFunction("redeem_user_login", lambda redemption: redemption.user_login),
     _RedemptionInfoFunction("redeem_input", lambda redemption: redemption.user_input),
+    _RedemptionInfoFunction("redeem_input_raw", lambda redemption: redemption.user_input_raw),
     _RedemptionInfoFunction("redeem_reward", lambda redemption: redemption.reward_title),
     _RedemptionInfoFunction("redeem_cost", lambda redemption: str(redemption.cost)),
     _RedemptionDecisionFunction(RedemptionDecisionKind.FULFILL),
@@ -922,10 +1044,12 @@ REWARD_SCRIPT_ONLY_FUNCTIONS: Final = frozenset(
         "redeem_user",
         "redeem_user_login",
         "redeem_input",
+        "redeem_input_raw",
         "redeem_reward",
         "redeem_cost",
         "redeem_fulfill",
         "redeem_refund",
+        "moderator_review",
     }
 )
 # A reward script must call exactly one of these, exactly once, on every path.

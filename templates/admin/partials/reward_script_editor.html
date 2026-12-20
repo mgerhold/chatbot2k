@@ -60,11 +60,30 @@
             </div>
         </fieldset>
 
+        <fieldset class="flex flex-col gap-2" data-testid="reward-text-checks">
+            <legend class="mb-2 text-h3">Viewer's text</legend>
+            <p class="text-small text-fg-secondary">Checked before the script runs. <code>'tts_say'</code> always
+                checks the text it reads out, whatever is set here.</p>
+            {{ checkbox("check_terms", "Check for blocked terms", checked=form.check_terms, id="reward-check-terms",
+                        help="Texts with a blocked term are refunded; texts that may contain one wait for a moderator. "
+                             ~ "The terms are on the Text Moderation page.") }}
+            {{ checkbox("remove_links", "Remove links", checked=form.remove_links, id="reward-remove-links") }}
+            {{ checkbox("remove_noise", "Remove noise", checked=form.remove_noise, id="reward-remove-noise",
+                        help="Long runs of digits or symbols. 'redeem_input_raw'() still has the text as entered.") }}
+            <div class="sm:max-w-xs">
+                {{ text_field("max_input_length", "Maximum length", value=form.max_input_length,
+                              id="reward-max-input-length", type="number", optional=True,
+                              help="Longer texts are refunded. Leave empty for no limit.",
+                              error=errors.get("max_input_length"),
+                              attrs={"min": "1", "max": max_input_length, "inputmode": "numeric", "autocomplete": "off"}) }}
+            </div>
+        </fieldset>
+
         {%- if editing %}
         <fieldset class="flex flex-col gap-2">
             <legend class="mb-2 text-h3">On Twitch</legend>
             {{ checkbox("is_enabled", "Visible to viewers", checked=form.is_enabled, id="reward-enabled",
-                        help="Viewers can redeem it. Texts viewers enter aren't checked yet: keep rewards that read them out hidden.") }}
+                        help="Viewers can redeem it.") }}
             {{ checkbox("is_paused", "Paused", checked=form.is_paused, id="reward-paused",
                         help="Viewers see the reward but can't redeem it.") }}
         </fieldset>

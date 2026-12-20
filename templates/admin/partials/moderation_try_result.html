@@ -1,0 +1,17 @@
+{% from "components/badges.html" import pill %}
+{#- What the check of a tried text found. -#}
+<div class="flex flex-col gap-2" data-testid="moderation-try-result" data-verdict="{{ verdict }}">
+    <p>
+        {%- if verdict == "allowed" %}{{ pill("Allowed", tone="success", icon_name="check") }}
+        {%- elif verdict == "blocked" %}{{ pill("Blocked: refunded", tone="danger") }}
+        {%- else %}{{ pill("Uncertain: a moderator decides", tone="warning") }}{% endif %}</p>
+    {%- if hits %}
+    <ul class="list-disc pl-5 text-small">
+        {%- for hit in hits %}<li class="break-words">{{ hit }}</li>{% endfor %}
+    </ul>
+    {%- endif %}
+    <p class="text-small text-fg-secondary break-words">Compared as: <code>{{ words | join(" ") or "(no words)" }}</code></p>
+    {%- if cleaned != text %}
+    <p class="text-small text-fg-secondary break-words">Read out as: “{{ cleaned }}”</p>
+    {%- endif %}
+</div>

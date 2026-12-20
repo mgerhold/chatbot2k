@@ -1,0 +1,53 @@
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import empty_state %}
+{% from "components/badges.html" import pill %}
+{#- The terms of the text moderation page, filtered by the search field. Selects save a term's settings right away.
+    `oob`: replaces the list out of band (after an import). -#}
+<div id="moderation-term-list" class="flex flex-col gap-3"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+    <p class="text-small text-fg-secondary" data-testid="moderation-term-count">
+        {%- if matching_count == total_count %}{{ "{:,}".format(total_count) }} term{{ "" if total_count == 1 else "s" }}
+        {%- else %}{{ "{:,}".format(matching_count) }} of {{ "{:,}".format(total_count) }} terms match{% endif %}
+        {%- if matching_count > terms | length %} — showing the first {{ terms | length }}; search to find others{% endif %}.</p>
+    {%- if terms %}
+    <ul class="flex flex-col divide-y divide-divider rounded-lg border border-divider" data-testid="moderation-terms">
+        {%- for term in terms %}
+        <li class="flex flex-wrap items-center gap-3 px-4 py-2" data-testid="moderation-term" data-term="{{ term.term }}" data-action="{{ term.action }}">
+            <span class="min-w-0 flex-1 break-words font-medium">{{ term.term }}</span>
+            {%- if term.language %}{{ pill(term.language) }}{% endif %}
+            <form class="order-last grid w-full grid-cols-2 items-center gap-2 sm:order-none sm:flex sm:w-auto" method="post"
+                  action="{{ request.app.url_path_for('update_moderation_term', term_id=term.id) }}"
+                  hx-post="{{ request.app.url_path_for('update_moderation_term', term_id=term.id) }}"
+                  hx-trigger="change" hx-swap="none">
+                <div class="select-wrapper">
+                    <label class="sr-only" for="term-{{ term.id }}-match">Matches</label>
+                    <select class="input" id="term-{{ term.id }}-match" name="match">
+                        {%- for value, label in match_labels.items() %}
+                        <option value="{{ value }}"{% if value == term.match %} selected{% endif %}>{{ label }}</option>
+                        {%- endfor %}
+                    </select>
+                </div>
+                <div class="select-wrapper">
+                    <label class="sr-only" for="term-{{ term.id }}-action">Action</label>
+                    <select class="input" id="term-{{ term.id }}-action" name="action">
+                        {%- for value, label in action_labels.items() %}
+                        <option value="{{ value }}"{% if value == term.action %} selected{% endif %}>{{ label }}</option>
+                        {%- endfor %}
+                    </select>
+                </div>
+                <noscript>{{ button("Save", type="submit") }}</noscript>
+            </form>
+            <form method="post" action="{{ request.app.url_path_for('delete_moderation_term', term_id=term.id) }}"
+                  hx-post="{{ request.app.url_path_for('delete_moderation_term', term_id=term.id) }}"
+                  hx-target="#moderation-term-list" hx-swap="outerHTML" hx-include="#moderation-term-filter">
+                {{ button("Remove “" ~ term.term ~ "”", variant="icon", icon="x", icon_only=True, type="submit") }}
+            </form>
+        </li>
+        {%- endfor %}
+    </ul>
+    {%- elif total_count %}
+    {{ empty_state("No matching terms", "No term matches your search.", icon_name="search") }}
+    {%- else %}
+    {{ empty_state("No terms yet", "Import the lists above, or add terms yourself. Until then, no text is blocked.",
+                   icon_name="shield") }}
+    {%- endif %}
+</div>

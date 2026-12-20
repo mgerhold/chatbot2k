@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from chatbot2k.entrance_sounds import EntranceSoundHandler
     from chatbot2k.models.overlay_event import OverlayEvent
     from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
+    from chatbot2k.moderation.reviews import ReviewBoard
     from chatbot2k.tts.audio_store import TtsAudioStore
     from chatbot2k.tts.player import TtsPlayer
 
@@ -121,6 +122,11 @@ class AppState(ABC):
     @abstractmethod
     def tts_audio_store(self) -> TtsAudioStore:
         """Synthesized audio the overlay can fetch from `/overlay/tts/<id>.wav`."""
+
+    @property
+    @abstractmethod
+    def review_board(self) -> ReviewBoard:
+        """Passes moderators' decisions about uncertain texts on to the redemptions that wait for them."""
 
     @property
     @abstractmethod
