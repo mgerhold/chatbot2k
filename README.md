@@ -595,6 +595,9 @@ Call functions using `'function_name'(args...)`. All function names must be stri
 - **`'lower'(str)`** – Convert to lowercase  
 - **`'trim'(str)`** – Remove leading/trailing whitespace
 - **`'replace'(str, old, new)`** – Replace all occurrences
+- **`'substring'(str, start)`**, **`'substring'(str, start, end)`** – The part of the string from index `start`
+  (inclusive) to index `end` (exclusive), or to the end of the string without `end`. Indices start at 0 and must be
+  whole numbers; indices outside of the string are clamped to it, and if `end` is before `start`, the result is `''`
 - **`'contains'(haystack, needle)`** – Check if string/list contains value
 - **`'starts_with'(str, prefix)`** – Check if string starts with prefix
 - **`'ends_with'(str, suffix)`** – Check if string ends with suffix
@@ -624,6 +627,8 @@ PRINT 'type'([1, 2, 3]);              // list<number>
 PRINT 'length'('hello');              // 5
 PRINT 'upper'('hello');               // HELLO
 PRINT 'replace'('hi hi', 'hi', 'bye'); // bye bye
+PRINT 'substring'('hello', 1, 3);     // el
+PRINT 'substring'('hello', 2);        // llo
 PRINT 'min'(5, 3, 8);                 // 3
 PRINT 'sqrt'(16);                     // 4
 PRINT 'date'('%Y-%m-%d');             // 2026-01-02
