@@ -13,9 +13,10 @@ from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.database.engine import ScriptStoreData
-from chatbot2k.scripting_engine.analysis import ScriptKind
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
+from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.scripting_engine.types.ast import ScriptPermission
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
@@ -28,13 +29,15 @@ from chatbot2k.utils.regular_expressions import parse_regular_expression
 class _SerializedScript(NamedTuple):
     script_json: str
     store_data: list[ScriptStoreData]
+    # The script's `PERMISSION` declaration: the code of viewer scripts is public by default.
+    permission: ScriptPermission
 
 
 type _ErrorMessage = str
 
 
 @cache
-def _triggers_overlap(new_pattern: Pattern, existing_pattern: Pattern) -> bool:
+def triggers_overlap(new_pattern: Pattern, existing_pattern: Pattern) -> bool:
     """Returns `True` if the two command triggers could match the same chat message.
 
     For the common case where both sides are plain constant strings this uses
@@ -136,14 +139,17 @@ class CommandManagementCommand(CommandHandler):
         name_regex: Final = parse_regular_expression(name)
 
         soundboard_commands: Final = app_state.database.get_soundboard_commands()
-        if any(_triggers_overlap(name_regex, cmd.regular_expression) for cmd in soundboard_commands):
+        if any(triggers_overlap(name_regex, cmd.regular_expression) for cmd in soundboard_commands):
             return (
                 False,
                 app_state.translations_manager.get_translation(TranslationKey.CANNOT_ADD_OR_UPDATE_SOUNDBOARD_COMMAND),
             )
 
-        scripts: Final = app_state.database.get_scripts()
-        if any(_triggers_overlap(name_regex, script.regular_expression) for script in scripts):
+        command_scripts: Final = app_state.database.get_command_scripts()
+        if any(
+            triggers_overlap(name_regex, parse_regular_expression(command_script.command))
+            for command_script in command_scripts
+        ):
             return (
                 False,
                 app_state.translations_manager.get_translation(TranslationKey.CANNOT_ADD_OR_UPDATE_SCRIPT_COMMAND),
@@ -154,7 +160,7 @@ class CommandManagementCommand(CommandHandler):
         commands: Final = static_commands + parameterized_commands
 
         existing_command: Final = next(
-            (command for command in commands if _triggers_overlap(name_regex, command.regular_expression)),
+            (command for command in commands if triggers_overlap(name_regex, command.regular_expression)),
             None,
         )
         existing_command_has_same_pattern: Final = (
@@ -165,7 +171,7 @@ class CommandManagementCommand(CommandHandler):
         # also builtin ones that are not included in the database. Those can neither be
         # added nor updated, so we return an error message.
         if existing_command is None and any(
-            _triggers_overlap(name_regex, handler.regular_expression) for handler in app_state.command_handlers
+            triggers_overlap(name_regex, handler.regular_expression) for handler in app_state.command_handlers
         ):
             return (
                 False,
@@ -228,7 +234,7 @@ class CommandManagementCommand(CommandHandler):
         source_code: Final = chat_command.arguments[2]
 
         # Check if command already exists.
-        if any(_triggers_overlap(name_regex, handler.regular_expression) for handler in app_state.command_handlers):
+        if any(triggers_overlap(name_regex, handler.regular_expression) for handler in app_state.command_handlers):
             return (
                 False,
                 app_state.translations_manager.get_translation(TranslationKey.COMMAND_ALREADY_EXISTS),
@@ -253,13 +259,20 @@ class CommandManagementCommand(CommandHandler):
                     False,
                     serialized_script,
                 )
-            case _SerializedScript(script_json, store_data):
-                # Add to database.
+            case _SerializedScript(script_json, store_data, permission):
+                if app_state.database.get_script(name) is not None:
+                    # A script of that name without this chat command (e.g. one that only has a reward trigger).
+                    return (
+                        False,
+                        app_state.translations_manager.get_translation(TranslationKey.COMMAND_ALREADY_EXISTS),
+                    )
+                # Add to database: a script named after the command, with that chat command as its trigger.
                 app_state.database.add_script(
                     command=name,
                     source_code=source_code,
                     script_json=script_json,
                     stores=store_data,
+                    is_code_public=permission == ScriptPermission.VIEWER,
                 )
 
                 return (
@@ -273,10 +286,10 @@ class CommandManagementCommand(CommandHandler):
         name: str,
         source_code: str,
     ) -> _SerializedScript | _ErrorMessage:
-        compiled: Final = await compile_script(name, source_code, ScriptKind.COMMAND, app_state)
+        compiled: Final = await compile_script(name, source_code, TriggerKind.COMMAND, app_state)
         if isinstance(compiled, CompileError):
             return str(compiled)
-        return _SerializedScript(compiled.script_json, compiled.stores)
+        return _SerializedScript(compiled.script_json, compiled.stores, compiled.script.permission)
 
     @staticmethod
     def _remove_command(app_state: AppState, chat_command: ChatCommand) -> tuple[bool, str]:

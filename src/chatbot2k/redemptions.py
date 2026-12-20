@@ -55,7 +55,6 @@ from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import Redemption
 from chatbot2k.scripting_engine.environment import RedemptionDecisionKind
-from chatbot2k.scripting_engine.reward_script_store import RewardScriptPersistentStore
 from chatbot2k.scripting_engine.runner import run_reward_script
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
@@ -366,9 +365,7 @@ class RedemptionHandler:
                 Script.model_validate_json(reward_script.script_json),
                 redemption=redemption,
                 effects=self._make_effects(request_review, record),
-                persistent_store=RewardScriptPersistentStore(
-                    self._database, reward_script.id, DatabasePersistentStore(self._database)
-                ),
+                persistent_store=DatabasePersistentStore(self._database),
                 call_script=self._call_script,
                 app_state=self._app_state,
                 timeout_seconds=self._timeout_seconds(),

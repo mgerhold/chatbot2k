@@ -31,6 +31,7 @@ class TokenType(Enum):
     LEFT_SQUARE_BRACKET = auto()
     RIGHT_SQUARE_BRACKET = auto()
 
+    PERMISSION = auto()
     STORE = auto()
     PARAMS = auto()
     PRINT = auto()

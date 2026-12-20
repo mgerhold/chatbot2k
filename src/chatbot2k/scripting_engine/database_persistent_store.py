@@ -33,7 +33,7 @@ class DatabasePersistentStore(BasicPersistentStore):
 
         for key in keys:
             store = self._database.get_script_store(
-                script_command=key.script_name,
+                script_name=key.script_name,
                 store_name=key.store_name,
             )
 
@@ -53,7 +53,7 @@ class DatabasePersistentStore(BasicPersistentStore):
 
             # Update the store in the database.
             self._database.update_script_store_value(
-                script_command=key.script_name,
+                script_name=key.script_name,
                 store_name=key.store_name,
                 value_json=value_json,
             )

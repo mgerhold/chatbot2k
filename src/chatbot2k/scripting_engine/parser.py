@@ -13,6 +13,7 @@ from chatbot2k.scripting_engine.token import Token
 from chatbot2k.scripting_engine.token_types import TokenType
 from chatbot2k.scripting_engine.types.ast import Parameter
 from chatbot2k.scripting_engine.types.ast import Script
+from chatbot2k.scripting_engine.types.ast import ScriptPermission
 from chatbot2k.scripting_engine.types.ast import Store
 from chatbot2k.scripting_engine.types.data_types import BoolType
 from chatbot2k.scripting_engine.types.data_types import DataType
@@ -55,6 +56,26 @@ class ExpectedTokenError(ParserError):
         start_position: Final = token.source_location.range.start
         super().__init__(
             f"Expected {message} at line {start_position.line}, column {start_position.column}, got '{token.type}'."
+        )
+
+
+@final
+class UnknownPermissionError(ParserError):
+    def __init__(self, token: Token) -> None:
+        start_position: Final = token.source_location.range.start
+        super().__init__(
+            f"Unknown permission level '{token.source_location.lexeme}' at line {start_position.line}, column "
+            + f"{start_position.column}. Use 'viewer', 'moderator' or 'broadcaster'."
+        )
+
+
+@final
+class MisplacedPermissionError(ParserError):
+    def __init__(self, token: Token) -> None:
+        start_position: Final = token.source_location.range.start
+        super().__init__(
+            f"The permission declaration at line {start_position.line}, column {start_position.column} must come "
+            + "first, before 'STORE' and 'PARAMS'."
         )
 
 
@@ -283,15 +304,35 @@ class Parser:
         self._current_index = 0
 
     def parse(self) -> Script:
+        permission: Final = self._permission()
         stores: Final = self._stores()
+        self._reject_late_permission()
         parameters: Final = self._parameters(stores)
+        self._reject_late_permission()
         statements: Final = self._statements(stores, parameters)
         return Script(
             name=self._script_name,
+            permission=permission,
             stores=stores,
             parameters=parameters,
             statements=statements,
         )
+
+    def _permission(self) -> ScriptPermission:
+        """The optional `PERMISSION viewer;` (or `moderator`, `broadcaster`) at the top of the script."""
+        if self._match(TokenType.PERMISSION) is None:
+            return ScriptPermission.VIEWER
+        token: Final = self._expect(TokenType.IDENTIFIER, "'viewer', 'moderator' or 'broadcaster' after 'PERMISSION'")
+        try:
+            permission: Final = ScriptPermission(token.source_location.lexeme)
+        except ValueError:
+            raise UnknownPermissionError(token) from None
+        self._expect(TokenType.SEMICOLON, "';' after permission declaration")
+        return permission
+
+    def _reject_late_permission(self) -> None:
+        if self._current().type == TokenType.PERMISSION:
+            raise MisplacedPermissionError(self._current())
 
     def _stores(self) -> list[Store]:
         stores: Final[list[Store]] = []
@@ -1104,6 +1145,7 @@ class Parser:
         TokenType.RIGHT_PARENTHESIS: _TableEntry.unused(),
         TokenType.LEFT_SQUARE_BRACKET: _TableEntry(_list_literal, _subscript_operator, Precedence.CALL),
         TokenType.RIGHT_SQUARE_BRACKET: _TableEntry.unused(),
+        TokenType.PERMISSION: _TableEntry.unused(),
         TokenType.STORE: _TableEntry.unused(),
         TokenType.PARAMS: _TableEntry.unused(),
         TokenType.PRINT: _TableEntry.unused(),

@@ -390,6 +390,9 @@ class ExecutionEnvironment:
     may_decide: bool = True
     # Where the script is, if someone wants to know (see `run_reward_script`).
     trace: Optional[ExecutionTrace] = None
+    # The kind of trigger that started the run (`TriggerKind`, e.g. "command"), as `'trigger'()` returns it. Scripts
+    # called by the script get the same. `None` where no trigger applies (e.g. the initial values of stores).
+    trigger: Optional[str] = None
 
     def for_nested_script(self) -> "ExecutionEnvironment":
         """The environment for a script called by this one (or code evaluated by it)."""

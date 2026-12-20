@@ -16,12 +16,11 @@ from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.reward_scripts import SaveError
 from chatbot2k.reward_scripts import SyncState
 from chatbot2k.reward_scripts import validate_settings
-from chatbot2k.scripting_engine.reward_script_store import RewardScriptPersistentStore
+from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.value import NumberValue
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
-from test.mock_store import MockStore
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 
 _SOURCE: Final = "PRINT 'tts_say'('redeem_input'()) == 'played' ? 'redeem_fulfill'() : 'redeem_refund'('TTS failed.');"
@@ -167,7 +166,7 @@ async def test_stores_keep_their_values_if_their_type_stays(service: RewardScrip
     decide: Final = " PRINT 'redeem_fulfill'();"
     created: Final = await service.create(replace(_FORM, source_code="STORE count = 0; STORE label = 'x';" + decide))
     name: Final = reward_script_name(created.id)
-    store: Final = RewardScriptPersistentStore(database, created.id, MockStore())
+    store: Final = DatabasePersistentStore(database)
     store.store_values({StoreKey(name, "count"): NumberValue(value=41)})
 
     # `count` keeps its value; `label` becomes a number and starts over; `new` is added.
@@ -181,15 +180,6 @@ async def test_stores_keep_their_values_if_their_type_stays(service: RewardScrip
         StoreKey(name, "label"): NumberValue(value=7),
         StoreKey(name, "new"): NumberValue(value=1),
     }
-
-
-def test_reward_script_store_passes_other_scripts_through(database: Database) -> None:
-    others: Final = MockStore({StoreKey("counter", "n"): NumberValue(value=3)})
-    store: Final = RewardScriptPersistentStore(database, "abc", others)
-
-    assert store.read_values({StoreKey("counter", "n")}) == {StoreKey("counter", "n"): NumberValue(value=3)}
-    store.store_values({StoreKey("counter", "n"): NumberValue(value=4)})
-    assert others.get_value(StoreKey("counter", "n")) == NumberValue(value=4)
 
 
 @pytest.mark.asyncio

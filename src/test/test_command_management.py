@@ -50,9 +50,9 @@ def _make_soundboard_mock(name: str) -> MagicMock:
 
 
 def _make_script_mock(name: str) -> MagicMock:
-    """Create a minimal script mock that exposes regular_expression."""
+    """Create a minimal mock of a chat command trigger with its script (`CommandScript`)."""
     script: Final = MagicMock()
-    script.regular_expression = parse_regular_expression(name)
+    script.command = name
     return script
 
 
@@ -79,7 +79,7 @@ class _MockAppState:
         mock_db.get_static_commands.return_value = self._static_commands
         mock_db.get_parameterized_commands.return_value = self._parameterized_commands
         mock_db.get_soundboard_commands.return_value = self._soundboard_commands
-        mock_db.get_scripts.return_value = self._scripts
+        mock_db.get_command_scripts.return_value = self._scripts
         mock_db.add_static_command.return_value = None
         mock_db.remove_command_case_insensitive.return_value = True
         self.database: Final = mock_db

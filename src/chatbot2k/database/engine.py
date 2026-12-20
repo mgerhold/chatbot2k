@@ -12,6 +12,7 @@ from typing import Literal
 from typing import NamedTuple
 from typing import Optional
 from typing import final
+from uuid import uuid4
 
 from sqlalchemy import delete
 from sqlalchemy import event
@@ -47,9 +48,10 @@ from chatbot2k.database.tables import RaidEventAction
 from chatbot2k.database.tables import ReceivedTwitchMessage
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
-from chatbot2k.database.tables import RewardScriptStore
+from chatbot2k.database.tables import RewardTrigger
 from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import ScriptStore
+from chatbot2k.database.tables import ScriptTrigger
 from chatbot2k.database.tables import SoundboardCommand
 from chatbot2k.database.tables import StaticCommand
 from chatbot2k.database.tables import Translation
@@ -57,6 +59,7 @@ from chatbot2k.database.tables import TwitchChannelConnection
 from chatbot2k.database.tables import TwitchTokenSet
 from chatbot2k.database.tables import UserProfile
 from chatbot2k.models.parameterized_command import ParameterizedCommand as ParameterizedCommandModel
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 
@@ -68,6 +71,57 @@ class ScriptStoreData(NamedTuple):
     store_name: str
     store_json: str
     value_json: str
+
+
+@final
+class CommandScript(NamedTuple):
+    """A chat command trigger and its script."""
+
+    command: str  # Without "!": a name or a regular expression.
+    script: Script
+
+
+_REWARD_SETTINGS: Final = (
+    "title",
+    "cost",
+    "prompt",
+    "background_color",
+    "is_user_input_required",
+    "global_cooldown_seconds",
+    "max_per_stream",
+    "max_per_user_per_stream",
+    "is_enabled",
+    "is_paused",
+    "twitch_reward_id",
+    "created_at",
+    "max_input_length",
+    "check_terms",
+    "remove_links",
+    "remove_noise",
+    "is_paused_for_tts",
+)
+
+
+def _reward_script(trigger: ScriptTrigger, reward: RewardTrigger, script: Script) -> RewardScript:
+    return RewardScript(
+        id=trigger.id,
+        source_code=script.source_code,
+        script_json=script.script_json,
+        script_name=script.name,
+        **{name: getattr(reward, name) for name in _REWARD_SETTINGS},
+    )
+
+
+def _store_rows(script_name: str, stores: Iterable[ScriptStoreData]) -> list[ScriptStore]:
+    return [
+        ScriptStore(
+            script_name=script_name,
+            store_name=store.store_name,
+            store_json=store.store_json,
+            value_json=store.value_json,
+        )
+        for store in stores
+    ]
 
 
 def create_database_url(sqlite_db_path: Path) -> str:
@@ -231,12 +285,15 @@ class Database:
                     s.commit()
                     return True
 
-            # Handle Script commands (use `command` field instead of `name`).
-            script_object: Final = s.exec(
-                select(Script).where(func.lower(Script.command) == name.lower())
-            ).one_or_none()
-            if script_object is not None:
-                s.delete(script_object)
+            # Handle chat command triggers of scripts. A script without triggers left is deleted with its stores.
+            trigger: Final = s.exec(
+                select(ScriptTrigger).where(
+                    ScriptTrigger.kind == TriggerKind.COMMAND,
+                    func.lower(ScriptTrigger.argument) == name.lower(),
+                )
+            ).first()
+            if trigger is not None:
+                self._delete_trigger(s, trigger)
                 s.commit()
                 return True
 
@@ -457,14 +514,16 @@ class Database:
         source_code: str,
         script_json: str,
         stores: list[ScriptStoreData],
+        is_code_public: bool = True,
     ) -> Script:
-        """Add a script command with its stores to the database.
+        """Add a script with a chat command trigger, and its stores. The script is named after the command.
 
         Args:
-            command: Command name (e.g., "!hello-world")
+            command: Command name (e.g., "hello-world"), also the script's name
             source_code: Original source code
             script_json: JSON representation of the `Script` Pydantic model
             stores: List of `ScriptStoreData` containing store information
+            is_code_public: Whether the public Commands page shows the code
 
         Returns:
             The created `Script` object
@@ -472,79 +531,133 @@ class Database:
         with self._session() as s:
             existing: Final = s.get(Script, command)
             if existing is not None:
-                raise ValueError(f"Script command '{command}' already exists")
+                raise ValueError(f"Script '{command}' already exists")
 
             script_object: Final = Script(
-                command=command,
+                name=command,
                 source_code=source_code,
                 script_json=script_json,
+                is_code_public=is_code_public,
             )
             s.add(script_object)
-
-            # Add all stores.
-            for store_data in stores:
-                store_obj = ScriptStore(
-                    script_command=command,
-                    store_name=store_data.store_name,
-                    store_json=store_data.store_json,
-                    value_json=store_data.value_json,
-                )
-                s.add(store_obj)
-
+            s.add(ScriptTrigger(id=uuid4().hex, script_name=command, kind=TriggerKind.COMMAND, argument=command))
+            s.add_all(_store_rows(command, stores))
             s.commit()
             s.refresh(script_object)
             return script_object
 
+    def update_script(
+        self,
+        *,
+        name: str,
+        source_code: str,
+        script_json: str,
+        stores: list[ScriptStoreData],
+        is_code_public: bool,
+    ) -> None:
+        """Saves a changed script. Its stores are replaced by `stores`; its triggers stay. Raises `KeyError`."""
+        with self._session() as s:
+            script_object: Final = s.get(Script, name)
+            if script_object is None:
+                raise KeyError(f"Script '{name}' not found")
+            script_object.source_code = source_code
+            script_object.script_json = script_json
+            script_object.is_code_public = is_code_public
+            s.add(script_object)
+            self._replace_stores(s, name, stores)
+            s.commit()
+
     def get_scripts(self) -> list[Script]:
-        """Get all script commands from the database."""
+        """All scripts, by name."""
         with self._session() as s:
-            return list(s.exec(select(Script)).all())
+            return list(s.exec(select(Script).order_by(col(Script.name))).all())
 
-    def get_script(self, command: str) -> Optional[Script]:
-        """Get a specific script command by name."""
+    def get_script(self, name: str) -> Optional[Script]:
+        """The script with this name (`Script.name`)."""
         with self._session() as s:
-            return s.get(Script, command)
+            return s.get(Script, name)
 
-    def remove_script(self, command: str) -> bool:
-        """Remove a script command and its stores from the database.
+    def get_script_triggers(self, script_name: Optional[str] = None) -> list[ScriptTrigger]:
+        """The triggers of a script, or of all scripts (`None`)."""
+        with self._session() as s:
+            statement = select(ScriptTrigger)
+            if script_name is not None:
+                statement = statement.where(ScriptTrigger.script_name == script_name)
+            return list(s.exec(statement).all())
+
+    def get_command_scripts(self) -> list[CommandScript]:
+        """The chat command triggers with their scripts."""
+        with self._session() as s:
+            rows: Final = s.exec(
+                select(ScriptTrigger, Script)
+                .join(Script, col(Script.name) == col(ScriptTrigger.script_name))
+                .where(ScriptTrigger.kind == TriggerKind.COMMAND)
+            ).all()
+            return [CommandScript(command=trigger.argument or "", script=script) for trigger, script in rows]
+
+    def remove_script(self, name: str) -> bool:
+        """Remove a script with its triggers and stores (and the rewards of its reward triggers, but not on Twitch).
 
         Returns:
             `True` if the script was removed, `False` if it didn't exist
         """
         with self._session() as s:
-            script_object: Final = s.get(Script, command)
+            script_object: Final = s.get(Script, name)
             if script_object is None:
                 return False
-            s.delete(script_object)  # CASCADE will delete associated stores
+            s.delete(script_object)  # CASCADE will delete associated triggers and stores
             s.commit()
             return True
 
-    def get_script_store(self, *, script_command: str, store_name: str) -> Optional[ScriptStore]:
-        """Get a specific script store by script command and store name."""
+    def remove_triggers(self, script_name: str, kind: TriggerKind) -> bool:
+        """Removes the script's triggers of this kind, and the script with its stores if it has no other triggers.
+        Returns whether there were any."""
         with self._session() as s:
-            return s.exec(
-                select(ScriptStore).where(
-                    ScriptStore.script_command == script_command,
-                    ScriptStore.store_name == store_name,
-                )
-            ).one_or_none()
+            triggers: Final = s.exec(
+                select(ScriptTrigger).where(ScriptTrigger.script_name == script_name, ScriptTrigger.kind == kind)
+            ).all()
+            for trigger in triggers:
+                self._delete_trigger(s, trigger)
+            s.commit()
+            return bool(triggers)
 
-    def update_script_store_value(self, *, script_command: str, store_name: str, value_json: str) -> None:
+    def get_script_stores(self, script_name: str) -> list[ScriptStore]:
+        with self._session() as s:
+            return list(s.exec(select(ScriptStore).where(ScriptStore.script_name == script_name)).all())
+
+    def get_script_store(self, *, script_name: str, store_name: str) -> Optional[ScriptStore]:
+        """Get a specific script store by script name and store name."""
+        with self._session() as s:
+            return s.get(ScriptStore, (script_name, store_name))
+
+    def update_script_store_value(self, *, script_name: str, store_name: str, value_json: str) -> None:
         """Update the value of a script store."""
         with self._session() as s:
-            store: Final = s.exec(
-                select(ScriptStore).where(
-                    ScriptStore.script_command == script_command,
-                    ScriptStore.store_name == store_name,
-                )
-            ).one_or_none()
-
+            store: Final = s.get(ScriptStore, (script_name, store_name))
             if store is None:
-                raise KeyError(f"ScriptStore '{store_name}' for script '{script_command}' not found")
+                raise KeyError(f"ScriptStore '{store_name}' for script '{script_name}' not found")
 
             store.value_json = value_json
             s.add(store)
             s.commit()
+
+    @staticmethod
+    def _replace_stores(s: Session, script_name: str, stores: Iterable[ScriptStoreData]) -> None:
+        for old_store in s.exec(select(ScriptStore).where(ScriptStore.script_name == script_name)).all():
+            s.delete(old_store)
+        s.flush()
+        s.add_all(_store_rows(script_name, stores))
+
+    @staticmethod
+    def _delete_trigger(s: Session, trigger: ScriptTrigger) -> None:
+        """Deletes the trigger (and its reward), and its script if it has no other trigger. Doesn't commit."""
+        script_name: Final = trigger.script_name
+        s.delete(trigger)
+        s.flush()
+        if s.exec(select(ScriptTrigger).where(ScriptTrigger.script_name == script_name)).first() is None:
+            script_object = s.get(Script, script_name)
+            if script_object is not None:
+                s.delete(script_object)
 
     def add_or_update_twitch_token_set(
         self,
@@ -1163,79 +1276,83 @@ class Database:
             s.commit()
 
     def add_reward_script(self, reward_script: RewardScript, stores: list[ScriptStoreData]) -> None:
+        """Adds a script with a reward trigger (`reward_script.id`), the trigger's reward, and the script's stores."""
         with self._session() as s:
-            s.add(reward_script)
-            for store in stores:
-                s.add(
-                    RewardScriptStore(
-                        reward_script_id=reward_script.id,
-                        store_name=store.store_name,
-                        store_json=store.store_json,
-                        value_json=store.value_json,
-                    )
+            s.add(
+                Script(
+                    name=reward_script.script_name,
+                    source_code=reward_script.source_code,
+                    script_json=reward_script.script_json,
+                    is_code_public=False,
                 )
+            )
+            s.add(ScriptTrigger(id=reward_script.id, script_name=reward_script.script_name, kind=TriggerKind.REWARD))
+            s.flush()
+            s.add(
+                RewardTrigger(
+                    trigger_id=reward_script.id,
+                    **{name: getattr(reward_script, name) for name in _REWARD_SETTINGS},
+                )
+            )
+            s.add_all(_store_rows(reward_script.script_name, stores))
             s.commit()
-            # Keep the object usable after the session (committing expires it).
-            s.refresh(reward_script)
 
     def get_reward_scripts(self) -> list[RewardScript]:
-        """All reward scripts, the oldest first."""
+        """All reward triggers with their scripts, the oldest first."""
         with self._session() as s:
-            return list(s.exec(select(RewardScript).order_by(RewardScript.created_at)).all())  # type: ignore[arg-type]
+            rows: Final = s.exec(
+                select(ScriptTrigger, RewardTrigger, Script)
+                .join(RewardTrigger, col(RewardTrigger.trigger_id) == col(ScriptTrigger.id))
+                .join(Script, col(Script.name) == col(ScriptTrigger.script_name))
+                .order_by(col(RewardTrigger.created_at))
+            ).all()
+            return [_reward_script(trigger, reward, script) for trigger, reward, script in rows]
 
     def get_reward_script(self, reward_script_id: str) -> Optional[RewardScript]:
+        """The reward trigger with this ID, with its script."""
         with self._session() as s:
-            return s.get(RewardScript, reward_script_id)
+            trigger: Final = s.get(ScriptTrigger, reward_script_id)
+            reward: Final = s.get(RewardTrigger, reward_script_id)
+            if trigger is None or reward is None:
+                return None
+            script: Final = s.get(Script, trigger.script_name)
+            return None if script is None else _reward_script(trigger, reward, script)
 
     def update_reward_script(self, reward_script: RewardScript, stores: Optional[list[ScriptStoreData]] = None) -> None:
-        """Saves the changed reward script. With `stores`, its stores are replaced by them."""
+        """Saves the changed reward and the script's code. With `stores`, the script's stores are replaced by them."""
         with self._session() as s:
-            s.merge(reward_script)
+            reward: Final = s.get(RewardTrigger, reward_script.id)
+            script_object: Final = s.get(Script, reward_script.script_name)
+            if reward is None or script_object is None:
+                raise KeyError(f"Reward script '{reward_script.id}' not found")
+            for name in _REWARD_SETTINGS:
+                setattr(reward, name, getattr(reward_script, name))
+            script_object.source_code = reward_script.source_code
+            script_object.script_json = reward_script.script_json
+            s.add(reward)
+            s.add(script_object)
             if stores is not None:
-                for old_store in s.exec(
-                    select(RewardScriptStore).where(RewardScriptStore.reward_script_id == reward_script.id)
-                ).all():
-                    s.delete(old_store)
-                s.flush()
-                for store in stores:
-                    s.add(
-                        RewardScriptStore(
-                            reward_script_id=reward_script.id,
-                            store_name=store.store_name,
-                            store_json=store.store_json,
-                            value_json=store.value_json,
-                        )
-                    )
+                self._replace_stores(s, reward_script.script_name, stores)
             s.commit()
 
     def delete_reward_script(self, reward_script_id: str) -> bool:
-        """Deletes the reward script and its stores. Returns whether it existed."""
+        """Deletes the reward trigger with its reward, and its script (with the stores) unless the script has other
+        triggers. Returns whether the trigger existed."""
         with self._session() as s:
-            reward_script: Final = s.get(RewardScript, reward_script_id)
-            if reward_script is None:
+            trigger: Final = s.get(ScriptTrigger, reward_script_id)
+            if trigger is None or trigger.kind != TriggerKind.REWARD:
                 return False
-            s.delete(reward_script)
+            self._delete_trigger(s, trigger)
             s.commit()
             return True
 
-    def get_reward_script_stores(self, reward_script_id: str) -> list[RewardScriptStore]:
+    def get_reward_script_stores(self, reward_script_id: str) -> list[ScriptStore]:
+        """The stores of the script of the reward trigger."""
         with self._session() as s:
-            return list(
-                s.exec(select(RewardScriptStore).where(RewardScriptStore.reward_script_id == reward_script_id)).all()
-            )
-
-    def get_reward_script_store(self, *, reward_script_id: str, store_name: str) -> Optional[RewardScriptStore]:
-        with self._session() as s:
-            return s.get(RewardScriptStore, (reward_script_id, store_name))
-
-    def update_reward_script_store_value(self, *, reward_script_id: str, store_name: str, value_json: str) -> None:
-        with self._session() as s:
-            store: Final = s.get(RewardScriptStore, (reward_script_id, store_name))
-            if store is None:
-                raise KeyError(f"Store '{store_name}' of reward script '{reward_script_id}' not found")
-            store.value_json = value_json
-            s.add(store)
-            s.commit()
+            trigger: Final = s.get(ScriptTrigger, reward_script_id)
+            if trigger is None:
+                return []
+            return list(s.exec(select(ScriptStore).where(ScriptStore.script_name == trigger.script_name)).all())
 
     def get_twitch_channel_connection(self) -> Optional[TwitchChannelConnection]:
         with self._session() as s:

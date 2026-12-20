@@ -26,6 +26,7 @@ from chatbot2k.scripting_engine.environment import RedemptionContext
 from chatbot2k.scripting_engine.environment import RedemptionDecision
 from chatbot2k.scripting_engine.environment import RedemptionDecisionKind
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.data_types import ListType
 from chatbot2k.scripting_engine.types.data_types import NumberType
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
@@ -686,6 +687,29 @@ class _TimestampFunction(BuiltinFunction):
 
 
 @final
+class _TriggerFunction(BuiltinFunction):
+    """Which kind of trigger started the run: 'command' or 'reward' (later e.g. 'event:follow'). Scripts called by
+    other scripts get the trigger of the script that started the run."""
+
+    @property
+    @override
+    def name(self) -> str:
+        return "trigger"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 0
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        trigger: Final = context.environment.trigger
+        if trigger is None:
+            raise ExecutionError("'trigger' is not available here.")
+        return trigger
+
+
+@final
 class _DateFunction(BuiltinFunction):
     """Builtin function that returns the current date formatted according to a given format string."""
 
@@ -1026,6 +1050,7 @@ _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _RandomFunction(),
     _TimestampFunction(),
     _DateFunction(),
+    _TriggerFunction(),
     _ReadFileFunction(),
     _ChatSendFunction(),
     _TtsSayFunction(),
@@ -1043,7 +1068,7 @@ _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _RedemptionDecisionFunction(RedemptionDecisionKind.REFUND),
 ]
 
-# Functions that only reward scripts may call. The static checks reject them in other scripts.
+# Functions that only reward scripts may call (see `FUNCTION_TRIGGER_KINDS`).
 REWARD_SCRIPT_ONLY_FUNCTIONS: Final = frozenset(
     {
         "tts_say",
@@ -1058,6 +1083,11 @@ REWARD_SCRIPT_ONLY_FUNCTIONS: Final = frozenset(
         "moderator_review",
     }
 )
+# The functions that only scripts with certain triggers may call, with those kinds of triggers. The static checks allow
+# such a function only if every trigger of the script allows it. Every other function may be called by all scripts.
+FUNCTION_TRIGGER_KINDS: Final[dict[str, frozenset[TriggerKind]]] = {
+    name: frozenset({TriggerKind.REWARD}) for name in REWARD_SCRIPT_ONLY_FUNCTIONS
+}
 # A reward script must call exactly one of these, exactly once, on every path.
 REDEMPTION_DECISION_FUNCTIONS: Final = frozenset({"redeem_fulfill", "redeem_refund"})
 

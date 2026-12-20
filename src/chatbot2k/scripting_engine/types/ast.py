@@ -1,4 +1,5 @@
 import logging
+from enum import StrEnum
 from typing import Annotated
 from typing import Final
 from typing import Optional
@@ -26,6 +27,16 @@ logger: Final = logging.getLogger(__name__)
 
 
 @final
+class ScriptPermission(StrEnum):
+    """Who may run a script from chat (`PERMISSION moderator;`). Only runs from chat check it: scripts called by other
+    scripts, and scripts started by other triggers (e.g. a reward), ignore it."""
+
+    VIEWER = "viewer"
+    MODERATOR = "moderator"
+    BROADCASTER = "broadcaster"
+
+
+@final
 class Store(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -49,6 +60,8 @@ class Script(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     name: str  # Usually the name of the command, e.g. "!run".
+    # Saved scripts from before the declaration existed have none: they are viewer scripts.
+    permission: ScriptPermission = ScriptPermission.VIEWER
     stores: Annotated[list[Store], Field(default_factory=list)]  # Maybe empty.
     parameters: Annotated[list[Parameter], Field(default_factory=list)]  # Maybe empty.
     statements: Annotated[list[Statement], AfterValidator(is_not_empty)]

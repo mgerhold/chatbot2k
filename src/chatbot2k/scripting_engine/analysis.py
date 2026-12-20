@@ -1,14 +1,15 @@
 """Static checks of scripts, run before a script is saved."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Final
 from typing import Optional
 from typing import final
 
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
+from chatbot2k.scripting_engine.types.builtins import FUNCTION_TRIGGER_KINDS
 from chatbot2k.scripting_engine.types.builtins import REDEMPTION_DECISION_FUNCTIONS
-from chatbot2k.scripting_engine.types.builtins import REWARD_SCRIPT_ONLY_FUNCTIONS
 from chatbot2k.scripting_engine.types.expressions import BinaryOperationExpression
 from chatbot2k.scripting_engine.types.expressions import BinaryOperator
 from chatbot2k.scripting_engine.types.expressions import BoolLiteralExpression
@@ -34,13 +35,8 @@ from chatbot2k.scripting_engine.types.statements import PrintStatement
 from chatbot2k.scripting_engine.types.statements import Statement
 from chatbot2k.scripting_engine.types.statements import VariableDefinitionStatement
 
-
-@final
-class ScriptKind(StrEnum):
-    # A script behind a chat command (or called by another script).
-    COMMAND = "command"
-    # A script that runs when a channel point reward is redeemed.
-    REWARD = "reward"
+# The former name of `TriggerKind`, from when a script had exactly one kind.
+ScriptKind = TriggerKind
 
 
 @final
@@ -68,33 +64,52 @@ _ONCE: Final = _DecisionCount(1, 1)
 _DECISION_FUNCTIONS_TEXT: Final = "'redeem_fulfill'() or 'redeem_refund'(reason)"
 
 
-def check_script(script: Script, kind: ScriptKind) -> list[str]:
+def check_script(script: Script, triggers: TriggerKind | Iterable[TriggerKind]) -> list[str]:
     """
-    Returns the problems found in the script (empty if there are none).
+    Returns the problems found in the script (empty if there are none). `triggers` are the kinds of the script's
+    triggers (one, or several).
 
-    - A command script must not call the functions that only reward scripts may call.
+    - A built-in function that only some kinds of triggers allow (`FUNCTION_TRIGGER_KINDS`, e.g. the 'redeem_...'
+      functions of rewards) may only be called if every trigger of the script allows it.
     - A reward script must decide about its redemption exactly once on every path: by calling
       'redeem_fulfill'() or 'redeem_refund'(reason). The check only sees calls by a literal name;
       calls with a computed name are rejected at runtime, and so are decisions inside called
       scripts and evaluated code.
     - The initial values of stores must not call any of these functions.
     """
+    kinds: Final = frozenset({triggers}) if isinstance(triggers, TriggerKind) else frozenset(triggers)
     problems: Final[list[str]] = []
-    reward_only_calls: Final = set[str]()
+    restricted_calls: Final = set[str]()
     for store in script.stores:
-        store_calls = _called_functions(store.value) & REWARD_SCRIPT_ONLY_FUNCTIONS
+        store_calls = _called_functions(store.value) & FUNCTION_TRIGGER_KINDS.keys()
         problems.extend(
             f"The initial value of store '{store.name}' must not call '{name}'." for name in sorted(store_calls)
         )
     for statement in script.statements:
-        reward_only_calls.update(_called_functions(_statement_expression(statement)) & REWARD_SCRIPT_ONLY_FUNCTIONS)
+        restricted_calls.update(_called_functions(_statement_expression(statement)) & FUNCTION_TRIGGER_KINDS.keys())
 
-    match kind:
-        case ScriptKind.COMMAND:
-            problems.extend(f"'{name}' can only be used in reward scripts." for name in sorted(reward_only_calls))
-        case ScriptKind.REWARD:
-            problems.extend(_check_decisions(script))
+    for name in sorted(restricted_calls):
+        allowed = FUNCTION_TRIGGER_KINDS[name]
+        if not kinds or not kinds <= allowed:
+            problems.append(_not_allowed_message(name, allowed, kinds))
+    if TriggerKind.REWARD in kinds:
+        problems.extend(_check_decisions(script))
     return problems
+
+
+def _not_allowed_message(name: str, allowed: frozenset[TriggerKind], kinds: frozenset[TriggerKind]) -> str:
+    allowed_text: Final = " and ".join(sorted(_SCRIPT_NOUNS[kind] for kind in allowed))
+    if len(kinds) <= 1:
+        return f"'{name}' can only be used in {allowed_text}."
+    others: Final = ", ".join(sorted(kind.value for kind in kinds - allowed))
+    return f"'{name}' can only be used in {allowed_text}, and this script also has other triggers ({others})."
+
+
+# How the problems name the scripts with a kind of trigger.
+_SCRIPT_NOUNS: Final = {
+    TriggerKind.COMMAND: "chat command scripts",
+    TriggerKind.REWARD: "reward scripts",
+}
 
 
 def reads_text_out(script: Script) -> bool:

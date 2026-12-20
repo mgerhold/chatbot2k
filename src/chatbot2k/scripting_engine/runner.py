@@ -22,6 +22,7 @@ from chatbot2k.scripting_engine.environment import RedemptionContext
 from chatbot2k.scripting_engine.environment import RedemptionDecision
 from chatbot2k.scripting_engine.environment import ScriptRunLimiter
 from chatbot2k.scripting_engine.stores import BasicPersistentStore
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 
@@ -143,6 +144,7 @@ async def run_reward_script(
         budget=ExecutionBudget(max_steps=max_steps),
         redemption=context,
         trace=trace,
+        trigger=TriggerKind.REWARD,
     )
     try:
         output: Final = await run_script(

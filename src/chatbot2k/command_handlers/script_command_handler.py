@@ -15,7 +15,9 @@ from chatbot2k.scripting_engine.environment import ExecutionBudget
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.runner import ScriptTimeoutError
 from chatbot2k.scripting_engine.runner import run_script
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
+from chatbot2k.scripting_engine.types.ast import ScriptPermission
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
@@ -42,9 +44,20 @@ def script_max_steps(database: Database) -> int:
     return int(steps_string)
 
 
+def permission_level_of(permission: ScriptPermission) -> PermissionLevel:
+    match permission:
+        case ScriptPermission.VIEWER:
+            return PermissionLevel.VIEWER
+        case ScriptPermission.MODERATOR:
+            return PermissionLevel.MODERATOR
+        case ScriptPermission.BROADCASTER:
+            return PermissionLevel.ADMIN
+
+
 @final
 class ScriptCommandHandler(CommandHandler):
-    """Command handler that executes a stored script."""
+    """Command handler that executes a stored script: one chat command trigger of the script (`name` is the
+    command)."""
 
     def __init__(
         self,
@@ -53,8 +66,11 @@ class ScriptCommandHandler(CommandHandler):
         name: str,
         script_json: str,
         call_script: ScriptCaller,
+        script_name: Optional[str] = None,
     ) -> None:
         super().__init__(app_state, name=name)
+        # The name of the script (`Script.name`), if not the same as the command.
+        self.script_name: Final = name if script_name is None else script_name
         # Deserialize the script from JSON.
         self._script: Final = Script.model_validate_json(script_json)
         self._persistent_store: Final = DatabasePersistentStore(app_state.database)
@@ -77,6 +93,7 @@ class ScriptCommandHandler(CommandHandler):
             persistent_store=self._persistent_store,
             effects=LiveEffects(send_chat_message=send_chat_message, tts_player=self._app_state.tts_player),
             budget=ExecutionBudget(max_steps=script_max_steps(self._app_state.database)),
+            trigger=TriggerKind.COMMAND,
         )
         start_time: Final = time.monotonic()
         try:
@@ -101,7 +118,8 @@ class ScriptCommandHandler(CommandHandler):
     @property
     @override
     def min_required_permission_level(self) -> PermissionLevel:
-        return PermissionLevel.VIEWER
+        """The script's declaration (`PERMISSION moderator;`). Only runs from chat check it."""
+        return permission_level_of(self._script.permission)
 
     @property
     @override

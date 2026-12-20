@@ -35,13 +35,13 @@ from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.redemptions import RequestReview
 from chatbot2k.reward_scripts import RewardScriptForm
 from chatbot2k.reward_scripts import RewardScriptService
+from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import PreviewEffects
 from chatbot2k.scripting_engine.effects import TtsEffect
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.environment import Redemption
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
-from chatbot2k.scripting_engine.reward_script_store import RewardScriptPersistentStore
 from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
@@ -50,7 +50,6 @@ from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.types import TtsLanguage
 from test.fake_twitch_moderation import FakeTwitchModerationApi
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
-from test.mock_store import MockStore
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 
 _NOW: Final = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
@@ -298,7 +297,7 @@ async def test_the_reward_script_keeps_its_stores(setup: _Setup) -> None:
     setup.redeem(reward_script, "redemption-2")
     await setup.handler.wait_until_idle()
 
-    store: Final = RewardScriptPersistentStore(setup.database, reward_script.id, MockStore())
+    store: Final = DatabasePersistentStore(setup.database)
     key: Final = StoreKey(reward_script_name(reward_script.id), "count")
     assert store.read_values({key}) == {key: NumberValue(value=2)}
 
