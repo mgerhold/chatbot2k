@@ -17,8 +17,10 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands as commands_routes
+from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
@@ -61,10 +63,12 @@ def app_state(tmp_path: Path) -> Iterator[_AppState]:
 def _make_client(app_state: _AppState, *, pending_clips_count: int = 4) -> TestClient:
     app = FastAPI()
     app.include_router(admin.router)
+    app.include_router(moderation.router)
     app.include_router(viewer.router)
     app.include_router(commands_routes.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
+    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",
@@ -136,7 +140,7 @@ def test_overview_shows_the_soundboard_status(app_state: _AppState) -> None:
 
     switch = find_by_test_id(response.text, "soundboard-switch")
     assert "checked" not in switch
-    assert switch["data-url"] == "/admin/soundboard/enabled"
+    assert switch["data-url"] == "/moderation/soundboard/enabled"
     assert "Soundboard Disabled" in _visible_text(response.text)
 
 
@@ -150,13 +154,13 @@ def test_singular_pending_clip(app_state: _AppState) -> None:
     ("url", "handler", "method", "message"),
     [
         (
-            "/admin/entrance-sounds/reset-session",
+            "/moderation/entrance-sounds/reset-session",
             "entrance_sound_handler",
             "reset_entrance_sounds_session",
             "Entrance sounds can play again this session.",
         ),
         (
-            "/admin/automatic-shoutouts/reset-session",
+            "/moderation/automatic-shoutouts/reset-session",
             "automatic_shoutout_handler",
             "reset_automatic_shoutouts_session",
             "Automatic shoutouts can trigger again this session.",
@@ -183,10 +187,10 @@ def test_session_reset_with_htmx_closes_the_dialog_and_shows_a_toast(
 @pytest.mark.parametrize(
     ("url", "query", "location"),
     [
-        ("/admin/entrance-sounds/reset-session", "?return_to=overview", "/admin/"),
-        ("/admin/entrance-sounds/reset-session", "", "/admin/entrance-sounds"),
-        ("/admin/automatic-shoutouts/reset-session", "?return_to=overview", "/admin/"),
-        ("/admin/automatic-shoutouts/reset-session", "", "/admin/automatic-shoutouts"),
+        ("/moderation/entrance-sounds/reset-session", "?return_to=overview", "/admin/"),
+        ("/moderation/entrance-sounds/reset-session", "", "/admin/entrance-sounds"),
+        ("/moderation/automatic-shoutouts/reset-session", "?return_to=overview", "/admin/"),
+        ("/moderation/automatic-shoutouts/reset-session", "", "/admin/automatic-shoutouts"),
     ],
 )
 def test_session_reset_without_htmx_redirects_back(app_state: _AppState, url: str, query: str, location: str) -> None:

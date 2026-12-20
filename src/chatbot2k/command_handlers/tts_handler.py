@@ -8,6 +8,7 @@ from chatbot2k.app_state import AppState
 from chatbot2k.channel_rewards import LiveTwitchRewardsApi
 from chatbot2k.channel_rewards import TwitchRewardsApi
 from chatbot2k.command_handlers.command_handler import CommandHandler
+from chatbot2k.moderator_activity import Moderator
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.tts_switch import TtsSwitch
 from chatbot2k.tts_switch import TtsSwitchResult
@@ -41,7 +42,7 @@ class TtsHandler(CommandHandler):
         if len(chat_command.arguments) < 1:
             return None
         switch: Final = TtsSwitch.of(self._app_state, self._rewards_api())
-        by: Final = f"{chat_command.source_message.sender_name} (chat)"
+        by: Final = Moderator.in_chat(chat_command.source_message.sender_name)
         match chat_command.arguments[0].lower():
             case TtsHandler._OFF_COMMAND:
                 result = await switch.set_enabled(False, by=by)

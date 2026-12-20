@@ -18,6 +18,7 @@ from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.routes import admin
@@ -91,6 +92,7 @@ def client(app_state: _AppState, twitch: FakeTwitchRewardsApi) -> TestClient:
     service: Final = RewardScriptService(database=app_state.database, rewards_api=twitch, app_state=_app_state())
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
+    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
     app.dependency_overrides[admin_reward_scripts.get_reward_script_service] = lambda: service
     app.dependency_overrides[admin_reward_scripts.get_rewards_api] = lambda: twitch
     app.dependency_overrides[get_common_context] = lambda: CommonContext(

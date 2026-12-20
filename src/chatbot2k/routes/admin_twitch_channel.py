@@ -137,6 +137,7 @@ async def admin_twitch_channel(
         notice=None if known_result is None else _notice(known_result, connection.channel),
         # Behind the reverse proxy, the request's own URL can have the wrong scheme or host.
         callback_url=f"https://<your domain>{request.app.url_path_for('twitch_channel_callback')}",
+        missing_optional_scopes=list(connection.missing_optional_scopes()),
     )
     return templates.TemplateResponse(request=request, name="admin/twitch_channel.html", context=context.model_dump())
 

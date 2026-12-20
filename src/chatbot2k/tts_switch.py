@@ -22,6 +22,8 @@ from chatbot2k.channel_rewards import TwitchRewardsError
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.moderation.reviews import ReviewBoard
+from chatbot2k.moderator_activity import Moderator
+from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.tts.state import is_tts_enabled
@@ -67,16 +69,16 @@ class TtsSwitch:
     def is_enabled(self) -> bool:
         return is_tts_enabled(self._database)
 
-    async def skip(self, *, by: str) -> bool:
+    async def skip(self, *, by: Moderator) -> bool:
         """Stops the text being read out. Returns `False` if no text is being read out."""
-        skipped: Final = await self._tts_player.skip()
+        skipped: Final = await self._tts_player.skip(by=by.name)
         if skipped:
-            logger.info(f"{by} skipped the text being read out.")
+            record_moderator_activity(self._database, by, "skipped the TTS text being read out")
         return skipped
 
-    async def set_enabled(self, enabled: bool, *, by: str) -> TtsSwitchResult:
+    async def set_enabled(self, enabled: bool, *, by: Moderator) -> TtsSwitchResult:
         """Turns TTS on or off (also if it already is, e.g. to try pausing the rewards again)."""
-        logger.info(f"{by} turned TTS {'on' if enabled else 'off'}.")
+        record_moderator_activity(self._database, by, f"turned TTS {'on' if enabled else 'off'}")
         self._database.store_configuration_setting(ConfigurationSettingKind.TTS_ENABLED, str(enabled).lower())
         await self._tts_player.set_enabled(enabled)
         if not enabled:

@@ -21,8 +21,10 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands
+from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
@@ -49,6 +51,7 @@ def _client(database: Database, oauth: FakeTwitchOAuth | None) -> TestClient:
     app = FastAPI()
     app.include_router(commands.router)
     app.include_router(admin.router)
+    app.include_router(moderation.router)
     app.include_router(viewer.router)
     app_state: Final = SimpleNamespace(
         database=database,
@@ -60,6 +63,7 @@ def _client(database: Database, oauth: FakeTwitchOAuth | None) -> TestClient:
     )
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
+    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",
@@ -143,6 +147,27 @@ def test_connect(client: TestClient, database: Database) -> None:
     assert database.get_twitch_channel_connection() is not None
     # The EventSub subscriptions are set up again, now with the channel point redemptions.
     assert app_state_of(client).monitored_channels_changed.is_set()
+
+
+def test_an_older_connection_is_asked_to_reconnect_for_the_moderator_check(
+    client: TestClient, oauth: FakeTwitchOAuth
+) -> None:
+    # Connected without `moderation:read` (asked for since #320): everything works, the page suggests reconnecting.
+    assert _callback(client, code="good-code", state=_start_connecting(client)) == "connected"
+    html: Final = client.get(_PAGE).text
+    assert find_by_test_id(html, "twitch-channel-status")["data-state"] == "connected"
+    assert "moderation:read" in html.split('data-testid="missing-optional-scopes"', 1)[1]
+    assert f'href="{_PAGE}/connect"' in html
+
+    oauth.codes["new-code"] = TokenInfo(
+        user_id="42",
+        login="streamer",
+        scopes=frozenset({"channel:manage:redemptions", "channel:read:redemptions", "moderation:read"}),
+    )
+    assert _callback(client, code="new-code", state=_start_connecting(client)) == "connected"
+    reconnected: Final = client.get(_PAGE).text
+    assert 'data-testid="missing-optional-scopes"' not in reconnected
+    assert f'href="{_PAGE}/connect"' not in reconnected
 
 
 def test_connect_sends_the_broadcaster_to_twitch_with_a_state_cookie(client: TestClient) -> None:

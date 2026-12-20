@@ -509,7 +509,7 @@ async def test_an_uncertain_text_waits_for_a_moderator_who_allows_it(setup: _Set
     assert setup.chat == ["@streamer Viewer's “Read my message” waits: https://bot.example/moderation/reviews"]
     assert setup.effects == []
 
-    assert setup.review_board.decide("redemption-1", allow=True)
+    assert setup.review_board.decide("redemption-1", allow=True, by="A_Mod")
     await setup.handler.wait_until_idle()
 
     # The allowed text passes the check of 'tts_say', also as part of a longer text.
@@ -519,6 +519,8 @@ async def test_an_uncertain_text_waits_for_a_moderator_who_allows_it(setup: _Set
     record: Final = setup.record()
     assert record.status == RedemptionStatus.FULFILLED
     assert record.review_decision == ReviewDecision.ALLOWED
+    # Shown in the list of recent redemptions (#320).
+    assert record.review_decided_by == "A_Mod"
     assert record.review_deadline is None
 
 

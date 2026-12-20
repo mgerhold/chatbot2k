@@ -34,6 +34,11 @@ logger: Final = logging.getLogger(__name__)
 # On Twitch, `channel:manage:redemptions` also allows reading rewards and redemptions, but twitchAPI insists on
 # `channel:read:redemptions` for reading them (e.g. `get_custom_reward`), so both are requested.
 REQUIRED_SCOPES: Final = (AuthScope.CHANNEL_READ_REDEMPTIONS, AuthScope.CHANNEL_MANAGE_REDEMPTIONS)
+# Requested as well, but the channel stays connected without them (e.g. a connection made before they were added):
+# the features that need them fall back or tell the broadcaster to reconnect. `moderation:read` lets the bot check
+# who moderates the channel (see `chatbot2k.moderators`).
+OPTIONAL_SCOPES: Final = (AuthScope.MODERATION_READ,)
+REQUESTED_SCOPES: Final = (*REQUIRED_SCOPES, *OPTIONAL_SCOPES)
 
 VALIDATION_INTERVAL_SECONDS: Final = 60 * 60
 
@@ -92,7 +97,7 @@ class LiveTwitchOAuth(TwitchOAuth):
                 "response_type": "code",
                 "client_id": self._client_id,
                 "redirect_uri": self._redirect_uri,
-                "scope": " ".join(scope.value for scope in REQUIRED_SCOPES),
+                "scope": " ".join(scope.value for scope in REQUESTED_SCOPES),
                 "state": state,
                 # Always ask, so the broadcaster can switch accounts (e.g. when logged in as the bot).
                 "force_verify": "true",
@@ -371,6 +376,18 @@ class ChannelConnectionManager:
         if connection is not None and connection.error is None:
             self._mark_needs_reconnect(connection, reason)
 
+    def has_scope(self, scope: AuthScope) -> bool:
+        """Whether the channel is connected and the broadcaster granted `scope` (one of `OPTIONAL_SCOPES`, say)."""
+        status: Final = self.status()
+        return status.state == ChannelConnectionState.CONNECTED and scope.value in status.scopes
+
+    def missing_optional_scopes(self) -> tuple[str, ...]:
+        """The optional permissions a connected channel lacks: reconnecting grants them."""
+        status: Final = self.status()
+        if status.state != ChannelConnectionState.CONNECTED:
+            return ()
+        return tuple(scope.value for scope in OPTIONAL_SCOPES if scope.value not in status.scopes)
+
     async def get_twitch(self) -> Twitch:
         """A Twitch API client authorized by the broadcaster. Raises `ChannelNotConnectedError`."""
         async with self._lock:
@@ -393,8 +410,12 @@ class ChannelConnectionManager:
                 self._database.save_twitch_channel_connection(stored)
 
             twitch.user_auth_refresh_callback = on_refresh
+            granted: Final = set(connection.scopes.split())
             await twitch.set_user_authentication(
-                connection.access_token, list(REQUIRED_SCOPES), connection.refresh_token, validate=False
+                connection.access_token,
+                [scope for scope in REQUESTED_SCOPES if scope.value in granted],
+                connection.refresh_token,
+                validate=False,
             )
             self._twitch = twitch
             return twitch

@@ -52,6 +52,12 @@
         {%- if state == "needs_reconnect" %}
         {{ alert("The connection stopped working", error ~ " Features that need it are paused until you connect again.", tone="danger") }}
         {%- endif %}
+        {%- if missing_optional_scopes %}
+        <div data-testid="missing-optional-scopes">{{ alert("Reconnect to give the bot a new permission",
+            "The bot now also asks for: " ~ (missing_optional_scopes | join(", ")) ~ ". With it, the bot checks who "
+            ~ "moderates your channel, so moderators who log in with Discord can use the moderator area as well. "
+            ~ "Everything else keeps working meanwhile.", tone="info") }}</div>
+        {%- endif %}
         <dl class="grid gap-3 sm:grid-cols-2" data-testid="twitch-channel-details">
             {%- for detail in details %}
             <div class="flex min-w-0 flex-col gap-1">
@@ -61,7 +67,7 @@
             {%- endfor %}
         </dl>
         <div class="flex flex-wrap gap-3">
-            {%- if state == "needs_reconnect" %}
+            {%- if state == "needs_reconnect" or missing_optional_scopes %}
             {{ button("Reconnect", variant="primary", href=request.app.url_path_for("connect_twitch_channel")) }}
             {%- endif %}
             {{ button("Disconnect", variant="danger", attrs={"data-dialog-open": "disconnect-twitch-channel-dialog",

@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncGenerator
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Final
@@ -193,6 +194,9 @@ class E2EAppState:
         self.is_signed_in = True
         # Who is signed in; `None`: the broadcaster, with Twitch (e.g. a Discord login for the privacy page).
         self.viewer: Optional[Viewer] = None
+        # Whether `viewer` moderates the channel (not the broadcaster): the moderator area is open to them, the admin
+        # area isn't.
+        self.is_viewer_a_moderator = False
         # Discord's writable text channels (None: Discord isn't reachable).
         self.discord_text_channels: Optional[list[str]] = ["general", "stream-alerts"]
         self.monitored_channels_changed: Final = asyncio.Event()
@@ -220,6 +224,7 @@ class E2EAppState:
         self.dictionary_entries = {}
         self.is_signed_in = True
         self.viewer = None
+        self.is_viewer_a_moderator = False
         self.command_queue = asyncio.Queue()
         self.discord_text_channels = ["general", "stream-alerts"]
         self.tts_audio_store = TtsAudioStore()
@@ -283,8 +288,8 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.mount("/static/soundboard", StaticFiles(directory=clips_directory), name="clips")
     app.mount("/static", StaticFiles(directory=static_directory), name="static")
     app.dependency_overrides[get_app_state] = lambda: app_state
-    app.dependency_overrides[get_broadcaster_user] = lambda: BROADCASTER
-    app.dependency_overrides[get_moderator_user] = lambda: BROADCASTER
+    app.dependency_overrides[get_broadcaster_user] = lambda: _broadcaster(app_state)
+    app.dependency_overrides[get_moderator_user] = lambda: _moderator(app_state)
     app.dependency_overrides[get_authenticated_user] = lambda: _twitch_account(app_state)
     app.dependency_overrides[get_authenticated_viewer] = lambda: signed_in_viewer(app_state)
     app.dependency_overrides[get_common_context] = lambda: common_context(app_state)
@@ -315,6 +320,18 @@ def signed_in_viewer(app_state: E2EAppState) -> Viewer:
     )
 
 
+def _broadcaster(app_state: E2EAppState) -> UserInfo:
+    if app_state.is_viewer_a_moderator:
+        raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail="Broadcaster access required")
+    return BROADCASTER
+
+
+def _moderator(app_state: E2EAppState) -> UserInfo:
+    if app_state.is_viewer_a_moderator:
+        return _twitch_account(app_state)
+    return BROADCASTER
+
+
 def _twitch_account(app_state: E2EAppState) -> UserInfo:
     twitch: Final = signed_in_viewer(app_state).twitch
     if twitch is None:
@@ -332,6 +349,7 @@ def common_context(app_state: E2EAppState) -> CommonContext:
         viewer=viewer,
         profile_image_url=None,
         is_broadcaster=app_state.is_signed_in and app_state.viewer is None,
+        is_moderator=app_state.is_signed_in and (app_state.viewer is None or app_state.is_viewer_a_moderator),
         connectable_platform=(
             None
             if viewer is None

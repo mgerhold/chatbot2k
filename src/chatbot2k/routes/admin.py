@@ -10,6 +10,7 @@ from typing import NamedTuple
 from typing import Optional
 from typing import Self
 from typing import final
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import APIRouter
@@ -37,7 +38,10 @@ from chatbot2k.database.tables import SoundboardCommand as DbSoundboardCommand
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.dependencies import get_templates
+from chatbot2k.moderator_activity import Moderator
+from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.routes import admin_components
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import admin_text_moderation
@@ -105,6 +109,9 @@ from chatbot2k.utils.twitch import get_twitch_user_info_by_ids
 from chatbot2k.utils.twitch import get_twitch_user_info_by_logins
 
 router: Final = APIRouter(prefix="/admin", dependencies=[Depends(get_broadcaster_user)])
+# What moderators can do as well (#320): served under /moderation, which checks the permission (see
+# `chatbot2k.routes.moderation`). The broadcaster's pages use these routes, too.
+moderator_router: Final = APIRouter()
 
 logger: Final = logging.getLogger(__name__)
 
@@ -281,7 +288,13 @@ def _session_reset_response(
     """The answer to a session reset. With htmx: closes the confirmation dialog and shows a toast. Without:
     redirects back to the page the reset came from (the overview or the section's own page)."""
     if not is_htmx_request(request):
-        target: Final = "admin_overview" if return_to == "overview" else section_route
+        target: Final = (
+            "admin_overview"
+            if return_to == "overview"
+            else "moderation_dashboard"
+            if return_to == "moderation"
+            else section_route
+        )
         return RedirectResponse(request.url_for(target), status_code=303)
     response: Final = Response(status_code=200)
     close_dialogs(response)
@@ -1570,13 +1583,19 @@ class _SetSoundboardEnabledRequest(BaseModel):
     is_enabled: bool
 
 
-@router.post("/soundboard/enabled", name="set_soundboard_enabled")
+@moderator_router.post("/soundboard/enabled", name="set_soundboard_enabled")
 async def set_soundboard_enabled(
     request_data: _SetSoundboardEnabledRequest,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
 ) -> Response:
     """Enable or disable the soundboard, notifying any connected listeners of the change."""
     app_state.is_soundboard_enabled = request_data.is_enabled
+    record_moderator_activity(
+        app_state.database,
+        Moderator.on_the_web(moderator),
+        f"turned the soundboard {'on' if request_data.is_enabled else 'off'}",
+    )
     return Response(status_code=200)
 
 
@@ -1598,14 +1617,14 @@ def _get_pending_clip(app_state: AppState, clip_id: int) -> Optional[PendingSoun
     return next((clip for clip in app_state.database.get_all_pending_soundboard_clips() if clip.id == clip_id), None)
 
 
-@router.get("/pending-clips", name="admin_pending_clips")
-async def admin_pending_clips(
+def _pending_clips_page(
     request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    app_state: AppState,
+    templates: Jinja2Templates,
+    common_context: CommonContext,
+    *,
+    for_moderators: bool,
 ) -> Response:
-    """Admin dashboard page for reviewing pending soundboard clips."""
     # Oldest first: the queue is reviewed in the order the clips were suggested.
     pending_clips: Final = [
         to_pending_clip(clip)
@@ -1618,6 +1637,8 @@ async def admin_pending_clips(
         active_page=AdminDashboardActivePage.PENDING_CLIPS,
         pending_clips=pending_clips,
         existing_commands=_existing_command_names(app_state),
+        layout="moderation/base.html" if for_moderators else "admin/base.html",
+        eyebrow="Moderators / Clip review" if for_moderators else "Broadcaster / Clip review",
     )
 
     return templates.TemplateResponse(
@@ -1625,6 +1646,28 @@ async def admin_pending_clips(
         name="admin/pending_clips.html",
         context=context.model_dump(),
     )
+
+
+@router.get("/pending-clips", name="admin_pending_clips")
+async def admin_pending_clips(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """Admin dashboard page for reviewing pending soundboard clips."""
+    return _pending_clips_page(request, app_state, templates, common_context, for_moderators=False)
+
+
+@moderator_router.get("/pending-clips", name="moderation_pending_clips")
+async def moderation_pending_clips(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """The same page in the moderator area."""
+    return _pending_clips_page(request, app_state, templates, common_context, for_moderators=True)
 
 
 def _pending_clip_reviewed_response(
@@ -1691,11 +1734,23 @@ def _clip_already_reviewed(request: Request, app_state: AppState, templates: Jin
     )
 
 
-@router.post("/pending-clips/approve/{clip_id}", name="approve_pending_clip")
+def _back_to_pending_clips(request: Request) -> Response:
+    """Without htmx: back to the page the review came from (the broadcaster's or the moderators')."""
+    referer: Final = urlparse(request.headers.get("referer", "")).path
+    target: Final = (
+        "admin_pending_clips"
+        if referer == request.app.url_path_for("admin_pending_clips")
+        else "moderation_pending_clips"
+    )
+    return RedirectResponse(request.url_for(target), status_code=303)
+
+
+@moderator_router.post("/pending-clips/approve/{clip_id}", name="approve_pending_clip")
 async def approve_pending_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
     clip_id: int,
     command_name: Annotated[str, Form()] = "",
 ) -> Response:
@@ -1748,6 +1803,12 @@ async def approve_pending_clip(
         raise HTTPException(status_code=404, detail=str(e)) from e
 
     app_state.reload_command_handlers()
+    record_moderator_activity(
+        app_state.database,
+        Moderator.on_the_web(moderator),
+        f"approved the clip !{command_name}"
+        + ("" if command_name == pending_clip.name else f" (suggested as !{pending_clip.name})"),
+    )
 
     await notify_user(
         twitch_user_id=pending_clip.uploader_twitch_id,
@@ -1771,7 +1832,7 @@ async def approve_pending_clip(
     )
 
     if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("admin_pending_clips"), status_code=303)
+        return _back_to_pending_clips(request)
     return _pending_clip_reviewed_response(
         request,
         app_state,
@@ -1781,11 +1842,12 @@ async def approve_pending_clip(
     )
 
 
-@router.post("/pending-clips/reject/{clip_id}", name="reject_pending_clip")
+@moderator_router.post("/pending-clips/reject/{clip_id}", name="reject_pending_clip")
 async def reject_pending_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
     clip_id: int,
     reason: Annotated[str, Form(max_length=MAX_REJECTION_REASON_LENGTH)] = "",
 ) -> Response:
@@ -1821,9 +1883,12 @@ async def reject_pending_clip(
         app_state.database.remove_pending_soundboard_clip(id_=clip_id)
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
+    record_moderator_activity(
+        app_state.database, Moderator.on_the_web(moderator), f"rejected the clip !{pending_clip.name}"
+    )
 
     if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("admin_pending_clips"), status_code=303)
+        return _back_to_pending_clips(request)
     return _pending_clip_reviewed_response(
         request,
         app_state,
@@ -2123,13 +2188,17 @@ async def delete_entrance_sound(
     )
 
 
-@router.post("/entrance-sounds/reset-session", name="reset_entry_sounds_session")
+@moderator_router.post("/entrance-sounds/reset-session", name="reset_entry_sounds_session")
 async def reset_entry_sounds_session(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
     return_to: Optional[str] = None,
 ) -> Response:
     app_state.entrance_sound_handler.reset_entrance_sounds_session()
+    record_moderator_activity(
+        app_state.database, Moderator.on_the_web(moderator), "reset the entrance sounds for this session"
+    )
     return _session_reset_response(
         request,
         section_route="admin_entrance_sounds",
@@ -2294,13 +2363,17 @@ async def delete_automatic_shoutout(
     )
 
 
-@router.post("/automatic-shoutouts/reset-session", name="reset_automatic_shoutouts_session")
+@moderator_router.post("/automatic-shoutouts/reset-session", name="reset_automatic_shoutouts_session")
 async def reset_automatic_shoutouts_session(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
     return_to: Optional[str] = None,
 ) -> Response:
     app_state.automatic_shoutout_handler.reset_automatic_shoutouts_session()
+    record_moderator_activity(
+        app_state.database, Moderator.on_the_web(moderator), "reset the automatic shoutouts for this session"
+    )
     return _session_reset_response(
         request,
         section_route="admin_automatic_shoutouts",

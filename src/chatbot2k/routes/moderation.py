@@ -1,9 +1,11 @@
-"""Moderator page "TTS queue" (#322): what is read out and what waits, live, with the controls; and deciding about
-redemptions whose texts the checks weren't sure about (#303).
+"""The moderator area (#320): the dashboard with the live controls, the redemptions and who did what; the pending clips
+(see `chatbot2k.routes.admin.moderator_router`); and the TTS queue (#322): what is read out and what waits, live, with
+the controls, and deciding about redemptions whose texts the checks weren't sure about (#303).
 
-Open to the channel's moderators (and the broadcaster), logged in with Twitch. The bot links here in the chat when a
-redemption starts waiting (see `RedemptionHandler`). Moderators hear the stream with a delay, so the controls act on a
-particular text (by its ID), never on "whatever is read out right now".
+Open to the channel's moderators and the broadcaster, logged in with Twitch or with a Discord account linked to their
+Twitch account (see `chatbot2k.moderators`). The bot links to the TTS queue in the chat when a redemption starts
+waiting (see `RedemptionHandler`). Moderators hear the stream with a delay, so the controls act on a particular text
+(by its ID), never on "whatever is read out right now".
 """
 
 import asyncio
@@ -16,6 +18,7 @@ from typing import Final
 from typing import Optional
 from uuid import UUID
 
+from babel.dates import format_datetime
 from babel.dates import format_time
 from fastapi import APIRouter
 from fastapi import Depends
@@ -34,12 +37,21 @@ from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.dependencies import get_templates
 from chatbot2k.moderation.reviews import REVIEWS_PATH
+from chatbot2k.moderator_activity import MODERATOR_ACTIVITY_RETENTION_DAYS
+from chatbot2k.moderator_activity import Moderator
+from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.redemptions import RedemptionStatus
+from chatbot2k.routes import admin
 from chatbot2k.routes.admin_reward_scripts import get_rewards_api
+from chatbot2k.routes.admin_reward_scripts import redemption_cards
 from chatbot2k.tts.player import TtsRequest
+from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts_switch import TtsSwitch
 from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.template_contexts import ModerationActivePage
+from chatbot2k.types.template_contexts import ModerationDashboardContext
 from chatbot2k.types.template_contexts import ModerationTtsContext
+from chatbot2k.types.template_contexts import ModeratorActivityEntry
 from chatbot2k.types.template_contexts import ReviewCard
 from chatbot2k.types.template_contexts import TtsQueueCard
 from chatbot2k.types.template_contexts import TtsQueueView
@@ -53,6 +65,57 @@ from chatbot2k.utils.htmx import trigger_toast
 logger: Final = logging.getLogger(__name__)
 
 router: Final = APIRouter(prefix="/moderation", dependencies=[Depends(get_moderator_user)])
+
+# How many of the latest redemptions and activities the dashboard shows.
+_RECENT_REDEMPTIONS: Final = 10
+_RECENT_ACTIVITIES: Final = 20
+
+
+def held_texts_count(app_state: AppState) -> int:
+    """How many redemptions wait for a moderator right now."""
+    return sum(
+        1
+        for record in app_state.database.get_reward_redemptions_by_status(RedemptionStatus.HELD)
+        if app_state.review_board.is_waiting(record.id)
+    )
+
+
+def _activity_entries(app_state: AppState) -> list[ModeratorActivityEntry]:
+    timezone, locale = get_timezone_and_locale(app_state)
+    entries: Final[list[ModeratorActivityEntry]] = []
+    for activity in app_state.database.get_recent_moderator_activities(limit=_RECENT_ACTIVITIES):
+        happened_at = activity.happened_at.replace(tzinfo=activity.happened_at.tzinfo or UTC)
+        entries.append(
+            ModeratorActivityEntry(
+                moderator_name=activity.moderator_name,
+                source=activity.source,
+                description=activity.description,
+                happened_at=format_datetime(happened_at.astimezone(timezone), format="short", locale=locale),
+                happened_at_iso=happened_at.isoformat(),
+            )
+        )
+    return entries
+
+
+@router.get("/", name="moderation_dashboard")
+async def moderation_dashboard(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """The moderators' landing page: live controls, clips to review, held texts, recent redemptions, who did what."""
+    context: Final = ModerationDashboardContext(
+        **common_context.model_dump(),
+        active_page=ModerationActivePage.DASHBOARD,
+        held_texts_count=held_texts_count(app_state),
+        is_soundboard_enabled=app_state.is_soundboard_enabled,
+        is_tts_enabled=is_tts_enabled(app_state.database),
+        redemptions=redemption_cards(app_state, limit=_RECENT_REDEMPTIONS),
+        activities=_activity_entries(app_state),
+        activity_retention_days=MODERATOR_ACTIVITY_RETENTION_DAYS,
+    )
+    return templates.TemplateResponse(request=request, name="moderation/dashboard.html", context=context.model_dump())
 
 
 def _review_cards(app_state: AppState) -> list[ReviewCard]:
@@ -138,7 +201,12 @@ async def moderation_tts(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
-    context: Final = ModerationTtsContext(**common_context.model_dump(), queue=_queue_view(app_state))
+    context: Final = ModerationTtsContext(
+        **common_context.model_dump(),
+        active_page=ModerationActivePage.TTS_QUEUE,
+        held_texts_count=held_texts_count(app_state),
+        queue=_queue_view(app_state),
+    )
     return templates.TemplateResponse(request=request, name="moderation/tts.html", context=context.model_dump())
 
 
@@ -205,10 +273,10 @@ async def skip_tts_request(
     )
     skipped: Final = await app_state.tts_player.skip(request_id, by=moderator.display_name)
     if skipped and target is not None:
-        logger.info(
-            f"{moderator.login} skipped the TTS text {request_id}"
-            + ("" if target.info is None else f" of the redemption {target.info.redemption_id}")
-            + "."
+        record_moderator_activity(
+            app_state.database,
+            Moderator.on_the_web(moderator),
+            "skipped a TTS text" + ("" if target.info is None else f" of “{target.info.reward_title}”"),
         )
         whose = "the" if target.info is None else f"{target.info.user_display_name}'s"
         toast = Toast(kind=ToastKind.SUCCESS, message=f"Skipped {whose} text.")
@@ -227,12 +295,16 @@ async def set_tts_enabled_by_moderator(
     rewards_api: Annotated[TwitchRewardsApi, Depends(get_rewards_api)],
     moderator: Annotated[UserInfo, Depends(get_moderator_user)],
     is_enabled: Annotated[Optional[str], Form()] = None,
+    view: Optional[str] = None,
 ) -> Response:
-    """Turns TTS on or off, like `!tts on` / `!tts off`."""
+    """Turns TTS on or off, like `!tts on` / `!tts off`. Answers with the TTS queue, or with the switch for the
+    dashboard (`view=dashboard`)."""
     enabled: Final = is_enabled is not None
-    result: Final = await TtsSwitch.of(app_state, rewards_api).set_enabled(enabled, by=f"{moderator.login} (TTS queue)")
+    result: Final = await TtsSwitch.of(app_state, rewards_api).set_enabled(enabled, by=Moderator.on_the_web(moderator))
     if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("moderation_tts"), status_code=303)
+        return RedirectResponse(
+            request.url_for("moderation_dashboard" if view == "dashboard" else "moderation_tts"), status_code=303
+        )
     if result.not_updated:
         toast = Toast(
             kind=ToastKind.WARNING,
@@ -243,6 +315,15 @@ async def set_tts_enabled_by_moderator(
         toast = Toast(
             kind=ToastKind.SUCCESS,
             message="TTS is on." if enabled else "TTS is off. The rewards that read texts out are paused.",
+        )
+    if view == "dashboard":
+        return trigger_toast(
+            templates.TemplateResponse(
+                request=request,
+                name="moderation/partials/tts_switch.html",
+                context={"is_tts_enabled": enabled},
+            ),
+            toast,
         )
     return trigger_toast(_queue_response(request, templates, app_state), toast)
 
@@ -263,12 +344,13 @@ async def _decide(
     moderator: UserInfo,
 ) -> Response:
     record: Final = app_state.database.get_reward_redemption(redemption_id)
-    decided: Final = app_state.review_board.decide(redemption_id, allow=allow)
+    decided: Final = app_state.review_board.decide(redemption_id, allow=allow, by=moderator.display_name)
     if decided:
-        logger.info(
-            f"{moderator.login} {'allowed' if allow else 'refused'} the text of the redemption {redemption_id}"
-            + ("" if record is None else f" of “{record.reward_title}” by {record.user_login}")
-            + "."
+        record_moderator_activity(
+            app_state.database,
+            Moderator.on_the_web(moderator),
+            f"{'allowed' if allow else 'refused'} a held text"
+            + ("" if record is None else f" of “{record.reward_title}”"),
         )
         toast = Toast(
             kind=ToastKind.SUCCESS,
@@ -305,3 +387,6 @@ async def refuse_review(
     return await _decide(
         request, redemption_id, allow=False, app_state=app_state, templates=templates, moderator=moderator
     )
+
+
+router.include_router(admin.moderator_router)

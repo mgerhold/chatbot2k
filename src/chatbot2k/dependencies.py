@@ -8,7 +8,6 @@ from typing import Final
 from typing import Optional
 
 import jwt
-from cachetools import TTLCache
 from fastapi import Depends
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -19,6 +18,7 @@ from twitchAPI.type import UnauthorizedException
 
 from chatbot2k.app_state import AppState
 from chatbot2k.globals import Globals
+from chatbot2k.moderators import is_channel_moderator
 from chatbot2k.routes.auth_constants import JWT_ALG
 from chatbot2k.routes.auth_constants import SESSION_COOKIE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
@@ -28,11 +28,8 @@ from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.assets import asset_url
-from chatbot2k.utils.auth import get_authenticated_twitch_client
-from chatbot2k.utils.auth import get_broadcaster_id
 from chatbot2k.utils.auth import get_user_profile_image_url
 from chatbot2k.utils.auth import is_user_broadcaster
-from chatbot2k.utils.auth import is_user_moderator
 from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPT_ATTRIBUTE
 from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPTED_FORMATS
 from chatbot2k.utils.mime_types import MAX_CLIP_UPLOAD_SIZE_MEGABYTES
@@ -191,28 +188,13 @@ async def get_broadcaster_user(
     return current_user
 
 
-# Whether a Twitch user is a moderator of the channel, by user ID.
-_MODERATOR_CHECK_CACHE: Final = TTLCache[str, bool](maxsize=200, ttl=60.0)
-
-
 async def get_moderator_user(
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
-    viewer: Annotated[Optional[Viewer], Depends(get_current_viewer)],
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> UserInfo:
-    """Dependency that ensures the logged-in user is a moderator (logged in with Twitch). The answer is cached for a
-    minute, since live pages (e.g. the TTS queue) load often; a moderator who loses the role loses access within it."""
-    _require_twitch_login(viewer)
-    is_moderator = _MODERATOR_CHECK_CACHE.get(current_user.id)
-    if is_moderator is None:
-        twitch: Final = await get_authenticated_twitch_client(app_state, current_user.id)
-        try:
-            broadcaster_id: Final = await get_broadcaster_id(twitch, app_state.config.twitch_channel)
-            is_moderator = await is_user_moderator(twitch, broadcaster_id, current_user.id)
-        finally:
-            await twitch.close()
-        _MODERATOR_CHECK_CACHE[current_user.id] = is_moderator
-    if not is_moderator:
+    """Dependency that ensures the logged-in user moderates the channel (or is the broadcaster). Their Twitch account
+    counts, whether they logged in with it or with a Discord account linked to it (see `chatbot2k.moderators`)."""
+    if not await is_channel_moderator(app_state, current_user.id):
         raise HTTPException(
             status_code=HTTPStatus.FORBIDDEN,
             detail="Moderator access required",
@@ -261,6 +243,7 @@ async def get_common_context(
     is_broadcaster: Final = (
         current_user is not None and logged_in_with_twitch and await is_user_broadcaster(app_state, current_user.id)
     )
+    is_moderator: Final = current_user is not None and await is_channel_moderator(app_state, current_user.id)
     admin_needs_twitch_login: Final = (
         current_user is not None
         and not logged_in_with_twitch
@@ -296,6 +279,7 @@ async def get_common_context(
         viewer=viewer,
         profile_image_url=profile_image_url,
         is_broadcaster=is_broadcaster,
+        is_moderator=is_moderator,
         connectable_platform=connectable_platform,
         admin_needs_twitch_login=admin_needs_twitch_login,
         pending_clips_count=pending_clips_count,

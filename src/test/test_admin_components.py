@@ -18,7 +18,9 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_current_user
+from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.routes import admin
+from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
@@ -40,10 +42,12 @@ def _make_client(*, filenames: Optional[list[str]] = None, is_broadcaster: bool 
     app = FastAPI()
     app.add_exception_handler(HTTPException, main.http_exception_handler)  # type: ignore[reportArgumentType]
     app.include_router(admin.router)
+    app.include_router(moderation.router)
     app.include_router(viewer.router)
     app.dependency_overrides[get_app_state] = lambda: SimpleNamespace(database=_FakeDatabase(filenames or []))
     if is_broadcaster:
         app.dependency_overrides[get_broadcaster_user] = lambda: _USER
+        app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
     else:
         app.dependency_overrides[get_current_user] = lambda: _USER
     app.dependency_overrides[get_common_context] = lambda: CommonContext(

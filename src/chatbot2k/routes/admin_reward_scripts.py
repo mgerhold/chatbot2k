@@ -27,6 +27,7 @@ from chatbot2k.channel_rewards import LiveTwitchRewardsApi
 from chatbot2k.channel_rewards import TwitchRewardsApi
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.fake_redeems import MAX_FAKE_USER_LENGTH
@@ -37,6 +38,7 @@ from chatbot2k.fake_redeems import run_fake_redeem
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.moderator_activity import Moderator
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.reward_scripts import MAX_INPUT_LENGTH
 from chatbot2k.reward_scripts import MAX_PROMPT_LENGTH
@@ -59,6 +61,7 @@ from chatbot2k.types.template_contexts import AdminRewardScriptsContext
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import RedemptionCard
 from chatbot2k.types.template_contexts import RewardScriptCard
+from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.htmx import HX_RESWAP_HEADER
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
@@ -115,10 +118,11 @@ def _cards(overview: RewardScriptsOverview) -> list[RewardScriptCard]:
     return [_card(status.reward_script, status.sync.value, status.differences) for status in overview.reward_scripts]
 
 
-def _redemption_cards(app_state: AppState) -> list[RedemptionCard]:
+def redemption_cards(app_state: AppState, *, limit: int = _RECENT_REDEMPTIONS) -> list[RedemptionCard]:
+    """The latest redemptions, for the reward scripts page and the moderators' dashboard."""
     timezone, locale = get_timezone_and_locale(app_state)
     cards: Final[list[RedemptionCard]] = []
-    for redemption in app_state.database.get_recent_reward_redemptions(limit=_RECENT_REDEMPTIONS):
+    for redemption in app_state.database.get_recent_reward_redemptions(limit=limit):
         redeemed_at = redemption.redeemed_at.replace(tzinfo=redemption.redeemed_at.tzinfo or UTC)
         cards.append(
             RedemptionCard(
@@ -133,6 +137,7 @@ def _redemption_cards(app_state: AppState) -> list[RedemptionCard]:
                 error=redemption.error,
                 review_reason=redemption.review_reason,
                 review_decision=redemption.review_decision,
+                review_decided_by=redemption.review_decided_by,
             )
         )
     return cards
@@ -251,7 +256,7 @@ async def admin_reward_scripts(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.REWARD_SCRIPTS,
         reward_scripts=_cards(overview),
-        redemptions=_redemption_cards(app_state),
+        redemptions=redemption_cards(app_state),
         redemption_retention_days=REDEMPTION_RETENTION_DAYS,
         is_channel_connected=is_connected,
         total_rewards=overview.total_rewards,
@@ -481,7 +486,6 @@ async def fake_redeem_reward_script(
 
 
 # Who turned TTS on or off, in the log.
-_BY_BROADCASTER: Final = "The broadcaster (Reward Scripts page)"
 
 
 @router.post("/tts", name="set_tts_enabled")
@@ -491,12 +495,15 @@ async def set_tts_enabled(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     rewards_api: Annotated[TwitchRewardsApi, Depends(get_rewards_api)],
     service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
+    broadcaster: Annotated[UserInfo, Depends(get_broadcaster_user)],
     is_enabled: _Checkbox = None,
 ) -> Response:
     """Turns TTS on or off (like `!tts on` / `!tts off`). Answers with the controls, and the reward list (out of band),
     since the TTS rewards were paused or resumed."""
     enabled: Final = is_enabled is not None
-    result: Final = await TtsSwitch.of(app_state, rewards_api).set_enabled(enabled, by=_BY_BROADCASTER)
+    result: Final = await TtsSwitch.of(app_state, rewards_api).set_enabled(
+        enabled, by=Moderator.on_the_web(broadcaster)
+    )
     if not is_htmx_request(request):
         return RedirectResponse(request.url_for("admin_reward_scripts"), status_code=303)
     response: Final = templates.TemplateResponse(

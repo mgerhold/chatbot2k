@@ -19,6 +19,7 @@ Chatbot2k is a multi-platform chatbot application with an integrated web dashboa
 - **Commands Management** – View all available commands
 - **Soundboard** – Upload, play, and delete audio/video clips
 - **Live Notifications** – Configure Twitch channels for stream-live notifications
+- **Moderation** – A moderator area at `/moderation/` (see [Moderator Area](#moderator-area))
 - **Overlay** – Embedded media player for OBS/streaming software
 
 ### Command Types
@@ -73,10 +74,30 @@ Channel point rewards need the broadcaster's authorization for the bot's own Twi
 only lets the app that created a reward fulfill or refund its redemptions. In the
 [Twitch developer console](https://dev.twitch.tv/console/apps), add `https://<your domain>/admin/twitch-channel/callback`
 as an OAuth redirect URL of that app, and set `TWITCH_CHANNEL_CONNECTION_REDIRECT_URI` to the same URL (see
-`.env.example`). The broadcaster then connects the channel in the admin area under **Twitch Channel**. Only the
-`channel:read:redemptions` and `channel:manage:redemptions` scopes are requested. The bot checks the authorization
-every hour and refreshes the token when needed. If Twitch no longer accepts it, or a scope is missing (e.g. after an
-update that needs another one), the admin area asks the broadcaster to connect again.
+`.env.example`). The broadcaster then connects the channel in the admin area under **Twitch Channel**. The
+`channel:read:redemptions` and `channel:manage:redemptions` scopes are requested, and `moderation:read`, which lets the
+bot check who moderates the channel (see [Moderator Area](#moderator-area)). The bot checks the authorization every
+hour and refreshes the token when needed. If Twitch no longer accepts it, or one of the first two scopes is missing
+(e.g. after an update that needs another one), the admin area asks the broadcaster to connect again. Without
+`moderation:read` (e.g. connected before it was added), everything else keeps working, and the **Twitch Channel** page
+suggests reconnecting.
+
+### Moderator Area
+
+The channel's Twitch moderators (and the broadcaster) find **Moderation** in the account menu. It's open to them
+whether they log in with Twitch or with a Discord account linked to their Twitch account. The bot asks Twitch with the
+channel connection (`moderation:read`) and keeps the answer for a minute, so a moderator who loses the role loses
+access within that time. Until the broadcaster has granted `moderation:read`, only moderators who log in with Twitch get
+in. The moderator area has:
+
+- **Dashboard** (`/moderation/`): the soundboard and TTS switches, the session resets for entrance sounds and automatic
+  shoutouts, the clips to review and the texts waiting for a moderator, the latest redemptions, and **Who did what**:
+  what moderators and the broadcaster did there and with the moderator chat commands (`!soundboard`, `!tts`), with
+  their names. It's kept for 30 days.
+- **Pending Clips** (`/moderation/pending-clips`): the same review as the broadcaster's page; the viewer is notified.
+- **TTS Queue** (`/moderation/tts`, see [Reward Script Functions](#reward-script-functions)).
+
+Everything else under `/admin` stays with the broadcaster.
 
 ### Development Tools
 
@@ -616,7 +637,8 @@ synthesizing competes with the texts read out on stream.
 
 The **Reward Scripts** page has the same switch. TTS stays off after the bot restarts.
 
-**TTS queue.** The page `/moderation/tts` (for moderators and the broadcaster, logged in with Twitch) shows live what is
+**TTS queue.** The page `/moderation/tts` (for moderators and the broadcaster, see
+[Moderator Area](#moderator-area)) shows live what is
 read out, what waits, the texts that wait for a moderator's decision, and what was read out recently. Moderators can skip
 the text being read out or remove a waiting one: its `'tts_say'` returns `'skipped'`, and the script decides (the script
 above refunds). The buttons act on exactly the text they belong to, so the stream delay doesn't matter: if the text has

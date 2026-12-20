@@ -1,0 +1,42 @@
+{% from "components/badges.html" import pill %}
+{% from "components/feedback.html" import empty_state %}
+{#- The latest channel point redemptions: on the Reward Scripts page (with the errors, for the broadcaster) and on the
+    moderators' dashboard. Expects `redemptions`, `reviews_path` and `show_errors`. -#}
+{%- if redemptions %}
+<ul class="flex flex-col gap-3" data-testid="redemptions">
+    {%- for redemption in redemptions %}
+    <li class="card flex flex-col gap-2" data-testid="redemption" data-status="{{ redemption.status }}">
+        <div class="flex flex-wrap items-center gap-2">
+            <span class="font-medium">{{ redemption.user_display_name }}</span>
+            <span class="text-fg-secondary">redeemed</span>
+            <span class="font-medium">{{ redemption.reward_title }}</span>
+            {%- if redemption.status == "fulfilled" %}{{ pill("Fulfilled", tone="success", icon_name="check") }}
+            {%- elif redemption.status == "refunded" %}{{ pill("Refunded", tone="warning") }}
+            {%- elif redemption.status == "held" %}{{ pill("Waiting for a moderator", tone="info") }}
+            {%- else %}{{ pill("Running") }}{% endif %}
+            <time class="ml-auto text-small text-fg-secondary" datetime="{{ redemption.redeemed_at_iso }}">{{ redemption.redeemed_at }}</time>
+        </div>
+        {%- if redemption.user_input %}
+        <p class="break-words text-fg-secondary">“{{ redemption.user_input }}”</p>
+        {%- endif %}
+        {%- if redemption.review_reason %}
+        {%- set by = (" by " ~ redemption.review_decided_by) if redemption.review_decided_by else "" %}
+        <p class="text-small text-fg-secondary">Moderator asked: {{ redemption.review_reason }}
+            {%- if redemption.review_decision == "allowed" %} — allowed{{ by }}.
+            {%- elif redemption.review_decision == "refused" %} — refused{{ by }}.
+            {%- elif redemption.review_decision == "timeout" %} — nobody decided in time.
+            {%- elif redemption.review_decision == "withdrawn" %} — withdrawn, since TTS was turned off.
+            {%- else %} — <a class="link" href="{{ reviews_path }}">decide now</a>.{% endif %}</p>
+        {%- endif %}
+        {%- if redemption.reason %}
+        <p class="text-small">Refunded: {{ redemption.reason }}</p>
+        {%- endif %}
+        {%- if show_errors and redemption.error %}
+        <p class="text-small break-words whitespace-pre-line text-danger">{{ redemption.error }}</p>
+        {%- endif %}
+    </li>
+    {%- endfor %}
+</ul>
+{%- else %}
+{{ empty_state("No redemptions yet", "Redemptions of the channel point rewards that run a script show up here.", icon_name="gift") }}
+{%- endif %}

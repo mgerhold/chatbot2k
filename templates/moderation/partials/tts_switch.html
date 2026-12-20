@@ -1,0 +1,11 @@
+{% from "components/forms.html" import switch %}
+{% from "components/icons.html" import icon %}
+{#- The TTS switch on the moderators' dashboard: answered with itself (see set_tts_enabled_by_moderator). -#}
+{{ icon("volume", class="flex-none text-fg-secondary") }}
+<form class="min-w-0 flex-1" data-testid="dashboard-tts-switch"
+      hx-post="{{ request.app.url_path_for('set_tts_enabled_by_moderator') }}?view=dashboard" hx-trigger="change"
+      hx-target="#dashboard-tts-switch" hx-swap="innerHTML">
+    {{ switch("is_enabled", "Text-to-speech", checked=is_tts_enabled, id="tts-switch",
+              status=("On" if is_tts_enabled else "Off: the rewards that read texts out are paused"),
+              attrs={"data-testid": "tts-switch"}) }}
+</form>

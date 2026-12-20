@@ -71,6 +71,7 @@
     <p class="eyebrow px-3 pb-2">Account</p>
     <a class="menu-item" href="/">{{ icon("wave") }}<span>Public site</span>{{ icon("chevron", size="sm", class="ml-auto -rotate-90 text-fg-muted") }}</a>
     <a class="menu-item" href="{{ request.app.url_path_for('viewer_dashboard') }}">{{ icon("user") }}<span>Viewer area</span>{{ icon("chevron", size="sm", class="ml-auto -rotate-90 text-fg-muted") }}</a>
+    <a class="menu-item" href="{{ request.app.url_path_for('moderation_dashboard') }}">{{ icon("shield") }}<span>Moderation</span>{{ icon("chevron", size="sm", class="ml-auto -rotate-90 text-fg-muted") }}</a>
     <a class="menu-item menu-item-danger" href="/auth/twitch/logout">{{ icon("x") }}<span>Log out</span></a>
 </div>
 {% endcall %}
