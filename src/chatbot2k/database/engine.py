@@ -2,6 +2,7 @@ from collections.abc import Generator
 from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import UTC
+from datetime import date
 from datetime import datetime
 from datetime import timedelta
 from enum import Enum
@@ -56,6 +57,8 @@ from chatbot2k.database.tables import SoundboardCommand
 from chatbot2k.database.tables import StaticCommand
 from chatbot2k.database.tables import Translation
 from chatbot2k.database.tables import TwitchChannelConnection
+from chatbot2k.database.tables import TwitchEventDailyStatistic
+from chatbot2k.database.tables import TwitchEventRecord
 from chatbot2k.database.tables import TwitchTokenSet
 from chatbot2k.database.tables import UserProfile
 from chatbot2k.models.parameterized_command import ParameterizedCommand as ParameterizedCommandModel
@@ -1583,6 +1586,102 @@ class Database:
                 .execution_options(synchronize_session=False)
             )
             s.commit()
+
+    def add_twitch_event(self, record: TwitchEventRecord) -> bool:
+        """Records a Twitch event and counts it in the daily statistics of its day (UTC). Returns `False` (and changes
+        nothing) if an event with the same message ID was recorded before."""
+        with self._session() as s:
+            if s.get(TwitchEventRecord, record.message_id) is not None:
+                return False
+            occurred_at: Final = record.occurred_at
+            day: Final = (occurred_at if occurred_at.tzinfo is None else occurred_at.astimezone(UTC)).date()
+            statistic: Final = s.get(TwitchEventDailyStatistic, (day, record.kind)) or TwitchEventDailyStatistic(
+                day=day, kind=record.kind
+            )
+            statistic.count += 1
+            statistic.bits += record.bits or 0
+            statistic.gift_subs += record.gift_total or 0
+            statistic.raid_viewers += record.viewers or 0
+            s.add(statistic)
+            s.add(record)
+            s.commit()
+            s.refresh(record)
+            return True
+
+    def get_twitch_event(self, message_id: str) -> Optional[TwitchEventRecord]:
+        with self._session() as s:
+            return s.get(TwitchEventRecord, message_id)
+
+    def set_twitch_event_outcome(self, message_id: str, outcome: str) -> bool:
+        """Stores what the event scripts did with the event (#340). Returns whether the event is recorded."""
+        with self._session() as s:
+            record: Final = s.get(TwitchEventRecord, message_id)
+            if record is None:
+                return False
+            record.outcome = outcome
+            s.add(record)
+            s.commit()
+            return True
+
+    def get_recent_twitch_events(self, *, limit: int, kind: Optional[str] = None) -> list[TwitchEventRecord]:
+        """The latest events (of the kind, if given), the newest first."""
+        with self._session() as s:
+            statement = select(TwitchEventRecord)
+            if kind is not None:
+                statement = statement.where(TwitchEventRecord.kind == kind)
+            return list(s.exec(statement.order_by(desc(TwitchEventRecord.occurred_at)).limit(limit)).all())  # type: ignore[arg-type]
+
+    def count_twitch_events(self) -> int:
+        with self._session() as s:
+            return s.exec(select(func.count()).select_from(TwitchEventRecord)).one()
+
+    def get_twitch_events_by_user(self, *, user_id: str) -> list[TwitchEventRecord]:
+        """The events a viewer caused, the newest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(TwitchEventRecord)
+                    .where(TwitchEventRecord.user_id == user_id)
+                    .order_by(desc(TwitchEventRecord.occurred_at))  # type: ignore[arg-type]
+                ).all()
+            )
+
+    def delete_twitch_events_by_user(self, *, user_id: str) -> int:
+        """Deletes the events a viewer caused (the daily statistics stay: they are anonymous). Returns how many there
+        were."""
+        with self._session() as s:
+            records: Final = s.exec(select(TwitchEventRecord).where(TwitchEventRecord.user_id == user_id)).all()
+            for record in records:
+                s.delete(record)
+            s.commit()
+            return len(records)
+
+    def purge_twitch_events(self, *, occurred_before: datetime) -> int:
+        """Deletes the events older than `occurred_before` (the daily statistics stay). Returns how many there were."""
+        with self._session() as s:
+            result: Final = s.exec(
+                delete(TwitchEventRecord)
+                .where(col(TwitchEventRecord.occurred_at) < occurred_before)
+                .execution_options(synchronize_session=False)
+            )
+            s.commit()
+            return result.rowcount
+
+    def get_twitch_event_daily_statistics(
+        self, *, since: Optional[date] = None, until: Optional[date] = None
+    ) -> list[TwitchEventDailyStatistic]:
+        """The daily statistics from `since` to `until` (both included; all if not given), the oldest day first."""
+        with self._session() as s:
+            statement = select(TwitchEventDailyStatistic)
+            if since is not None:
+                statement = statement.where(col(TwitchEventDailyStatistic.day) >= since)
+            if until is not None:
+                statement = statement.where(col(TwitchEventDailyStatistic.day) <= until)
+            return list(
+                s.exec(
+                    statement.order_by(col(TwitchEventDailyStatistic.day), col(TwitchEventDailyStatistic.kind))
+                ).all()
+            )
 
     def add_moderator_activity(self, activity: ModeratorActivity, *, purge_before: datetime) -> None:
         """Records what a moderator did, and deletes the records older than `purge_before`."""

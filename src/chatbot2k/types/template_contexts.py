@@ -185,6 +185,7 @@ class AdminDashboardActivePage(StrEnum):
     ENTRANCE_SOUNDS = "entrance_sounds"
     AUTOMATIC_SHOUTOUTS = "automatic_shoutouts"
     EVENT_ACTIONS = "event_actions"
+    EVENT_LOG = "event_log"
     TWITCH_CHANNEL = "twitch_channel"
     SCRIPTS = "scripts"
     TEXT_MODERATION = "text_moderation"
@@ -330,6 +331,37 @@ class RedemptionCard(BaseModel):
     review_decision: Optional[str] = None
     # The moderator who allowed or refused the text.
     review_decided_by: Optional[str] = None
+
+
+@final
+class TwitchEventCard(BaseModel):
+    """A Twitch event in the list of the Event Log page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    message_id: str
+    # A `TwitchEventKind` value, and how the filter calls it.
+    kind: str
+    kind_label: str
+    # What happened, e.g. "alice cheered 100 bits".
+    description: str
+    # The viewer's text (resubs and cheers).
+    message: Optional[str]
+    occurred_at: str  # Formatted for the broadcaster's locale and time zone.
+    occurred_at_iso: str
+    # What the event scripts did with it (#340).
+    outcome: Optional[str]
+
+
+@final
+class AdminEventLogContext(AdminContext):
+    model_config = ConfigDict(frozen=True)
+
+    # The kind shown (`None`: all), and the kinds to choose from: (value, label).
+    kind_filter: Optional[str]
+    kinds: list[tuple[str, str]]
+    events: list[TwitchEventCard]
+    retention_days: int
 
 
 @final
@@ -767,6 +799,8 @@ class PrivacyPageDates(BaseModel):
     newest_notification: Optional[str]
     oldest_redemption: Optional[str]
     newest_redemption: Optional[str]
+    oldest_twitch_event: Optional[str] = None
+    newest_twitch_event: Optional[str] = None
 
 
 @final
@@ -778,6 +812,7 @@ class ViewerPrivacyContext(ViewerContext):
     # What is kept after deleting (see `KEPT_AFTER_DELETION`).
     kept_after_deletion: list[str]
     redemption_retention_days: int
+    event_retention_days: int
     # The same as `viewer`, which is optional in every other context.
     logged_in_viewer: Viewer
     notice: Optional[ProfileNotice] = None

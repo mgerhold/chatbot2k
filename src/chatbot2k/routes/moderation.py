@@ -8,9 +8,7 @@ waiting (see `RedemptionHandler`). Moderators hear the stream with a delay, so t
 (by its ID), never on "whatever is read out right now".
 """
 
-import asyncio
 import logging
-from collections.abc import AsyncIterator
 from datetime import UTC
 from datetime import datetime
 from typing import Annotated
@@ -56,12 +54,11 @@ from chatbot2k.types.template_contexts import ReviewCard
 from chatbot2k.types.template_contexts import TtsQueueCard
 from chatbot2k.types.template_contexts import TtsQueueView
 from chatbot2k.types.user_info import UserInfo
-from chatbot2k.utils.changes import ChangeSignal
-from chatbot2k.utils.changes import wait_for_any
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
 from chatbot2k.utils.htmx import is_htmx_request
 from chatbot2k.utils.htmx import trigger_toast
+from chatbot2k.utils.server_sent_events import change_events
 
 logger: Final = logging.getLogger(__name__)
 
@@ -151,10 +148,6 @@ def _list_response(request: Request, templates: Jinja2Templates, app_state: AppS
     )
 
 
-# How often the live view sends a keep-alive (and notices that the browser went away).
-_EVENTS_KEEP_ALIVE_SECONDS: Final = 5.0
-
-
 def _queue_card(request: TtsRequest, app_state: AppState) -> TtsQueueCard:
     timezone, locale = get_timezone_and_locale(app_state)
     at: Final = request.finished_at or request.queued_at
@@ -221,40 +214,13 @@ async def moderation_tts_queue(
     return _queue_response(request, templates, app_state)
 
 
-def _change_events(request: Request, app_state: AppState, signals: list[ChangeSignal]) -> StreamingResponse:
-    """Server-sent events: "changed" whenever one of the signals is notified, and keep-alives meanwhile. The page
-    loads the new state itself (see frontend/components/live-reload.js)."""
-
-    async def _generate() -> AsyncIterator[bytes]:
-        versions = [signal.version for signal in signals]
-        try:
-            while not app_state.is_shutting_down.is_set() and not await request.is_disconnected():
-                changed = await wait_for_any(
-                    list(zip(signals, versions, strict=True)), timeout_seconds=_EVENTS_KEEP_ALIVE_SECONDS
-                )
-                if not changed:
-                    yield b": keep-alive\r\n\r\n"
-                    continue
-                versions = [signal.version for signal in signals]
-                yield b"event: message\r\ndata: changed\r\n\r\n"
-        except asyncio.CancelledError:
-            # The browser went away.
-            pass
-
-    return StreamingResponse(
-        _generate(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
-
-
 @router.get("/tts/events", name="moderation_tts_events")
 async def moderation_tts_events(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> StreamingResponse:
     """Server-sent events: "changed" whenever the TTS queue or the redemptions waiting for a moderator change."""
-    return _change_events(request, app_state, [app_state.tts_player.changes, app_state.review_board.changes])
+    return change_events(request, app_state, [app_state.tts_player.changes, app_state.review_board.changes])
 
 
 @router.get("/redemptions/events", name="redemption_events")
@@ -264,7 +230,7 @@ async def redemption_events(
 ) -> StreamingResponse:
     """Server-sent events: "changed" whenever a redemption is recorded or changes (#319). Also for the broadcaster's
     Scripts page (rewards)."""
-    return _change_events(request, app_state, [app_state.redemption_changes])
+    return change_events(request, app_state, [app_state.redemption_changes])
 
 
 @router.get("/redemptions", name="moderation_redemptions")

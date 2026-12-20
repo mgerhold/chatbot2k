@@ -1,0 +1,104 @@
+"""End-to-end tests for the admin page "Event Log" (#339): the latest Twitch events, filtered by kind, and new events
+appearing without reloading the page."""
+
+import asyncio
+from collections.abc import Callable
+from datetime import UTC
+from datetime import datetime
+from typing import Final
+
+import pytest
+from playwright.sync_api import Page
+from playwright.sync_api import expect
+
+from chatbot2k.event_log import record_of_event
+from chatbot2k.twitch_events.models import CheerEvent
+from chatbot2k.twitch_events.models import FollowEvent
+from chatbot2k.twitch_events.models import TwitchEvent
+from chatbot2k.twitch_events.models import TwitchUser
+from e2e.helpers import assert_accessible
+from e2e.server import E2EAppState
+
+_AT: Final = datetime(2026, 12, 21, 20, 0, tzinfo=UTC)
+_BROADCASTER: Final = TwitchUser(user_id="1", login="streamer", display_name="Streamer")
+_VIEWER: Final = TwitchUser(user_id="100", login="viewer", display_name="Viewer")
+
+
+def _in_server(state: E2EAppState, function: Callable[[], None]) -> None:
+    """Runs the function in the server's event loop (the change signal lives there)."""
+    assert state.server_loop is not None
+
+    async def run() -> None:
+        function()
+
+    asyncio.run_coroutine_threadsafe(run(), state.server_loop).result(timeout=5)
+
+
+def _record(state: E2EAppState, event: TwitchEvent) -> None:
+    def record_it() -> None:
+        state.database.add_twitch_event(record_of_event(event))
+        state.twitch_event_changes.notify()
+
+    _in_server(state, record_it)
+
+
+def _follow(message_id: str) -> FollowEvent:
+    return FollowEvent(message_id=message_id, timestamp=_AT, broadcaster=_BROADCASTER, user=_VIEWER, followed_at=_AT)
+
+
+def _cheer(message_id: str, bits: int) -> CheerEvent:
+    return CheerEvent(
+        message_id=message_id,
+        timestamp=_AT,
+        broadcaster=_BROADCASTER,
+        user=_VIEWER,
+        bits=bits,
+        message="Cheer100 great stream",
+        is_anonymous=False,
+    )
+
+
+@pytest.mark.usefixtures("data")
+def test_events_show_up_live_and_can_be_filtered(page: Page, e2e_state: E2EAppState) -> None:
+    _record(e2e_state, _follow("follow-1"))
+    page.goto("/admin/event-log")
+    expect(page.get_by_role("heading", name="Event Log", level=1)).to_be_visible()
+    live = page.get_by_test_id("events-live")
+    expect(live.get_by_test_id("event")).to_have_count(1)
+    expect(live.get_by_test_id("event")).to_contain_text("Viewer followed")
+    assert_accessible(page)
+
+    _record(e2e_state, _cheer("cheer-1", 100))
+
+    expect(live.get_by_test_id("event")).to_have_count(2)
+    expect(live.get_by_test_id("event").first).to_contain_text("Viewer cheered 100 bits")
+    expect(live.get_by_test_id("event").first).to_contain_text("Cheer100 great stream")
+
+    page.get_by_label("Kind of event").select_option("follow")
+
+    expect(page).to_have_url("/admin/event-log?kind=follow")
+    expect(live.get_by_test_id("event")).to_have_count(1)
+    expect(live.get_by_test_id("event")).to_have_attribute("data-kind", "follow")
+
+    # New events keep the filter.
+    _record(e2e_state, _cheer("cheer-2", 5))
+    _record(e2e_state, _follow("follow-2"))
+    expect(live.get_by_test_id("event")).to_have_count(2)
+    for event in live.get_by_test_id("event").all():
+        expect(event).to_have_attribute("data-kind", "follow")
+
+    page.get_by_label("Kind of event").select_option("raid")
+    expect(live.get_by_text("No events of this kind")).to_be_visible()
+
+    page.reload()
+    expect(page.get_by_label("Kind of event")).to_have_value("raid")
+
+
+@pytest.mark.usefixtures("data")
+def test_the_navigation_leads_to_the_event_log(page: Page) -> None:
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto("/admin/")
+    page.get_by_role("navigation", name="Admin sections").get_by_role("link", name="Event Log").click()
+
+    expect(page).to_have_url("/admin/event-log")
+    expect(page.get_by_text("No events yet")).to_be_visible()

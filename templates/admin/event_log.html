@@ -1,0 +1,50 @@
+{% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+
+{#- The Event Log page (#339): the latest Twitch events of the channel, filtered by kind, updated live. -#}
+
+{% block title %}{{ bot_name }} — Event Log{% endblock %}
+
+{% block dashboard_content %}
+<div class="flex flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Broadcaster / Automation</p>
+        <h1 class="text-h1 lg:text-display">Event Log</h1>
+        <p class="text-fg-secondary">What happened in your Twitch channel: follows, subs, gift subs, cheers, raids, hype
+            trains, and when the stream went live or offline. Events are kept for {{ retention_days }} days; anonymous
+            daily statistics (how many there were, without names) are kept for good. Viewers can see and delete their
+            events on their privacy page.</p>
+    </header>
+
+    <section class="flex flex-col gap-4" aria-labelledby="events-heading">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <h2 class="text-h2" id="events-heading">Recent events</h2>
+            {#- Without JavaScript, the form loads the page with the filter; with it, only the list is replaced. -#}
+            <form method="get" action="{{ request.app.url_path_for('admin_event_log') }}" class="flex items-center gap-2"
+                  data-testid="event-filter">
+                <div class="select-wrapper">
+                    <label class="sr-only" for="event-kind">Kind of event</label>
+                    <select class="input" id="event-kind" name="kind"
+                            hx-get="{{ request.app.url_path_for('admin_event_log') }}" hx-trigger="change"
+                            hx-target="#event-list" hx-select="#event-list" hx-swap="outerHTML" hx-push-url="true">
+                        <option value="">All events</option>
+                        {%- for value, label in kinds %}
+                        <option value="{{ value }}"{% if value == kind_filter %} selected{% endif %}>{{ label }}</option>
+                        {%- endfor %}
+                    </select>
+                    {{ icon("chevron", size="sm") }}
+                </div>
+                <noscript>{{ button("Show", type="submit") }}</noscript>
+            </form>
+        </div>
+        {#- Reloaded whenever an event comes in (frontend/components/live-reload.js), with the chosen kind. -#}
+        <div data-testid="events-live" data-live-reload
+             data-events-url="{{ request.app.url_path_for('admin_event_log_changes') }}"
+             hx-get="{{ request.app.url_path_for('admin_event_log_events') }}" hx-include="#event-kind"
+             hx-trigger="live-reload" hx-swap="innerHTML">
+            {% include "admin/partials/event_list.html" %}
+        </div>
+    </section>
+</div>
+{% endblock %}

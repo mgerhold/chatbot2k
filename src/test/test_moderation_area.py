@@ -78,6 +78,7 @@ class _AppState:
         self.automatic_shoutout_handler = self.entrance_sound_handler
         self.soundboard_state_event_queues: dict[UUID, asyncio.Queue[SoundboardStateEvent]] = {}
         self.redemption_changes = ChangeSignal()
+        self.twitch_event_changes = ChangeSignal()
         self.is_shutting_down = asyncio.Event()
 
     @property

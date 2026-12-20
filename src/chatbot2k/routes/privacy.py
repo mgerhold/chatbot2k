@@ -24,6 +24,7 @@ from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_authenticated_viewer
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.event_log import EVENT_RETENTION_DAYS
 from chatbot2k.personal_data import KEPT_AFTER_DELETION
 from chatbot2k.personal_data import BroadcasterEntry
 from chatbot2k.personal_data import PersonalData
@@ -65,6 +66,7 @@ class PrivacyMessage(StrEnum):
     EMAIL_DELETED = "email_deleted"
     NOTIFICATIONS_DELETED = "notifications_deleted"
     REDEMPTIONS_DELETED = "redemptions_deleted"
+    TWITCH_EVENTS_DELETED = "twitch_events_deleted"
     CLIP_DELETED = "clip_deleted"
     CREDIT_REMOVED = "credit_removed"
     ENTRY_DELETED = "entry_deleted"
@@ -82,6 +84,12 @@ def _notice(message: PrivacyMessage) -> ProfileNotice:
             return ProfileNotice(tone="success", title="Notifications deleted")
         case PrivacyMessage.REDEMPTIONS_DELETED:
             return ProfileNotice(tone="success", title="Channel point redemptions deleted")
+        case PrivacyMessage.TWITCH_EVENTS_DELETED:
+            return ProfileNotice(
+                tone="success",
+                title="Twitch events deleted",
+                text="Anonymous daily statistics (how many there were) are kept, without your name.",
+            )
         case PrivacyMessage.CLIP_DELETED:
             return ProfileNotice(tone="success", title="Clip suggestion deleted", text="Its file was deleted, too.")
         case PrivacyMessage.CREDIT_REMOVED:
@@ -129,6 +137,7 @@ async def viewer_privacy(
         dates=_dates(app_state, data),
         kept_after_deletion=list(KEPT_AFTER_DELETION),
         redemption_retention_days=REDEMPTION_RETENTION_DAYS,
+        event_retention_days=EVENT_RETENTION_DAYS,
         logged_in_viewer=viewer,
         notice=None if message is None else _notice(message),
     )
@@ -140,6 +149,7 @@ def _dates(app_state: AppState, data: PersonalData) -> PrivacyPageDates:
     timezone, locale = get_timezone_and_locale(app_state)
     sent_at: Final = sorted(notification.sent_at for notification in data.notifications)
     redeemed_at: Final = sorted(redemption.redeemed_at for redemption in data.redemptions)
+    occurred_at: Final = sorted(event.occurred_at for event in data.twitch_events)
     return PrivacyPageDates(
         pending_clips={
             clip.id: date
@@ -160,6 +170,8 @@ def _dates(app_state: AppState, data: PersonalData) -> PrivacyPageDates:
         newest_notification=format_upload_date(sent_at[-1], timezone, locale) if sent_at else None,
         oldest_redemption=format_upload_date(redeemed_at[0], timezone, locale) if redeemed_at else None,
         newest_redemption=format_upload_date(redeemed_at[-1], timezone, locale) if redeemed_at else None,
+        oldest_twitch_event=format_upload_date(occurred_at[0], timezone, locale) if occurred_at else None,
+        newest_twitch_event=format_upload_date(occurred_at[-1], timezone, locale) if occurred_at else None,
     )
 
 
@@ -209,6 +221,18 @@ async def privacy_delete_redemptions(
     if deleted:
         app_state.redemption_changes.notify()
     return _back(request, PrivacyMessage.REDEMPTIONS_DELETED if deleted else PrivacyMessage.ALREADY_GONE)
+
+
+@router.post("/twitch-events/delete", name="privacy_delete_twitch_events")
+async def privacy_delete_twitch_events(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+) -> Response:
+    deleted: Final = app_state.database.delete_twitch_events_by_user(user_id=current_user.id)
+    if deleted:
+        app_state.twitch_event_changes.notify()
+    return _back(request, PrivacyMessage.TWITCH_EVENTS_DELETED if deleted else PrivacyMessage.ALREADY_GONE)
 
 
 @router.post("/pending-clips/{clip_id}/delete", name="privacy_delete_pending_clip")
@@ -266,6 +290,7 @@ async def privacy_delete_everything(
     deleted_entries: Final = delete_personal_data(app_state.database, viewer)
     app_state.reload_command_handlers()
     app_state.redemption_changes.notify()
+    app_state.twitch_event_changes.notify()
     # Finding out who the broadcaster is needs the user's Twitch tokens, so the logins are ended last.
     if viewer.twitch is not None:
         await _notify_broadcaster(

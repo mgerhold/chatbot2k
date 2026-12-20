@@ -18,6 +18,7 @@ from pydantic import ConfigDict
 
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import Database
+from chatbot2k.event_log import EVENT_RETENTION_DAYS
 from chatbot2k.moderator_activity import MODERATOR_ACTIVITY_RETENTION_DAYS
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.types.user_info import DiscordUserInfo
@@ -59,6 +60,11 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
         "rewardredemption.user_display_name",
         "rewardredemption.user_input",
         "rewardredemption.review_text",
+        "twitcheventrecord.user_id",
+        "twitcheventrecord.user_login",
+        "twitcheventrecord.user_display_name",
+        "twitcheventrecord.user_message",
+        "twitcheventrecord.raw_payload",
     }
 )
 
@@ -94,6 +100,8 @@ _NOTES: Final = (
     "Chat messages aren't stored. The server log records the Twitch or Discord user ID of every login.",
     "Custom commands can store values that mention your name. Ask the broadcaster if you want them removed.",
     f"Channel point redemptions are deleted automatically after {REDEMPTION_RETENTION_DAYS} days.",
+    f"Twitch events (e.g. follows, subs, cheers and raids) are deleted automatically after {EVENT_RETENTION_DAYS} "
+    + "days. Anonymous daily statistics (how many there were) are kept, without names or IDs.",
     *KEPT_AFTER_DELETION,
 )
 
@@ -233,6 +241,26 @@ class RedemptionData(BaseModel):
 
 
 @final
+class TwitchEventData(BaseModel):
+    """A Twitch event the user caused in the broadcaster's channel (e.g. a follow, a sub, a cheer or a raid)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: str
+    occurred_at: datetime
+    tier: Optional[int]
+    months: Optional[int]
+    gift_total: Optional[int]
+    bits: Optional[int]
+    viewers: Optional[int]
+    message: Optional[str]
+    # The notification as Twitch sent it (JSON).
+    raw_payload: str
+    # What the event scripts did with it.
+    outcome: Optional[str]
+
+
+@final
 class PersonalData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -250,6 +278,7 @@ class PersonalData(BaseModel):
     raid_action: Optional[RaidActionData]
     live_notification: Optional[LiveNotificationData]
     redemptions: list[RedemptionData]
+    twitch_events: list[TwitchEventData]
 
     @property
     def broadcaster_entries(self) -> list[BroadcasterEntry]:
@@ -367,6 +396,21 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
             )
             for redemption in database.get_reward_redemptions_by_user(user_id=user_id)
         ],
+        twitch_events=[
+            TwitchEventData(
+                kind=record.kind,
+                occurred_at=_as_utc(record.occurred_at),
+                tier=record.tier,
+                months=record.months,
+                gift_total=record.gift_total,
+                bits=record.bits,
+                viewers=record.viewers,
+                message=record.user_message,
+                raw_payload=record.raw_payload,
+                outcome=record.outcome,
+            )
+            for record in database.get_twitch_events_by_user(user_id=user_id)
+        ],
     )
 
 
@@ -459,6 +503,7 @@ def delete_personal_data(database: Database, viewer: Viewer) -> list[Broadcaster
             delete_pending_clip(database, user_id, clip.id)
     database.remove_uploader_from_soundboard_commands(twitch_user_id=user_id)
     database.delete_reward_redemptions_by_user(user_id=user_id)
+    database.delete_twitch_events_by_user(user_id=user_id)
     return [entry for entry in BroadcasterEntry if delete_broadcaster_entry(database, user_id, entry)]
 
 
@@ -479,6 +524,7 @@ def _collect_discord_only(database: Database, viewer: Viewer) -> PersonalData:
         raid_action=None,
         live_notification=None,
         redemptions=[],
+        twitch_events=[],
     )
 
 

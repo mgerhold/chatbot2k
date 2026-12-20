@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import date
 from datetime import datetime
 from typing import Optional
 from typing import final
@@ -502,3 +503,51 @@ class MixerChannelSetting(SQLModel, table=True):
     # 0.0–1.0.
     volume: float
     is_muted: bool
+
+
+@final
+class TwitchEventRecord(SQLModel, table=True):
+    """A Twitch event of the broadcaster's channel (#339), as the dispatcher passed it on (see
+    `chatbot2k.event_log`). Kept for a while (see `EVENT_RETENTION_DAYS`); the anonymous daily statistics
+    (`TwitchEventDailyStatistic`) are kept for good."""
+
+    # Twitch's message ID: the same for repeated deliveries of the event, which are recorded once.
+    message_id: str = Field(primary_key=True)
+    # A `TwitchEventKind` value, e.g. "follow" or "cheer".
+    kind: str = Field(index=True)
+    # When Twitch sent the notification (UTC).
+    occurred_at: datetime = Field(index=True)
+    # The viewer (or broadcaster, for raids) who caused the event. `None` for anonymous gifts and cheers, and for
+    # events without one (hype trains, stream online/offline).
+    user_id: Optional[str] = Field(default=None, index=True)
+    user_login: Optional[str] = None
+    user_display_name: Optional[str] = None
+    # The amounts, for the kinds that have them: the sub tier (1, 2 or 3), the months subscribed in total (resubs),
+    # the number of gifted subs, the bits cheered, the raiders, and the hype train's level.
+    tier: Optional[int] = None
+    months: Optional[int] = None
+    gift_total: Optional[int] = None
+    bits: Optional[int] = None
+    viewers: Optional[int] = None
+    level: Optional[int] = None
+    # The viewer's text (resub messages and cheers).
+    user_message: Optional[str] = None
+    # The notification's `event` object as Twitch sent it (JSON), without the hype train contributors (see
+    # `chatbot2k.event_log.stored_payload`).
+    raw_payload: str
+    # What the event scripts did with the event (#340), e.g. "skipped (late)". `None` until they handled it.
+    outcome: Optional[str] = None
+
+
+@final
+class TwitchEventDailyStatistic(SQLModel, table=True):
+    """How many events of a kind came in on a day (UTC), with the bits, gifted subs and raiders among them. Anonymous
+    (no names or IDs), so they are kept for good, for statistics and recaps (#339)."""
+
+    day: date = Field(primary_key=True)
+    # A `TwitchEventKind` value.
+    kind: str = Field(primary_key=True)
+    count: int = 0
+    bits: int = 0
+    gift_subs: int = 0
+    raid_viewers: int = 0

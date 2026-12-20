@@ -127,6 +127,11 @@ class _MockAppState(AppState):
 
     @property
     @override
+    def twitch_event_changes(self) -> ChangeSignal:
+        raise NotImplementedError
+
+    @property
+    @override
     def command_handlers(self) -> list[CommandHandler]:
         raise NotImplementedError
 
