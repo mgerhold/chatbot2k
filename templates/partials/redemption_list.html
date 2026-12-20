@@ -5,7 +5,9 @@
 {%- if redemptions %}
 <ul class="flex flex-col gap-3" data-testid="redemptions">
     {%- for redemption in redemptions %}
-    <li class="card flex flex-col gap-2" data-testid="redemption" data-status="{{ redemption.status }}">
+    <li class="card flex flex-col gap-2" data-testid="redemption" data-status="{{ redemption.status }}"
+        data-redemption-id="{{ redemption.id }}"
+        data-announcement="{{ redemption.user_display_name }} redeemed {{ redemption.reward_title }}">
         <div class="flex flex-wrap items-center gap-2">
             <span class="font-medium">{{ redemption.user_display_name }}</span>
             <span class="text-fg-secondary">redeemed</span>

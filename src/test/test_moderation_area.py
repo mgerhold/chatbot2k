@@ -4,6 +4,7 @@ open the moderators'."""
 
 import asyncio
 import re
+from collections.abc import AsyncIterator
 from collections.abc import Iterator
 from datetime import UTC
 from datetime import datetime
@@ -11,6 +12,7 @@ from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Final
+from typing import cast
 from unittest.mock import AsyncMock
 from uuid import UUID
 from uuid import uuid4
@@ -44,6 +46,7 @@ from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
+from chatbot2k.utils.changes import ChangeSignal
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.html_helpers import find_all_by_test_id
 from test.tts_fakes import RecordingPlayer
@@ -74,6 +77,8 @@ class _AppState:
         self.entrance_sound_handler = _Recorder()
         self.automatic_shoutout_handler = self.entrance_sound_handler
         self.soundboard_state_event_queues: dict[UUID, asyncio.Queue[SoundboardStateEvent]] = {}
+        self.redemption_changes = ChangeSignal()
+        self.is_shutting_down = asyncio.Event()
 
     @property
     def command_handlers(self) -> list[SimpleNamespace]:
@@ -164,8 +169,7 @@ def test_the_dashboard_has_the_live_controls(client: TestClient) -> None:
     assert 'href="/admin/"' not in response.text
 
 
-def test_the_dashboard_shows_who_did_what_and_the_redemptions(client: TestClient, database: Database) -> None:
-    record_moderator_activity(database, Moderator.in_chat("Other_Mod"), "turned TTS off")
+def _add_failed_redemption(database: Database) -> None:
     database.add_reward_redemption(
         RewardRedemption(
             id="redemption-1",
@@ -186,6 +190,11 @@ def test_the_dashboard_shows_who_did_what_and_the_redemptions(client: TestClient
         )
     )
 
+
+def test_the_dashboard_shows_who_did_what_and_the_redemptions(client: TestClient, database: Database) -> None:
+    record_moderator_activity(database, Moderator.in_chat("Other_Mod"), "turned TTS off")
+    _add_failed_redemption(database)
+
     response: Final = client.get("/moderation/")
 
     [activity] = find_all_by_test_id(response.text, "moderator-activity")
@@ -196,6 +205,39 @@ def test_the_dashboard_shows_who_did_what_and_the_redemptions(client: TestClient
     assert "— allowed by A_Mod." in response.text
     # Script errors are for the broadcaster.
     assert "The script failed" not in response.text
+
+
+def test_the_redemptions_reload_live(client: TestClient, database: Database) -> None:
+    dashboard: Final = client.get("/moderation/")
+    (live,) = find_all_by_test_id(dashboard.text, "redemptions-live")
+    assert live["data-events-url"] == "/moderation/redemptions/events"
+    assert live["hx-get"] == "/moderation/redemptions"
+    assert "data-announce-new" in live
+    _add_failed_redemption(database)
+
+    only_the_list: Final = client.get("/moderation/redemptions", headers=_HTMX)
+
+    assert "<html" not in only_the_list.text
+    (redemption,) = find_all_by_test_id(only_the_list.text, "redemption")
+    assert redemption["data-announcement"] == "Viewer redeemed Read my message"
+    assert "The script failed" not in only_the_list.text
+
+
+@pytest.mark.asyncio
+async def test_the_events_say_when_a_redemption_changed(app_state: _AppState) -> None:
+    request: Final = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    response: Final = await moderation.redemption_events(request, app_state)  # type: ignore[arg-type]
+    events: Final = cast(AsyncIterator[bytes], response.body_iterator)
+
+    async def first_event() -> bytes:
+        return await anext(events)
+
+    next_event: Final = asyncio.create_task(first_event())
+    await asyncio.sleep(0.05)
+    app_state.redemption_changes.notify()
+
+    assert await asyncio.wait_for(next_event, timeout=2) == b"event: message\r\ndata: changed\r\n\r\n"
+    app_state.is_shutting_down.set()
 
 
 def test_held_texts_are_counted_in_the_navigation(client: TestClient, app_state: _AppState) -> None:

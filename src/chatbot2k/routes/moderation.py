@@ -56,6 +56,7 @@ from chatbot2k.types.template_contexts import ReviewCard
 from chatbot2k.types.template_contexts import TtsQueueCard
 from chatbot2k.types.template_contexts import TtsQueueView
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.changes import ChangeSignal
 from chatbot2k.utils.changes import wait_for_any
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
@@ -220,27 +221,21 @@ async def moderation_tts_queue(
     return _queue_response(request, templates, app_state)
 
 
-@router.get("/tts/events", name="moderation_tts_events")
-async def moderation_tts_events(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-) -> StreamingResponse:
-    """Server-sent events: "changed" whenever the TTS queue or the redemptions waiting for a moderator change."""
+def _change_events(request: Request, app_state: AppState, signals: list[ChangeSignal]) -> StreamingResponse:
+    """Server-sent events: "changed" whenever one of the signals is notified, and keep-alives meanwhile. The page
+    loads the new state itself (see frontend/components/live-reload.js)."""
 
     async def _generate() -> AsyncIterator[bytes]:
-        player: Final = app_state.tts_player
-        board: Final = app_state.review_board
-        versions = (player.changes.version, board.changes.version)
+        versions = [signal.version for signal in signals]
         try:
             while not app_state.is_shutting_down.is_set() and not await request.is_disconnected():
                 changed = await wait_for_any(
-                    [(player.changes, versions[0]), (board.changes, versions[1])],
-                    timeout_seconds=_EVENTS_KEEP_ALIVE_SECONDS,
+                    list(zip(signals, versions, strict=True)), timeout_seconds=_EVENTS_KEEP_ALIVE_SECONDS
                 )
                 if not changed:
                     yield b": keep-alive\r\n\r\n"
                     continue
-                versions = (player.changes.version, board.changes.version)
+                versions = [signal.version for signal in signals]
                 yield b"event: message\r\ndata: changed\r\n\r\n"
         except asyncio.CancelledError:
             # The browser went away.
@@ -250,6 +245,43 @@ async def moderation_tts_events(
         _generate(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/tts/events", name="moderation_tts_events")
+async def moderation_tts_events(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> StreamingResponse:
+    """Server-sent events: "changed" whenever the TTS queue or the redemptions waiting for a moderator change."""
+    return _change_events(request, app_state, [app_state.tts_player.changes, app_state.review_board.changes])
+
+
+@router.get("/redemptions/events", name="redemption_events")
+async def redemption_events(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> StreamingResponse:
+    """Server-sent events: "changed" whenever a redemption is recorded or changes (#319). Also for the broadcaster's
+    Reward Scripts page."""
+    return _change_events(request, app_state, [app_state.redemption_changes])
+
+
+@router.get("/redemptions", name="moderation_redemptions")
+async def moderation_redemptions(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The dashboard's list of recent redemptions alone: reloaded whenever `redemption_events` says so."""
+    return templates.TemplateResponse(
+        request=request,
+        name="partials/redemption_list.html",
+        context={
+            "redemptions": [card.model_dump() for card in redemption_cards(app_state, limit=_RECENT_REDEMPTIONS)],
+            "show_errors": False,
+            "reviews_path": request.app.url_path_for("moderation_tts"),
+        },
     )
 
 

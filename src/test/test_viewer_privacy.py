@@ -32,6 +32,7 @@ from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils import auth as auth_utils
+from chatbot2k.utils.changes import ChangeSignal
 
 _VIEWER: Final = UserInfo(id="7", login="viewer", display_name="Viewer")
 _BROADCASTER_ID: Final = "1"
@@ -40,6 +41,7 @@ _BROADCASTER_ID: Final = "1"
 class _AppState(SimpleNamespace):
     database: Database
     reloads: int = 0
+    redemption_changes: ChangeSignal = ChangeSignal()
 
     def reload_command_handlers(self) -> None:
         self.reloads += 1

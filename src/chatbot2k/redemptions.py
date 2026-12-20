@@ -58,6 +58,7 @@ from chatbot2k.translation_key import TranslationKey
 from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.state import is_tts_reward
+from chatbot2k.utils.changes import ChangeSignal
 from chatbot2k.utils.public_url import get_public_base_url
 
 logger: Final = logging.getLogger(__name__)
@@ -128,8 +129,11 @@ class RedemptionHandler:
         tts_enabled: Callable[[], bool] = lambda: True,
         review_timeout_seconds: float = REVIEW_TIMEOUT_SECONDS,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        # Notified whenever a redemption is recorded or changes (for the live lists of recent redemptions).
+        changes: Optional[ChangeSignal] = None,
     ) -> None:
         self._app_state: Final = app_state
+        self.changes: Final = changes or ChangeSignal()
         self._database: Final = database
         self._rewards_api: Final = rewards_api
         self._is_channel_connected: Final = is_channel_connected
@@ -176,6 +180,7 @@ class RedemptionHandler:
         if redemption.redemption_id in self._in_progress or not self._database.add_reward_redemption(record):
             logger.info(f"Ignoring redemption {redemption.redemption_id}, which was handled before.")
             return
+        self.changes.notify()
         logger.info(f"{redemption.user_login} redeemed “{redemption.reward_title}” ({redemption.redemption_id}).")
         self._start(reward_script, redemption, record, resumed=False)
 
@@ -207,6 +212,7 @@ class RedemptionHandler:
                     self._database.purge_reward_redemptions(
                         redeemed_before=self._now() - timedelta(days=REDEMPTION_RETENTION_DAYS)
                     )
+                    self.changes.notify()
                 except Exception:
                     logger.exception("Looking for missed channel point redemptions failed.")
                 await asyncio.sleep(RECONCILE_INTERVAL_SECONDS)
@@ -250,7 +256,7 @@ class RedemptionHandler:
                 record.reason = REASON_MISSED
                 record.error = "The bot stopped while the redemption was waiting for a moderator."
                 record.finished_at = self._now()
-                self._database.update_reward_redemption(record)
+                self._save(record)
                 await self._complete(record, fulfill=False)
                 continue
             logger.info(f"The redemption {record.id} waits for a moderator again.")
@@ -317,7 +323,7 @@ class RedemptionHandler:
         record.review_decision = None
         record.review_decided_by = None
         record.is_review_by_script = by_script
-        self._database.update_reward_redemption(record)
+        self._save(record)
         logger.info(f"The redemption {record.id} waits for a moderator: {reason}")
         await self._tell_held(record)
         return await self._wait_for_review(record, self._review_timeout_seconds)
@@ -329,7 +335,7 @@ class RedemptionHandler:
         record.review_decision = decision
         record.review_decided_by = self._review_board.take_decided_by(record.id)
         record.review_deadline = None
-        self._database.update_reward_redemption(record)
+        self._save(record)
         return decision
 
     async def _run_script(
@@ -382,7 +388,7 @@ class RedemptionHandler:
         record.reason = reason
         record.error = error
         record.finished_at = self._now()
-        self._database.update_reward_redemption(record)
+        self._save(record)
         await self._complete(record, fulfill=fulfill)
         if reason is not None:
             await self._tell_refunded(record.user_login, record.reward_title, reason)
@@ -408,6 +414,7 @@ class RedemptionHandler:
                 finished_at=self._now(),
             )
             self._database.add_reward_redemption(missed)
+            self.changes.notify()
             logger.info(f"Refunding the missed redemption {redemption.id} of “{reward_script.title}”.")
             await self._complete(missed, fulfill=False)
             return
@@ -417,7 +424,7 @@ class RedemptionHandler:
             record.reason = REASON_MISSED
             record.error = "The bot stopped while the script was running."
             record.finished_at = self._now()
-            self._database.update_reward_redemption(record)
+            self._save(record)
         # Otherwise the outcome was decided, but Twitch didn't accept it: try again.
         await self._complete(record, fulfill=record.status == RedemptionStatus.FULFILLED)
 
@@ -431,7 +438,11 @@ class RedemptionHandler:
             note: Final = f"Twitch didn't accept the outcome yet: {e}"
             if record.error is None or note not in record.error:
                 record.error = note if record.error is None else f"{record.error}\n{note}"
-                self._database.update_reward_redemption(record)
+                self._save(record)
+
+    def _save(self, record: RewardRedemption) -> None:
+        self._database.update_reward_redemption(record)
+        self.changes.notify()
 
     async def _tell_held(self, record: RewardRedemption) -> None:
         message: Final = held_message(
@@ -531,6 +542,7 @@ def create_redemption_handler(
         call_script=make_script_caller(app_state),
         timeout_seconds=lambda: script_timeout_seconds(app_state.database),
         tts_enabled=lambda: is_tts_enabled(app_state.database),
+        changes=app_state.redemption_changes,
     )
 
 

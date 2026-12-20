@@ -67,6 +67,7 @@ from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
+from chatbot2k.utils.changes import ChangeSignal
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 
 BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
@@ -212,6 +213,8 @@ class E2EAppState:
         self.server_loop: Optional[asyncio.AbstractEventLoop] = None
         # Redemptions waiting for a moderator (the review page).
         self.review_board = ReviewBoard()
+        # Notified when a redemption is recorded or changes (the live lists of recent redemptions).
+        self.redemption_changes = ChangeSignal()
 
     def reset(self, database: Database) -> None:
         self.database = database
@@ -230,6 +233,7 @@ class E2EAppState:
         self.tts_audio_store = TtsAudioStore()
         self.tts_player = _tts_player(self.tts_audio_store)
         self.review_board = ReviewBoard()
+        self.redemption_changes = ChangeSignal()
 
     def send_to_overlays(self, event: OverlayEvent) -> None:
         """Sends an event to every connected overlay. Called from the test thread, not the server's."""

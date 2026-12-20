@@ -14,13 +14,13 @@ import { initConfirmTexts } from "./components/confirm-text.js";
 import { initDialogContent, initDialogs } from "./components/dialog.js";
 import { initFileInputs } from "./components/file-input.js";
 import { initLibraryContent } from "./components/library.js";
+import { initLiveReloads } from "./components/live-reload.js";
 import { setNotificationCounts } from "./components/notification-counts.js";
 import { initNotificationsContent } from "./components/notifications.js";
 import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
 import { initSettingsFormContent, initSettingsForms } from "./components/settings-form.js";
 import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
 import { showInitialToasts, showToast } from "./components/toast.js";
-import { initTtsQueues } from "./components/tts-queue.js";
 import { initTwitchLookupContent } from "./components/twitch-lookup.js";
 
 window.htmx = htmx;
@@ -52,7 +52,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initReviewQueues();
     initCommandNameChecks();
     initSettingsForms();
-    initTtsQueues();
+    initLiveReloads();
 
     document.body.addEventListener("toast", (event) => showToast(event.detail));
 

@@ -71,7 +71,12 @@
                 kept for {{ redemption_retention_days }} days.</p>
         </div>
         {%- set show_errors = True %}
-        {% include "partials/redemption_list.html" %}
+        {#- Reloaded whenever a redemption comes in or changes (frontend/components/live-reload.js). -#}
+        <div id="redemptions" data-testid="redemptions-live" data-live-reload data-announce-new
+             data-events-url="{{ request.app.url_path_for('redemption_events') }}"
+             hx-get="{{ request.app.url_path_for('admin_redemptions') }}" hx-trigger="live-reload" hx-swap="innerHTML">
+            {% include "partials/redemption_list.html" %}
+        </div>
     </section>
 </div>
 

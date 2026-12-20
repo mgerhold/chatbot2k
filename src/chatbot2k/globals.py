@@ -36,6 +36,7 @@ from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.commands import Command
 from chatbot2k.types.commands import ReloadBroadcastersCommand
+from chatbot2k.utils.changes import ChangeSignal
 
 
 @final
@@ -56,6 +57,7 @@ class Globals(AppState):
         self._command_queue: Final = asyncio.Queue[Command]()
         self._is_shutting_down: Final = asyncio.Event()
         self._review_board: Final = ReviewBoard()
+        self._redemption_changes: Final = ChangeSignal()
         self._tts_audio_store: Final = TtsAudioStore()
         self._tts_player: Final = TtsPlayer(
             engine=SupertonicEngine(self.config.data_root_path / "tts" / "supertonic-3"),
@@ -132,6 +134,11 @@ class Globals(AppState):
     @override
     def review_board(self) -> ReviewBoard:
         return self._review_board
+
+    @property
+    @override
+    def redemption_changes(self) -> ChangeSignal:
+        return self._redemption_changes
 
     @property
     @override
