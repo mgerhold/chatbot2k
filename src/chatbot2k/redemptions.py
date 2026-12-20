@@ -38,13 +38,13 @@ from chatbot2k.command_handlers.script_command_handler import script_timeout_sec
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
-from chatbot2k.moderation.checks import Verdict
-from chatbot2k.moderation.cleaning import clean_text
+from chatbot2k.moderation.input_check import InputVerdict
+from chatbot2k.moderation.input_check import TextChecks
+from chatbot2k.moderation.input_check import check_input
 from chatbot2k.moderation.reviews import REVIEW_TIMEOUT_SECONDS
 from chatbot2k.moderation.reviews import REVIEWS_PATH
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.moderation.reviews import ReviewDecision
-from chatbot2k.moderation.text_moderation import check_texts
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import LiveEffects
 from chatbot2k.scripting_engine.environment import Effects
@@ -266,30 +266,25 @@ class RedemptionHandler:
     ) -> tuple[Redemption, list[str]] | _Refund:
         """Checks the viewer's text as the reward's settings say. Returns the redemption with the cleaned-up text and
         the texts a moderator allowed, or why it is refunded."""
-        raw: Final = redemption.user_input
-        spoken: Final = clean_text(raw, links=reward_script.remove_links, noise=reward_script.remove_noise)
-        cleaned: Final = replace(redemption, user_input=spoken, user_input_raw=raw)
+        checked: Final = check_input(self._database, TextChecks.of(reward_script), redemption.user_input)
+        cleaned: Final = replace(redemption, user_input=checked.cleaned, user_input_raw=checked.raw)
         if resumed:
             deadline = _as_utc(record.review_deadline or self._now())
             decision = await self._wait_for_review(record, (deadline - self._now()).total_seconds())
         else:
-            max_length = reward_script.max_input_length
-            if max_length is not None and len(spoken) > max_length:
-                return _Refund(reason_too_long(max_length))
-            if not reward_script.check_terms or not raw.strip():
-                return cleaned, []
-            result = check_texts(self._database, [raw, spoken])
-            match result.verdict:
-                case Verdict.ALLOWED:
+            match checked.verdict:
+                case InputVerdict.ALLOWED:
                     return cleaned, []
-                case Verdict.BLOCKED:
-                    logger.info(f"The text of the redemption {record.id} is blocked: {result.describe()}")
-                    return _Refund(REASON_BLOCKED, f"Blocked: {result.describe()}")
-                case Verdict.UNCERTAIN:
-                    decision = await self._review(record, raw, reason=result.describe(), by_script=False)
+                case InputVerdict.TOO_LONG:
+                    return _Refund(reason_too_long(reward_script.max_input_length or 0))
+                case InputVerdict.BLOCKED:
+                    logger.info(f"The text of the redemption {record.id} is blocked: {checked.hits}")
+                    return _Refund(REASON_BLOCKED, f"Blocked: {checked.hits}")
+                case InputVerdict.UNCERTAIN:
+                    decision = await self._review(record, checked.raw, reason=checked.hits or "", by_script=False)
         match decision:
             case ReviewDecision.ALLOWED:
-                return cleaned, [raw, spoken]
+                return cleaned, [checked.raw, checked.cleaned]
             case ReviewDecision.REFUSED:
                 return _Refund(REASON_REFUSED)
             case ReviewDecision.TIMEOUT:
@@ -419,12 +414,12 @@ class RedemptionHandler:
                 self._database.update_reward_redemption(record)
 
     async def _tell_held(self, record: RewardRedemption) -> None:
-        message: Final = (
-            self._held_message_template()
-            .replace("{broadcaster}", self._broadcaster_login())
-            .replace("{user}", record.user_display_name)
-            .replace("{reward}", record.reward_title)
-            .replace("{url}", self._review_url())
+        message: Final = held_message(
+            self._held_message_template(),
+            broadcaster=self._broadcaster_login(),
+            user=record.user_display_name,
+            reward=record.reward_title,
+            url=self._review_url(),
         )
         try:
             await self._send_chat_message(message)
@@ -432,11 +427,8 @@ class RedemptionHandler:
             logger.exception("Telling the chat about a redemption that waits for a moderator failed.")
 
     async def _tell_refunded(self, user_login: str, reward_title: str, reason: str) -> None:
-        message: Final = (
-            self._refund_message_template()
-            .replace("{user}", user_login)
-            .replace("{reward}", reward_title)
-            .replace("{reason}", reason)
+        message: Final = refund_message(
+            self._refund_message_template(), user=user_login, reward=reward_title, reason=reason
         )
         try:
             await self._send_chat_message(message)
@@ -452,6 +444,21 @@ class RedemptionHandler:
             ),
             None,
         )
+
+
+def held_message(template: str, *, broadcaster: str, user: str, reward: str, url: str) -> str:
+    """The chat message that asks the moderators to decide about a redemption's text."""
+    return (
+        template.replace("{broadcaster}", broadcaster)
+        .replace("{user}", user)
+        .replace("{reward}", reward)
+        .replace("{url}", url)
+    )
+
+
+def refund_message(template: str, *, user: str, reward: str, reason: str) -> str:
+    """The chat message that tells a viewer why their redemption was refunded."""
+    return template.replace("{user}", user).replace("{reward}", reward).replace("{reason}", reason)
 
 
 def _as_utc(timestamp: datetime) -> datetime:

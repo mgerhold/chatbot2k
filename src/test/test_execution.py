@@ -136,7 +136,8 @@ class _MockAppState(AppState):
     @property
     @override
     def translations_manager(self) -> TranslationsManager:
-        raise NotImplementedError
+        """The translations in the database (the test has to add them)."""
+        return TranslationsManager(self.database)
 
     @property
     @override

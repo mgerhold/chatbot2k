@@ -1,0 +1,52 @@
+{% from "components/feedback.html" import alert %}
+{% from "components/icons.html" import icon %}
+{% from "components/media.html" import clip_player %}
+{#- The result of a fake redeem in the reward script editor (#302): what would happen, in order, or why the fake redeem
+    couldn't run (`errors`). -#}
+{%- set icons = {"redeemed": "gift", "text_check": "shield", "held": "clock", "chat_message": "inbox", "tts": "volume",
+                 "moderator_review": "user", "store_changes": "code", "error": "alert", "fulfilled": "check",
+                 "refunded": "x"} -%}
+{%- set tones = {"neutral": "text-fg-secondary", "success": "text-success", "warning": "text-warning",
+                 "danger": "text-danger"} -%}
+<div class="flex flex-col gap-3" data-testid="fake-redeem-result">
+    {%- if errors %}
+    {%- call alert("The fake redeem can't run", tone="danger") %}
+    <ul class="flex flex-col gap-1">
+        {%- for error in errors %}<li class="break-words whitespace-pre-line">{{ error }}</li>{% endfor %}
+    </ul>
+    {%- endcall %}
+    {%- else %}
+    <ol class="flex flex-col gap-3" aria-label="What would happen">
+        {%- for entry in timeline %}
+        <li class="flex gap-3" data-testid="fake-redeem-entry" data-kind="{{ entry.kind }}">
+            <span class="mt-0.5 shrink-0 {{ tones[entry.tone] }}">{{ icon(icons[entry.kind], size="sm") }}</span>
+            <div class="flex min-w-0 flex-1 flex-col gap-1">
+                <p class="font-medium break-words">{{ entry.title }}</p>
+                {%- if entry.text %}
+                <p class="break-words whitespace-pre-line">“{{ entry.text }}”</p>
+                {%- endif %}
+                {%- if entry.detail %}
+                <p class="text-small break-words text-fg-secondary">{{ entry.detail }}</p>
+                {%- endif %}
+                {%- for chunk in entry.audio %}
+                <div class="flex flex-col gap-1" data-testid="fake-redeem-audio">
+                    {%- if entry.audio | length > 1 %}<p class="text-small text-fg-secondary">Part {{ loop.index }}: “{{ chunk.text }}”</p>{% endif %}
+                    {{ clip_player(chunk.url, label="part " ~ loop.index if entry.audio | length > 1 else "the text",
+                                   duration=chunk.duration_seconds) }}
+                </div>
+                {%- endfor %}
+                {%- if entry.store_changes %}
+                <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-small">
+                    {%- for change in entry.store_changes %}
+                    <dt class="font-mono">{{ change.name }}</dt>
+                    <dd class="break-words">{{ "(no value)" if change.before is none else change.before }} → {{ change.after }}</dd>
+                    {%- endfor %}
+                </dl>
+                {%- endif %}
+            </div>
+        </li>
+        {%- endfor %}
+    </ol>
+    <p class="text-caption text-fg-secondary">Random numbers and the current time can differ between runs.</p>
+    {%- endif %}
+</div>

@@ -85,7 +85,10 @@ class Script(BaseModel):
             call_script=call_script,
             environment=environment,
         )
+        trace: Final = environment.trace
         for statement in self.statements:
+            if trace is not None:
+                trace.record(self.name, statement.line)
             await asyncio.sleep(0.0)
             if (result := await statement.execute(execution_context)) is not None:
                 output = result if output is None else f"{output}{result}"

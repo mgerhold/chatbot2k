@@ -16,6 +16,7 @@ from typing import final
 from typing import override
 from uuid import UUID
 
+import numpy as np
 import uvicorn
 from fastapi import FastAPI
 from fastapi import HTTPException
@@ -42,6 +43,7 @@ from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
+from chatbot2k.models.tts_event import TtsEvent
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
@@ -53,6 +55,12 @@ from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
 from chatbot2k.tts.audio_store import TtsAudioStore
+from chatbot2k.tts.engine import TtsEngine
+from chatbot2k.tts.engine import encode_wav
+from chatbot2k.tts.language_detection import LanguageDetector
+from chatbot2k.tts.player import TtsPlayer
+from chatbot2k.tts.types import SynthesizedAudio
+from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import LoginPlatform
@@ -121,11 +129,42 @@ def _channel_connection(database: Database) -> ChannelConnectionManager:
 
 
 @final
+class _SilentTtsEngine(TtsEngine):
+    """A short silence for every text, so that the browser has real audio to play."""
+
+    @override
+    async def synthesize(self, text: str, language: TtsLanguage) -> SynthesizedAudio:
+        sample_rate: Final = 16_000
+        duration_seconds: Final = 0.5
+        return SynthesizedAudio(
+            wav=encode_wav(np.zeros(int(sample_rate * duration_seconds), dtype=np.float32), sample_rate),
+            duration_seconds=duration_seconds,
+        )
+
+
+@final
+class _EnglishDetector(LanguageDetector):
+    @override
+    def detect(self, text: str) -> TtsLanguage:
+        return TtsLanguage.ENGLISH
+
+
+def _tts_player(audio_store: TtsAudioStore) -> TtsPlayer:
+    async def publish(event: TtsEvent) -> None:
+        pass
+
+    return TtsPlayer(
+        engine=_SilentTtsEngine(), language_detector=_EnglishDetector(), audio_store=audio_store, publish=publish
+    )
+
+
+@final
 class E2EAppState:
     """The parts of `AppState` that the web routes use. The tests swap the database for a fresh one per test."""
 
     config: Final = SimpleNamespace(
         twitch_channel=BROADCASTER.login,
+        twitch_redirect_uri="http://localhost/auth/twitch/callback",
         environment=Environment.DEVELOPMENT,
         smtp_settings=None,
         # Logging in with Discord is offered (but never reaches Discord in the tests).
@@ -163,6 +202,8 @@ class E2EAppState:
         # The connected overlays and the TTS audio they can fetch.
         self.overlay_event_queues: Final[dict[UUID, asyncio.Queue[OverlayEvent]]] = {}
         self.tts_audio_store = TtsAudioStore()
+        # Synthesizes silence instead of speech (e.g. for fake redeems); nothing reads its queue out.
+        self.tts_player = _tts_player(self.tts_audio_store)
         # The server's event loop, for handing events to the overlay from the test thread.
         self.server_loop: Optional[asyncio.AbstractEventLoop] = None
         # Redemptions waiting for a moderator (the review page).
@@ -182,6 +223,7 @@ class E2EAppState:
         self.command_queue = asyncio.Queue()
         self.discord_text_channels = ["general", "stream-alerts"]
         self.tts_audio_store = TtsAudioStore()
+        self.tts_player = _tts_player(self.tts_audio_store)
         self.review_board = ReviewBoard()
 
     def send_to_overlays(self, event: OverlayEvent) -> None:

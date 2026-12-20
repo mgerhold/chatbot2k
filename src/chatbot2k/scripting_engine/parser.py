@@ -364,6 +364,7 @@ class Parser:
         environment: _ParseContext,
     ) -> Statement:
         statement: Statement
+        line: Final = self._current().source_location.range.start.line
         match self._current().type:
             case TokenType.PRINT:
                 statement = self._print_statement(environment)
@@ -374,7 +375,7 @@ class Parser:
             case _:
                 raise ExpectedTokenError(self._current(), "statement")
         self._expect(TokenType.SEMICOLON, "';' after statement")
-        return statement
+        return statement.model_copy(update={"line": line})
 
     def _print_statement(
         self,

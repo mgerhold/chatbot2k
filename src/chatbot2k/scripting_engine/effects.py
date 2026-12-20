@@ -18,6 +18,7 @@ from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.value import Value
 from chatbot2k.tts.player import TtsError
 from chatbot2k.tts.player import TtsPlayer
+from chatbot2k.tts.player import TtsPreview
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.tts.types import TtsOutcome
 
@@ -58,6 +59,11 @@ class LiveEffects(Effects):
                 return TtsSayOutcome.FAILED
 
     @override
+    async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
+        # Nothing happens on stream; the script gets the outcome.
+        pass
+
+    @override
     async def request_review(self, text: str) -> ReviewDecision:
         if self._request_review is None:
             raise ExecutionError("Asking a moderator is only available in reward scripts.")
@@ -74,9 +80,14 @@ class ChatMessageEffect:
 @dataclass(frozen=True)
 class TtsEffect:
     text: str
+    # The language the script asked for (`None`: detected).
     language: Optional[TtsLanguage]
     # What `tts_say()` returned to the script.
     outcome: TtsSayOutcome
+    # How the text was synthesized, if it was (see `PreviewEffects`).
+    preview: Optional[TtsPreview] = None
+    # Why it wasn't read out, e.g. the blocked terms found.
+    reason: Optional[str] = None
 
 
 @final
@@ -93,9 +104,11 @@ type RecordedEffect = ChatMessageEffect | TtsEffect | ReviewEffect
 @final
 class PreviewEffects(Effects):
     """
-    Records the effects instead of executing them, e.g. for testing a reward script in the admin
-    interface. `tts_say()` returns `tts_outcome` and `moderator_review()` returns `review_decision` immediately, so all
-    branches of a script can be tried.
+    Records the effects instead of executing them, e.g. for testing a reward script in the admin interface.
+    `moderator_review()` returns `review_decision` immediately, so all branches of a script can be tried.
+
+    With a `tts_player`, `tts_say()` really synthesizes the text (see `TtsPlayer.preview`), but doesn't read it out on
+    stream; without one, it returns `tts_outcome` immediately.
     """
 
     def __init__(
@@ -103,9 +116,11 @@ class PreviewEffects(Effects):
         *,
         tts_outcome: TtsSayOutcome = TtsSayOutcome.PLAYED,
         review_decision: ReviewDecision = ReviewDecision.ALLOWED,
+        tts_player: Optional[TtsPlayer] = None,
     ) -> None:
         self._tts_outcome: Final = tts_outcome
         self._review_decision: Final = review_decision
+        self._tts_player: Final = tts_player
         self.recorded: Final[list[RecordedEffect]] = []
 
     @override
@@ -115,8 +130,21 @@ class PreviewEffects(Effects):
 
     @override
     async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
-        self.recorded.append(TtsEffect(text=text, language=language, outcome=self._tts_outcome))
-        return self._tts_outcome
+        if self._tts_player is None:
+            self.recorded.append(TtsEffect(text=text, language=language, outcome=self._tts_outcome))
+            return self._tts_outcome
+        try:
+            preview: Final = await self._tts_player.preview(text, language=language)
+        except TtsError as e:
+            self.recorded.append(TtsEffect(text=text, language=language, outcome=TtsSayOutcome.REJECTED, reason=str(e)))
+            return TtsSayOutcome.REJECTED
+        outcome: Final = TtsSayOutcome.FAILED if preview.failed else TtsSayOutcome.PLAYED
+        self.recorded.append(TtsEffect(text=text, language=language, outcome=outcome, preview=preview))
+        return outcome
+
+    @override
+    async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
+        self.recorded.append(TtsEffect(text=text, language=language, outcome=outcome, reason=reason))
 
     @override
     async def request_review(self, text: str) -> ReviewDecision:

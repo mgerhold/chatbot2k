@@ -9,6 +9,7 @@ from playwright.sync_api import Page
 from playwright.sync_api import expect
 
 from chatbot2k.database.tables import RewardRedemption
+from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.server import E2EAppState
@@ -146,3 +147,35 @@ def test_recent_redemptions_are_listed(page: Page, data: E2EData) -> None:
     expect(redemptions.last).to_contain_text("Fulfilled")
     expect(redemptions.last).to_contain_text("“Hello stream!”")
     assert_accessible(page)
+
+
+def test_fake_redeem_in_the_editor(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    # The migrations add this setting; the test database starts without it.
+    data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
+    _connect_channel(page)
+    page.goto("/admin/reward-scripts")
+    page.get_by_role("button", name="Add reward").first.click()
+    sheet = page.get_by_role("dialog", name="Add reward")
+    sheet.get_by_label("Title").fill("Read my message")
+    sheet.get_by_label("Cost (channel points)").fill("500")
+    sheet.get_by_label("Viewers enter a text").check()
+
+    # The example script reads the text out: it is synthesized, and can be played here.
+    tests = sheet.get_by_test_id("fake-redeem")
+    tests.get_by_label("Viewer", exact=True).fill("Alice")
+    tests.get_by_label("Viewer's text").fill("Hello stream!")
+    tests.get_by_role("button", name="Redeem (test)").click()
+    result = tests.get_by_test_id("fake-redeem-result")
+    entries = result.get_by_test_id("fake-redeem-entry")
+    expect(entries).to_have_count(4)
+    expect(entries.last).to_have_attribute("data-kind", "fulfilled")
+    expect(result.get_by_text("“Alice says: Hello stream!”")).to_be_visible()
+    expect(result.get_by_role("button", name="Play the text")).to_be_visible()
+    assert_accessible(page)
+
+    # The unsaved script is tested, problems and all; nothing was created on Twitch.
+    sheet.get_by_label("Script", exact=True).fill("PRINT 'hello';")
+    tests.get_by_role("button", name="Redeem (test)").click()
+    expect(result.get_by_text("The fake redeem can't run")).to_be_visible()
+    expect(result.get_by_text("A reward script must call")).to_be_visible()
+    assert e2e_state.twitch_rewards.rewards == {}

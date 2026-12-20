@@ -26,6 +26,7 @@ from chatbot2k.channel_rewards import TwitchRewardsError
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.database.tables import RewardScript
+from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.scripting_engine.analysis import ScriptKind
 from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.compiler import CompileError
@@ -99,17 +100,6 @@ class RewardScriptForm:
             remove_links=reward_script.remove_links,
             remove_noise=reward_script.remove_noise,
         )
-
-
-@final
-@dataclass(frozen=True)
-class TextChecks:
-    """What happens to the viewer's text before the script runs (#303). These are the bot's settings, not Twitch's."""
-
-    max_input_length: Optional[int]
-    check_terms: bool
-    remove_links: bool
-    remove_noise: bool
 
 
 @final
@@ -332,7 +322,9 @@ class RewardScriptService:
         _apply_text_checks(reward_script, checks)
         reward_script.source_code = form.source_code
         reward_script.script_json = compiled.script_json
-        self._database.update_reward_script(reward_script, self._keep_store_values(reward_script_id, compiled))
+        self._database.update_reward_script(
+            reward_script, keep_store_values(self._database, reward_script_id, compiled)
+        )
         return reward_script
 
     async def delete(self, reward_script_id: str) -> None:
@@ -427,17 +419,18 @@ class RewardScriptService:
             reward_script, SyncState.CHANGED_ON_TWITCH if differences else SyncState.IN_SYNC, differences
         )
 
-    def _keep_store_values(self, reward_script_id: str, compiled: CompiledScript) -> list[ScriptStoreData]:
-        old_stores: Final = {
-            store.store_name: store for store in self._database.get_reward_script_stores(reward_script_id)
-        }
-        result: Final[list[ScriptStoreData]] = []
-        for store in compiled.stores:
-            old = old_stores.get(store.store_name)
-            same_type = (
-                old is not None
-                and Store.model_validate_json(old.store_json).data_type
-                == Store.model_validate_json(store.store_json).data_type
-            )
-            result.append(store._replace(value_json=old.value_json) if same_type and old is not None else store)
-        return result
+
+def keep_store_values(database: Database, reward_script_id: str, compiled: CompiledScript) -> list[ScriptStoreData]:
+    """The stores of the compiled script, with the values the reward script's stores have now if their types didn't
+    change (so that saving a script doesn't reset e.g. a counter), and the initial values otherwise."""
+    old_stores: Final = {store.store_name: store for store in database.get_reward_script_stores(reward_script_id)}
+    result: Final[list[ScriptStoreData]] = []
+    for store in compiled.stores:
+        old = old_stores.get(store.store_name)
+        same_type = (
+            old is not None
+            and Store.model_validate_json(old.store_json).data_type
+            == Store.model_validate_json(store.store_json).data_type
+        )
+        result.append(store._replace(value_json=old.value_json) if same_type and old is not None else store)
+    return result

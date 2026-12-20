@@ -49,6 +49,8 @@ class TtsPlayerSettings:
     pause_between_requests_seconds: float = 1.0
     # How long the overlay can still fetch a piece of audio after it was announced.
     audio_retention_seconds: float = 60.0
+    # How long the audio of a preview (see `TtsPlayer.preview`) can be played in the browser.
+    preview_retention_seconds: float = 30 * 60.0
 
 
 @final
@@ -91,6 +93,30 @@ class _Chunk:
 @dataclass(frozen=True)
 class _RequestFailed:
     request: TtsRequest
+
+
+@final
+@dataclass(frozen=True)
+class TtsPreviewChunk:
+    text: str
+    # Where the browser can play it (the overlay's audio route).
+    audio_url: str
+    duration_seconds: float
+
+
+@final
+@dataclass(frozen=True)
+class TtsPreview:
+    """How a text would be read out: the language and the chunks (sentences), with their audio."""
+
+    language: TtsLanguage
+    # Whether the language was detected, instead of given.
+    is_language_detected: bool
+    # The chunks that were synthesized. If `failed`, the chunks after these weren't.
+    chunks: list[TtsPreviewChunk]
+    # The chunks the text was split into, synthesized or not.
+    chunk_texts: list[str]
+    failed: bool
 
 
 @final
@@ -148,17 +174,60 @@ class TtsPlayer:
         Raises `TtsInvalidTextError` for empty or too long texts and `TtsQueueFullError` if too many
         texts are already waiting.
         """
-        normalized: Final = normalize_whitespace(text)
-        if not normalized:
-            raise TtsInvalidTextError("The text is empty.")
-        if len(normalized) > self._settings.max_text_length:
-            raise TtsInvalidTextError(f"The text is longer than {self._settings.max_text_length} characters.")
-        request: Final = TtsRequest(normalized, language, max(0.0, min(1.0, volume)))
+        request: Final = TtsRequest(self._normalized(text), language, max(0.0, min(1.0, volume)))
         try:
             self._requests.put_nowait(request)
         except asyncio.QueueFull:
             raise TtsQueueFullError(f"There are already {self._settings.max_pending_requests} texts waiting.") from None
         return request
+
+    async def preview(self, text: str, *, language: Optional[TtsLanguage] = None) -> TtsPreview:
+        """
+        Synthesizes the text as it would be read out, without reading it out (e.g. for testing a reward script). The
+        audio can be played from the audio store for a while.
+
+        Raises `TtsInvalidTextError` like `enqueue`. Synthesis shares the engine with the texts read out on stream.
+        """
+        normalized: Final = self._normalized(text)
+        chosen: Final = language or self._language_detector.detect(normalized)
+        chunk_texts: Final = self._chunks(normalized)
+        chunks: Final[list[TtsPreviewChunk]] = []
+        failed = False
+        for chunk in chunk_texts:
+            try:
+                audio = await self._engine.synthesize(chunk, chosen)
+            except Exception:
+                logger.exception("Failed to synthesize a TTS preview.")
+                failed = True
+                break
+            audio_id = self._audio_store.add(audio.wav, keep_for_seconds=self._settings.preview_retention_seconds)
+            chunks.append(
+                TtsPreviewChunk(
+                    text=chunk,
+                    audio_url=f"{TTS_AUDIO_ROUTE_PREFIX}/{audio_id}.wav",
+                    duration_seconds=audio.duration_seconds,
+                )
+            )
+        return TtsPreview(
+            language=chosen,
+            is_language_detected=language is None,
+            chunks=chunks,
+            chunk_texts=chunk_texts,
+            failed=failed,
+        )
+
+    def _normalized(self, text: str) -> str:
+        normalized: Final = normalize_whitespace(text)
+        if not normalized:
+            raise TtsInvalidTextError("The text is empty.")
+        if len(normalized) > self._settings.max_text_length:
+            raise TtsInvalidTextError(f"The text is longer than {self._settings.max_text_length} characters.")
+        return normalized
+
+    def _chunks(self, text: str) -> list[str]:
+        return split_into_chunks(
+            text, max_chunk_length=self._settings.max_chunk_length, min_chunk_length=self._settings.min_chunk_length
+        )
 
     async def run(self) -> None:
         """Processes the queue until cancelled."""
@@ -172,11 +241,7 @@ class TtsPlayer:
             request = await self._requests.get()
             try:
                 language = request.language or self._language_detector.detect(request.text)
-                chunks = split_into_chunks(
-                    request.text,
-                    max_chunk_length=self._settings.max_chunk_length,
-                    min_chunk_length=self._settings.min_chunk_length,
-                )
+                chunks = self._chunks(request.text)
                 for i, chunk in enumerate(chunks):
                     audio = await self._engine.synthesize(chunk, language)
                     await ready.put(_Chunk(request, audio, is_last=i == len(chunks) - 1))
