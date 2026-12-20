@@ -38,9 +38,7 @@ def upgrade() -> None:
         ["moderator_twitch_user_id"],
         unique=False,
     )
-    op.add_column(
-        "rewardredemption", sa.Column("review_decided_by", sqlmodel.sql.sqltypes.AutoString(), nullable=True)
-    )
+    op.add_column("rewardredemption", sa.Column("review_decided_by", sqlmodel.sql.sqltypes.AutoString(), nullable=True))
 
 
 def downgrade() -> None:
