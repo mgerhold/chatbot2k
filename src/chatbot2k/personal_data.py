@@ -18,6 +18,7 @@ from pydantic import ConfigDict
 
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import Database
+from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import Viewer
 
@@ -52,6 +53,10 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
         "accountlink.discord_user_id",
         "accountlink.discord_username",
         "accountlink.discord_display_name",
+        "rewardredemption.user_id",
+        "rewardredemption.user_login",
+        "rewardredemption.user_display_name",
+        "rewardredemption.user_input",
     }
 )
 
@@ -77,6 +82,7 @@ _NOTES: Final = (
     "Uploaded clip files aren't part of this export, only their file names.",
     "Chat messages aren't stored. The server log records the Twitch or Discord user ID of every login.",
     "Custom commands can store values that mention your name. Ask the broadcaster if you want them removed.",
+    f"Channel point redemptions are deleted automatically after {REDEMPTION_RETENTION_DAYS} days.",
     *KEPT_AFTER_DELETION,
 )
 
@@ -198,6 +204,20 @@ class LiveNotificationData(BaseModel):
 
 
 @final
+class RedemptionData(BaseModel):
+    """A channel point redemption of a reward that runs a script."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reward: str
+    text: str
+    redeemed_at: datetime
+    # "running", "fulfilled" or "refunded".
+    outcome: str
+    refund_reason: Optional[str]
+
+
+@final
 class PersonalData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -214,6 +234,7 @@ class PersonalData(BaseModel):
     automatic_shoutout: bool
     raid_action: Optional[RaidActionData]
     live_notification: Optional[LiveNotificationData]
+    redemptions: list[RedemptionData]
 
     @property
     def broadcaster_entries(self) -> list[BroadcasterEntry]:
@@ -319,6 +340,16 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
                 text_template=live_notification.text_template,
             )
         ),
+        redemptions=[
+            RedemptionData(
+                reward=redemption.reward_title,
+                text=redemption.user_input,
+                redeemed_at=_as_utc(redemption.redeemed_at),
+                outcome=redemption.status,
+                refund_reason=redemption.reason,
+            )
+            for redemption in database.get_reward_redemptions_by_user(user_id=user_id)
+        ],
     )
 
 
@@ -410,6 +441,7 @@ def delete_personal_data(database: Database, viewer: Viewer) -> list[Broadcaster
         if clip.id is not None:
             delete_pending_clip(database, user_id, clip.id)
     database.remove_uploader_from_soundboard_commands(twitch_user_id=user_id)
+    database.delete_reward_redemptions_by_user(user_id=user_id)
     return [entry for entry in BroadcasterEntry if delete_broadcaster_entry(database, user_id, entry)]
 
 
@@ -429,6 +461,7 @@ def _collect_discord_only(database: Database, viewer: Viewer) -> PersonalData:
         automatic_shoutout=False,
         raid_action=None,
         live_notification=None,
+        redemptions=[],
     )
 
 

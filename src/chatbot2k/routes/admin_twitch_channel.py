@@ -184,6 +184,8 @@ async def twitch_channel_callback(
                 return _redirect_to_page(_Result.MISSING_SCOPES)
             case ConnectFailure.FAILED:
                 return _redirect_to_page(_Result.FAILED)
+    # Listening for channel point redemptions needs the connection (see `MonitoredStreamsManager`).
+    app_state.monitored_channels_changed.set()
     return _redirect_to_page(_Result.CONNECTED)
 
 

@@ -42,6 +42,7 @@ from chatbot2k.database.tables import ParameterizedCommand
 from chatbot2k.database.tables import PendingSoundboardClip
 from chatbot2k.database.tables import RaidEventAction
 from chatbot2k.database.tables import ReceivedTwitchMessage
+from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.database.tables import RewardScriptStore
 from chatbot2k.database.tables import Script
@@ -1348,3 +1349,61 @@ class Database:
             s.delete(link)
             s.commit()
             return True
+
+    def add_reward_redemption(self, redemption: RewardRedemption) -> bool:
+        """Records a redemption. Returns `False` (and changes nothing) if it was recorded before."""
+        with self._session() as s:
+            if s.get(RewardRedemption, redemption.id) is not None:
+                return False
+            s.add(redemption)
+            s.commit()
+            s.refresh(redemption)
+            return True
+
+    def get_reward_redemption(self, redemption_id: str) -> Optional[RewardRedemption]:
+        with self._session() as s:
+            return s.get(RewardRedemption, redemption_id)
+
+    def update_reward_redemption(self, redemption: RewardRedemption) -> None:
+        with self._session() as s:
+            s.merge(redemption)
+            s.commit()
+
+    def get_recent_reward_redemptions(self, *, limit: int) -> list[RewardRedemption]:
+        """The latest redemptions, the newest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(RewardRedemption).order_by(desc(RewardRedemption.redeemed_at)).limit(limit)  # type: ignore[arg-type]
+                ).all()
+            )
+
+    def get_reward_redemptions_by_user(self, *, user_id: str) -> list[RewardRedemption]:
+        """The redemptions of a viewer, the newest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(RewardRedemption)
+                    .where(RewardRedemption.user_id == user_id)
+                    .order_by(desc(RewardRedemption.redeemed_at))  # type: ignore[arg-type]
+                ).all()
+            )
+
+    def delete_reward_redemptions_by_user(self, *, user_id: str) -> int:
+        """Deletes the redemptions of a viewer. Returns how many there were."""
+        with self._session() as s:
+            redemptions: Final = s.exec(select(RewardRedemption).where(RewardRedemption.user_id == user_id)).all()
+            for redemption in redemptions:
+                s.delete(redemption)
+            s.commit()
+            return len(redemptions)
+
+    def purge_reward_redemptions(self, *, redeemed_before: datetime) -> None:
+        """Deletes the redemptions older than `redeemed_before`."""
+        with self._session() as s:
+            s.exec(
+                delete(RewardRedemption)
+                .where(col(RewardRedemption.redeemed_at) < redeemed_before)
+                .execution_options(synchronize_session=False)
+            )
+            s.commit()

@@ -159,6 +159,10 @@ class TwitchChat(Chat):
     async def post_live_notification(self, notification: LiveNotification) -> None:
         raise NotImplementedError
 
+    async def send_message(self, text: str) -> None:
+        """Sends a message to the channel's chat right away (e.g. about a channel point redemption)."""
+        await self._send_message(text)
+
     @override
     async def react_to_raid(self, message: BroadcastMessage) -> None:
         await self._send_message(message.text)

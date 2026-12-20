@@ -7,6 +7,8 @@ needs. These tests make sure that the scopes the bot requests (`REQUIRED_SCOPES`
 import json
 from collections.abc import AsyncIterator
 from collections.abc import Iterator
+from datetime import UTC
+from datetime import datetime
 from pathlib import Path
 from typing import Final
 
@@ -101,6 +103,32 @@ class _FakeHelix:
             case _:
                 return web.Response(status=204)
 
+    async def handle_redemptions(self, request: web.Request) -> web.Response:
+        self.requests.append((request.method, dict(request.query)))
+        assert request.headers["Authorization"] == "Bearer access-1"
+        assert request.query["broadcaster_id"] == _BROADCASTER_ID
+        assert request.query["reward_id"] == "managed-1"
+        redemption: Final[dict[str, object]] = {
+            "broadcaster_name": "Streamer",
+            "broadcaster_login": "streamer",
+            "broadcaster_id": _BROADCASTER_ID,
+            "id": "redemption-1",
+            "user_id": "7",
+            "user_login": "viewer",
+            "user_name": "Viewer",
+            "user_input": "hello",
+            "status": "UNFULFILLED",
+            "redeemed_at": "2026-12-20T12:00:00Z",
+            "reward": {"id": "managed-1", "title": "Hydrate!", "prompt": "", "cost": 100},
+        }
+        match request.method:
+            case "GET":
+                assert request.query["status"] == "UNFULFILLED"
+                return web.json_response({"data": [redemption], "pagination": {}})
+            case _:
+                status: Final = json.loads(await request.text())["status"]
+                return web.json_response({"data": [redemption | {"status": status}]})
+
 
 @pytest.fixture
 def database(tmp_path: Path) -> Iterator[Database]:
@@ -127,6 +155,7 @@ async def manager(database: Database, helix: _FakeHelix) -> AsyncIterator[Channe
     await manager.connect("code")
     app: Final = web.Application()
     app.router.add_route("*", "/helix/channel_points/custom_rewards", helix.handle)
+    app.router.add_route("*", "/helix/channel_points/custom_rewards/redemptions", helix.handle_redemptions)
     server: Final = TestServer(app)
     await server.start_server()
     twitch: Final = await manager.get_twitch()
@@ -158,6 +187,24 @@ async def test_create_update_and_delete(manager: ChannelConnectionManager, helix
     assert updated.settings == _SETTINGS
     assert [method for method, _ in helix.requests] == ["POST", "PATCH", "DELETE"]
     assert helix.requests[1][1]["id"] == "managed-1"
+    assert manager.status().state == ChannelConnectionState.CONNECTED
+
+
+@pytest.mark.asyncio
+async def test_redemptions(manager: ChannelConnectionManager, helix: _FakeHelix) -> None:
+    api: Final = LiveTwitchRewardsApi(manager)
+
+    pending: Final = await api.get_unfulfilled_redemptions("managed-1")
+    await api.complete_redemption("managed-1", "redemption-1", fulfill=True)
+    await api.complete_redemption("managed-1", "redemption-1", fulfill=False)
+
+    assert [redemption.id for redemption in pending] == ["redemption-1"]
+    assert pending[0].redeemed_at == datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    assert [(method, query.get("id")) for method, query in helix.requests] == [
+        ("GET", None),
+        ("PATCH", "redemption-1"),
+        ("PATCH", "redemption-1"),
+    ]
     assert manager.status().state == ChannelConnectionState.CONNECTED
 
 

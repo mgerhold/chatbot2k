@@ -1,6 +1,8 @@
 """Tests for the admin page "Reward Scripts" (/admin/reward-scripts): listing, adding, editing and keeping in sync."""
 
 from collections.abc import Iterator
+from datetime import UTC
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Final
@@ -12,6 +14,7 @@ from sqlmodel import SQLModel
 
 from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.database.engine import Database
+from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
@@ -281,3 +284,34 @@ def test_a_reward_deleted_on_twitch_can_be_recreated(
     assert len(twitch.rewards) == 1
     recreated: Final = database.get_reward_script(reward_script_id)
     assert recreated is not None and recreated.twitch_reward_id in twitch.rewards
+
+
+def test_the_page_lists_recent_redemptions(client: TestClient, database: Database) -> None:
+    assert "No redemptions yet" in client.get("/admin/reward-scripts").text
+    database.add_reward_redemption(
+        RewardRedemption(
+            id="redemption-1",
+            twitch_reward_id="reward-1",
+            reward_script_id=None,
+            reward_title="Read my message",
+            cost=500,
+            user_id="7",
+            user_login="viewer",
+            user_display_name="Viewer",
+            user_input="Hello <stream>!",
+            redeemed_at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+            status="refunded",
+            reason="Sorry, that did not work (rejected).",
+            error="Something broke.",
+        )
+    )
+
+    response: Final = client.get("/admin/reward-scripts")
+
+    (redemption,) = find_all_by_test_id(response.text, "redemption")
+    assert redemption["data-status"] == "refunded"
+    assert "Viewer" in response.text
+    assert "“Hello &lt;stream&gt;!”" in response.text
+    assert "Refunded: Sorry, that did not work (rejected)." in response.text
+    assert "Something broke." in response.text
+    assert 'datetime="2026-12-20T12:00:00+00:00"' in response.text

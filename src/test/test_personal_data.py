@@ -14,9 +14,11 @@ from sqlmodel import SQLModel
 from chatbot2k import personal_data
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import TwitchUserVariants
+from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.personal_data import NOT_PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import BroadcasterEntry
+from chatbot2k.personal_data import RedemptionData
 from chatbot2k.personal_data import collect_personal_data
 from chatbot2k.personal_data import delete_broadcaster_entry
 from chatbot2k.personal_data import delete_pending_clip
@@ -39,7 +41,9 @@ def _as_viewer(user: UserInfo) -> Viewer:
 
 
 # Column names that suggest data about a user.
-_USER_DATA_COLUMN: Final = re.compile(r"user_id|twitch_id|broadcaster_id|login|username|display_name|email|uploader")
+_USER_DATA_COLUMN: Final = re.compile(
+    r"user_id|twitch_id|broadcaster_id|login|username|display_name|email|uploader|user_input$"
+)
 
 
 @pytest.fixture
@@ -90,6 +94,22 @@ def _add_everything(database: Database, clips: Path, user: UserInfo) -> None:
         twitch_user_id=user.id, chat_message_to_send="Welcome!", soundboard_clip_to_play=None, should_shoutout=True
     )
     database.add_live_notification_channel(broadcaster_id=user.id, text_template="Live!", target_channel="#streams")
+    database.add_reward_redemption(
+        RewardRedemption(
+            id=f"redemption-{user.id}",
+            twitch_reward_id="reward-1",
+            reward_script_id=None,
+            reward_title="Read my message",
+            cost=500,
+            user_id=user.id,
+            user_login=user.login,
+            user_display_name=user.display_name,
+            user_input=f"Hello from {user.login}",
+            redeemed_at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+            status="refunded",
+            reason="Too long.",
+        )
+    )
 
 
 def test_every_column_with_user_data_is_handled() -> None:
@@ -113,6 +133,7 @@ def test_nothing_stored(database: Database) -> None:
     assert data.discord is None and data.link is None
     assert data.email is None
     assert data.notifications == data.pending_clips == data.credited_clips == []
+    assert data.redemptions == []
     assert data.broadcaster_entries == []
 
 
@@ -146,6 +167,15 @@ def test_collects_everything_and_only_the_users_data(database: Database, clips: 
     assert data.automatic_shoutout
     assert data.raid_action is not None and data.raid_action.chat_message == "Welcome!"
     assert data.live_notification is not None and data.live_notification.target_channel == "#streams"
+    assert data.redemptions == [
+        RedemptionData(
+            reward="Read my message",
+            text="Hello from viewer",
+            redeemed_at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+            outcome="refunded",
+            refund_reason="Too long.",
+        )
+    ]
     assert data.broadcaster_entries == list(BroadcasterEntry)
 
 
@@ -222,6 +252,7 @@ def test_delete_personal_data_deletes_everything_but_the_tokens(database: Databa
     assert data.twitch is not None and data.twitch.login_expires_at is not None
     assert data.email is None
     assert data.notifications == data.pending_clips == data.credited_clips == []
+    assert data.redemptions == []
     assert data.broadcaster_entries == []
     assert database.get_email_verification_tokens_by_twitch_user_id(twitch_user_id=_VIEWER.id) == []
     assert "approved7" in {command.name for command in database.get_soundboard_commands()}

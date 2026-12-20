@@ -44,7 +44,8 @@
               data-confirm-text="{{ logged_in_viewer.login_name }}">
             <p class="text-fg-secondary">
                 {%- if data.twitch %}
-                Your email address, notifications and clip suggestions are deleted, and your name is removed from
+                Your email address, notifications, channel point redemptions and clip suggestions are deleted, and
+                your name is removed from
                 approved clips. Entries the broadcaster set up for you are deleted, too, and the broadcaster is told
                 about it.
                 {%- else %}
@@ -163,6 +164,29 @@
         </div>
         {%- else %}
         {{ empty("No notifications are stored.") }}
+        {%- endif %}
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="redemptions-heading" data-testid="privacy-redemptions">
+        <h2 class="text-h2" id="redemptions-heading">Channel point redemptions</h2>
+        {%- set count = data.redemptions | length %}
+        {%- if count %}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <p class="text-fg-secondary">
+                {{ count }} redemption{{ "" if count == 1 else "s" }} of rewards that run a script, with the text you
+                entered
+                {%- if dates.oldest_redemption == dates.newest_redemption %}, from {{ dates.newest_redemption }}
+                {%- else %}, from {{ dates.oldest_redemption }} to {{ dates.newest_redemption }}{% endif %}.
+                They are deleted automatically after {{ redemption_retention_days }} days.
+            </p>
+            {{ delete_entry("delete-redemptions", "Delete your redemptions?",
+                            "The broadcaster no longer sees them in the list of recent redemptions. Your channel "
+                            ~ "points aren't refunded. This can't be undone.",
+                            request.app.url_path_for("privacy_delete_redemptions"), label="Delete all",
+                            confirm_label="Delete all") }}
+        </div>
+        {%- else %}
+        {{ empty("No channel point redemptions are stored.") }}
         {%- endif %}
     </section>
 

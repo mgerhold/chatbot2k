@@ -2,6 +2,7 @@
 {% from "components/icons.html" import icon %}
 {% from "components/buttons.html" import button %}
 {% from "components/feedback.html" import alert, empty_state %}
+{% from "components/badges.html" import pill %}
 {% from "components/overlays.html" import record_editor %}
 
 {% block title %}{{ bot_name }} — Reward Scripts{% endblock %}
@@ -29,8 +30,10 @@
     <div data-testid="reward-scripts-error">{{ alert("Twitch can't be checked right now", error, tone="warning") }}</div>
     {%- endif %}
 
-    {{ alert("Redemptions aren't handled yet",
-             "The bot doesn't run reward scripts yet, so keep the rewards hidden for now. New rewards start hidden.") }}
+    {{ alert("Texts from viewers aren't checked yet",
+             "Viewers can redeem visible rewards, and the bot runs their scripts. Texts viewers enter aren't checked for "
+             ~ "offensive content yet, so keep rewards that read them out hidden for now. New rewards start hidden.",
+             tone="warning") }}
 
     <section class="flex flex-col gap-4" aria-labelledby="rewards-heading">
         <div class="flex flex-wrap items-center gap-3">
@@ -53,6 +56,42 @@
         <p class="text-small text-fg-secondary">Twitch doesn't let the bot set reward images. Upload one in your Twitch
             dashboard (Viewer Rewards → Channel Points → Manage Rewards & Challenges); the bot keeps it when it saves the
             reward.</p>
+    </section>
+
+    <section class="flex flex-col gap-4" aria-labelledby="redemptions-heading">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h2" id="redemptions-heading">Recent redemptions</h2>
+            <p class="text-small text-fg-secondary">What happened when viewers redeemed the rewards. Redemptions are
+                kept for {{ redemption_retention_days }} days.</p>
+        </div>
+        {%- if redemptions %}
+        <ul class="flex flex-col gap-3" data-testid="redemptions">
+            {%- for redemption in redemptions %}
+            <li class="card flex flex-col gap-2" data-testid="redemption" data-status="{{ redemption.status }}">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-medium">{{ redemption.user_display_name }}</span>
+                    <span class="text-fg-secondary">redeemed</span>
+                    <span class="font-medium">{{ redemption.reward_title }}</span>
+                    {%- if redemption.status == "fulfilled" %}{{ pill("Fulfilled", tone="success", icon_name="check") }}
+                    {%- elif redemption.status == "refunded" %}{{ pill("Refunded", tone="warning") }}
+                    {%- else %}{{ pill("Running") }}{% endif %}
+                    <time class="ml-auto text-small text-fg-secondary" datetime="{{ redemption.redeemed_at_iso }}">{{ redemption.redeemed_at }}</time>
+                </div>
+                {%- if redemption.user_input %}
+                <p class="break-words text-fg-secondary">“{{ redemption.user_input }}”</p>
+                {%- endif %}
+                {%- if redemption.reason %}
+                <p class="text-small">Refunded: {{ redemption.reason }}</p>
+                {%- endif %}
+                {%- if redemption.error %}
+                <p class="text-small break-words whitespace-pre-line text-danger">{{ redemption.error }}</p>
+                {%- endif %}
+            </li>
+            {%- endfor %}
+        </ul>
+        {%- else %}
+        {{ empty_state("No redemptions yet", "Redemptions of the rewards above show up here.", icon_name="gift") }}
+        {%- endif %}
     </section>
 </div>
 

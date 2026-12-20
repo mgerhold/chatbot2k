@@ -9,6 +9,7 @@ from typing import Final
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import Viewer
@@ -59,6 +60,36 @@ def test_delete_one_entry(page: Page, data: E2EData) -> None:
     expect(page.get_by_test_id("privacy-notice")).to_contain_text("Clip suggestion deleted")
     expect(clips).not_to_contain_text("!boing")
     expect(clips).to_contain_text("!gong")
+
+
+def test_delete_redemptions(page: Page, data: E2EData) -> None:
+    data.database.add_reward_redemption(
+        RewardRedemption(
+            id="redemption-1",
+            twitch_reward_id="reward-1",
+            reward_script_id=None,
+            reward_title="Read my message",
+            cost=500,
+            user_id=BROADCASTER.id,
+            user_login=BROADCASTER.login,
+            user_display_name=BROADCASTER.display_name,
+            user_input="Hello!",
+            redeemed_at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+            status="fulfilled",
+        )
+    )
+    page.goto("/viewer/privacy")
+    redemptions = page.get_by_test_id("privacy-redemptions")
+    expect(redemptions).to_contain_text("1 redemption of rewards that run a script")
+
+    redemptions.get_by_role("button", name="Delete all").click()
+    dialog = page.get_by_role("dialog", name="Delete your redemptions?")
+    expect(dialog).to_be_visible()
+    assert_accessible(page)
+    dialog.get_by_role("button", name="Delete all").click()
+
+    expect(page.get_by_test_id("privacy-notice")).to_contain_text("Channel point redemptions deleted")
+    expect(redemptions).to_contain_text("No channel point redemptions are stored.")
 
 
 def test_remove_name_from_an_approved_clip(page: Page, data: E2EData) -> None:

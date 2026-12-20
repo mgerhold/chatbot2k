@@ -4,10 +4,12 @@ Included in the admin router, so only the broadcaster can open it. Every change 
 shows the list as it is afterwards.
 """
 
+from datetime import UTC
 from typing import Annotated
 from typing import Final
 from typing import Optional
 
+from babel.dates import format_datetime
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import Form
@@ -18,6 +20,7 @@ from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
+from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.channel_rewards import MAX_CUSTOM_REWARDS
 from chatbot2k.channel_rewards import LiveTwitchRewardsApi
@@ -26,6 +29,7 @@ from chatbot2k.database.tables import RewardScript
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.reward_scripts import MAX_PROMPT_LENGTH
 from chatbot2k.reward_scripts import MAX_TITLE_LENGTH
 from chatbot2k.reward_scripts import RewardScriptForm
@@ -35,6 +39,7 @@ from chatbot2k.reward_scripts import SaveError
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminRewardScriptsContext
 from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.template_contexts import RedemptionCard
 from chatbot2k.types.template_contexts import RewardScriptCard
 from chatbot2k.utils.htmx import HX_RESWAP_HEADER
 from chatbot2k.utils.htmx import Toast
@@ -45,6 +50,9 @@ from chatbot2k.utils.htmx import is_htmx_request
 from chatbot2k.utils.htmx import trigger_toast
 
 router: Final = APIRouter(prefix="/reward-scripts")
+
+# How many of the latest redemptions the page shows.
+_RECENT_REDEMPTIONS: Final = 20
 
 # A starting point for new reward scripts: reads the viewer's text out and refunds if that didn't work.
 NEW_REWARD_SCRIPT_SOURCE: Final = """LET result = 'tts_say'('redeem_input'());
@@ -78,6 +86,27 @@ def _card(reward_script: RewardScript, sync: str, differences: list[str]) -> Rew
 
 def _cards(overview: RewardScriptsOverview) -> list[RewardScriptCard]:
     return [_card(status.reward_script, status.sync.value, status.differences) for status in overview.reward_scripts]
+
+
+def _redemption_cards(app_state: AppState) -> list[RedemptionCard]:
+    timezone, locale = get_timezone_and_locale(app_state)
+    cards: Final[list[RedemptionCard]] = []
+    for redemption in app_state.database.get_recent_reward_redemptions(limit=_RECENT_REDEMPTIONS):
+        redeemed_at = redemption.redeemed_at.replace(tzinfo=redemption.redeemed_at.tzinfo or UTC)
+        cards.append(
+            RedemptionCard(
+                id=redemption.id,
+                reward_title=redemption.reward_title,
+                user_display_name=redemption.user_display_name,
+                user_input=redemption.user_input,
+                redeemed_at=format_datetime(redeemed_at.astimezone(timezone), format="medium", locale=locale),
+                redeemed_at_iso=redeemed_at.isoformat(),
+                status=redemption.status,
+                reason=redemption.reason,
+                error=redemption.error,
+            )
+        )
+    return cards
 
 
 def _is_connected(app_state: AppState) -> bool:
@@ -177,6 +206,8 @@ async def admin_reward_scripts(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.REWARD_SCRIPTS,
         reward_scripts=_cards(overview),
+        redemptions=_redemption_cards(app_state),
+        redemption_retention_days=REDEMPTION_RETENTION_DAYS,
         is_channel_connected=is_connected,
         total_rewards=overview.total_rewards,
         max_rewards=MAX_CUSTOM_REWARDS,
