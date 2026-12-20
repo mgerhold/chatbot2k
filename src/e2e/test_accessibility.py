@@ -28,6 +28,7 @@ _PAGES = [
     "/admin/entrance-sounds",
     "/admin/automatic-shoutouts",
     "/admin/event-actions",
+    "/admin/reward-scripts",
     "/admin/twitch-channel",
 ]
 

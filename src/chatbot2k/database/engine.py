@@ -42,6 +42,8 @@ from chatbot2k.database.tables import ParameterizedCommand
 from chatbot2k.database.tables import PendingSoundboardClip
 from chatbot2k.database.tables import RaidEventAction
 from chatbot2k.database.tables import ReceivedTwitchMessage
+from chatbot2k.database.tables import RewardScript
+from chatbot2k.database.tables import RewardScriptStore
 from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import ScriptStore
 from chatbot2k.database.tables import SoundboardCommand
@@ -1154,6 +1156,81 @@ class Database:
                 login.display_name = display_name
                 login.logged_in_at = logged_in_at
             s.add(login)
+            s.commit()
+
+    def add_reward_script(self, reward_script: RewardScript, stores: list[ScriptStoreData]) -> None:
+        with self._session() as s:
+            s.add(reward_script)
+            for store in stores:
+                s.add(
+                    RewardScriptStore(
+                        reward_script_id=reward_script.id,
+                        store_name=store.store_name,
+                        store_json=store.store_json,
+                        value_json=store.value_json,
+                    )
+                )
+            s.commit()
+            # Keep the object usable after the session (committing expires it).
+            s.refresh(reward_script)
+
+    def get_reward_scripts(self) -> list[RewardScript]:
+        """All reward scripts, the oldest first."""
+        with self._session() as s:
+            return list(s.exec(select(RewardScript).order_by(RewardScript.created_at)).all())  # type: ignore[arg-type]
+
+    def get_reward_script(self, reward_script_id: str) -> Optional[RewardScript]:
+        with self._session() as s:
+            return s.get(RewardScript, reward_script_id)
+
+    def update_reward_script(self, reward_script: RewardScript, stores: Optional[list[ScriptStoreData]] = None) -> None:
+        """Saves the changed reward script. With `stores`, its stores are replaced by them."""
+        with self._session() as s:
+            s.merge(reward_script)
+            if stores is not None:
+                for old_store in s.exec(
+                    select(RewardScriptStore).where(RewardScriptStore.reward_script_id == reward_script.id)
+                ).all():
+                    s.delete(old_store)
+                s.flush()
+                for store in stores:
+                    s.add(
+                        RewardScriptStore(
+                            reward_script_id=reward_script.id,
+                            store_name=store.store_name,
+                            store_json=store.store_json,
+                            value_json=store.value_json,
+                        )
+                    )
+            s.commit()
+
+    def delete_reward_script(self, reward_script_id: str) -> bool:
+        """Deletes the reward script and its stores. Returns whether it existed."""
+        with self._session() as s:
+            reward_script: Final = s.get(RewardScript, reward_script_id)
+            if reward_script is None:
+                return False
+            s.delete(reward_script)
+            s.commit()
+            return True
+
+    def get_reward_script_stores(self, reward_script_id: str) -> list[RewardScriptStore]:
+        with self._session() as s:
+            return list(
+                s.exec(select(RewardScriptStore).where(RewardScriptStore.reward_script_id == reward_script_id)).all()
+            )
+
+    def get_reward_script_store(self, *, reward_script_id: str, store_name: str) -> Optional[RewardScriptStore]:
+        with self._session() as s:
+            return s.get(RewardScriptStore, (reward_script_id, store_name))
+
+    def update_reward_script_store_value(self, *, reward_script_id: str, store_name: str, value_json: str) -> None:
+        with self._session() as s:
+            store: Final = s.get(RewardScriptStore, (reward_script_id, store_name))
+            if store is None:
+                raise KeyError(f"Store '{store_name}' of reward script '{reward_script_id}' not found")
+            store.value_json = value_json
+            s.add(store)
             s.commit()
 
     def get_twitch_channel_connection(self) -> Optional[TwitchChannelConnection]:

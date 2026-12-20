@@ -309,3 +309,50 @@ class TwitchChannelConnection(SQLModel, table=True):
     last_refreshed_at: Optional[datetime]
     # Set when the authorization was revoked or expired: the broadcaster has to connect again.
     error: Optional[str]
+
+
+@final
+class RewardScript(SQLModel, table=True):
+    """A channel point reward of the broadcaster's channel, managed by the bot, and the script that runs when it is
+    redeemed. The settings are those of the reward on Twitch (`twitch_reward_id`)."""
+
+    id: str = Field(primary_key=True)  # Also the script's name: see `reward_script_name`.
+    title: str
+    cost: int
+    prompt: str
+    background_color: str  # "#RRGGBB"
+    is_user_input_required: bool
+    global_cooldown_seconds: Optional[int]
+    max_per_stream: Optional[int]
+    max_per_user_per_stream: Optional[int]
+    is_enabled: bool  # Visible to viewers.
+    is_paused: bool  # Visible, but can't be redeemed.
+    source_code: str
+    script_json: str  # JSON representation of the `Script` Pydantic model.
+    # `None` while the reward doesn't exist on Twitch (e.g. it was deleted there).
+    twitch_reward_id: Optional[str]
+    created_at: datetime
+
+    stores: list["RewardScriptStore"] = Relationship(
+        back_populates="reward_script",
+        sa_relationship_kwargs={"cascade": "all, delete-orphan"},
+    )
+
+
+@final
+class RewardScriptStore(SQLModel, table=True):
+    """A store (persistent variable) of a reward script, like `ScriptStore` for command scripts."""
+
+    reward_script_id: str = Field(
+        sa_column=Column(
+            "reward_script_id",
+            String,
+            ForeignKey("rewardscript.id", ondelete="CASCADE"),
+            primary_key=True,
+        )
+    )
+    store_name: str = Field(primary_key=True)
+    store_json: str
+    value_json: str
+
+    reward_script: RewardScript = Relationship(back_populates="stores")
