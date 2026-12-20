@@ -9,7 +9,11 @@ def remove_urls(text: str) -> str:
     Removes all URLs from the given text.
     """
     extractor: Final = URLExtract()
-    urls: Final = extractor.find_urls(text, with_schema_only=False)
+    # The extractor misses links followed by "!" or "?" ("see example.org!"), but not by ".". The replacement keeps
+    # the length, and links themselves are unchanged (a "?" in a link is followed by its query, not a space).
+    urls: Final = extractor.find_urls(
+        re.sub(r"[!?]+(?=\s|$)", lambda m: "." + " " * (len(m.group()) - 1), text), with_schema_only=False
+    )
 
     for url in sorted(set(urls), key=len, reverse=True):
         if not isinstance(url, str):

@@ -36,6 +36,7 @@ from chatbot2k.database.tables import DiscordLogin
 from chatbot2k.database.tables import EmailVerificationToken
 from chatbot2k.database.tables import EntranceSound
 from chatbot2k.database.tables import LiveNotificationChannel
+from chatbot2k.database.tables import ModerationTerm
 from chatbot2k.database.tables import Notification
 from chatbot2k.database.tables import Parameter
 from chatbot2k.database.tables import ParameterizedCommand
@@ -1397,6 +1398,62 @@ class Database:
                 s.delete(redemption)
             s.commit()
             return len(redemptions)
+
+    def get_reward_redemptions_by_status(self, status: str) -> list[RewardRedemption]:
+        """The redemptions with the status, the oldest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(RewardRedemption)
+                    .where(RewardRedemption.status == status)
+                    .order_by(RewardRedemption.redeemed_at)  # type: ignore[arg-type]
+                ).all()
+            )
+
+    def get_moderation_terms(self) -> list[ModerationTerm]:
+        """All terms, alphabetically."""
+        with self._session() as s:
+            return list(s.exec(select(ModerationTerm).order_by(func.lower(ModerationTerm.term))).all())
+
+    def get_moderation_term(self, term_id: int) -> Optional[ModerationTerm]:
+        with self._session() as s:
+            return s.get(ModerationTerm, term_id)
+
+    def add_moderation_terms(self, terms: Iterable[ModerationTerm]) -> int:
+        """Adds the terms that aren't on the list yet (ignoring case). Returns how many were added."""
+        with self._session() as s:
+            existing: Final = {term.casefold() for term in s.exec(select(ModerationTerm.term)).all()}
+            added = 0
+            for term in terms:
+                key = term.term.casefold()
+                if key in existing:
+                    continue
+                existing.add(key)
+                s.add(term)
+                added += 1
+            s.commit()
+            return added
+
+    def update_moderation_term(self, term_id: int, *, match: str, action: str) -> Optional[ModerationTerm]:
+        with self._session() as s:
+            term: Final = s.get(ModerationTerm, term_id)
+            if term is None:
+                return None
+            term.match = match
+            term.action = action
+            s.add(term)
+            s.commit()
+            s.refresh(term)
+            return term
+
+    def delete_moderation_term(self, term_id: int) -> bool:
+        with self._session() as s:
+            term: Final = s.get(ModerationTerm, term_id)
+            if term is None:
+                return False
+            s.delete(term)
+            s.commit()
+            return True
 
     def purge_reward_redemptions(self, *, redeemed_before: datetime) -> None:
         """Deletes the redemptions older than `redeemed_before`."""

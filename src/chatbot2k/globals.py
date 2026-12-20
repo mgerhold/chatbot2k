@@ -25,6 +25,7 @@ from chatbot2k.dictionary import Dictionary
 from chatbot2k.entrance_sounds import EntranceSoundHandler
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
+from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.translations_manager import TranslationsManager
 from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.engine import SupertonicEngine
@@ -52,6 +53,7 @@ class Globals(AppState):
         self._automatic_shoutout_handler: Final = AutomaticShoutoutHandler(self)
         self._command_queue: Final = asyncio.Queue[Command]()
         self._is_shutting_down: Final = asyncio.Event()
+        self._review_board: Final = ReviewBoard()
         self._tts_audio_store: Final = TtsAudioStore()
         self._tts_player: Final = TtsPlayer(
             engine=SupertonicEngine(self.config.data_root_path / "tts" / "supertonic-3"),
@@ -121,6 +123,11 @@ class Globals(AppState):
     @override
     def soundboard_state_event_queues(self) -> dict[UUID, asyncio.Queue[SoundboardStateEvent]]:
         return self._soundboard_state_event_queues
+
+    @property
+    @override
+    def review_board(self) -> ReviewBoard:
+        return self._review_board
 
     @property
     @override

@@ -40,6 +40,7 @@ from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.routes import admin_components
 from chatbot2k.routes import admin_reward_scripts
+from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import admin_twitch_channel
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import AdminAutomaticShoutoutsContext
@@ -230,6 +231,14 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
             len(database.get_reward_scripts()),
             "reward",
             "rewards",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.TEXT_MODERATION,
+            "Text Moderation",
+            "admin_text_moderation",
+            len(database.get_moderation_terms()),
+            "term",
+            "terms",
         ),
         AdminSectionSummary(
             page=AdminDashboardActivePage.TWITCH_CHANNEL,
@@ -2616,3 +2625,4 @@ async def delete_event_action(
 router.include_router(admin_components.router)
 router.include_router(admin_twitch_channel.router)
 router.include_router(admin_reward_scripts.router)
+router.include_router(admin_text_moderation.router)

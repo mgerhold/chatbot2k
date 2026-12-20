@@ -1,12 +1,16 @@
 """Tests for handling channel point redemptions: running the reward script, telling Twitch and the chat, recording
 the redemption, and refunding missed redemptions."""
 
+import asyncio
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
 from typing import Final
+from typing import Optional
+from typing import override
 
 import pytest
 from sqlmodel import SQLModel
@@ -14,14 +18,24 @@ from sqlmodel import SQLModel
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
+from chatbot2k.moderation.checks import TermAction
+from chatbot2k.moderation.checks import TermMatch
+from chatbot2k.moderation.reviews import ReviewBoard
+from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.moderation.text_moderation import add_term
+from chatbot2k.redemptions import REASON_BLOCKED
 from chatbot2k.redemptions import REASON_FAILED
 from chatbot2k.redemptions import REASON_MISSED
+from chatbot2k.redemptions import REASON_NOT_REVIEWED
+from chatbot2k.redemptions import REASON_REFUSED
 from chatbot2k.redemptions import RedemptionHandler
 from chatbot2k.redemptions import RedemptionStatus
+from chatbot2k.redemptions import RequestReview
 from chatbot2k.reward_scripts import RewardScriptForm
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.scripting_engine.effects import PreviewEffects
 from chatbot2k.scripting_engine.effects import TtsEffect
+from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.environment import Redemption
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
@@ -30,6 +44,7 @@ from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.value import NumberValue
+from chatbot2k.tts.types import TtsLanguage
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.mock_store import MockStore
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
@@ -49,18 +64,46 @@ class _Clock:
         return self.now
 
 
+class _RecordingEffects(Effects):
+    """Records the effects like a preview, but asks moderators for real (through the handler)."""
+
+    def __init__(self, *, tts_outcome: TtsSayOutcome, request_review: RequestReview) -> None:
+        self._preview: Final = PreviewEffects(tts_outcome=tts_outcome)
+        self._request: Final = request_review
+        self.recorded: Final = self._preview.recorded
+
+    @override
+    async def send_chat_message(self, text: str) -> None:
+        await self._preview.send_chat_message(text)
+
+    @override
+    async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
+        return await self._preview.say(text, language)
+
+    @override
+    async def request_review(self, text: str) -> ReviewDecision:
+        return await self._request(text)
+
+
 class _Setup:
     """A connected channel with a fake Twitch, and what the handler did (chat messages, effects)."""
 
-    def __init__(self, database: Database) -> None:
+    def __init__(
+        self,
+        database: Database,
+        *,
+        twitch: Optional[FakeTwitchRewardsApi] = None,
+        review_timeout_seconds: float = 5.0,
+    ) -> None:
         self.database = database
-        self.twitch = FakeTwitchRewardsApi()
+        # Shared with another setup to simulate a restart of the bot.
+        self.twitch = twitch or FakeTwitchRewardsApi()
         self.clock = _Clock()
         self.is_connected = True
         self.chat: list[str] = []
-        self.effects: list[PreviewEffects] = []
+        self.effects: list[_RecordingEffects] = []
         self.tts_outcome = TtsSayOutcome.PLAYED
-        self.app_state = _app_state()
+        self.app_state = _app_state(database)
         self.service = RewardScriptService(database=database, rewards_api=self.twitch, app_state=self.app_state)
 
         async def send_chat_message(text: str) -> None:
@@ -69,11 +112,12 @@ class _Setup:
         async def call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
             raise ExecutionError(f"Script '{script_name}' not found.")
 
-        def make_effects() -> PreviewEffects:
-            effects: Final = PreviewEffects(tts_outcome=self.tts_outcome)
+        def make_effects(request_review: RequestReview) -> Effects:
+            effects: Final = _RecordingEffects(tts_outcome=self.tts_outcome, request_review=request_review)
             self.effects.append(effects)
             return effects
 
+        self.review_board = ReviewBoard()
         self.handler = RedemptionHandler(
             app_state=self.app_state,
             database=database,
@@ -82,15 +126,40 @@ class _Setup:
             make_effects=make_effects,
             send_chat_message=send_chat_message,
             refund_message_template=lambda: "@{user} Your “{reward}” redemption was refunded: {reason}",
+            held_message_template=lambda: "@{broadcaster} {user}'s “{reward}” waits: {url}",
+            review_url=lambda: "https://bot.example/moderation/reviews",
+            broadcaster_login=lambda: "streamer",
+            review_board=self.review_board,
             call_script=call_script,
             timeout_seconds=lambda: 5,
+            review_timeout_seconds=review_timeout_seconds,
             now=self.clock,
         )
 
-    async def add_reward(self, source_code: str, title: str = "Read my message") -> RewardScript:
+    async def add_reward(self, source_code: str, title: str = "Read my message", **checks: str | bool) -> RewardScript:
         return await self.service.create(
-            RewardScriptForm(title=title, cost="500", is_user_input_required=True, source_code=source_code)
+            replace(
+                RewardScriptForm(title=title, cost="500", is_user_input_required=True, source_code=source_code),
+                **checks,  # type: ignore[arg-type]
+            )
         )
+
+    def add_terms(self) -> None:
+        """A blocked term, and one that always needs a moderator."""
+        add_term(self.database, "fuck", match=TermMatch.WORD, action=TermAction.BLOCK)
+        add_term(self.database, "spoiler", match=TermMatch.WORD, action=TermAction.REVIEW)
+
+    async def until_held(self, redemption_id: str = "redemption-1") -> RewardRedemption:
+        for _ in range(1000):
+            record = self.database.get_reward_redemption(redemption_id)
+            if (
+                record is not None
+                and record.status == RedemptionStatus.HELD
+                and self.review_board.is_waiting(redemption_id)
+            ):
+                return record
+            await asyncio.sleep(0.001)
+        raise AssertionError("The redemption doesn't wait for a moderator.")
 
     def redeem(self, reward_script: RewardScript, redemption_id: str = "redemption-1", user_input: str = "Hi!") -> None:
         """A viewer redeems the reward, and Twitch tells the bot (EventSub)."""
@@ -353,3 +422,188 @@ def test_old_redemptions_are_purged(database: Database) -> None:
     database.purge_reward_redemptions(redeemed_before=_NOW - timedelta(days=30))
 
     assert [redemption.id for redemption in database.get_recent_reward_redemptions(limit=10)] == ["new"]
+
+
+# The checks of the viewer's text (#303).
+
+
+@pytest.mark.asyncio
+async def test_a_text_with_a_blocked_term_is_refunded_without_running_the_script(setup: _Setup) -> None:
+    setup.add_terms()
+    reward_script: Final = await setup.add_reward(_TTS_SCRIPT)
+
+    setup.redeem(reward_script, user_input="f u c k you")
+    await setup.handler.wait_until_idle()
+
+    assert setup.effects == []
+    assert setup.twitch.completed == {"redemption-1": False}
+    record: Final = setup.record()
+    assert record.status == RedemptionStatus.REFUNDED
+    assert record.reason == REASON_BLOCKED
+    assert record.error is not None and "“fuck”" in record.error
+    # The viewer isn't told which term it was.
+    assert setup.chat == [f"@viewer Your “Read my message” redemption was refunded: {REASON_BLOCKED}"]
+
+
+@pytest.mark.asyncio
+async def test_a_too_long_text_is_refunded(setup: _Setup) -> None:
+    reward_script: Final = await setup.add_reward(_TTS_SCRIPT, max_input_length="5")
+
+    setup.redeem(reward_script, user_input="Hello stream!")
+    await setup.handler.wait_until_idle()
+
+    assert setup.effects == []
+    assert setup.record().reason == "Your text is longer than 5 characters."
+
+
+@pytest.mark.asyncio
+async def test_the_script_gets_the_cleaned_text_and_the_raw_one(setup: _Setup) -> None:
+    reward_script: Final = await setup.add_reward(
+        "PRINT 'chat_send'('redeem_input'());\nPRINT 'chat_send'('redeem_input_raw'());\nPRINT 'redeem_fulfill'();"
+    )
+
+    setup.redeem(reward_script, user_input="Look at https://example.com/x !!!!!!!! 12345678901")
+    await setup.handler.wait_until_idle()
+
+    assert [effect.text for effect in setup.effects[0].recorded] == [  # type: ignore[union-attr]
+        "Look at !",
+        "Look at https://example.com/x !!!!!!!! 12345678901",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_without_checks_the_script_still_cannot_read_out_blocked_terms(setup: _Setup) -> None:
+    setup.add_terms()
+    reward_script: Final = await setup.add_reward(_TTS_SCRIPT, check_terms=False)
+
+    setup.redeem(reward_script, user_input="fuck this")
+    await setup.handler.wait_until_idle()
+
+    # 'tts_say' checks by itself: nothing is read out, and the script refunds.
+    assert setup.effects[0].recorded == []
+    assert setup.record().reason == "Sorry, that did not work (blocked)."
+
+
+@pytest.mark.asyncio
+async def test_an_uncertain_text_waits_for_a_moderator_who_allows_it(setup: _Setup) -> None:
+    setup.add_terms()
+    reward_script: Final = await setup.add_reward(
+        "LET result = 'tts_say'('redeem_user'() + ' says: ' + 'redeem_input'());\n"
+        + "PRINT result == 'played' ? 'redeem_fulfill'() : 'redeem_refund'(result);"
+    )
+
+    setup.redeem(reward_script, user_input="No spoiler, please")
+    held: Final = await setup.until_held()
+
+    assert held.review_text == "No spoiler, please"
+    assert held.review_reason is not None and "“spoiler”" in held.review_reason
+    assert held.review_deadline is not None
+    assert setup.chat == ["@streamer Viewer's “Read my message” waits: https://bot.example/moderation/reviews"]
+    assert setup.effects == []
+
+    assert setup.review_board.decide("redemption-1", allow=True)
+    await setup.handler.wait_until_idle()
+
+    # The allowed text passes the check of 'tts_say', also as part of a longer text.
+    assert setup.effects[0].recorded == [
+        TtsEffect(text="Viewer says: No spoiler, please", language=None, outcome=TtsSayOutcome.PLAYED)
+    ]
+    record: Final = setup.record()
+    assert record.status == RedemptionStatus.FULFILLED
+    assert record.review_decision == ReviewDecision.ALLOWED
+    assert record.review_deadline is None
+
+
+@pytest.mark.asyncio
+async def test_a_refused_text_is_refunded(setup: _Setup) -> None:
+    setup.add_terms()
+    reward_script: Final = await setup.add_reward(_TTS_SCRIPT)
+
+    setup.redeem(reward_script, user_input="spoiler!")
+    await setup.until_held()
+    setup.review_board.decide("redemption-1", allow=False)
+    await setup.handler.wait_until_idle()
+
+    assert setup.effects == []
+    assert setup.twitch.completed == {"redemption-1": False}
+    record: Final = setup.record()
+    assert (record.status, record.reason, record.review_decision) == (
+        RedemptionStatus.REFUNDED,
+        REASON_REFUSED,
+        ReviewDecision.REFUSED,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_text_nobody_decides_about_is_refunded(database: Database) -> None:
+    setup: Final = _Setup(database, review_timeout_seconds=0.01)
+    setup.add_terms()
+    reward_script: Final = await setup.add_reward(_TTS_SCRIPT)
+
+    setup.redeem(reward_script, user_input="spoiler!")
+    await setup.handler.wait_until_idle()
+
+    record: Final = setup.record()
+    assert (record.status, record.reason, record.review_decision) == (
+        RedemptionStatus.REFUNDED,
+        REASON_NOT_REVIEWED,
+        ReviewDecision.TIMEOUT,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_held_redemption_waits_again_after_a_restart(setup: _Setup) -> None:
+    setup.add_terms()
+    reward_script: Final = await setup.add_reward(_TTS_SCRIPT)
+    setup.redeem(reward_script, user_input="spoiler!")
+    await setup.until_held()
+    # The bot stops: the task is cancelled, the record stays held.
+    for task in list(setup.handler._tasks):  # type: ignore[reportPrivateUsage]
+        task.cancel()
+    await setup.handler.wait_until_idle()
+    assert setup.record().status == RedemptionStatus.HELD
+
+    restarted: Final = _Setup(setup.database, twitch=setup.twitch)
+    await restarted.handler.resume_held()
+    await restarted.until_held()
+    restarted.review_board.decide("redemption-1", allow=True)
+    await restarted.handler.wait_until_idle()
+
+    assert restarted.record().status == RedemptionStatus.FULFILLED
+    assert setup.twitch.completed == {"redemption-1": True}
+
+
+@pytest.mark.asyncio
+async def test_the_script_can_ask_a_moderator(setup: _Setup) -> None:
+    reward_script: Final = await setup.add_reward(
+        "LET decision = 'moderator_review'('Read this? ' + 'redeem_input'());\n"
+        + "PRINT decision == 'allowed' ? 'redeem_fulfill'() : 'redeem_refund'('Not allowed: ' + decision);"
+    )
+
+    setup.redeem(reward_script, user_input="Hi!")
+    held: Final = await setup.until_held()
+    assert held.review_text == "Read this? Hi!"
+    assert held.is_review_by_script
+    setup.review_board.decide("redemption-1", allow=False)
+    await setup.handler.wait_until_idle()
+
+    assert setup.record().reason == "Not allowed: refused"
+
+
+@pytest.mark.asyncio
+async def test_a_redemption_whose_script_waited_for_a_moderator_is_refunded_after_a_restart(setup: _Setup) -> None:
+    reward_script: Final = await setup.add_reward(
+        "LET decision = 'moderator_review'('redeem_input'());\n"
+        + "PRINT decision == 'allowed' ? 'redeem_fulfill'() : 'redeem_refund'(decision);"
+    )
+    setup.redeem(reward_script)
+    await setup.until_held()
+    for task in list(setup.handler._tasks):  # type: ignore[reportPrivateUsage]
+        task.cancel()
+    await setup.handler.wait_until_idle()
+
+    await setup.handler.resume_held()
+
+    record: Final = setup.record()
+    assert (record.status, record.reason) == (RedemptionStatus.REFUNDED, REASON_MISSED)
+    assert setup.twitch.completed == {"redemption-1": False}

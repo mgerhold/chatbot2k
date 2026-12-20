@@ -4,6 +4,10 @@ Twitch announces redemptions with EventSub (see `MonitoredStreamsManager`), whic
 Every redemption is recorded (`RewardRedemption`), so the broadcaster can see what happened. Redemptions that the bot
 missed (e.g. while it was offline, since EventSub doesn't deliver them later) wait unfulfilled in the reward's queue
 on Twitch: `reconcile` refunds them.
+
+Before the script runs, the viewer's text is checked (#303), as the reward's settings say: too long texts and texts with
+blocked terms are refunded, and texts that may contain one wait for a moderator (`ReviewBoard`), who is asked in the
+chat. The script gets the text cleaned up (e.g. without links), and can ask a moderator itself (`moderator_review`).
 """
 
 import asyncio
@@ -11,6 +15,8 @@ import logging
 from collections.abc import Awaitable
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -32,6 +38,13 @@ from chatbot2k.command_handlers.script_command_handler import script_timeout_sec
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
+from chatbot2k.moderation.checks import Verdict
+from chatbot2k.moderation.cleaning import clean_text
+from chatbot2k.moderation.reviews import REVIEW_TIMEOUT_SECONDS
+from chatbot2k.moderation.reviews import REVIEWS_PATH
+from chatbot2k.moderation.reviews import ReviewBoard
+from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.moderation.text_moderation import check_texts
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import LiveEffects
 from chatbot2k.scripting_engine.environment import Effects
@@ -42,6 +55,7 @@ from chatbot2k.scripting_engine.runner import run_reward_script
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.translation_key import TranslationKey
+from chatbot2k.utils.public_url import get_public_base_url
 
 logger: Final = logging.getLogger(__name__)
 
@@ -56,13 +70,35 @@ MISSED_AFTER: Final = timedelta(minutes=10)
 # The reasons viewers are told when the bot refunds a redemption by itself.
 REASON_FAILED: Final = "Something went wrong."
 REASON_MISSED: Final = "The bot couldn't handle it in time."
+REASON_BLOCKED: Final = "Your text contains a blocked term."
+REASON_REFUSED: Final = "A moderator didn't allow your text."
+REASON_NOT_REVIEWED: Final = "No moderator could check your text in time."
+# Why moderators are asked when the script asks them (`moderator_review`).
+REVIEW_REASON_SCRIPT: Final = "The reward script asked a moderator."
+
+
+def reason_too_long(max_length: int) -> str:
+    return f"Your text is longer than {max_length} characters."
 
 
 @final
 class RedemptionStatus(StrEnum):
     RUNNING = "running"
+    # Waiting for a moderator's decision about the text.
+    HELD = "held"
     FULFILLED = "fulfilled"
     REFUNDED = "refunded"
+
+
+@final
+@dataclass(frozen=True)
+class _Refund:
+    reason: str
+    error: Optional[str] = None
+
+
+# Asks a moderator about a text and waits for the decision.
+type RequestReview = Callable[[str], Awaitable[ReviewDecision]]
 
 
 @final
@@ -74,11 +110,16 @@ class RedemptionHandler:
         database: Database,
         rewards_api: TwitchRewardsApi,
         is_channel_connected: Callable[[], bool],
-        make_effects: Callable[[], Effects],
+        make_effects: Callable[[RequestReview], Effects],
         send_chat_message: Callable[[str], Awaitable[None]],
         refund_message_template: Callable[[], str],
+        held_message_template: Callable[[], str],
+        review_url: Callable[[], str],
+        broadcaster_login: Callable[[], str],
+        review_board: ReviewBoard,
         call_script: ScriptCaller,
         timeout_seconds: Callable[[], float],
+        review_timeout_seconds: float = REVIEW_TIMEOUT_SECONDS,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._app_state: Final = app_state
@@ -88,8 +129,13 @@ class RedemptionHandler:
         self._make_effects: Final = make_effects
         self._send_chat_message: Final = send_chat_message
         self._refund_message_template: Final = refund_message_template
+        self._held_message_template: Final = held_message_template
+        self._review_url: Final = review_url
+        self._broadcaster_login: Final = broadcaster_login
+        self._review_board: Final = review_board
         self._call_script: Final = call_script
         self._timeout_seconds: Final = timeout_seconds
+        self._review_timeout_seconds: Final = review_timeout_seconds
         self._now: Final = now
         # The redemptions this process is handling right now.
         self._in_progress: Final[set[str]] = set()
@@ -122,9 +168,14 @@ class RedemptionHandler:
         if redemption.redemption_id in self._in_progress or not self._database.add_reward_redemption(record):
             logger.info(f"Ignoring redemption {redemption.redemption_id}, which was handled before.")
             return
-        self._in_progress.add(redemption.redemption_id)
         logger.info(f"{redemption.user_login} redeemed “{redemption.reward_title}” ({redemption.redemption_id}).")
-        task: Final = asyncio.create_task(self._handle(reward_script, redemption, record))
+        self._start(reward_script, redemption, record, resumed=False)
+
+    def _start(
+        self, reward_script: RewardScript, redemption: Redemption, record: RewardRedemption, *, resumed: bool
+    ) -> None:
+        self._in_progress.add(redemption.redemption_id)
+        task: Final = asyncio.create_task(self._handle(reward_script, redemption, record, resumed=resumed))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -135,8 +186,13 @@ class RedemptionHandler:
 
     async def run(self) -> None:
         """Looks for missed redemptions at startup and then regularly, and removes old records. Cancels the running
-        redemptions when cancelled: they stay unfulfilled on Twitch, and are refunded after the next start."""
+        redemptions when cancelled: they stay unfulfilled on Twitch, and are refunded after the next start. Redemptions
+        that were waiting for a moderator before the scripts ran wait again."""
         try:
+            try:
+                await self.resume_held()
+            except Exception:
+                logger.exception("Resuming the redemptions that wait for a moderator failed.")
             while True:
                 try:
                     await self.reconcile()
@@ -172,47 +228,149 @@ class RedemptionHandler:
                     continue
                 await self._complete_missed(reward_script, redemption)
 
-    async def _handle(self, reward_script: RewardScript, redemption: Redemption, record: RewardRedemption) -> None:
+    async def resume_held(self) -> None:
+        """After a start of the bot: the redemptions that were waiting for a moderator before their script ran wait
+        for the rest of their time. Those whose script was waiting can't continue and are refunded."""
+        for record in self._database.get_reward_redemptions_by_status(RedemptionStatus.HELD):
+            if record.id in self._in_progress:
+                continue
+            reward_script = (
+                None if record.reward_script_id is None else self._database.get_reward_script(record.reward_script_id)
+            )
+            if reward_script is None or record.is_review_by_script:
+                record.status = RedemptionStatus.REFUNDED
+                record.reason = REASON_MISSED
+                record.error = "The bot stopped while the redemption was waiting for a moderator."
+                record.finished_at = self._now()
+                self._database.update_reward_redemption(record)
+                await self._complete(record, fulfill=False)
+                continue
+            logger.info(f"The redemption {record.id} waits for a moderator again.")
+            self._start(reward_script, _redemption_of_record(record), record, resumed=True)
+
+    async def _handle(
+        self, reward_script: RewardScript, redemption: Redemption, record: RewardRedemption, *, resumed: bool
+    ) -> None:
         try:
-            error: Optional[str] = None
-            try:
-                result = await run_reward_script(
-                    Script.model_validate_json(reward_script.script_json),
-                    redemption=redemption,
-                    effects=self._make_effects(),
-                    persistent_store=RewardScriptPersistentStore(
-                        self._database, reward_script.id, DatabasePersistentStore(self._database)
-                    ),
-                    call_script=self._call_script,
-                    app_state=self._app_state,
-                    timeout_seconds=self._timeout_seconds(),
-                )
-                decision = result.decision
-                error = result.error
-            except Exception as e:
-                logger.exception(f"Running the reward script of “{reward_script.title}” failed.")
-                decision = None
-                error = str(e)
-            if error is not None:
-                logger.warning(f"The reward script of “{reward_script.title}” failed: {error}")
-            # A decision made before an error still counts: the viewer may already have got what they paid for.
-            if decision is None:
-                fulfill = False
-                reason = REASON_FAILED
-                error = error or "The script didn't fulfill or refund the redemption."
-            else:
-                fulfill = decision.kind == RedemptionDecisionKind.FULFILL
-                reason = None if fulfill else (decision.reason or REASON_FAILED)
-            record.status = RedemptionStatus.FULFILLED if fulfill else RedemptionStatus.REFUNDED
-            record.reason = reason
-            record.error = error
-            record.finished_at = self._now()
-            self._database.update_reward_redemption(record)
-            await self._complete(record, fulfill=fulfill)
-            if reason is not None:
-                await self._tell_refunded(redemption.user_login, redemption.reward_title, reason)
+            checked = await self._check_input(reward_script, redemption, record, resumed=resumed)
+            if isinstance(checked, _Refund):
+                await self._finish(record, fulfill=False, reason=checked.reason, error=checked.error)
+                return
+            cleaned, approved_texts = checked
+            await self._run_script(reward_script, cleaned, record, approved_texts)
         finally:
             self._in_progress.discard(redemption.redemption_id)
+
+    async def _check_input(
+        self, reward_script: RewardScript, redemption: Redemption, record: RewardRedemption, *, resumed: bool
+    ) -> tuple[Redemption, list[str]] | _Refund:
+        """Checks the viewer's text as the reward's settings say. Returns the redemption with the cleaned-up text and
+        the texts a moderator allowed, or why it is refunded."""
+        raw: Final = redemption.user_input
+        spoken: Final = clean_text(raw, links=reward_script.remove_links, noise=reward_script.remove_noise)
+        cleaned: Final = replace(redemption, user_input=spoken, user_input_raw=raw)
+        if resumed:
+            deadline = _as_utc(record.review_deadline or self._now())
+            decision = await self._wait_for_review(record, (deadline - self._now()).total_seconds())
+        else:
+            max_length = reward_script.max_input_length
+            if max_length is not None and len(spoken) > max_length:
+                return _Refund(reason_too_long(max_length))
+            if not reward_script.check_terms or not raw.strip():
+                return cleaned, []
+            result = check_texts(self._database, [raw, spoken])
+            match result.verdict:
+                case Verdict.ALLOWED:
+                    return cleaned, []
+                case Verdict.BLOCKED:
+                    logger.info(f"The text of the redemption {record.id} is blocked: {result.describe()}")
+                    return _Refund(REASON_BLOCKED, f"Blocked: {result.describe()}")
+                case Verdict.UNCERTAIN:
+                    decision = await self._review(record, raw, reason=result.describe(), by_script=False)
+        match decision:
+            case ReviewDecision.ALLOWED:
+                return cleaned, [raw, spoken]
+            case ReviewDecision.REFUSED:
+                return _Refund(REASON_REFUSED)
+            case ReviewDecision.TIMEOUT:
+                return _Refund(REASON_NOT_REVIEWED)
+
+    async def _review(self, record: RewardRedemption, text: str, *, reason: str, by_script: bool) -> ReviewDecision:
+        """Asks the moderators (in the chat) to decide about the text, and waits for the decision."""
+        record.status = RedemptionStatus.HELD
+        record.review_text = text
+        record.review_reason = reason
+        record.review_deadline = self._now() + timedelta(seconds=self._review_timeout_seconds)
+        record.review_decision = None
+        record.is_review_by_script = by_script
+        self._database.update_reward_redemption(record)
+        logger.info(f"The redemption {record.id} waits for a moderator: {reason}")
+        await self._tell_held(record)
+        return await self._wait_for_review(record, self._review_timeout_seconds)
+
+    async def _wait_for_review(self, record: RewardRedemption, timeout_seconds: float) -> ReviewDecision:
+        decision: Final = await self._review_board.wait(record.id, timeout_seconds=timeout_seconds)
+        logger.info(f"Review of the redemption {record.id}: {decision.value}.")
+        record.status = RedemptionStatus.RUNNING
+        record.review_decision = decision
+        record.review_deadline = None
+        self._database.update_reward_redemption(record)
+        return decision
+
+    async def _run_script(
+        self, reward_script: RewardScript, redemption: Redemption, record: RewardRedemption, approved_texts: list[str]
+    ) -> None:
+        async def request_review(text: str) -> ReviewDecision:
+            return await self._review(record, text, reason=REVIEW_REASON_SCRIPT, by_script=True)
+
+        error: Optional[str] = None
+        try:
+            result = await run_reward_script(
+                Script.model_validate_json(reward_script.script_json),
+                redemption=redemption,
+                effects=self._make_effects(request_review),
+                persistent_store=RewardScriptPersistentStore(
+                    self._database, reward_script.id, DatabasePersistentStore(self._database)
+                ),
+                call_script=self._call_script,
+                app_state=self._app_state,
+                timeout_seconds=self._timeout_seconds(),
+                approved_texts=approved_texts,
+            )
+            decision = result.decision
+            error = result.error
+        except Exception as e:
+            logger.exception(f"Running the reward script of “{reward_script.title}” failed.")
+            decision = None
+            error = str(e)
+        if error is not None:
+            logger.warning(f"The reward script of “{reward_script.title}” failed: {error}")
+        # A decision made before an error still counts: the viewer may already have got what they paid for.
+        if decision is None:
+            await self._finish(
+                record,
+                fulfill=False,
+                reason=REASON_FAILED,
+                error=error or "The script didn't fulfill or refund the redemption.",
+            )
+            return
+        fulfill: Final = decision.kind == RedemptionDecisionKind.FULFILL
+        await self._finish(
+            record, fulfill=fulfill, reason=None if fulfill else (decision.reason or REASON_FAILED), error=error
+        )
+
+    async def _finish(
+        self, record: RewardRedemption, *, fulfill: bool, reason: Optional[str], error: Optional[str]
+    ) -> None:
+        """Records the outcome, tells Twitch, and the viewer if it was refunded."""
+        record.status = RedemptionStatus.FULFILLED if fulfill else RedemptionStatus.REFUNDED
+        record.reason = reason
+        record.error = error
+        record.finished_at = self._now()
+        self._database.update_reward_redemption(record)
+        await self._complete(record, fulfill=fulfill)
+        if reason is not None:
+            await self._tell_refunded(record.user_login, record.reward_title, reason)
 
     async def _complete_missed(self, reward_script: RewardScript, redemption: PendingRedemption) -> None:
         record: Final = self._database.get_reward_redemption(redemption.id)
@@ -238,8 +396,8 @@ class RedemptionHandler:
             logger.info(f"Refunding the missed redemption {redemption.id} of “{reward_script.title}”.")
             await self._complete(missed, fulfill=False)
             return
-        if record.status == RedemptionStatus.RUNNING:
-            # The bot stopped while the script was running.
+        if record.status in (RedemptionStatus.RUNNING, RedemptionStatus.HELD):
+            # The bot stopped while the script was running (or the redemption was waiting for a moderator).
             record.status = RedemptionStatus.REFUNDED
             record.reason = REASON_MISSED
             record.error = "The bot stopped while the script was running."
@@ -259,6 +417,19 @@ class RedemptionHandler:
             if record.error is None or note not in record.error:
                 record.error = note if record.error is None else f"{record.error}\n{note}"
                 self._database.update_reward_redemption(record)
+
+    async def _tell_held(self, record: RewardRedemption) -> None:
+        message: Final = (
+            self._held_message_template()
+            .replace("{broadcaster}", self._broadcaster_login())
+            .replace("{user}", record.user_display_name)
+            .replace("{reward}", record.reward_title)
+            .replace("{url}", self._review_url())
+        )
+        try:
+            await self._send_chat_message(message)
+        except Exception:
+            logger.exception("Telling the chat about a redemption that waits for a moderator failed.")
 
     async def _tell_refunded(self, user_login: str, reward_title: str, reason: str) -> None:
         message: Final = (
@@ -287,6 +458,19 @@ def _as_utc(timestamp: datetime) -> datetime:
     return timestamp if timestamp.tzinfo is not None else timestamp.replace(tzinfo=UTC)
 
 
+def _redemption_of_record(record: RewardRedemption) -> Redemption:
+    return Redemption(
+        redemption_id=record.id,
+        reward_id=record.twitch_reward_id,
+        reward_title=record.reward_title,
+        cost=record.cost,
+        user_id=record.user_id,
+        user_login=record.user_login,
+        user_display_name=record.user_display_name,
+        user_input=record.user_input,
+    )
+
+
 def create_redemption_handler(
     app_state: AppState, *, send_chat_message: Callable[[str], Awaitable[None]]
 ) -> RedemptionHandler:
@@ -297,11 +481,19 @@ def create_redemption_handler(
         database=app_state.database,
         rewards_api=LiveTwitchRewardsApi(app_state.channel_connection),
         is_channel_connected=lambda: app_state.channel_connection.status().state == ChannelConnectionState.CONNECTED,
-        make_effects=lambda: LiveEffects(send_chat_message=send_chat_message, tts_player=app_state.tts_player),
+        make_effects=lambda request_review: LiveEffects(
+            send_chat_message=send_chat_message, tts_player=app_state.tts_player, request_review=request_review
+        ),
         send_chat_message=send_chat_message,
         refund_message_template=lambda: app_state.translations_manager.get_translation(
             TranslationKey.REWARD_REDEMPTION_REFUNDED
         ),
+        held_message_template=lambda: app_state.translations_manager.get_translation(
+            TranslationKey.REWARD_REDEMPTION_HELD
+        ),
+        review_url=lambda: get_public_base_url(app_state.config) + REVIEWS_PATH,
+        broadcaster_login=lambda: app_state.config.twitch_channel,
+        review_board=app_state.review_board,
         call_script=make_script_caller(app_state),
         timeout_seconds=lambda: script_timeout_seconds(app_state.database),
     )

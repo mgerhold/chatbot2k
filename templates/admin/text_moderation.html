@@ -1,0 +1,87 @@
+{% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import text_field, textarea_field, select_field %}
+
+{% block title %}{{ bot_name }} — Text Moderation{% endblock %}
+
+{% block dashboard_content %}
+<div class="flex flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Broadcaster / Channel points</p>
+        <h1 class="text-h1 lg:text-display">Text Moderation</h1>
+        <p class="text-fg-secondary">Texts from viewers are checked against these terms before a reward script runs, and
+            again before they are read out. A text with a blocked term is refunded. A text that may contain one waits for
+            a moderator, who is asked in the chat to decide on the
+            <a class="link" href="{{ reviews_path }}">review page</a>.</p>
+    </header>
+
+    <section class="card flex flex-col gap-4" aria-labelledby="try-heading">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h2" id="try-heading">Try a text</h2>
+            <p class="text-small text-fg-secondary">See what happens to a text, e.g. to find out why one was held. Nothing
+                is saved.</p>
+        </div>
+        <form method="post" action="{{ request.app.url_path_for('try_moderation_text') }}"
+              hx-post="{{ request.app.url_path_for('try_moderation_text') }}" hx-target="#moderation-try-result"
+              hx-swap="innerHTML" class="flex flex-col gap-3" data-testid="moderation-try">
+            {{ textarea_field("text", "Text", id="moderation-try-text", rows=2, max_length=max_try_length,
+                              placeholder="e.g. f u c k this") }}
+            <div>{{ button("Check text", variant="primary", type="submit") }}</div>
+        </form>
+        <div id="moderation-try-result" aria-live="polite"></div>
+    </section>
+
+    <section class="flex flex-col gap-4" aria-labelledby="import-heading">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h2" id="import-heading">Import lists</h2>
+            <p class="text-small text-fg-secondary">Lists of offensive words in several languages, from the
+                <a class="link" href="https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words"
+                   target="_blank" rel="noopener">List of Dirty, Naughty, Obscene, and Otherwise Bad Words</a>
+                (CC BY 4.0). They also contain mild words (e.g. “sexy” or “Scheiße”): look through them after importing, and
+                change or remove what you want to allow. Importing again keeps your changes and adds only missing terms.</p>
+        </div>
+        <div id="moderation-import">{% include "admin/partials/moderation_import.html" %}</div>
+    </section>
+
+    <section class="flex flex-col gap-4" aria-labelledby="terms-heading">
+        <h2 class="text-h2" id="terms-heading">Terms</h2>
+
+        <form method="post" action="{{ request.app.url_path_for('add_moderation_term') }}"
+              hx-post="{{ request.app.url_path_for('add_moderation_term') }}" hx-target="#moderation-term-list"
+              hx-swap="outerHTML" hx-include="#moderation-term-filter" hx-on::after-request="if (event.detail.successful) this.reset()"
+              class="card grid gap-3 sm:grid-cols-[1fr_auto_auto_auto] sm:items-end" data-testid="moderation-add-term">
+            {{ text_field("term", "Term", id="moderation-term", required=True, placeholder="e.g. Hurensohn",
+                          attrs={"maxlength": max_term_length, "autocomplete": "off"}) }}
+            {{ select_field("match", "Matches", match_labels.items() | list, selected="word", id="moderation-match") }}
+            {{ select_field("action", "Action", action_labels.items() | list, selected="block", id="moderation-action") }}
+            <div class="field">{{ button("Add term", variant="primary", icon="plus", type="submit") }}</div>
+        </form>
+
+        <div id="moderation-term-filter" class="grid gap-3 sm:grid-cols-[1fr_auto]">
+            <div class="relative">
+                {{ icon("search", class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-muted") }}
+                <label class="sr-only" for="moderation-search">Search terms</label>
+                <input class="input pl-10" type="search" id="moderation-search" name="q" placeholder="Search terms"
+                       autocomplete="off" hx-get="{{ request.app.url_path_for('moderation_terms') }}"
+                       hx-trigger="input changed delay:300ms, search" hx-target="#moderation-term-list"
+                       hx-swap="outerHTML" hx-include="#moderation-term-filter">
+            </div>
+            <div class="select-wrapper">
+                <label class="sr-only" for="moderation-filter-action">Show</label>
+                <select class="input" id="moderation-filter-action" name="filter_action"
+                        hx-get="{{ request.app.url_path_for('moderation_terms') }}" hx-trigger="change"
+                        hx-target="#moderation-term-list" hx-swap="outerHTML" hx-include="#moderation-term-filter">
+                    <option value="">All actions</option>
+                    {%- for value, label in action_labels.items() %}
+                    <option value="{{ value }}">{{ label }}</option>
+                    {%- endfor %}
+                </select>
+                {{ icon("chevron", size="sm") }}
+            </div>
+        </div>
+
+        {% include "admin/partials/moderation_term_list.html" %}
+    </section>
+</div>
+{% endblock %}

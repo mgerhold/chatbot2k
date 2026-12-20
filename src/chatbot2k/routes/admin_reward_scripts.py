@@ -29,7 +29,9 @@ from chatbot2k.database.tables import RewardScript
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.moderation.checks import TermAction
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
+from chatbot2k.reward_scripts import MAX_INPUT_LENGTH
 from chatbot2k.reward_scripts import MAX_PROMPT_LENGTH
 from chatbot2k.reward_scripts import MAX_TITLE_LENGTH
 from chatbot2k.reward_scripts import RewardScriptForm
@@ -54,11 +56,16 @@ router: Final = APIRouter(prefix="/reward-scripts")
 # How many of the latest redemptions the page shows.
 _RECENT_REDEMPTIONS: Final = 20
 
-# A starting point for new reward scripts: reads the viewer's text out and refunds if that didn't work.
-NEW_REWARD_SCRIPT_SOURCE: Final = """LET result = 'tts_say'('redeem_input'());
+# A starting point for new reward scripts: reads the viewer's text out after their name (so it's clear who wrote it, and
+# that a computer voice reads it), in the text's language, and refunds if that didn't work.
+NEW_REWARD_SCRIPT_SOURCE: Final = """LET language = 'text_language'('redeem_input'());
+LET says = language == 'de' ? ' sagt: ' : ' says: ';
+LET result = 'tts_say'('redeem_user'() + says + 'redeem_input'(), language);
 PRINT result == 'played'
     ? 'redeem_fulfill'()
     : 'redeem_refund'('Sorry, that did not work (' + result + ').');"""
+# The description of new rewards: viewers should know that a computer voice reads their text.
+NEW_REWARD_PROMPT: Final = "Your text is read out by a computer voice."
 
 
 def get_rewards_api(app_state: Annotated[AppState, Depends(get_app_state)]) -> TwitchRewardsApi:
@@ -104,6 +111,8 @@ def _redemption_cards(app_state: AppState) -> list[RedemptionCard]:
                 status=redemption.status,
                 reason=redemption.reason,
                 error=redemption.error,
+                review_reason=redemption.review_reason,
+                review_decision=redemption.review_decision,
             )
         )
     return cards
@@ -125,6 +134,10 @@ def _form(
     is_enabled: Optional[str],
     is_paused: Optional[str],
     source_code: str,
+    max_input_length: str,
+    check_terms: Optional[str],
+    remove_links: Optional[str],
+    remove_noise: Optional[str],
 ) -> RewardScriptForm:
     return RewardScriptForm(
         title=title,
@@ -139,6 +152,10 @@ def _form(
         is_paused=is_paused is not None,
         # Browsers send line breaks as CRLF.
         source_code=source_code.replace("\r\n", "\n"),
+        max_input_length=max_input_length,
+        check_terms=check_terms is not None,
+        remove_links=remove_links is not None,
+        remove_noise=remove_noise is not None,
     )
 
 
@@ -166,6 +183,7 @@ def _editor_response(
             "errors": errors or {},
             "max_title_length": MAX_TITLE_LENGTH,
             "max_prompt_length": MAX_PROMPT_LENGTH,
+            "max_input_length": MAX_INPUT_LENGTH,
         },
         status_code=422 if errors else 200,
     )
@@ -213,6 +231,7 @@ async def admin_reward_scripts(
         max_rewards=MAX_CUSTOM_REWARDS,
         # Without a connection, the page asks for connecting instead.
         error=overview.error if is_connected else None,
+        has_terms=any(term.action != TermAction.ALLOW for term in app_state.database.get_moderation_terms()),
     )
     return templates.TemplateResponse(request=request, name="admin/reward_scripts.html", context=context.model_dump())
 
@@ -222,7 +241,10 @@ async def new_reward_script_editor(
     request: Request, templates: Annotated[Jinja2Templates, Depends(get_templates)]
 ) -> Response:
     return _editor_response(
-        request, templates, reward_script_id=None, form=RewardScriptForm(source_code=NEW_REWARD_SCRIPT_SOURCE)
+        request,
+        templates,
+        reward_script_id=None,
+        form=RewardScriptForm(prompt=NEW_REWARD_PROMPT, source_code=NEW_REWARD_SCRIPT_SOURCE),
     )
 
 
@@ -253,6 +275,10 @@ async def add_reward_script(
     max_per_stream: _Text = "",
     max_per_user_per_stream: _Text = "",
     source_code: _Text = "",
+    max_input_length: _Text = "",
+    check_terms: _Checkbox = None,
+    remove_links: _Checkbox = None,
+    remove_noise: _Checkbox = None,
 ) -> Response:
     """Creates the reward on Twitch (hidden) and saves the reward script. Problems come back in the sheet (422)."""
     form: Final = _form(
@@ -267,6 +293,10 @@ async def add_reward_script(
         None,
         None,
         source_code,
+        max_input_length,
+        check_terms,
+        remove_links,
+        remove_noise,
     )
     try:
         reward_script: Final = await service.create(form)
@@ -304,6 +334,10 @@ async def update_reward_script(
     is_enabled: _Checkbox = None,
     is_paused: _Checkbox = None,
     source_code: _Text = "",
+    max_input_length: _Text = "",
+    check_terms: _Checkbox = None,
+    remove_links: _Checkbox = None,
+    remove_noise: _Checkbox = None,
 ) -> Response:
     _get(app_state, reward_script_id)
     form: Final = _form(
@@ -318,6 +352,10 @@ async def update_reward_script(
         is_enabled,
         is_paused,
         source_code,
+        max_input_length,
+        check_terms,
+        remove_links,
+        remove_noise,
     )
     try:
         reward_script: Final = await service.update(reward_script_id, form)

@@ -332,6 +332,13 @@ class RewardScript(SQLModel, table=True):
     # `None` while the reward doesn't exist on Twitch (e.g. it was deleted there).
     twitch_reward_id: Optional[str]
     created_at: datetime
+    # The checks of the viewer's text before the script runs (#303). Longer texts are refunded (`None`: no limit).
+    max_input_length: Optional[int] = None
+    # Whether texts with blocked terms are refunded (and uncertain ones wait for a moderator).
+    check_terms: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
+    # Whether links and noise (long runs of digits or symbols) are removed before the script gets the text.
+    remove_links: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
+    remove_noise: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
 
     stores: list["RewardScriptStore"] = Relationship(
         back_populates="reward_script",
@@ -374,10 +381,33 @@ class RewardRedemption(SQLModel, table=True):
     user_display_name: str
     user_input: str
     redeemed_at: datetime = Field(index=True)
-    # A `RedemptionStatus` value: "running", "fulfilled" or "refunded".
+    # A `RedemptionStatus` value: "running", "held" (waiting for a moderator), "fulfilled" or "refunded".
     status: str
     # Why the redemption was refunded, as the viewer is told.
     reason: Optional[str] = None
     # What went wrong, for the broadcaster (e.g. a script error, or Twitch not accepting the status).
     error: Optional[str] = None
     finished_at: Optional[datetime] = None
+    # The last text a moderator was asked about (the viewer's text, or one the script asked about), why, until when a
+    # moderator can decide, and what they decided (a `ReviewDecision` value).
+    review_text: Optional[str] = None
+    review_reason: Optional[str] = None
+    review_deadline: Optional[datetime] = None
+    review_decision: Optional[str] = None
+    # Whether the script asked (`moderator_review`): then the script can't continue after a restart of the bot.
+    is_review_by_script: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+
+
+@final
+class ModerationTerm(SQLModel, table=True):
+    """A term of the text moderation (see `chatbot2k.moderation.checks`)."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    term: str = Field(unique=True)
+    # A `TermMatch` value: "word" or "anywhere".
+    match: str
+    # A `TermAction` value: "block", "review" or "allow".
+    action: str
+    # The language of the bundled list it was imported from, or `None` if it was added by hand.
+    language: Optional[str] = None
+    created_at: datetime

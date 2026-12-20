@@ -39,14 +39,17 @@ from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_authenticated_viewer
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
+from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import auth
 from chatbot2k.routes import commands
 from chatbot2k.routes import imprint
 from chatbot2k.routes import login
+from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
 from chatbot2k.tts.audio_store import TtsAudioStore
@@ -162,6 +165,8 @@ class E2EAppState:
         self.tts_audio_store = TtsAudioStore()
         # The server's event loop, for handing events to the overlay from the test thread.
         self.server_loop: Optional[asyncio.AbstractEventLoop] = None
+        # Redemptions waiting for a moderator (the review page).
+        self.review_board = ReviewBoard()
 
     def reset(self, database: Database) -> None:
         self.database = database
@@ -177,6 +182,7 @@ class E2EAppState:
         self.command_queue = asyncio.Queue()
         self.discord_text_channels = ["general", "stream-alerts"]
         self.tts_audio_store = TtsAudioStore()
+        self.review_board = ReviewBoard()
 
     def send_to_overlays(self, event: OverlayEvent) -> None:
         """Sends an event to every connected overlay. Called from the test thread, not the server's."""
@@ -231,10 +237,12 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.include_router(login.router)
     app.include_router(imprint.router)
     app.include_router(overlay.router)
+    app.include_router(moderation.router)
     app.mount("/static/soundboard", StaticFiles(directory=clips_directory), name="clips")
     app.mount("/static", StaticFiles(directory=static_directory), name="static")
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: BROADCASTER
+    app.dependency_overrides[get_moderator_user] = lambda: BROADCASTER
     app.dependency_overrides[get_authenticated_user] = lambda: _twitch_account(app_state)
     app.dependency_overrides[get_authenticated_viewer] = lambda: signed_in_viewer(app_state)
     app.dependency_overrides[get_common_context] = lambda: common_context(app_state)

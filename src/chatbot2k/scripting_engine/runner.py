@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
@@ -113,9 +114,11 @@ async def run_reward_script(
     app_state: AppState,
     timeout_seconds: float,
     max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
+    approved_texts: Sequence[str] = (),
 ) -> RewardScriptResult:
-    """Runs a reward script for a redemption. Errors are returned in the result, not raised."""
-    context: Final = RedemptionContext(redemption)
+    """Runs a reward script for a redemption. Errors are returned in the result, not raised. `approved_texts` are texts
+    a moderator allowed (e.g. the viewer's text), which the text checks skip."""
+    context: Final = RedemptionContext(redemption, approved_texts=approved_texts)
     environment: Final = ExecutionEnvironment(
         persistent_store=persistent_store,
         effects=effects,
