@@ -332,6 +332,16 @@ async def _create_callable_script(script_name: str, source: str) -> CallableScri
     [
         # Basic execution
         ("PRINT 'Hello, world!';", _Success("Hello, world!")),
+        # Comments
+        ("PRINT 1; // a comment at the end of a line", _Success("1")),
+        ("// a comment on its own line\nPRINT 2;\n// another one\n", _Success("2")),
+        ("PRINT 3; // a comment on the last line, without a newline", _Success("3")),
+        ("STORE count = 0; // how often\ncount = count + 1; //\nPRINT count;", _Success("1")),
+        ("PRINT 'https://example.com'; // the '//' in the string is not a comment", _Success("https://example.com")),
+        ("PRINT 10 / 4;", _Success("2.5")),
+        ("PRINT 10 / // a comment between the operands\n4;", _Success("2.5")),
+        ("PRINT !'PRINT 7; // a comment in evaluated code';", _Success("7")),
+        ("PRINT !'PRINT 8; // comment\\nPRINT 9;';", _Success("89")),
         ("STORE counter = 0; counter = counter + 1; PRINT counter;", _Success("1")),
         ("STORE a = 40; PRINT a + 2;", _Success("42")),
         ("PRINT 'Hello' + ', ' + 'world!';", _Success("Hello, world!")),
