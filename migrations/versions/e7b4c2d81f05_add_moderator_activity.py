@@ -9,7 +9,6 @@ Create Date: 2026-12-20 23:30:00.000000
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-import sqlmodel
 from alembic import op
 
 # revision identifiers, used by Alembic.
@@ -25,10 +24,10 @@ def upgrade() -> None:
         "moderatoractivity",
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("happened_at", sa.DateTime(), nullable=False),
-        sa.Column("moderator_twitch_user_id", sqlmodel.sql.sqltypes.AutoString(), nullable=True),
-        sa.Column("moderator_name", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
-        sa.Column("source", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
-        sa.Column("description", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
+        sa.Column("moderator_twitch_user_id", sa.String(), nullable=True),
+        sa.Column("moderator_name", sa.String(), nullable=False),
+        sa.Column("source", sa.String(), nullable=False),
+        sa.Column("description", sa.String(), nullable=False),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(op.f("ix_moderatoractivity_happened_at"), "moderatoractivity", ["happened_at"], unique=False)
@@ -38,7 +37,7 @@ def upgrade() -> None:
         ["moderator_twitch_user_id"],
         unique=False,
     )
-    op.add_column("rewardredemption", sa.Column("review_decided_by", sqlmodel.sql.sqltypes.AutoString(), nullable=True))
+    op.add_column("rewardredemption", sa.Column("review_decided_by", sa.String(), nullable=True))
 
 
 def downgrade() -> None:
