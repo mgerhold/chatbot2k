@@ -39,6 +39,7 @@ from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.routes import admin_components
+from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import admin_twitch_channel
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import AdminAutomaticShoutoutsContext
@@ -221,6 +222,14 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
             len(database.get_raid_event_actions()),
             "action",
             "actions",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.REWARD_SCRIPTS,
+            "Reward Scripts",
+            "admin_reward_scripts",
+            len(database.get_reward_scripts()),
+            "reward",
+            "rewards",
         ),
         AdminSectionSummary(
             page=AdminDashboardActivePage.TWITCH_CHANNEL,
@@ -2606,3 +2615,4 @@ async def delete_event_action(
 # The component review page of the redesign (only for the broadcaster, like every admin page).
 router.include_router(admin_components.router)
 router.include_router(admin_twitch_channel.router)
+router.include_router(admin_reward_scripts.router)

@@ -14,15 +14,8 @@ from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.scripting_engine.analysis import ScriptKind
-from chatbot2k.scripting_engine.analysis import check_script
-from chatbot2k.scripting_engine.environment import ExecutionBudget
-from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.environment import UnavailableEffects
-from chatbot2k.scripting_engine.lexer import Lexer
-from chatbot2k.scripting_engine.parser import Parser
-from chatbot2k.scripting_engine.stores import AlwaysEmptyPersistentStore
-from chatbot2k.scripting_engine.stores import StoreKey
-from chatbot2k.scripting_engine.types.expressions import ExecutionContext
+from chatbot2k.scripting_engine.compiler import CompileError
+from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
@@ -280,67 +273,10 @@ class CommandManagementCommand(CommandHandler):
         name: str,
         source_code: str,
     ) -> _SerializedScript | _ErrorMessage:
-        try:
-            # Tokenize the source code.
-            lexer: Final = Lexer(source_code)
-            tokens: Final = lexer.tokenize()
-
-            # Parse the tokens.
-            parser: Final = Parser(name, tokens)
-            script: Final = parser.parse()
-
-            problems: Final = check_script(script, ScriptKind.COMMAND)
-            if problems:
-                return f"Script check failed: {' '.join(problems)}"
-
-            # Evaluate store initial values.
-            store_data: Final[list[ScriptStoreData]] = []
-
-            async def _script_caller(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
-                raise NotImplementedError
-
-            execution_context: Final = ExecutionContext(
-                app_state=app_state,
-                call_stack=[script.name],
-                stores={},
-                parameters={},  # Empty dict because parameter definitions do not access values.
-                variables={},  # Empty dict because variables cannot be defined before stores.
-                call_script=_script_caller,
-                environment=ExecutionEnvironment(
-                    persistent_store=AlwaysEmptyPersistentStore(),
-                    effects=UnavailableEffects(),
-                    budget=ExecutionBudget(),
-                ),
-            )
-
-            for store in script.stores:
-                store_key = StoreKey(
-                    script_name=script.name,
-                    store_name=store.name,
-                )
-                # Evaluate the initial value expression.
-                try:
-                    value = await store.value.evaluate(execution_context)
-                    execution_context.stores[store_key] = value
-
-                    # Serialize to JSON.
-                    store_json = store.model_dump_json()
-                    value_json = value.model_dump_json()
-
-                    store_data.append(
-                        ScriptStoreData(
-                            store_name=store.name,
-                            store_json=store_json,
-                            value_json=value_json,
-                        )
-                    )
-                except Exception as e:
-                    return f"Error evaluating store '{store.name}': {e}"
-
-            return _SerializedScript(script.model_dump_json(), store_data)
-        except Exception as e:
-            # Catch lexer/parser errors and return a friendly message.
-            return f"Script parsing error: {e}"
+        compiled: Final = await compile_script(name, source_code, ScriptKind.COMMAND, app_state)
+        if isinstance(compiled, CompileError):
+            return str(compiled)
+        return _SerializedScript(compiled.script_json, compiled.stores)
 
     @staticmethod
     def _remove_command(app_state: AppState, chat_command: ChatCommand) -> tuple[bool, str]:

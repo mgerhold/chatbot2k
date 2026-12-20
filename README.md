@@ -521,8 +521,14 @@ PRINT 'date'('%Y-%m-%d');             // 2026-01-02
 
 #### Reward Script Functions
 
-Reward scripts run when a viewer redeems a channel point reward. These functions are only available there;
-saving a command script that calls one of them fails.
+Reward scripts run when a viewer redeems a channel point reward. The broadcaster creates them in the admin area under
+**Reward Scripts** (after connecting the channel under **Twitch Channel**): each one is a reward on Twitch plus its
+script. The bot creates the reward hidden and keeps it up to date when it is saved. Changes made in the Twitch dashboard
+are shown there; visibility and pausing are taken over, other changes can be taken over or overwritten. Twitch doesn't
+let the bot set reward images, so upload them in the Twitch dashboard. A reward script's stores belong to it alone.
+**The bot doesn't run reward scripts on redemptions yet**, so keep the rewards hidden for now.
+
+These functions are only available in reward scripts; saving a command script that calls one of them fails.
 
 - **`'redeem_user'()`**, **`'redeem_user_login'()`** – Display name and login of the viewer
 - **`'redeem_input'()`** – The text the viewer entered (empty if the reward takes no input)

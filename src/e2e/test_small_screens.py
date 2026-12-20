@@ -135,6 +135,7 @@ def test_clip_rows_dont_overlap(small_page: Page, data: E2EData, url: str) -> No
         "/admin/entrance-sounds",
         "/admin/automatic-shoutouts",
         "/admin/event-actions",
+        "/admin/reward-scripts",
         "/admin/twitch-channel",
         "/viewer/notifications",
         "/viewer/profile",

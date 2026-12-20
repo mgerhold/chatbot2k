@@ -1,0 +1,283 @@
+"""Tests for the admin page "Reward Scripts" (/admin/reward-scripts): listing, adding, editing and keeping in sync."""
+
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Final
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlmodel import SQLModel
+
+from chatbot2k.channel_connection import ChannelConnectionState
+from chatbot2k.database.engine import Database
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.reward_scripts import RewardScriptService
+from chatbot2k.routes import admin
+from chatbot2k.routes import admin_reward_scripts
+from chatbot2k.routes import commands as commands_routes
+from chatbot2k.routes import viewer
+from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.user_info import UserInfo
+from test.fake_twitch_rewards import FakeTwitchRewardsApi
+from test.html_helpers import find_all_by_test_id
+from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
+
+_BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
+_HTMX: Final = {"HX-Request": "true"}
+_SOURCE: Final = "PRINT 'redeem_fulfill'();"
+_FIELDS: Final = {
+    "title": "Hydrate!",
+    "cost": "100",
+    "prompt": "Remind me to drink water.",
+    "background_color": "#00c7ac",
+    "global_cooldown_seconds": "",
+    "max_per_stream": "",
+    "max_per_user_per_stream": "",
+    "source_code": _SOURCE,
+}
+
+
+class _ChannelConnection:
+    def __init__(self) -> None:
+        self.state = ChannelConnectionState.CONNECTED
+
+    def status(self) -> SimpleNamespace:
+        return SimpleNamespace(state=self.state)
+
+
+class _AppState:
+    def __init__(self, database: Database) -> None:
+        self.database = database
+        self.channel_connection = _ChannelConnection()
+
+
+@pytest.fixture
+def database(tmp_path: Path) -> Iterator[Database]:
+    database = Database(tmp_path / "test.db")
+    SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    yield database
+
+
+@pytest.fixture
+def app_state(database: Database) -> _AppState:
+    return _AppState(database)
+
+
+@pytest.fixture
+def twitch() -> FakeTwitchRewardsApi:
+    return FakeTwitchRewardsApi()
+
+
+@pytest.fixture
+def client(app_state: _AppState, twitch: FakeTwitchRewardsApi) -> TestClient:
+    app = FastAPI()
+    app.include_router(admin.router)
+    app.include_router(viewer.router)
+    app.include_router(commands_routes.router)
+    service: Final = RewardScriptService(database=app_state.database, rewards_api=twitch, app_state=_app_state())
+    app.dependency_overrides[get_app_state] = lambda: app_state
+    app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
+    app.dependency_overrides[admin_reward_scripts.get_reward_script_service] = lambda: service
+    app.dependency_overrides[get_common_context] = lambda: CommonContext(
+        bot_name="TestBot",
+        author_name="Tester",
+        copyright_year=2026,
+        current_user=_BROADCASTER,
+        profile_image_url=None,
+        is_broadcaster=True,
+        pending_clips_count=0,
+        unread_notifications_count=0,
+        total_notifications_count=0,
+    )
+    return TestClient(app, follow_redirects=False)
+
+
+def _add(client: TestClient) -> None:
+    response: Final = client.post("/admin/reward-scripts/add", data=_FIELDS, headers=_HTMX)
+    assert response.status_code == 200, response.text
+
+
+def _only_id(database: Database) -> str:
+    (reward_script,) = database.get_reward_scripts()
+    return reward_script.id
+
+
+def test_the_page_lists_the_reward_scripts(client: TestClient, twitch: FakeTwitchRewardsApi) -> None:
+    twitch.other_rewards = 2
+    _add(client)
+
+    response: Final = client.get("/admin/reward-scripts")
+
+    assert response.status_code == 200
+    cards: Final = find_all_by_test_id(response.text, "reward-script")
+    assert len(cards) == 1
+    assert "Hydrate!" in response.text
+    assert "100 points" in response.text
+    assert "Hidden" in response.text
+    assert "3 of 50" in response.text
+
+
+def test_the_page_asks_for_connecting_the_channel(client: TestClient, app_state: _AppState) -> None:
+    app_state.channel_connection.state = ChannelConnectionState.NOT_CONNECTED
+
+    response: Final = client.get("/admin/reward-scripts")
+
+    assert response.status_code == 200
+    assert "Connect your Twitch channel first" in response.text
+    assert 'href="/admin/twitch-channel"' in response.text
+
+
+def test_the_new_editor_starts_with_an_example_script(client: TestClient) -> None:
+    response: Final = client.get("/admin/reward-scripts/new", headers=_HTMX)
+
+    assert response.status_code == 200
+    assert "Add reward" in response.text
+    assert "redeem_fulfill" in response.text
+    # Visibility is only offered once the reward exists.
+    assert 'name="is_enabled"' not in response.text
+
+
+def test_adding_creates_the_reward_hidden_on_twitch(
+    client: TestClient, database: Database, twitch: FakeTwitchRewardsApi
+) -> None:
+    response: Final = client.post("/admin/reward-scripts/add", data=_FIELDS, headers=_HTMX)
+
+    assert response.status_code == 200
+    assert 'hx-swap-oob="innerHTML"' in response.text
+    assert "created on Twitch" in response.headers["HX-Trigger"]
+    reward_script: Final = database.get_reward_scripts()[0]
+    assert reward_script.twitch_reward_id is not None
+    settings: Final = twitch.rewards[reward_script.twitch_reward_id]
+    assert settings.title == "Hydrate!"
+    assert settings.background_color == "#00C7AC"
+    assert not settings.is_enabled
+
+
+def test_invalid_fields_come_back_in_the_editor(client: TestClient, database: Database) -> None:
+    response: Final = client.post(
+        "/admin/reward-scripts/add",
+        data=_FIELDS | {"title": "", "cost": "0", "source_code": "PRINT 'hello';"},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 422
+    assert "Enter a title." in response.text
+    assert "Enter a whole number of at least 1." in response.text
+    assert database.get_reward_scripts() == []
+
+
+def test_a_script_without_a_decision_is_refused(client: TestClient, database: Database) -> None:
+    response: Final = client.post(
+        "/admin/reward-scripts/add", data=_FIELDS | {"source_code": "PRINT 'hello';"}, headers=_HTMX
+    )
+
+    assert response.status_code == 422
+    assert "A reward script must call" in response.text
+    assert database.get_reward_scripts() == []
+
+
+def test_twitch_errors_are_shown_in_the_editor(client: TestClient, twitch: FakeTwitchRewardsApi) -> None:
+    twitch.error = "Twitch can't be reached right now. Try again later."
+
+    response: Final = client.post("/admin/reward-scripts/add", data=_FIELDS, headers=_HTMX)
+
+    assert response.status_code == 422
+    assert "Twitch can&#39;t be reached right now." in response.text
+
+
+def test_editing_updates_the_reward(client: TestClient, database: Database, twitch: FakeTwitchRewardsApi) -> None:
+    _add(client)
+    reward_script_id: Final = _only_id(database)
+
+    editor: Final = client.get(f"/admin/reward-scripts/{reward_script_id}/edit", headers=_HTMX)
+    assert editor.status_code == 200
+    assert 'value="Hydrate!"' in editor.text
+    assert 'name="is_enabled"' in editor.text
+
+    response: Final = client.post(
+        f"/admin/reward-scripts/{reward_script_id}/update",
+        data=_FIELDS | {"title": "Drink water", "cost": "200", "is_enabled": "on"},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 200
+    reward_script: Final = database.get_reward_script(reward_script_id)
+    assert reward_script is not None
+    assert reward_script.title == "Drink water"
+    assert reward_script.twitch_reward_id is not None
+    settings: Final = twitch.rewards[reward_script.twitch_reward_id]
+    assert (settings.title, settings.cost, settings.is_enabled) == ("Drink water", 200, True)
+
+
+def test_unknown_reward_scripts_are_not_found(client: TestClient) -> None:
+    assert client.get("/admin/reward-scripts/nope/edit", headers=_HTMX).status_code == 404
+    assert client.post("/admin/reward-scripts/nope/delete", headers=_HTMX).status_code == 404
+
+
+def test_deleting_removes_the_reward_on_twitch(
+    client: TestClient, database: Database, twitch: FakeTwitchRewardsApi
+) -> None:
+    _add(client)
+
+    response: Final = client.post(f"/admin/reward-scripts/{_only_id(database)}/delete", headers=_HTMX)
+
+    assert response.status_code == 200
+    assert database.get_reward_scripts() == []
+    assert twitch.rewards == {}
+
+
+def test_a_failed_delete_shows_an_error_toast(
+    client: TestClient, database: Database, twitch: FakeTwitchRewardsApi
+) -> None:
+    _add(client)
+    twitch.error = "Twitch can't be reached right now. Try again later."
+
+    response: Final = client.post(f"/admin/reward-scripts/{_only_id(database)}/delete", headers=_HTMX)
+
+    assert response.status_code == 502
+    assert "Twitch can't be reached right now." in response.headers["HX-Trigger"]
+    assert len(database.get_reward_scripts()) == 1
+
+
+def test_changes_on_twitch_are_shown_and_can_be_resolved(
+    client: TestClient, database: Database, twitch: FakeTwitchRewardsApi
+) -> None:
+    _add(client)
+    reward_script_id: Final = _only_id(database)
+    reward_script: Final = database.get_reward_script(reward_script_id)
+    assert reward_script is not None and reward_script.twitch_reward_id is not None
+    twitch.change_on_twitch(reward_script.twitch_reward_id, cost=1000)
+
+    page: Final = client.get("/admin/reward-scripts")
+    assert "Changed on Twitch" in page.text
+    assert "Changed in the Twitch dashboard: Cost." in page.text
+
+    response: Final = client.post(f"/admin/reward-scripts/{reward_script_id}/use-twitch-settings", headers=_HTMX)
+
+    assert response.status_code == 200
+    assert "Changed on Twitch" not in response.text
+    updated: Final = database.get_reward_script(reward_script_id)
+    assert updated is not None and updated.cost == 1000
+
+
+def test_a_reward_deleted_on_twitch_can_be_recreated(
+    client: TestClient, database: Database, twitch: FakeTwitchRewardsApi
+) -> None:
+    _add(client)
+    reward_script_id: Final = _only_id(database)
+    twitch.rewards.clear()
+
+    page: Final = client.get("/admin/reward-scripts")
+    assert "Missing on Twitch" in page.text
+    assert "Recreate on Twitch" in page.text
+
+    response: Final = client.post(f"/admin/reward-scripts/{reward_script_id}/apply-bot-settings", headers=_HTMX)
+
+    assert response.status_code == 200
+    assert len(twitch.rewards) == 1
+    recreated: Final = database.get_reward_script(reward_script_id)
+    assert recreated is not None and recreated.twitch_reward_id in twitch.rewards

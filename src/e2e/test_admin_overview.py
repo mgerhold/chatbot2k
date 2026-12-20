@@ -19,7 +19,7 @@ def test_overview_shows_live_controls_and_sections(page: Page, data: E2EData) ->
 
     expect(page.get_by_role("heading", name="Overview", level=1)).to_be_visible()
     expect(page.get_by_test_id("overview-pending-clips")).to_contain_text("1 clip to review")
-    expect(page.get_by_test_id("section-tile")).to_have_count(10)
+    expect(page.get_by_test_id("section-tile")).to_have_count(11)
     assert_accessible(page)
 
     page.get_by_test_id("overview-pending-clips").get_by_role("link", name="Review").click()

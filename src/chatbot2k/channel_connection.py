@@ -180,6 +180,7 @@ class ChannelConnectionState(StrEnum):
 class ChannelConnectionStatus:
     state: ChannelConnectionState
     # The rest is only set if the channel is connected (or needs to be reconnected).
+    user_id: Optional[str] = None
     login: Optional[str] = None
     scopes: tuple[str, ...] = ()
     connected_at: Optional[datetime] = None
@@ -254,6 +255,7 @@ class ChannelConnectionManager:
             state=ChannelConnectionState.CONNECTED
             if connection.error is None
             else ChannelConnectionState.NEEDS_RECONNECT,
+            user_id=connection.twitch_user_id,
             login=connection.twitch_login,
             scopes=tuple(connection.scopes.split()),
             connected_at=_as_utc(connection.connected_at),

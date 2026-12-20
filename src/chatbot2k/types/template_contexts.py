@@ -178,6 +178,7 @@ class AdminDashboardActivePage(StrEnum):
     AUTOMATIC_SHOUTOUTS = "automatic_shoutouts"
     EVENT_ACTIONS = "event_actions"
     TWITCH_CHANNEL = "twitch_channel"
+    REWARD_SCRIPTS = "reward_scripts"
     COMPONENTS = "components"
 
 
@@ -282,6 +283,37 @@ class AdminSectionSummary(BaseModel):
     # `None` for sections without entries, which show only `unit` (e.g. "connected").
     count: Optional[int]
     unit: str
+
+
+@final
+class RewardScriptCard(BaseModel):
+    """A reward script in the list of the admin page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    title: str
+    cost: int
+    background_color: str
+    # "hidden", "visible" or "paused" (on Twitch).
+    visibility: Literal["hidden", "visible", "paused"]
+    # A `SyncState` value.
+    sync: str
+    # The settings that differ on Twitch.
+    differences: list[str]
+
+
+@final
+class AdminRewardScriptsContext(AdminContext):
+    model_config = ConfigDict(frozen=True)
+
+    reward_scripts: list[RewardScriptCard]
+    is_channel_connected: bool
+    # All custom rewards of the channel, or `None` if Twitch couldn't be asked.
+    total_rewards: Optional[int]
+    max_rewards: int
+    # Why Twitch couldn't be asked.
+    error: Optional[str]
 
 
 @final

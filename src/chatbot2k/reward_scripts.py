@@ -1,0 +1,382 @@
+"""Reward scripts: a channel point reward on Twitch and the script that runs when it is redeemed (#297).
+
+Saving a reward script creates or updates its reward on Twitch, so Twitch and the bot agree. The broadcaster can still
+change the reward in the Twitch dashboard (e.g. upload an image, which the API can't do, or pause it during a stream):
+`overview()` takes over whether the reward is visible and paused, and reports other differences, which the broadcaster
+resolves by applying the bot's settings again or taking over Twitch's.
+"""
+
+import re
+from dataclasses import dataclass
+from dataclasses import replace
+from datetime import UTC
+from datetime import datetime
+from enum import StrEnum
+from typing import Final
+from typing import Optional
+from typing import final
+from uuid import uuid4
+
+from chatbot2k.app_state import AppState
+from chatbot2k.channel_rewards import ChannelRewards
+from chatbot2k.channel_rewards import RewardSettings
+from chatbot2k.channel_rewards import TwitchRewardNotFoundError
+from chatbot2k.channel_rewards import TwitchRewardsApi
+from chatbot2k.channel_rewards import TwitchRewardsError
+from chatbot2k.database.engine import Database
+from chatbot2k.database.engine import ScriptStoreData
+from chatbot2k.database.tables import RewardScript
+from chatbot2k.scripting_engine.analysis import ScriptKind
+from chatbot2k.scripting_engine.compiler import CompiledScript
+from chatbot2k.scripting_engine.compiler import CompileError
+from chatbot2k.scripting_engine.compiler import compile_script
+from chatbot2k.scripting_engine.reward_script_store import reward_script_name
+from chatbot2k.scripting_engine.types.ast import Store
+
+MAX_TITLE_LENGTH: Final = 45
+MAX_PROMPT_LENGTH: Final = 200
+MAX_GLOBAL_COOLDOWN_SECONDS: Final = 7 * 24 * 60 * 60
+DEFAULT_BACKGROUND_COLOR: Final = "#9147FF"
+_COLOR: Final = re.compile(r"#[0-9A-Fa-f]{6}")
+
+# The settings compared with Twitch, with their labels. Visibility and pausing aren't compared: they are taken over
+# from Twitch, since the broadcaster changes them there during a stream.
+_COMPARED_SETTINGS: Final = (
+    ("title", "Title"),
+    ("cost", "Cost"),
+    ("prompt", "Description"),
+    ("background_color", "Background color"),
+    ("is_user_input_required", "Text input"),
+    ("global_cooldown_seconds", "Cooldown"),
+    ("max_per_stream", "Limit per stream"),
+    ("max_per_user_per_stream", "Limit per viewer"),
+)
+
+
+@final
+@dataclass(frozen=True)
+class RewardScriptForm:
+    """The editor's fields, as entered."""
+
+    title: str = ""
+    cost: str = ""
+    prompt: str = ""
+    background_color: str = DEFAULT_BACKGROUND_COLOR
+    is_user_input_required: bool = False
+    global_cooldown_seconds: str = ""
+    max_per_stream: str = ""
+    max_per_user_per_stream: str = ""
+    is_enabled: bool = False
+    is_paused: bool = False
+    source_code: str = ""
+
+    @classmethod
+    def of(cls, reward_script: RewardScript) -> "RewardScriptForm":
+        def number(value: Optional[int]) -> str:
+            return "" if value is None else str(value)
+
+        return cls(
+            title=reward_script.title,
+            cost=str(reward_script.cost),
+            prompt=reward_script.prompt,
+            background_color=reward_script.background_color,
+            is_user_input_required=reward_script.is_user_input_required,
+            global_cooldown_seconds=number(reward_script.global_cooldown_seconds),
+            max_per_stream=number(reward_script.max_per_stream),
+            max_per_user_per_stream=number(reward_script.max_per_user_per_stream),
+            is_enabled=reward_script.is_enabled,
+            is_paused=reward_script.is_paused,
+            source_code=reward_script.source_code,
+        )
+
+
+@final
+class SaveError(Exception):
+    """Saving failed. `errors` maps a field name (or "source", or "twitch") to the message shown next to it."""
+
+    def __init__(self, errors: dict[str, str]) -> None:
+        super().__init__(" ".join(errors.values()))
+        self.errors: Final = errors
+
+
+@final
+class SyncState(StrEnum):
+    IN_SYNC = "in_sync"
+    CHANGED_ON_TWITCH = "changed_on_twitch"
+    MISSING_ON_TWITCH = "missing_on_twitch"
+    # Twitch couldn't be asked (e.g. the channel isn't connected).
+    UNKNOWN = "unknown"
+
+
+@final
+@dataclass(frozen=True)
+class RewardScriptStatus:
+    reward_script: RewardScript
+    sync: SyncState
+    # The labels of the settings that differ on Twitch (`CHANGED_ON_TWITCH`).
+    differences: list[str]
+
+
+@final
+@dataclass(frozen=True)
+class RewardScriptsOverview:
+    reward_scripts: list[RewardScriptStatus]
+    # All custom rewards of the channel (Twitch allows 50), or `None` if Twitch couldn't be asked.
+    total_rewards: Optional[int]
+    # Why Twitch couldn't be asked.
+    error: Optional[str]
+
+
+def settings_of(reward_script: RewardScript) -> RewardSettings:
+    return RewardSettings(
+        title=reward_script.title,
+        cost=reward_script.cost,
+        prompt=reward_script.prompt,
+        background_color=reward_script.background_color,
+        is_user_input_required=reward_script.is_user_input_required,
+        global_cooldown_seconds=reward_script.global_cooldown_seconds,
+        max_per_stream=reward_script.max_per_stream,
+        max_per_user_per_stream=reward_script.max_per_user_per_stream,
+        is_enabled=reward_script.is_enabled,
+        is_paused=reward_script.is_paused,
+    )
+
+
+def _apply(reward_script: RewardScript, settings: RewardSettings) -> None:
+    reward_script.title = settings.title
+    reward_script.cost = settings.cost
+    reward_script.prompt = settings.prompt
+    reward_script.background_color = settings.background_color
+    reward_script.is_user_input_required = settings.is_user_input_required
+    reward_script.global_cooldown_seconds = settings.global_cooldown_seconds
+    reward_script.max_per_stream = settings.max_per_stream
+    reward_script.max_per_user_per_stream = settings.max_per_user_per_stream
+    reward_script.is_enabled = settings.is_enabled
+    reward_script.is_paused = settings.is_paused
+
+
+def _differences(ours: RewardSettings, twitch: RewardSettings) -> list[str]:
+    return [label for name, label in _COMPARED_SETTINGS if getattr(ours, name) != getattr(twitch, name)]
+
+
+def validate_settings(form: RewardScriptForm) -> RewardSettings | dict[str, str]:
+    """The reward settings of the form, or the errors by field name. Twitch's own limits are checked here, so most
+    mistakes are shown next to the field instead of as Twitch's error."""
+    errors: Final[dict[str, str]] = {}
+    title: Final = form.title.strip()
+    if not title:
+        errors["title"] = "Enter a title."
+    elif len(title) > MAX_TITLE_LENGTH:
+        errors["title"] = f"Use at most {MAX_TITLE_LENGTH} characters."
+
+    def positive_number(name: str, value: str, *, maximum: Optional[int] = None, optional: bool) -> Optional[int]:
+        text: Final = value.strip()
+        if not text:
+            if not optional:
+                errors[name] = "Enter a number."
+            return None
+        if not text.isdigit() or int(text) < 1:
+            errors[name] = "Enter a whole number of at least 1."
+            return None
+        if maximum is not None and int(text) > maximum:
+            errors[name] = f"Use at most {maximum:,}."
+            return None
+        return int(text)
+
+    cost: Final = positive_number("cost", form.cost, optional=False)
+    cooldown: Final = positive_number(
+        "global_cooldown_seconds", form.global_cooldown_seconds, maximum=MAX_GLOBAL_COOLDOWN_SECONDS, optional=True
+    )
+    max_per_stream: Final = positive_number("max_per_stream", form.max_per_stream, optional=True)
+    max_per_user: Final = positive_number("max_per_user_per_stream", form.max_per_user_per_stream, optional=True)
+    prompt: Final = form.prompt.strip()
+    if len(prompt) > MAX_PROMPT_LENGTH:
+        errors["prompt"] = f"Use at most {MAX_PROMPT_LENGTH} characters."
+    color: Final = form.background_color.strip()
+    if _COLOR.fullmatch(color) is None:
+        errors["background_color"] = "Use a color like #9147FF."
+    if errors or cost is None:
+        return errors
+    return RewardSettings(
+        title=title,
+        cost=cost,
+        prompt=prompt,
+        background_color=color.upper(),
+        is_user_input_required=form.is_user_input_required,
+        global_cooldown_seconds=cooldown,
+        max_per_stream=max_per_stream,
+        max_per_user_per_stream=max_per_user,
+        is_enabled=form.is_enabled,
+        is_paused=form.is_paused,
+    )
+
+
+@final
+class RewardScriptService:
+    def __init__(self, *, database: Database, rewards_api: TwitchRewardsApi, app_state: AppState) -> None:
+        self._database: Final = database
+        self._rewards_api: Final = rewards_api
+        self._app_state: Final = app_state
+
+    async def overview(self) -> RewardScriptsOverview:
+        """The reward scripts and how their rewards on Twitch compare. Takes over visibility and pausing from Twitch."""
+        reward_scripts: Final = self._database.get_reward_scripts()
+        try:
+            rewards: Final = await self._rewards_api.get_rewards()
+        except TwitchRewardsError as e:
+            return RewardScriptsOverview(
+                reward_scripts=[RewardScriptStatus(script, SyncState.UNKNOWN, []) for script in reward_scripts],
+                total_rewards=None,
+                error=str(e),
+            )
+        return RewardScriptsOverview(
+            reward_scripts=[self._compare(script, rewards) for script in reward_scripts],
+            total_rewards=rewards.total_count,
+            error=None,
+        )
+
+    async def create(self, form: RewardScriptForm) -> RewardScript:
+        """Creates the reward on Twitch (hidden from viewers until the broadcaster makes it visible) and saves the
+        reward script. Raises `SaveError`."""
+        reward_script_id: Final = uuid4().hex
+        settings, compiled = await self._validate(reward_script_id, replace(form, is_enabled=False, is_paused=False))
+        try:
+            reward: Final = await self._rewards_api.create_reward(settings)
+        except TwitchRewardsError as e:
+            raise SaveError({"twitch": str(e)}) from e
+        twitch_settings: Final = reward.settings
+        reward_script: Final = RewardScript(
+            id=reward_script_id,
+            title=twitch_settings.title,
+            cost=twitch_settings.cost,
+            prompt=twitch_settings.prompt,
+            background_color=twitch_settings.background_color,
+            is_user_input_required=twitch_settings.is_user_input_required,
+            global_cooldown_seconds=twitch_settings.global_cooldown_seconds,
+            max_per_stream=twitch_settings.max_per_stream,
+            max_per_user_per_stream=twitch_settings.max_per_user_per_stream,
+            is_enabled=twitch_settings.is_enabled,
+            is_paused=twitch_settings.is_paused,
+            source_code=form.source_code,
+            script_json=compiled.script_json,
+            twitch_reward_id=reward.id,
+            created_at=datetime.now(UTC),
+        )
+        self._database.add_reward_script(reward_script, compiled.stores)
+        return reward_script
+
+    async def update(self, reward_script_id: str, form: RewardScriptForm) -> RewardScript:
+        """Updates the reward on Twitch and saves the reward script. Stores keep their values if their type stays the
+        same. Raises `SaveError` and `KeyError` (if the reward script doesn't exist)."""
+        reward_script: Final = self._get(reward_script_id)
+        settings, compiled = await self._validate(reward_script_id, form)
+        if reward_script.twitch_reward_id is None:
+            raise SaveError({"twitch": "The reward doesn't exist on Twitch. Recreate it first."})
+        try:
+            reward: Final = await self._rewards_api.update_reward(reward_script.twitch_reward_id, settings)
+        except TwitchRewardNotFoundError as e:
+            raise SaveError({"twitch": "The reward was deleted on Twitch. Recreate it first."}) from e
+        except TwitchRewardsError as e:
+            raise SaveError({"twitch": str(e)}) from e
+        _apply(reward_script, reward.settings)
+        reward_script.source_code = form.source_code
+        reward_script.script_json = compiled.script_json
+        self._database.update_reward_script(reward_script, self._keep_store_values(reward_script_id, compiled))
+        return reward_script
+
+    async def delete(self, reward_script_id: str) -> None:
+        """Deletes the reward on Twitch and the reward script. Raises `SaveError` and `KeyError`."""
+        reward_script: Final = self._get(reward_script_id)
+        if reward_script.twitch_reward_id is not None:
+            try:
+                await self._rewards_api.delete_reward(reward_script.twitch_reward_id)
+            except TwitchRewardsError as e:
+                raise SaveError({"twitch": str(e)}) from e
+        self._database.delete_reward_script(reward_script_id)
+
+    async def apply_bot_settings(self, reward_script_id: str) -> RewardScript:
+        """Sends the bot's settings to Twitch again, or recreates the reward (hidden) if it's missing there. Raises
+        `SaveError` and `KeyError`."""
+        reward_script: Final = self._get(reward_script_id)
+        settings: Final = settings_of(reward_script)
+        try:
+            if reward_script.twitch_reward_id is not None:
+                try:
+                    reward = await self._rewards_api.update_reward(reward_script.twitch_reward_id, settings)
+                except TwitchRewardNotFoundError:
+                    reward = await self._rewards_api.create_reward(replace(settings, is_enabled=False))
+            else:
+                reward = await self._rewards_api.create_reward(replace(settings, is_enabled=False))
+        except TwitchRewardsError as e:
+            raise SaveError({"twitch": str(e)}) from e
+        reward_script.twitch_reward_id = reward.id
+        _apply(reward_script, reward.settings)
+        self._database.update_reward_script(reward_script)
+        return reward_script
+
+    async def use_twitch_settings(self, reward_script_id: str) -> RewardScript:
+        """Takes over the settings of the reward on Twitch. Raises `SaveError` and `KeyError`."""
+        reward_script: Final = self._get(reward_script_id)
+        try:
+            rewards: Final = await self._rewards_api.get_rewards()
+        except TwitchRewardsError as e:
+            raise SaveError({"twitch": str(e)}) from e
+        reward: Final = next(
+            (reward for reward in rewards.managed if reward.id == reward_script.twitch_reward_id), None
+        )
+        if reward is None:
+            raise SaveError({"twitch": "The reward doesn't exist on Twitch anymore."})
+        _apply(reward_script, reward.settings)
+        self._database.update_reward_script(reward_script)
+        return reward_script
+
+    def _get(self, reward_script_id: str) -> RewardScript:
+        reward_script: Final = self._database.get_reward_script(reward_script_id)
+        if reward_script is None:
+            raise KeyError(reward_script_id)
+        return reward_script
+
+    async def _validate(self, reward_script_id: str, form: RewardScriptForm) -> tuple[RewardSettings, CompiledScript]:
+        settings: Final = validate_settings(form)
+        errors: Final = {} if isinstance(settings, RewardSettings) else dict(settings)
+        compiled: Final = await compile_script(
+            reward_script_name(reward_script_id), form.source_code, ScriptKind.REWARD, self._app_state
+        )
+        if isinstance(compiled, CompileError):
+            errors["source"] = "\n".join(compiled.messages)
+        if errors or not isinstance(settings, RewardSettings) or isinstance(compiled, CompileError):
+            raise SaveError(errors)
+        return settings, compiled
+
+    def _compare(self, reward_script: RewardScript, rewards: ChannelRewards) -> RewardScriptStatus:
+        reward: Final = next(
+            (reward for reward in rewards.managed if reward.id == reward_script.twitch_reward_id), None
+        )
+        if reward is None:
+            return RewardScriptStatus(reward_script, SyncState.MISSING_ON_TWITCH, [])
+        if (reward_script.is_enabled, reward_script.is_paused) != (
+            reward.settings.is_enabled,
+            reward.settings.is_paused,
+        ):
+            reward_script.is_enabled = reward.settings.is_enabled
+            reward_script.is_paused = reward.settings.is_paused
+            self._database.update_reward_script(reward_script)
+        differences: Final = _differences(settings_of(reward_script), reward.settings)
+        return RewardScriptStatus(
+            reward_script, SyncState.CHANGED_ON_TWITCH if differences else SyncState.IN_SYNC, differences
+        )
+
+    def _keep_store_values(self, reward_script_id: str, compiled: CompiledScript) -> list[ScriptStoreData]:
+        old_stores: Final = {
+            store.store_name: store for store in self._database.get_reward_script_stores(reward_script_id)
+        }
+        result: Final[list[ScriptStoreData]] = []
+        for store in compiled.stores:
+            old = old_stores.get(store.store_name)
+            same_type = (
+                old is not None
+                and Store.model_validate_json(old.store_json).data_type
+                == Store.model_validate_json(store.store_json).data_type
+            )
+            result.append(store._replace(value_json=old.value_json) if same_type and old is not None else store)
+        return result

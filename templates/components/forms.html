@@ -6,7 +6,7 @@
 
 {% macro _messages(id, help=None, error=None, warning=None) -%}
 {%- if help %}<p class="field-help" id="{{ id }}-help">{{ help }}</p>{% endif -%}
-{%- if error %}<p class="field-message field-message-error" id="{{ id }}-message">{{ icon("alert", size="sm") }}<span>{{ error }}</span></p>
+{%- if error %}<p class="field-message field-message-error" id="{{ id }}-message">{{ icon("alert", size="sm") }}<span class="whitespace-pre-line">{{ error }}</span></p>
 {%- elif warning %}<p class="field-message field-message-warning" id="{{ id }}-message">{{ icon("alert", size="sm") }}<span>{{ warning }}</span></p>{% endif -%}
 {%- endmacro %}
 
@@ -37,13 +37,14 @@
 </div>
 {%- endmacro %}
 
-{#- Multi-line input. With `max_length`, a character counter is shown below the field. -#}
+{#- Multi-line input. With `max_length`, a character counter is shown below the field. `mono`: for code. -#}
 {% macro textarea_field(name, label, value="", id=None, rows=4, help=None, error=None, required=False,
-                        optional=False, placeholder=None, max_length=None, disabled=False, class="", attrs={}) -%}
+                        optional=False, placeholder=None, max_length=None, disabled=False, mono=False, class="",
+                        attrs={}) -%}
 {%- set id = id or "field-" ~ name -%}
 <div class="field{% if class %} {{ class }}{% endif %}">
     {{ _label(id, label, optional) }}
-    <textarea class="input" id="{{ id }}" name="{{ name }}" rows="{{ rows }}"
+    <textarea class="input{% if mono %} input-mono{% endif %}" id="{{ id }}" name="{{ name }}" rows="{{ rows }}"
               {%- if placeholder %} placeholder="{{ placeholder }}"{% endif %}
               {%- if max_length %} maxlength="{{ max_length }}" data-char-count="{{ id }}-count"{% endif %}
               {%- if required %} required{% endif %}{% if disabled %} disabled{% endif %}

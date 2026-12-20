@@ -1,0 +1,110 @@
+"""End-to-end tests for the reward scripts (/admin/reward-scripts): channel point rewards that run a script."""
+
+import re
+from typing import Final
+
+from playwright.sync_api import Page
+from playwright.sync_api import expect
+
+from e2e.helpers import E2EData
+from e2e.helpers import assert_accessible
+from e2e.server import E2EAppState
+
+_SCRIPT: Final = "PRINT 'redeem_fulfill'();"
+
+
+def _connect_channel(page: Page) -> None:
+    # Twitch's consent page sends the browser straight back (see `E2ETwitchOAuth`).
+    page.goto("/admin/twitch-channel/connect")
+    expect(page).to_have_url("/admin/twitch-channel?result=connected")
+
+
+def test_the_channel_must_be_connected_first(page: Page, data: E2EData) -> None:
+    page.goto("/admin/reward-scripts")
+
+    expect(page.get_by_role("heading", name="Reward Scripts", level=1)).to_be_visible()
+    expect(page.get_by_text("Connect your Twitch channel first")).to_be_visible()
+    expect(page.get_by_role("button", name="Add reward")).to_be_disabled()
+    assert_accessible(page)
+
+    page.get_by_role("link", name="Connect your channel").click()
+    expect(page).to_have_url("/admin/twitch-channel")
+
+
+def test_add_edit_and_delete(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    _connect_channel(page)
+    page.goto("/admin/reward-scripts")
+    expect(page.get_by_text("No reward scripts yet")).to_be_visible()
+    expect(page.get_by_test_id("reward-count")).to_contain_text("0 of 50 custom rewards")
+    assert_accessible(page)
+
+    page.get_by_role("button", name="Add reward").first.click()
+    sheet = page.get_by_role("dialog", name="Add reward")
+    # New rewards start with an example script.
+    expect(sheet.get_by_label("Script", exact=True)).to_have_value(re.compile("tts_say"))
+    sheet.get_by_label("Title").fill("Hydrate!")
+    sheet.get_by_label("Cost (channel points)").fill("100")
+    sheet.get_by_label("Script", exact=True).fill("PRINT 'hello';")
+    assert_accessible(page)
+
+    # A script that doesn't decide is refused; nothing is created.
+    sheet.get_by_role("button", name="Add reward").click()
+    expect(sheet.get_by_text("A reward script must call")).to_be_visible()
+    assert e2e_state.twitch_rewards.rewards == {}
+
+    sheet.get_by_label("Script", exact=True).fill(_SCRIPT)
+    sheet.get_by_role("button", name="Add reward").click()
+    expect(page.get_by_role("status").filter(has_text="“Hydrate!” created on Twitch.")).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    card = page.get_by_test_id("reward-script")
+    expect(card).to_have_count(1)
+    expect(card).to_contain_text("100 points")
+    expect(card).to_contain_text("Hidden")
+    (reward,) = e2e_state.twitch_rewards.rewards.values()
+    assert (reward.title, reward.cost, reward.is_enabled) == ("Hydrate!", 100, False)
+
+    page.get_by_role("button", name="Edit Hydrate!").click()
+    editor = page.get_by_role("dialog", name="Edit “Hydrate!”")
+    expect(editor.get_by_label("Script", exact=True)).to_have_value(_SCRIPT)
+    editor.get_by_label("Cost (channel points)").fill("250")
+    editor.get_by_label("Paused").check()
+    assert_accessible(page)
+    editor.get_by_role("button", name="Save reward").click()
+    expect(page.get_by_role("status").filter(has_text="“Hydrate!” saved.")).to_be_visible()
+    expect(card).to_contain_text("250 points")
+    (reward,) = e2e_state.twitch_rewards.rewards.values()
+    assert (reward.cost, reward.is_paused) == (250, True)
+
+    page.get_by_role("button", name="Edit Hydrate!").click()
+    page.get_by_role("dialog", name="Edit “Hydrate!”").get_by_role("button", name="Delete").click()
+    confirm = page.get_by_role("dialog", name="Delete “Hydrate!”?")
+    confirm.get_by_role("button", name="Delete").click()
+    expect(page.get_by_role("status").filter(has_text="“Hydrate!” deleted, also on Twitch.")).to_be_visible()
+    expect(page.get_by_text("No reward scripts yet")).to_be_visible()
+    assert e2e_state.twitch_rewards.rewards == {}
+    assert data.database.get_reward_scripts() == []
+
+
+def test_changes_on_twitch_can_be_taken_over(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    _connect_channel(page)
+    page.goto("/admin/reward-scripts")
+    page.get_by_role("button", name="Add reward").first.click()
+    sheet = page.get_by_role("dialog", name="Add reward")
+    sheet.get_by_label("Title").fill("Hydrate!")
+    sheet.get_by_label("Cost (channel points)").fill("100")
+    sheet.get_by_label("Script", exact=True).fill(_SCRIPT)
+    sheet.get_by_role("button", name="Add reward").click()
+    expect(page.get_by_test_id("reward-script")).to_have_count(1)
+
+    (reward_id,) = e2e_state.twitch_rewards.rewards
+    e2e_state.twitch_rewards.change_on_twitch(reward_id, cost=500)
+    page.reload()
+    card = page.get_by_test_id("reward-script")
+    expect(card).to_contain_text("Changed on Twitch")
+    expect(card).to_contain_text("Changed in the Twitch dashboard: Cost.")
+    assert_accessible(page)
+
+    card.get_by_role("button", name="Use Twitch's settings").click()
+    expect(page.get_by_role("status").filter(has_text="Took over the settings")).to_be_visible()
+    expect(card).to_contain_text("500 points")
+    expect(card).not_to_contain_text("Changed on Twitch")

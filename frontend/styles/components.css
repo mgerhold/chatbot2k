@@ -338,6 +338,11 @@
         font-family: var(--font-mono);
     }
 
+    .input[type="color"] {
+        padding: 4px;
+        cursor: pointer;
+    }
+
     .select-wrapper {
         position: relative;
     }

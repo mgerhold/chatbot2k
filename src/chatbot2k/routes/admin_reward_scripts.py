@@ -1,0 +1,379 @@
+"""Admin page "Reward Scripts": channel point rewards that run a script when viewers redeem them.
+
+Included in the admin router, so only the broadcaster can open it. Every change goes to Twitch first; the page then
+shows the list as it is afterwards.
+"""
+
+from typing import Annotated
+from typing import Final
+from typing import Optional
+
+from fastapi import APIRouter
+from fastapi import Depends
+from fastapi import Form
+from fastapi import HTTPException
+from starlette.requests import Request
+from starlette.responses import RedirectResponse
+from starlette.responses import Response
+from starlette.templating import Jinja2Templates
+
+from chatbot2k.app_state import AppState
+from chatbot2k.channel_connection import ChannelConnectionState
+from chatbot2k.channel_rewards import MAX_CUSTOM_REWARDS
+from chatbot2k.channel_rewards import LiveTwitchRewardsApi
+from chatbot2k.channel_rewards import TwitchRewardsApi
+from chatbot2k.database.tables import RewardScript
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_templates
+from chatbot2k.reward_scripts import MAX_PROMPT_LENGTH
+from chatbot2k.reward_scripts import MAX_TITLE_LENGTH
+from chatbot2k.reward_scripts import RewardScriptForm
+from chatbot2k.reward_scripts import RewardScriptService
+from chatbot2k.reward_scripts import RewardScriptsOverview
+from chatbot2k.reward_scripts import SaveError
+from chatbot2k.types.template_contexts import AdminDashboardActivePage
+from chatbot2k.types.template_contexts import AdminRewardScriptsContext
+from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.template_contexts import RewardScriptCard
+from chatbot2k.utils.htmx import HX_RESWAP_HEADER
+from chatbot2k.utils.htmx import Toast
+from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import close_dialogs
+from chatbot2k.utils.htmx import htmx_error_response
+from chatbot2k.utils.htmx import is_htmx_request
+from chatbot2k.utils.htmx import trigger_toast
+
+router: Final = APIRouter(prefix="/reward-scripts")
+
+# A starting point for new reward scripts: reads the viewer's text out and refunds if that didn't work.
+NEW_REWARD_SCRIPT_SOURCE: Final = """LET result = 'tts_say'('redeem_input'());
+PRINT result == 'played'
+    ? 'redeem_fulfill'()
+    : 'redeem_refund'('Sorry, that did not work (' + result + ').');"""
+
+
+def get_rewards_api(app_state: Annotated[AppState, Depends(get_app_state)]) -> TwitchRewardsApi:
+    return LiveTwitchRewardsApi(app_state.channel_connection)
+
+
+def get_reward_script_service(
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    rewards_api: Annotated[TwitchRewardsApi, Depends(get_rewards_api)],
+) -> RewardScriptService:
+    return RewardScriptService(database=app_state.database, rewards_api=rewards_api, app_state=app_state)
+
+
+def _card(reward_script: RewardScript, sync: str, differences: list[str]) -> RewardScriptCard:
+    return RewardScriptCard(
+        id=reward_script.id,
+        title=reward_script.title,
+        cost=reward_script.cost,
+        background_color=reward_script.background_color,
+        visibility="hidden" if not reward_script.is_enabled else "paused" if reward_script.is_paused else "visible",
+        sync=sync,
+        differences=differences,
+    )
+
+
+def _cards(overview: RewardScriptsOverview) -> list[RewardScriptCard]:
+    return [_card(status.reward_script, status.sync.value, status.differences) for status in overview.reward_scripts]
+
+
+def _is_connected(app_state: AppState) -> bool:
+    return app_state.channel_connection.status().state == ChannelConnectionState.CONNECTED
+
+
+def _form(
+    title: str,
+    cost: str,
+    prompt: str,
+    background_color: str,
+    is_user_input_required: Optional[str],
+    global_cooldown_seconds: str,
+    max_per_stream: str,
+    max_per_user_per_stream: str,
+    is_enabled: Optional[str],
+    is_paused: Optional[str],
+    source_code: str,
+) -> RewardScriptForm:
+    return RewardScriptForm(
+        title=title,
+        cost=cost,
+        prompt=prompt,
+        background_color=background_color,
+        is_user_input_required=is_user_input_required is not None,
+        global_cooldown_seconds=global_cooldown_seconds,
+        max_per_stream=max_per_stream,
+        max_per_user_per_stream=max_per_user_per_stream,
+        is_enabled=is_enabled is not None,
+        is_paused=is_paused is not None,
+        # Browsers send line breaks as CRLF.
+        source_code=source_code.replace("\r\n", "\n"),
+    )
+
+
+# The editor's fields, as form parameters.
+type _Title = Annotated[str, Form()]
+type _Text = Annotated[str, Form()]
+type _Checkbox = Annotated[Optional[str], Form()]
+
+
+def _editor_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    reward_script_id: Optional[str],
+    form: RewardScriptForm,
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The edit sheet's content: adding (`reward_script_id=None`) or editing, with inline errors (422)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/reward_script_editor.html",
+        context={
+            "reward_script_id": reward_script_id,
+            "form": form,
+            "errors": errors or {},
+            "max_title_length": MAX_TITLE_LENGTH,
+            "max_prompt_length": MAX_PROMPT_LENGTH,
+        },
+        status_code=422 if errors else 200,
+    )
+
+
+async def _list_response(
+    request: Request, templates: Jinja2Templates, service: RewardScriptService, toast: Toast
+) -> Response:
+    """After a change: the list (out of band), closing the sheet, and a toast."""
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/reward_script_list.html",
+        context={"reward_scripts": [card.model_dump() for card in _cards(await service.overview())], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, toast)
+
+
+def _get(app_state: AppState, reward_script_id: str) -> RewardScript:
+    reward_script: Final = app_state.database.get_reward_script(reward_script_id)
+    if reward_script is None:
+        raise HTTPException(status_code=404, detail="The reward script doesn't exist anymore.")
+    return reward_script
+
+
+@router.get("", name="admin_reward_scripts")
+async def admin_reward_scripts(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
+) -> Response:
+    is_connected: Final = _is_connected(app_state)
+    overview: Final = await service.overview()
+    context: Final = AdminRewardScriptsContext(
+        **common_context.model_dump(),
+        active_page=AdminDashboardActivePage.REWARD_SCRIPTS,
+        reward_scripts=_cards(overview),
+        is_channel_connected=is_connected,
+        total_rewards=overview.total_rewards,
+        max_rewards=MAX_CUSTOM_REWARDS,
+        # Without a connection, the page asks for connecting instead.
+        error=overview.error if is_connected else None,
+    )
+    return templates.TemplateResponse(request=request, name="admin/reward_scripts.html", context=context.model_dump())
+
+
+@router.get("/new", name="new_reward_script_editor")
+async def new_reward_script_editor(
+    request: Request, templates: Annotated[Jinja2Templates, Depends(get_templates)]
+) -> Response:
+    return _editor_response(
+        request, templates, reward_script_id=None, form=RewardScriptForm(source_code=NEW_REWARD_SCRIPT_SOURCE)
+    )
+
+
+@router.get("/{reward_script_id}/edit", name="reward_script_editor")
+async def reward_script_editor(
+    request: Request,
+    reward_script_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    reward_script: Final = _get(app_state, reward_script_id)
+    return _editor_response(
+        request, templates, reward_script_id=reward_script.id, form=RewardScriptForm.of(reward_script)
+    )
+
+
+@router.post("/add", name="add_reward_script")
+async def add_reward_script(
+    request: Request,
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
+    title: _Title = "",
+    cost: _Text = "",
+    prompt: _Text = "",
+    background_color: _Text = "",
+    is_user_input_required: _Checkbox = None,
+    global_cooldown_seconds: _Text = "",
+    max_per_stream: _Text = "",
+    max_per_user_per_stream: _Text = "",
+    source_code: _Text = "",
+) -> Response:
+    """Creates the reward on Twitch (hidden) and saves the reward script. Problems come back in the sheet (422)."""
+    form: Final = _form(
+        title,
+        cost,
+        prompt,
+        background_color,
+        is_user_input_required,
+        global_cooldown_seconds,
+        max_per_stream,
+        max_per_user_per_stream,
+        None,
+        None,
+        source_code,
+    )
+    try:
+        reward_script: Final = await service.create(form)
+    except SaveError as e:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return _editor_response(request, templates, reward_script_id=None, form=form, errors=e.errors)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_reward_scripts"), status_code=303)
+    return await _list_response(
+        request,
+        templates,
+        service,
+        Toast(
+            kind=ToastKind.SUCCESS, message=f"“{reward_script.title}” created on Twitch. It's hidden until you show it."
+        ),
+    )
+
+
+@router.post("/{reward_script_id}/update", name="update_reward_script")
+async def update_reward_script(
+    request: Request,
+    reward_script_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
+    title: _Title = "",
+    cost: _Text = "",
+    prompt: _Text = "",
+    background_color: _Text = "",
+    is_user_input_required: _Checkbox = None,
+    global_cooldown_seconds: _Text = "",
+    max_per_stream: _Text = "",
+    max_per_user_per_stream: _Text = "",
+    is_enabled: _Checkbox = None,
+    is_paused: _Checkbox = None,
+    source_code: _Text = "",
+) -> Response:
+    _get(app_state, reward_script_id)
+    form: Final = _form(
+        title,
+        cost,
+        prompt,
+        background_color,
+        is_user_input_required,
+        global_cooldown_seconds,
+        max_per_stream,
+        max_per_user_per_stream,
+        is_enabled,
+        is_paused,
+        source_code,
+    )
+    try:
+        reward_script: Final = await service.update(reward_script_id, form)
+    except SaveError as e:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return _editor_response(request, templates, reward_script_id=reward_script_id, form=form, errors=e.errors)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_reward_scripts"), status_code=303)
+    return await _list_response(
+        request, templates, service, Toast(kind=ToastKind.SUCCESS, message=f"“{reward_script.title}” saved.")
+    )
+
+
+@router.post("/{reward_script_id}/delete", name="delete_reward_script")
+async def delete_reward_script(
+    request: Request,
+    reward_script_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
+) -> Response:
+    reward_script: Final = _get(app_state, reward_script_id)
+    try:
+        await service.delete(reward_script_id)
+    except SaveError as e:
+        return _action_failed(request, e)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_reward_scripts"), status_code=303)
+    return await _list_response(
+        request,
+        templates,
+        service,
+        Toast(kind=ToastKind.SUCCESS, message=f"“{reward_script.title}” deleted, also on Twitch."),
+    )
+
+
+@router.post("/{reward_script_id}/apply-bot-settings", name="apply_reward_script_settings")
+async def apply_reward_script_settings(
+    request: Request,
+    reward_script_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
+) -> Response:
+    """Sends the bot's settings to Twitch again, or recreates a reward that was deleted there."""
+    _get(app_state, reward_script_id)
+    try:
+        reward_script: Final = await service.apply_bot_settings(reward_script_id)
+    except SaveError as e:
+        return _action_failed(request, e)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_reward_scripts"), status_code=303)
+    return await _list_response(
+        request,
+        templates,
+        service,
+        Toast(kind=ToastKind.SUCCESS, message=f"“{reward_script.title}” updated on Twitch."),
+    )
+
+
+@router.post("/{reward_script_id}/use-twitch-settings", name="use_twitch_reward_settings")
+async def use_twitch_reward_settings(
+    request: Request,
+    reward_script_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
+) -> Response:
+    """Takes over the reward's settings from Twitch."""
+    _get(app_state, reward_script_id)
+    try:
+        reward_script: Final = await service.use_twitch_settings(reward_script_id)
+    except SaveError as e:
+        return _action_failed(request, e)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_reward_scripts"), status_code=303)
+    return await _list_response(
+        request,
+        templates,
+        service,
+        Toast(kind=ToastKind.SUCCESS, message=f"Took over the settings of “{reward_script.title}” from Twitch."),
+    )
+
+
+def _action_failed(request: Request, error: SaveError) -> Response:
+    """A list action (delete, sync) failed on Twitch: an error toast, and nothing else changes."""
+    if not is_htmx_request(request):
+        raise HTTPException(status_code=502, detail=str(error))
+    return close_dialogs(htmx_error_response(str(error), status_code=502))

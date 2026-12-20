@@ -42,6 +42,7 @@ from chatbot2k.dependencies import get_common_context
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.routes import admin
+from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import auth
 from chatbot2k.routes import commands
 from chatbot2k.routes import imprint
@@ -54,6 +55,7 @@ from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
+from test.fake_twitch_rewards import FakeTwitchRewardsApi
 
 BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 
@@ -134,6 +136,8 @@ class E2EAppState:
     def __init__(self, database: Database) -> None:
         self.database = database
         self.channel_connection = _channel_connection(database)
+        # Twitch's channel point rewards (for the reward scripts).
+        self.twitch_rewards = FakeTwitchRewardsApi()
         self.soundboard_state_event_queues: dict[UUID, asyncio.Queue[SoundboardStateEvent]] = {}
         self.is_shutting_down: Final = asyncio.Event()
         self.entrance_sound_handler = CallRecorder()
@@ -162,6 +166,7 @@ class E2EAppState:
     def reset(self, database: Database) -> None:
         self.database = database
         self.channel_connection = _channel_connection(database)
+        self.twitch_rewards = FakeTwitchRewardsApi()
         self.entrance_sound_handler = CallRecorder()
         self.automatic_shoutout_handler = CallRecorder()
         self._is_soundboard_enabled = True
@@ -233,6 +238,7 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.dependency_overrides[get_authenticated_user] = lambda: _twitch_account(app_state)
     app.dependency_overrides[get_authenticated_viewer] = lambda: signed_in_viewer(app_state)
     app.dependency_overrides[get_common_context] = lambda: common_context(app_state)
+    app.dependency_overrides[admin_reward_scripts.get_rewards_api] = lambda: app_state.twitch_rewards
     # The error pages, rendered by the real handlers (conftest.py points them at this app state).
     app.add_exception_handler(HTTPException, main.http_exception_handler)  # type: ignore[reportArgumentType]
     app.add_exception_handler(StarletteHTTPException, main.starlette_http_exception_handler)  # type: ignore[reportArgumentType]
