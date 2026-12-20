@@ -11,6 +11,9 @@ class ConfigurationSettingKind(Enum):
     MAX_PENDING_SOUNDBOARD_CLIPS = "max_pending_soundboard_clips"
     MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER = "max_pending_soundboard_clips_per_user"
     SCRIPT_EXECUTION_TIMEOUT = "script_execution_timeout"
+    # How many steps a script run may take (see `chatbot2k.scripting_engine.environment.ExecutionBudget`). The
+    # engine's default if not set.
+    SCRIPT_MAX_STEPS = "script_max_steps"
     DICTIONARY_TWITCH_COOLDOWN_SECONDS = "dictionary_twitch_cooldown_seconds"
     DICTIONARY_DISCORD_COOLDOWN_MESSAGES = "dictionary_discord_cooldown_messages"
     # "true" or "false": whether TTS rewards are read out (see `chatbot2k.tts_switch`). On if not set.

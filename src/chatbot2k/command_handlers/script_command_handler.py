@@ -10,6 +10,7 @@ from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.database.engine import Database
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import LiveEffects
+from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
 from chatbot2k.scripting_engine.environment import ExecutionBudget
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.runner import ScriptTimeoutError
@@ -31,6 +32,14 @@ def script_timeout_seconds(database: Database) -> int:
     if timeout_string is None or not timeout_string or not timeout_string.isdigit():
         raise AssertionError("Invalid script timeout configuration - this should never happen")
     return int(timeout_string)
+
+
+def script_max_steps(database: Database) -> int:
+    """How many steps a script run may take (General Settings), see `ExecutionBudget`."""
+    steps_string: Final = database.retrieve_configuration_setting(ConfigurationSettingKind.SCRIPT_MAX_STEPS)
+    if steps_string is None or not steps_string.isdigit() or int(steps_string) < 1:
+        return DEFAULT_MAX_STEPS
+    return int(steps_string)
 
 
 @final
@@ -67,7 +76,7 @@ class ScriptCommandHandler(CommandHandler):
         environment: Final = ExecutionEnvironment(
             persistent_store=self._persistent_store,
             effects=LiveEffects(send_chat_message=send_chat_message, tts_player=self._app_state.tts_player),
-            budget=ExecutionBudget(),
+            budget=ExecutionBudget(max_steps=script_max_steps(self._app_state.database)),
         )
         start_time: Final = time.monotonic()
         try:

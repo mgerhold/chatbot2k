@@ -46,6 +46,7 @@ from chatbot2k.routes import admin_components
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import admin_twitch_channel
+from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import AdminAutomaticShoutoutsContext
 from chatbot2k.types.template_contexts import AdminBroadcastsContext
@@ -126,6 +127,7 @@ _GENERAL_SETTINGS: Final = (
     ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS,
     ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER,
     ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT,
+    ConfigurationSettingKind.SCRIPT_MAX_STEPS,
     ConfigurationSettingKind.DICTIONARY_TWITCH_COOLDOWN_SECONDS,
     ConfigurationSettingKind.DICTIONARY_DISCORD_COOLDOWN_MESSAGES,
 )
@@ -394,6 +396,17 @@ _SETTINGS_GROUPS: Final[tuple[tuple[str, str, tuple[_SettingSpec, ...]], ...]] =
                 minimum=1,
                 unit="seconds",
                 default="30",
+            ),
+            _SettingSpec(
+                ConfigurationSettingKind.SCRIPT_MAX_STEPS,
+                "script_max_steps",
+                "Steps per script",
+                "A script that takes more steps (statements, loop iterations, list elements) is stopped, e.g. an "
+                + "endless recursion. Unlike the time limit, this doesn't depend on how busy the bot is.",
+                input="number",
+                minimum=1,
+                unit="steps",
+                default=str(DEFAULT_MAX_STEPS),
             ),
         ),
     ),

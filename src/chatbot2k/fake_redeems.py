@@ -23,6 +23,7 @@ from pydantic import TypeAdapter
 
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.loader import make_script_caller
+from chatbot2k.command_handlers.script_command_handler import script_max_steps
 from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
 from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.moderation.input_check import InputVerdict
@@ -287,6 +288,7 @@ async def _run(
         call_script=make_script_caller(app_state),
         app_state=app_state,
         timeout_seconds=script_timeout_seconds(app_state.database),
+        max_steps=script_max_steps(app_state.database),
         max_waiting_seconds=FAKE_REDEEM_MAX_WAITING_SECONDS,
         approved_texts=approved_texts,
     )

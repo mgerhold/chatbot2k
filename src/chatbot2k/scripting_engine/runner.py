@@ -1,4 +1,4 @@
-"""Runs scripts with time limits, and reward scripts for a redemption."""
+"""Runs scripts with time limits and the concurrency cap, and reward scripts for a redemption."""
 
 import asyncio
 import time
@@ -11,6 +11,8 @@ from typing import Optional
 from typing import final
 
 from chatbot2k.app_state import AppState
+from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
+from chatbot2k.scripting_engine.environment import DEFAULT_SCRIPT_RUN_LIMITER
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import ExecutionBudget
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
@@ -18,6 +20,7 @@ from chatbot2k.scripting_engine.environment import ExecutionTrace
 from chatbot2k.scripting_engine.environment import Redemption
 from chatbot2k.scripting_engine.environment import RedemptionContext
 from chatbot2k.scripting_engine.environment import RedemptionDecision
+from chatbot2k.scripting_engine.environment import ScriptRunLimiter
 from chatbot2k.scripting_engine.stores import BasicPersistentStore
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
@@ -56,20 +59,30 @@ async def run_script(
     app_state: AppState,
     timeout_seconds: float,
     max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
+    limiter: ScriptRunLimiter = DEFAULT_SCRIPT_RUN_LIMITER,
 ) -> Optional[str]:
     """
     Runs the script and returns its output.
 
     `timeout_seconds` only counts the time the script runs by itself; time spent waiting for effects
     (see `ExecutionBudget`) counts against `max_waiting_seconds` instead. Raises `ScriptTimeoutError`
-    when either limit is exceeded, and whatever the script raises otherwise.
+    when either limit is exceeded, and whatever the script raises otherwise (e.g. an `ExecutionError` when it
+    takes too many steps).
+
+    The run waits for a slot of `limiter` before it starts, and gives the slot back while it waits for effects.
+    Waiting for a slot counts as waiting, too.
     """
     budget: Final = environment.budget
     clock: Final = time.monotonic
     started_at: Final = clock()
-    task: Final = asyncio.create_task(
-        script.execute(arguments, environment=environment, call_script=call_script, app_state=app_state)
-    )
+
+    async def execute() -> Optional[str]:
+        async with budget.running(limiter):
+            return await script.execute(
+                arguments, environment=environment, call_script=call_script, app_state=app_state
+            )
+
+    task: Final = asyncio.create_task(execute())
     try:
         while True:
             budget.changed.clear()
@@ -117,6 +130,7 @@ async def run_reward_script(
     app_state: AppState,
     timeout_seconds: float,
     max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
+    max_steps: int = DEFAULT_MAX_STEPS,
     approved_texts: Sequence[str] = (),
 ) -> RewardScriptResult:
     """Runs a reward script for a redemption. Errors are returned in the result, not raised. `approved_texts` are texts
@@ -126,7 +140,7 @@ async def run_reward_script(
     environment: Final = ExecutionEnvironment(
         persistent_store=persistent_store,
         effects=effects,
-        budget=ExecutionBudget(),
+        budget=ExecutionBudget(max_steps=max_steps),
         redemption=context,
         trace=trace,
     )

@@ -119,7 +119,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
     ]
     all_sections: Final = _visible_text(response.text).split("All sections", 1)[1].strip()
     expected: Final = [
-        "General Settings 9 settings",
+        "General Settings 10 settings",
         "Constants 2 constants",
         "Broadcasts 1 message",
         "Live Notifications 0 rules",
