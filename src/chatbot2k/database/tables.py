@@ -416,6 +416,8 @@ class ModerationTerm(SQLModel, table=True):
     # The language of the bundled list it was imported from, or `None` if it was added by hand.
     language: Optional[str] = None
     created_at: datetime
+    # Imported from the channel's blocked terms on Twitch (#314): a later import removes it if it's gone there.
+    is_from_twitch: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
 
 
 @final

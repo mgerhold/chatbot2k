@@ -53,10 +53,10 @@
         {{ alert("The connection stopped working", error ~ " Features that need it are paused until you connect again.", tone="danger") }}
         {%- endif %}
         {%- if missing_optional_scopes %}
-        <div data-testid="missing-optional-scopes">{{ alert("Reconnect to give the bot a new permission",
-            "The bot now also asks for: " ~ (missing_optional_scopes | join(", ")) ~ ". With it, the bot checks who "
-            ~ "moderates your channel, so moderators who log in with Discord can use the moderator area as well. "
-            ~ "Everything else keeps working meanwhile.", tone="info") }}</div>
+        <div data-testid="missing-optional-scopes">{{ alert("Reconnect to give the bot new permissions",
+            "The bot now also asks for " ~ (missing_optional_scope_purposes | join("; ")) ~ ". Everything else keeps "
+            ~ "working meanwhile.",
+            tone="info") }}</div>
         {%- endif %}
         <dl class="grid gap-3 sm:grid-cols-2" data-testid="twitch-channel-details">
             {%- for detail in details %}

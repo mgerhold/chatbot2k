@@ -1,0 +1,39 @@
+{% from "components/buttons.html" import button %}
+{% from "components/badges.html" import pill %}
+{#- The channel's own moderation on Twitch (#314): AutoMod and importing the blocked terms. After an import, also the
+    term list (out of band). -#}
+<div class="card flex flex-col gap-4" data-testid="moderation-twitch">
+    <ul class="flex flex-col gap-2">
+        <li class="flex flex-wrap items-center gap-2" data-testid="moderation-automod">
+            <span class="font-medium">AutoMod</span>
+            {%- if twitch.uses_automod %}{{ pill("On", tone="success", icon_name="check") }}
+            <span class="text-small text-fg-secondary">A text your AutoMod settings would hold waits for a moderator,
+                even if these terms allow it.</span>
+            {%- else %}{{ pill("Off") }}
+            <span class="text-small text-fg-secondary">Reconnect the channel to let the bot ask AutoMod.</span>
+            {%- endif %}
+        </li>
+        <li class="flex flex-wrap items-center gap-2" data-testid="moderation-twitch-terms">
+            <span class="font-medium">Blocked terms</span>
+            <span class="text-small text-fg-secondary">{{ twitch.imported_count }} imported from Twitch.
+                Importing again adds new ones and removes the ones that are gone on Twitch; terms that were on the list
+                already keep their settings.</span>
+        </li>
+    </ul>
+    {%- if twitch.can_import %}
+    <form method="post" action="{{ request.app.url_path_for('import_twitch_blocked_terms') }}"
+          hx-post="{{ request.app.url_path_for('import_twitch_blocked_terms') }}" hx-target="#moderation-twitch"
+          hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
+        {{ button("Import from Twitch", variant="primary", icon="download", type="submit") }}
+    </form>
+    {%- else %}
+    <p class="text-small" data-testid="moderation-twitch-reconnect">
+        {%- if twitch.is_connected %}The bot may not read your blocked terms yet.
+        {%- else %}The Twitch channel isn't connected.{% endif %}
+        <a class="link" href="{{ request.app.url_path_for('admin_twitch_channel') }}">
+            {{- "Reconnect" if twitch.is_connected else "Connect" }} it on the Twitch Channel page</a>.</p>
+    {%- endif %}
+</div>
+{%- if with_term_list is defined and with_term_list %}
+{% include "admin/partials/moderation_term_list.html" %}
+{%- endif %}

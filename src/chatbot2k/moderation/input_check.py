@@ -1,7 +1,10 @@
 """The checks of a viewer's text before a reward script runs (#303): cleaning it up, its length and the blocked terms.
-The same for real redemptions and for test redemptions in the admin interface (#302)."""
+The same for real redemptions and for test redemptions in the admin interface (#302). Real redemptions are also
+checked by Twitch's AutoMod (#314, `ask_automod`)."""
 
+import logging
 from dataclasses import dataclass
+from dataclasses import replace
 from enum import StrEnum
 from typing import Final
 from typing import Optional
@@ -13,6 +16,12 @@ from chatbot2k.database.tables import RewardScript
 from chatbot2k.moderation.checks import Verdict
 from chatbot2k.moderation.cleaning import clean_text
 from chatbot2k.moderation.text_moderation import check_texts
+from chatbot2k.moderation.twitch_moderation import TwitchModerationApi
+
+logger: Final = logging.getLogger(__name__)
+
+# Why a text waits for a moderator when AutoMod would hold it (shown to the moderators).
+AUTOMOD_HOLD_REASON: Final = "Twitch's AutoMod would hold it"
 
 
 @final
@@ -69,3 +78,15 @@ def check_input(database: Database, checks: TextChecks, raw: str) -> InputCheck:
             return InputCheck(InputVerdict.BLOCKED, raw, cleaned, hits=result.describe())
         case Verdict.UNCERTAIN:
             return InputCheck(InputVerdict.UNCERTAIN, raw, cleaned, hits=result.describe())
+
+
+async def ask_automod(api: Optional[TwitchModerationApi], checks: TextChecks, checked: InputCheck) -> InputCheck:
+    """A text the bot's checks allowed, but that Twitch's AutoMod would hold, waits for a moderator as well. Only asked
+    if the reward checks texts at all. If AutoMod can't be asked, the bot's checks apply alone."""
+    if api is None or checked.verdict != InputVerdict.ALLOWED or not checks.check_terms or not checked.raw.strip():
+        return checked
+    permitted: Final = await api.automod_permits(list(dict.fromkeys([checked.raw, checked.cleaned])))
+    if permitted is False:
+        logger.info("Twitch's AutoMod would hold a text.")
+        return replace(checked, verdict=InputVerdict.UNCERTAIN, hits=AUTOMOD_HOLD_REASON)
+    return checked

@@ -32,6 +32,15 @@
         <div id="moderation-try-result" aria-live="polite"></div>
     </section>
 
+    <section class="flex flex-col gap-4" aria-labelledby="twitch-heading">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h2" id="twitch-heading">Your Twitch settings</h2>
+            <p class="text-small text-fg-secondary">The moderation you set up on Twitch applies to redemption texts as
+                well.</p>
+        </div>
+        <div id="moderation-twitch">{% include "admin/partials/moderation_twitch.html" %}</div>
+    </section>
+
     <section class="flex flex-col gap-4" aria-labelledby="import-heading">
         <div class="flex flex-col gap-1">
             <h2 class="text-h2" id="import-heading">Import lists</h2>

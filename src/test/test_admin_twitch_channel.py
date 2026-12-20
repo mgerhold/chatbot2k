@@ -156,13 +156,22 @@ def test_an_older_connection_is_asked_to_reconnect_for_the_moderator_check(
     assert _callback(client, code="good-code", state=_start_connecting(client)) == "connected"
     html: Final = client.get(_PAGE).text
     assert find_by_test_id(html, "twitch-channel-status")["data-state"] == "connected"
-    assert "moderation:read" in html.split('data-testid="missing-optional-scopes"', 1)[1]
+    hint: Final = html.split('data-testid="missing-optional-scopes"', 1)[1]
+    assert "moderation:read, to check who moderates your channel" in hint
+    assert "moderator:read:blocked_terms, to import your channel&#39;s blocked terms" in hint
     assert f'href="{_PAGE}/connect"' in html
 
     oauth.codes["new-code"] = TokenInfo(
         user_id="42",
         login="streamer",
-        scopes=frozenset({"channel:manage:redemptions", "channel:read:redemptions", "moderation:read"}),
+        scopes=frozenset(
+            {
+                "channel:manage:redemptions",
+                "channel:read:redemptions",
+                "moderation:read",
+                "moderator:read:blocked_terms",
+            }
+        ),
     )
     assert _callback(client, code="new-code", state=_start_connecting(client)) == "connected"
     reconnected: Final = client.get(_PAGE).text

@@ -3,6 +3,7 @@
 
 import asyncio
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -13,7 +14,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
+from twitchAPI.type import AuthScope
 
+from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.dependencies import get_app_state
@@ -30,8 +33,10 @@ from chatbot2k.routes import admin
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
+from chatbot2k.routes.admin_text_moderation import get_twitch_moderation_api
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
+from test.fake_twitch_moderation import FakeTwitchModerationApi
 from test.html_helpers import find_all_by_test_id
 from test.html_helpers import find_by_test_id
 from test.tts_fakes import RecordingPlayer
@@ -41,11 +46,30 @@ _MODERATOR: Final = UserInfo(id="2", login="mod", display_name="Mod")
 _HTMX: Final = {"HX-Request": "true"}
 
 
+@dataclass
+class _ConnectionStatus:
+    state: ChannelConnectionState
+
+
+class _ChannelConnection:
+    def __init__(self) -> None:
+        self.state = ChannelConnectionState.CONNECTED
+        self.scopes: set[AuthScope] = set()
+
+    def status(self) -> _ConnectionStatus:
+        return _ConnectionStatus(self.state)
+
+    def has_scope(self, scope: AuthScope) -> bool:
+        return self.state == ChannelConnectionState.CONNECTED and scope in self.scopes
+
+
 class _AppState:
     def __init__(self, database: Database) -> None:
         self.database = database
         self.review_board = ReviewBoard()
         self.tts_player = RecordingPlayer().player
+        self.channel_connection = _ChannelConnection()
+        self.twitch_moderation = FakeTwitchModerationApi()
 
 
 @pytest.fixture
@@ -70,6 +94,7 @@ def client(app_state: _AppState) -> TestClient:
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
     app.dependency_overrides[get_moderator_user] = lambda: _MODERATOR
+    app.dependency_overrides[get_twitch_moderation_api] = lambda: app_state.twitch_moderation
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",
@@ -82,6 +107,14 @@ def client(app_state: _AppState) -> TestClient:
         total_notifications_count=0,
     )
     return TestClient(app, follow_redirects=False)
+
+
+def _text_of(html: str, test_id_or_attribute: str) -> str:
+    """The HTML from the element with the test ID (or attribute) to the end of its list item or paragraph."""
+    marker: Final = test_id_or_attribute if "=" in test_id_or_attribute else f'data-testid="{test_id_or_attribute}"'
+    assert html.count(marker) == 1, marker
+    rest: Final = html.split(marker, 1)[1]
+    return min((rest.split(end, 1)[0] for end in ("</li>", "</p>")), key=len)
 
 
 def _terms(database: Database) -> dict[str, tuple[str, str]]:
@@ -139,6 +172,59 @@ def test_importing_and_searching(client: TestClient, database: Database) -> None
 
     nothing: Final = client.post("/admin/text-moderation/import", data={}, headers=_HTMX)
     assert nothing.status_code == 422
+
+
+def test_the_page_shows_the_twitch_settings(client: TestClient, app_state: _AppState) -> None:
+    # Connected before the bot asked for the optional permissions.
+    html = client.get("/admin/text-moderation").text
+    assert "Off" in _text_of(html, "moderation-automod")
+    assert "Reconnect it on the Twitch Channel page" in _text_of(html, "moderation-twitch-reconnect")
+    assert "Import from Twitch" not in html
+
+    app_state.channel_connection.scopes = {AuthScope.MODERATION_READ, AuthScope.MODERATOR_READ_BLOCKED_TERMS}
+    html = client.get("/admin/text-moderation").text
+    assert "On" in _text_of(html, "moderation-automod")
+    assert "0 imported from Twitch" in _text_of(html, "moderation-twitch-terms")
+    assert "Import from Twitch" in html
+
+    app_state.channel_connection.state = ChannelConnectionState.NOT_CONNECTED
+    html = client.get("/admin/text-moderation").text
+    assert "Connect it on the Twitch Channel page" in _text_of(html, "moderation-twitch-reconnect")
+
+
+def test_importing_the_blocked_terms_from_twitch(client: TestClient, app_state: _AppState, database: Database) -> None:
+    app_state.channel_connection.scopes = {AuthScope.MODERATOR_READ_BLOCKED_TERMS}
+    add_term(database, "mine", match=TermMatch.WORD, action=TermAction.REVIEW)
+    app_state.twitch_moderation.terms = ["darn", "*heck*", "in*side"]
+
+    response = client.post("/admin/text-moderation/import-twitch", headers=_HTMX)
+
+    assert response.status_code == 200, response.text
+    assert "2 imported from Twitch" in _text_of(response.text, "moderation-twitch-terms")
+    toast: Final = response.headers["HX-Trigger"]
+    assert "Imported 3 blocked terms from Twitch" in toast
+    assert "2 terms added" in toast and "1 skipped" in toast
+    # The term list is replaced out of band; imported terms are marked.
+    assert 'hx-swap-oob="outerHTML"' in response.text
+    rows: Final = {row["data-term"] for row in find_all_by_test_id(response.text, "moderation-term")}
+    assert rows == {"darn", "heck", "mine"}
+    assert '<span class="pill pill-accent">Twitch</span>' in _text_of(response.text, 'data-term="darn"')
+    assert "Twitch</span>" not in _text_of(response.text, 'data-term="mine"')
+    assert _terms(database)["heck"] == (TermMatch.ANYWHERE, TermAction.BLOCK)
+
+    app_state.twitch_moderation.terms = ["darn"]
+    response = client.post("/admin/text-moderation/import-twitch", headers=_HTMX)
+    assert "1 removed (gone on Twitch)" in response.headers["HX-Trigger"]
+    assert set(_terms(database)) == {"darn", "mine"}
+
+
+def test_importing_from_twitch_explains_what_went_wrong(client: TestClient, app_state: _AppState) -> None:
+    app_state.twitch_moderation.error = "Twitch didn't send the blocked terms. Try again later."
+
+    response: Final = client.post("/admin/text-moderation/import-twitch", headers=_HTMX)
+
+    assert response.status_code == 502
+    assert "Try again later" in response.headers["HX-Trigger"]
 
 
 def test_trying_a_text(client: TestClient, database: Database) -> None:

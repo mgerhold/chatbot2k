@@ -370,6 +370,8 @@ class ModerationTermCard(BaseModel):
     match: str
     # A `TermAction` value.
     action: str
+    # Imported from the channel's blocked terms on Twitch.
+    is_from_twitch: bool = False
     # The name of the language of the bundled list it was imported from, or `None` if it was added by hand.
     language: Optional[str]
 
@@ -387,10 +389,24 @@ class ModerationLanguageCard(BaseModel):
 
 
 @final
+class TwitchModerationCard(BaseModel):
+    """The channel's own moderation on Twitch (#314), on the text moderation page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    is_connected: bool
+    # Whether the bot may read the blocked terms, and asks AutoMod (otherwise reconnecting grants it).
+    can_import: bool
+    uses_automod: bool
+    imported_count: int
+
+
+@final
 class AdminTextModerationContext(AdminContext):
     model_config = ConfigDict(frozen=True)
 
     languages: list[ModerationLanguageCard]
+    twitch: TwitchModerationCard
     max_term_length: int
     max_try_length: int
     # The moderators' page for uncertain texts (outside the admin area).
@@ -534,6 +550,8 @@ class AdminTwitchChannelContext(AdminContext):
     callback_url: str
     # Permissions the connection lacks that features would like (e.g. `moderation:read`): reconnecting grants them.
     missing_optional_scopes: list[str] = []
+    # What they are for, e.g. "moderator:read:blocked_terms: import your channel's blocked terms ...".
+    missing_optional_scope_purposes: list[str] = []
 
 
 @final

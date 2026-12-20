@@ -40,11 +40,14 @@ from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.moderation.input_check import InputVerdict
 from chatbot2k.moderation.input_check import TextChecks
+from chatbot2k.moderation.input_check import ask_automod
 from chatbot2k.moderation.input_check import check_input
 from chatbot2k.moderation.reviews import REVIEW_TIMEOUT_SECONDS
 from chatbot2k.moderation.reviews import REVIEWS_PATH
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.moderation.twitch_moderation import LiveTwitchModerationApi
+from chatbot2k.moderation.twitch_moderation import TwitchModerationApi
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import LiveEffects
 from chatbot2k.scripting_engine.environment import Effects
@@ -131,9 +134,12 @@ class RedemptionHandler:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         # Notified whenever a redemption is recorded or changes (for the live lists of recent redemptions).
         changes: Optional[ChangeSignal] = None,
+        # Twitch's AutoMod (#314); `None`: only the bot's own checks.
+        moderation_api: Optional[TwitchModerationApi] = None,
     ) -> None:
         self._app_state: Final = app_state
         self.changes: Final = changes or ChangeSignal()
+        self._moderation_api: Final = moderation_api
         self._database: Final = database
         self._rewards_api: Final = rewards_api
         self._is_channel_connected: Final = is_channel_connected
@@ -288,7 +294,12 @@ class RedemptionHandler:
     ) -> tuple[Redemption, list[str]] | _Refund:
         """Checks the viewer's text as the reward's settings say. Returns the redemption with the cleaned-up text and
         the texts a moderator allowed, or why it is refunded."""
-        checked: Final = check_input(self._database, TextChecks.of(reward_script), redemption.user_input)
+        checks: Final = TextChecks.of(reward_script)
+        checked: Final = await ask_automod(
+            None if resumed else self._moderation_api,
+            checks,
+            check_input(self._database, checks, redemption.user_input),
+        )
         cleaned: Final = replace(redemption, user_input=checked.cleaned, user_input_raw=checked.raw)
         if resumed:
             deadline = _as_utc(record.review_deadline or self._now())
@@ -543,6 +554,7 @@ def create_redemption_handler(
         timeout_seconds=lambda: script_timeout_seconds(app_state.database),
         tts_enabled=lambda: is_tts_enabled(app_state.database),
         changes=app_state.redemption_changes,
+        moderation_api=LiveTwitchModerationApi(app_state.channel_connection),
     )
 
 

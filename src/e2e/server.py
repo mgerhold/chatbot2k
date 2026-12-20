@@ -48,6 +48,7 @@ from chatbot2k.models.tts_event import TtsOverlayEvent
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
+from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import auth
 from chatbot2k.routes import commands
 from chatbot2k.routes import imprint
@@ -68,6 +69,7 @@ from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.changes import ChangeSignal
+from test.fake_twitch_moderation import FakeTwitchModerationApi
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 
 BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
@@ -94,6 +96,8 @@ class E2ETwitchOAuth(TwitchOAuth):
 
     def __init__(self) -> None:
         self.revoked: list[str] = []
+        # The permissions the broadcaster grants (e.g. also the optional ones).
+        self.scopes = frozenset(scope.value for scope in REQUIRED_SCOPES)
 
     @override
     def authorize_url(self, state: str) -> str:
@@ -108,7 +112,7 @@ class E2ETwitchOAuth(TwitchOAuth):
         return TokenInfo(
             user_id=BROADCASTER.id,
             login=BROADCASTER.login,
-            scopes=frozenset(scope.value for scope in REQUIRED_SCOPES),
+            scopes=self.scopes,
         )
 
     @override
@@ -120,10 +124,10 @@ class E2ETwitchOAuth(TwitchOAuth):
         self.revoked.append(access_token)
 
 
-def _channel_connection(database: Database) -> ChannelConnectionManager:
+def _channel_connection(database: Database, oauth: E2ETwitchOAuth) -> ChannelConnectionManager:
     return ChannelConnectionManager(
         database=database,
-        oauth=E2ETwitchOAuth(),
+        oauth=oauth,
         channel=BROADCASTER.login,
         client_id="e2e",
         client_secret="e2e",  # noqa: S106 (not a real secret)
@@ -179,9 +183,12 @@ class E2EAppState:
 
     def __init__(self, database: Database) -> None:
         self.database = database
-        self.channel_connection = _channel_connection(database)
+        self.channel_oauth = E2ETwitchOAuth()
+        self.channel_connection = _channel_connection(database, self.channel_oauth)
         # Twitch's channel point rewards (for the reward scripts).
         self.twitch_rewards = FakeTwitchRewardsApi()
+        # The channel's own moderation on Twitch: AutoMod and the blocked terms.
+        self.twitch_moderation = FakeTwitchModerationApi()
         self.soundboard_state_event_queues: dict[UUID, asyncio.Queue[SoundboardStateEvent]] = {}
         self.is_shutting_down: Final = asyncio.Event()
         self.entrance_sound_handler = CallRecorder()
@@ -218,8 +225,10 @@ class E2EAppState:
 
     def reset(self, database: Database) -> None:
         self.database = database
-        self.channel_connection = _channel_connection(database)
+        self.channel_oauth = E2ETwitchOAuth()
+        self.channel_connection = _channel_connection(database, self.channel_oauth)
         self.twitch_rewards = FakeTwitchRewardsApi()
+        self.twitch_moderation = FakeTwitchModerationApi()
         self.entrance_sound_handler = CallRecorder()
         self.automatic_shoutout_handler = CallRecorder()
         self._is_soundboard_enabled = True
@@ -298,6 +307,7 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.dependency_overrides[get_authenticated_viewer] = lambda: signed_in_viewer(app_state)
     app.dependency_overrides[get_common_context] = lambda: common_context(app_state)
     app.dependency_overrides[admin_reward_scripts.get_rewards_api] = lambda: app_state.twitch_rewards
+    app.dependency_overrides[admin_text_moderation.get_twitch_moderation_api] = lambda: app_state.twitch_moderation
     # The error pages, rendered by the real handlers (conftest.py points them at this app state).
     app.add_exception_handler(HTTPException, main.http_exception_handler)  # type: ignore[reportArgumentType]
     app.add_exception_handler(StarletteHTTPException, main.starlette_http_exception_handler)  # type: ignore[reportArgumentType]
