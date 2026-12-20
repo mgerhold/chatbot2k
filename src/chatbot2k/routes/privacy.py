@@ -206,6 +206,8 @@ async def privacy_delete_redemptions(
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
 ) -> Response:
     deleted: Final = app_state.database.delete_reward_redemptions_by_user(user_id=current_user.id)
+    if deleted:
+        app_state.redemption_changes.notify()
     return _back(request, PrivacyMessage.REDEMPTIONS_DELETED if deleted else PrivacyMessage.ALREADY_GONE)
 
 
@@ -263,6 +265,7 @@ async def privacy_delete_everything(
         return _back(request, PrivacyMessage.NOT_CONFIRMED)
     deleted_entries: Final = delete_personal_data(app_state.database, viewer)
     app_state.reload_command_handlers()
+    app_state.redemption_changes.notify()
     # Finding out who the broadcaster is needs the user's Twitch tokens, so the logins are ended last.
     if viewer.twitch is not None:
         await _notify_broadcaster(

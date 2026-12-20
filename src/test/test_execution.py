@@ -59,6 +59,7 @@ from chatbot2k.translations_manager import TranslationsManager
 from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.types.commands import Command
+from chatbot2k.utils.changes import ChangeSignal
 from test.mock_store import MockStore
 
 
@@ -117,6 +118,11 @@ class _MockAppState(AppState):
     @override
     def review_board(self) -> ReviewBoard:
         return self._review_board
+
+    @property
+    @override
+    def redemption_changes(self) -> ChangeSignal:
+        raise NotImplementedError
 
     @property
     @override

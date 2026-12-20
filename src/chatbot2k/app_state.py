@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from chatbot2k.moderation.reviews import ReviewBoard
     from chatbot2k.tts.audio_store import TtsAudioStore
     from chatbot2k.tts.player import TtsPlayer
+    from chatbot2k.utils.changes import ChangeSignal
 
 
 class AppState(ABC):
@@ -127,6 +128,11 @@ class AppState(ABC):
     @abstractmethod
     def review_board(self) -> ReviewBoard:
         """Passes moderators' decisions about uncertain texts on to the redemptions that wait for them."""
+
+    @property
+    @abstractmethod
+    def redemption_changes(self) -> ChangeSignal:
+        """Notified whenever a channel point redemption is recorded, changes or is deleted (for the live lists)."""
 
     @property
     @abstractmethod

@@ -91,7 +91,7 @@ access within that time. Until the broadcaster has granted `moderation:read`, on
 in. The moderator area has:
 
 - **Dashboard** (`/moderation/`): the soundboard and TTS switches, the session resets for entrance sounds and automatic
-  shoutouts, the clips to review and the texts waiting for a moderator, the latest redemptions, and **Who did what**:
+  shoutouts, the clips to review and the texts waiting for a moderator, the latest redemptions (live), and **Who did what**:
   what moderators and the broadcaster did there and with the moderator chat commands (`!soundboard`, `!tts`), with
   their names. It's kept for 30 days.
 - **Pending Clips** (`/moderation/pending-clips`): the same review as the broadcaster's page; the viewer is notified.
@@ -558,7 +558,7 @@ let the bot set reward images, so upload them in the Twitch dashboard. A reward 
 When a viewer redeems a reward, the bot runs its script and tells Twitch the outcome. A refund is announced in chat
 with its reason (translation `REWARD_REDEMPTION_REFUNDED`); a script that fails before deciding is refunded. Redemptions
 the bot missed (e.g. while it was offline) are refunded after 10 minutes. The page lists recent redemptions, which are
-kept for 30 days. Receiving redemptions needs the EventSub webhook (production only), like the live notifications.
+kept for 30 days; the list (also on the moderators' dashboard) updates live as redemptions come in and change. Receiving redemptions needs the EventSub webhook (production only), like the live notifications.
 
 **Text moderation.** Before the script runs, the viewer's text is checked as the reward's settings say: too long texts
 are refunded, links and noise are removed, and the text is checked against the terms on the admin page **Text

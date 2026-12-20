@@ -221,6 +221,25 @@ async def test_a_redemption_runs_the_script_and_is_fulfilled(setup: _Setup) -> N
 
 
 @pytest.mark.asyncio
+async def test_the_live_lists_learn_about_every_change(setup: _Setup) -> None:
+    reward_script: Final = await setup.add_reward(_TTS_SCRIPT)
+    before: Final = setup.handler.changes.version
+
+    setup.redeem(reward_script, user_input="Hello stream!")
+    # Recorded right away (as "running"), before the script runs.
+    recorded: Final = setup.handler.changes.version
+    assert recorded > before
+    await setup.handler.wait_until_idle()
+
+    # ... and again when it was fulfilled (#319).
+    assert setup.handler.changes.version > recorded
+    # A redemption seen before changes nothing.
+    unchanged: Final = setup.handler.changes.version
+    setup.redeem(reward_script, user_input="Hello stream!")
+    assert setup.handler.changes.version == unchanged
+
+
+@pytest.mark.asyncio
 async def test_a_refund_tells_the_chat_why(setup: _Setup) -> None:
     setup.tts_outcome = TtsSayOutcome.REJECTED
     reward_script: Final = await setup.add_reward(_TTS_SCRIPT)

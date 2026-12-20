@@ -11,10 +11,10 @@
             stream with a delay: the buttons act on exactly the text they belong to, even if it has moved on meanwhile.
             Skipped texts are usually refunded.</p>
     </header>
-    {#- Reloaded whenever the queue changes (frontend/components/tts-queue.js). -#}
-    <div id="tts-queue" class="flex flex-col gap-6" data-tts-queue
+    {#- Reloaded whenever the queue changes (frontend/components/live-reload.js). -#}
+    <div id="tts-queue" class="flex flex-col gap-6" data-live-reload
          data-events-url="{{ request.app.url_path_for('moderation_tts_events') }}"
-         hx-get="{{ request.app.url_path_for('moderation_tts_queue') }}" hx-trigger="tts-queue-changed"
+         hx-get="{{ request.app.url_path_for('moderation_tts_queue') }}" hx-trigger="live-reload"
          hx-swap="innerHTML">
         {% include "moderation/partials/tts_queue.html" %}
     </div>

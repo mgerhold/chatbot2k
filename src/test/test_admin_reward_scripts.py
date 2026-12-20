@@ -365,6 +365,16 @@ def test_the_page_lists_recent_redemptions(client: TestClient, database: Databas
     assert "Something broke." in response.text
     assert 'datetime="2026-12-20T12:00:00+00:00"' in response.text
 
+    # The list reloads live (#319): the events and the list alone, with the errors for the broadcaster.
+    (live,) = find_all_by_test_id(response.text, "redemptions-live")
+    assert live["data-events-url"] == "/moderation/redemptions/events"
+    assert live["hx-get"] == "/admin/reward-scripts/redemptions"
+    only_the_list: Final = client.get("/admin/reward-scripts/redemptions", headers=_HTMX)
+    assert only_the_list.status_code == 200
+    assert "<html" not in only_the_list.text
+    assert len(find_all_by_test_id(only_the_list.text, "redemption")) == 1
+    assert "Something broke." in only_the_list.text
+
 
 _TTS_SOURCE: Final = (
     "LET result = 'tts_say'('redeem_input'());\n"

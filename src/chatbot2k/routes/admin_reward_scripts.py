@@ -37,6 +37,7 @@ from chatbot2k.fake_redeems import TimelineEntry
 from chatbot2k.fake_redeems import run_fake_redeem
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.moderation.input_check import TextChecks
+from chatbot2k.moderation.reviews import REVIEWS_PATH
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
@@ -267,6 +268,25 @@ async def admin_reward_scripts(
         is_tts_enabled=is_tts_enabled(app_state.database),
     )
     return templates.TemplateResponse(request=request, name="admin/reward_scripts.html", context=context.model_dump())
+
+
+@router.get("/redemptions", name="admin_redemptions")
+async def admin_redemptions(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The list of recent redemptions alone (with the errors, for the broadcaster): reloaded whenever
+    `redemption_events` says that a redemption was recorded or changed (#319)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="partials/redemption_list.html",
+        context={
+            "redemptions": [card.model_dump() for card in redemption_cards(app_state)],
+            "show_errors": True,
+            "reviews_path": REVIEWS_PATH,
+        },
+    )
 
 
 @router.get("/new", name="new_reward_script_editor")
