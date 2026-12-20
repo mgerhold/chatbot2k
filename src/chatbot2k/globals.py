@@ -19,6 +19,7 @@ from chatbot2k.command_handlers.giveaway_enter_handler import GiveawayEnterComma
 from chatbot2k.command_handlers.giveaway_handler import GiveawayCommand
 from chatbot2k.command_handlers.loader import load_commands
 from chatbot2k.command_handlers.soundboard_handlers import SoundboardHandler
+from chatbot2k.command_handlers.tts_handler import TtsHandler
 from chatbot2k.config import Config
 from chatbot2k.database.engine import Database
 from chatbot2k.dictionary import Dictionary
@@ -31,6 +32,7 @@ from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.engine import SupertonicEngine
 from chatbot2k.tts.language_detection import LinguaLanguageDetector
 from chatbot2k.tts.player import TtsPlayer
+from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.commands import Command
 from chatbot2k.types.commands import ReloadBroadcastersCommand
@@ -61,6 +63,8 @@ class Globals(AppState):
             language_detector=LinguaLanguageDetector(default_language=TtsLanguage.GERMAN),
             audio_store=self._tts_audio_store,
             publish=self.publish_overlay_event,
+            # Turned off by a moderator before the bot restarted: stays off.
+            enabled=is_tts_enabled(self.database),
         )
         redirect_uri: Final = self.config.twitch_channel_connection_redirect_uri
         self._channel_connection: Final = ChannelConnectionManager(
@@ -202,6 +206,7 @@ class Globals(AppState):
         command_handlers.append(GiveawayEnterCommand(self))
         command_handlers.append(DictionaryHandler(self))
         command_handlers.append(SoundboardHandler(self))
+        command_handlers.append(TtsHandler(self))
         return command_handlers
 
     @staticmethod

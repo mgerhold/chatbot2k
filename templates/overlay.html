@@ -127,6 +127,8 @@
       // The server already paces TTS audio; this queue additionally absorbs network delays.
       const ttsQueue = [];
       let ttsPlaying = false;
+      // Stops the current TTS audio (see `stopTts`).
+      let stopCurrentTts = null;
 
       function enqueueTts(url, volume) {
         ttsQueue.push({ url, volume });
@@ -144,16 +146,28 @@
         el.preload = "auto";
         el.volume = Math.max(0.0, Math.min(1.0, next.volume));
         let finished = false;
-        const finish = () => {
-          if (finished) return;
+        const release = () => {
+          if (finished) return false;
           finished = true;
+          stopCurrentTts = null;
           try { el.pause(); el.removeAttribute("src"); el.load(); } catch {}
-          playNextTts();
+          return true;
         };
+        const finish = () => {
+          if (release()) playNextTts();
+        };
+        stopCurrentTts = release;
         el.addEventListener("ended", finish);
         el.addEventListener("error", finish);
         const playPromise = el.play();
         if (playPromise && typeof playPromise.catch === "function") playPromise.catch(finish);
+      }
+
+      // A moderator skipped the text, or turned TTS off: stop it, and drop what hasn't been played yet.
+      function stopTts() {
+        ttsQueue.length = 0;
+        if (stopCurrentTts) stopCurrentTts();
+        ttsPlaying = false;
       }
 
       // ---- SSE hookup with auto-reconnect ----
@@ -175,7 +189,9 @@
         eventSource.onmessage = (ev) => {
           try {
             const data = JSON.parse(ev.data);
-            if (data && typeof data.tts_audio_url === "string" && data.tts_audio_url.length) {
+            if (data && data.tts_stop === true) {
+              stopTts();
+            } else if (data && typeof data.tts_audio_url === "string" && data.tts_audio_url.length) {
               enqueueTts(data.tts_audio_url, typeof data.volume === "number" ? data.volume : 1.0);
             } else if (data && typeof data.clip_url === "string" && data.clip_url.length) {
               const volume = typeof data.volume === "number" ? data.volume : 1.0;

@@ -39,6 +39,8 @@
     reward that reads texts out.{% endif %}
     {% endcall %}
 
+    {% include "admin/partials/tts_controls.html" %}
+
     <section class="flex flex-col gap-4" aria-labelledby="rewards-heading">
         <div class="flex flex-wrap items-center gap-3">
             <h2 class="text-h2" id="rewards-heading">All rewards</h2>
@@ -90,6 +92,7 @@
                     {%- if redemption.review_decision == "allowed" %} — allowed.
                     {%- elif redemption.review_decision == "refused" %} — refused.
                     {%- elif redemption.review_decision == "timeout" %} — nobody decided in time.
+                    {%- elif redemption.review_decision == "withdrawn" %} — withdrawn, since TTS was turned off.
                     {%- else %} — <a class="link" href="{{ reviews_path }}">decide now</a>.{% endif %}</p>
                 {%- endif %}
                 {%- if redemption.reason %}

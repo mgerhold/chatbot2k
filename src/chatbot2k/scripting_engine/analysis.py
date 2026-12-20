@@ -97,6 +97,13 @@ def check_script(script: Script, kind: ScriptKind) -> list[str]:
     return problems
 
 
+def reads_text_out(script: Script) -> bool:
+    """Whether the script calls 'tts_say' (by its literal name), i.e. whether its reward is a TTS reward, which is
+    paused while TTS is off. A call with a computed name isn't seen here, but reads nothing out while TTS is off
+    either: 'tts_say' then returns 'skipped'."""
+    return any("tts_say" in _called_functions(_statement_expression(statement)) for statement in script.statements)
+
+
 def _check_decisions(script: Script) -> list[str]:
     count = _NONE
     for statement in script.statements:

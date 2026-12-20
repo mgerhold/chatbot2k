@@ -28,11 +28,14 @@ from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.scripting_engine.analysis import ScriptKind
+from chatbot2k.scripting_engine.analysis import reads_text_out
 from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.reward_script_store import reward_script_name
+from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.ast import Store
+from chatbot2k.tts.state import is_tts_enabled
 
 MAX_TITLE_LENGTH: Final = 45
 MAX_PROMPT_LENGTH: Final = 200
@@ -312,6 +315,16 @@ class RewardScriptService:
         settings, checks, compiled = await self._validate(reward_script_id, form)
         if reward_script.twitch_reward_id is None:
             raise SaveError({"twitch": "The reward doesn't exist on Twitch. Recreate it first."})
+        # While TTS is off, visible TTS rewards stay paused (and are resumed when it is turned on again).
+        is_tts_reward: Final = reads_text_out(Script.model_validate_json(compiled.script_json))
+        is_paused_for_tts: Final = (
+            is_tts_reward
+            and not is_tts_enabled(self._database)
+            and settings.is_enabled
+            and (not settings.is_paused or reward_script.is_paused_for_tts)
+        )
+        if is_paused_for_tts:
+            settings = replace(settings, is_paused=True)
         try:
             reward: Final = await self._rewards_api.update_reward(reward_script.twitch_reward_id, settings)
         except TwitchRewardNotFoundError as e:
@@ -320,6 +333,7 @@ class RewardScriptService:
             raise SaveError({"twitch": str(e)}) from e
         _apply(reward_script, reward.settings)
         _apply_text_checks(reward_script, checks)
+        reward_script.is_paused_for_tts = is_paused_for_tts
         reward_script.source_code = form.source_code
         reward_script.script_json = compiled.script_json
         self._database.update_reward_script(

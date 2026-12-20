@@ -10,6 +10,7 @@ from typing import Final
 from playwright.sync_api import Page
 
 from chatbot2k.models.tts_event import TtsEvent
+from chatbot2k.models.tts_event import TtsStopEvent
 from e2e.helpers import silent_wav
 from e2e.server import E2EAppState
 
@@ -82,3 +83,24 @@ def test_tts_audio_that_fails_to_load_does_not_block_the_queue(
 
     page.wait_for_function("window.__playback.some(entry => entry.event === 'ended')")
     assert ("ended", working_url) in [(entry["event"], entry["name"]) for entry in _playback(page)]
+
+
+def test_a_stop_event_stops_the_tts_audio_and_drops_the_queued_audio(page: Page, e2e_state: E2EAppState) -> None:
+    _open_overlay(page, e2e_state)
+    long, long_url = _tts_event(e2e_state, 5.0)
+    queued, queued_url = _tts_event(e2e_state, 0.3)
+    e2e_state.send_to_overlays(long)
+    e2e_state.send_to_overlays(queued)
+    page.wait_for_function(f"window.__playback.some(entry => entry.name === {long_url!r})")
+
+    # A moderator skipped the text (or turned TTS off).
+    e2e_state.send_to_overlays(TtsStopEvent())
+    # The overlay plays TTS audio again afterwards.
+    after, after_url = _tts_event(e2e_state, 0.3)
+    time.sleep(0.5)
+    e2e_state.send_to_overlays(after)
+    page.wait_for_function(f"window.__playback.some(entry => entry.event === 'ended' && entry.name === {after_url!r})")
+
+    played: Final = [(entry["event"], entry["name"]) for entry in _playback(page)]
+    assert ("ended", long_url) not in played
+    assert ("play", queued_url) not in played

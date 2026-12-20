@@ -51,6 +51,9 @@ from chatbot2k.scripting_engine.analysis import ScriptKind
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.reward_script_store import reward_script_name
+from chatbot2k.tts.state import is_tts_enabled
+from chatbot2k.tts.state import is_tts_reward
+from chatbot2k.tts_switch import TtsSwitch
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminRewardScriptsContext
 from chatbot2k.types.template_contexts import CommonContext
@@ -103,6 +106,8 @@ def _card(reward_script: RewardScript, sync: str, differences: list[str]) -> Rew
         visibility="hidden" if not reward_script.is_enabled else "paused" if reward_script.is_paused else "visible",
         sync=sync,
         differences=differences,
+        is_tts=is_tts_reward(reward_script),
+        is_paused_for_tts=reward_script.is_paused_for_tts,
     )
 
 
@@ -254,6 +259,7 @@ async def admin_reward_scripts(
         # Without a connection, the page asks for connecting instead.
         error=overview.error if is_connected else None,
         has_terms=any(term.action != TermAction.ALLOW for term in app_state.database.get_moderation_terms()),
+        is_tts_enabled=is_tts_enabled(app_state.database),
     )
     return templates.TemplateResponse(request=request, name="admin/reward_scripts.html", context=context.model_dump())
 
@@ -472,6 +478,73 @@ async def fake_redeem_reward_script(
     except FakeRedeemBusyError as e:
         return result(errors=[str(e)])
     return result(timeline=timeline)
+
+
+# Who turned TTS on or off, or skipped a text, in the log.
+_BY_BROADCASTER: Final = "The broadcaster (Reward Scripts page)"
+
+
+@router.post("/tts", name="set_tts_enabled")
+async def set_tts_enabled(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    rewards_api: Annotated[TwitchRewardsApi, Depends(get_rewards_api)],
+    service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
+    is_enabled: _Checkbox = None,
+) -> Response:
+    """Turns TTS on or off (like `!tts on` / `!tts off`). Answers with the controls, and the reward list (out of band),
+    since the TTS rewards were paused or resumed."""
+    enabled: Final = is_enabled is not None
+    result: Final = await TtsSwitch.of(app_state, rewards_api).set_enabled(enabled, by=_BY_BROADCASTER)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_reward_scripts"), status_code=303)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/tts_controls.html",
+        context={
+            "is_tts_enabled": enabled,
+            "reward_scripts": [card.model_dump() for card in _cards(await service.overview())],
+            "oob": True,
+        },
+    )
+    if result.not_updated:
+        titles: Final = ", ".join(f"“{title}”" for title in result.not_updated)
+        return trigger_toast(
+            response,
+            Toast(
+                kind=ToastKind.WARNING,
+                title=f"TTS is {'on' if enabled else 'off'}, but Twitch didn't update every reward",
+                message=f"{titles}: {result.error}",
+            ),
+        )
+    return trigger_toast(
+        response,
+        Toast(
+            kind=ToastKind.SUCCESS,
+            message=(
+                "TTS is on. The rewards that were paused for it are resumed."
+                if enabled
+                else "TTS is off. The rewards that read texts out are paused."
+            ),
+        ),
+    )
+
+
+@router.post("/tts/skip", name="skip_tts")
+async def skip_tts(
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    rewards_api: Annotated[TwitchRewardsApi, Depends(get_rewards_api)],
+) -> Response:
+    """Stops the text being read out. Answers with a toast only. (Not a chat command: moderators hear the stream with a
+    delay, so they can't tell which text a skip would hit.)"""
+    skipped: Final = await TtsSwitch.of(app_state, rewards_api).skip(by=_BY_BROADCASTER)
+    return trigger_toast(
+        Response(status_code=200),
+        Toast(kind=ToastKind.SUCCESS, message="Skipped the text that was being read out.")
+        if skipped
+        else Toast(kind=ToastKind.INFO, message="No text is being read out right now."),
+    )
 
 
 @router.post("/{reward_script_id}/delete", name="delete_reward_script")

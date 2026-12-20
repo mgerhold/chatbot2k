@@ -29,6 +29,7 @@ from chatbot2k.fake_redeems import Tone
 from chatbot2k.fake_redeems import effect_entry
 from chatbot2k.fake_redeems import run_fake_redeem
 from chatbot2k.models.tts_event import TtsEvent
+from chatbot2k.models.tts_event import TtsOverlayEvent
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.moderation.checks import TermMatch
 from chatbot2k.moderation.input_check import TextChecks
@@ -103,8 +104,9 @@ class _Setup:
             ),
         )
 
-    async def _publish(self, event: TtsEvent) -> None:
-        self.overlay_events.append(event)
+    async def _publish(self, event: TtsOverlayEvent) -> None:
+        if isinstance(event, TtsEvent):
+            self.overlay_events.append(event)
 
     async def compile(self, source: str) -> CompiledScript:
         compiled: Final = await compile_script("reward-test", source, ScriptKind.REWARD, self.app_state)

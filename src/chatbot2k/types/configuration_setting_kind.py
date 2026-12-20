@@ -13,3 +13,5 @@ class ConfigurationSettingKind(Enum):
     SCRIPT_EXECUTION_TIMEOUT = "script_execution_timeout"
     DICTIONARY_TWITCH_COOLDOWN_SECONDS = "dictionary_twitch_cooldown_seconds"
     DICTIONARY_DISCORD_COOLDOWN_MESSAGES = "dictionary_discord_cooldown_messages"
+    # "true" or "false": whether TTS rewards are read out (see `chatbot2k.tts_switch`). On if not set.
+    TTS_ENABLED = "tts_enabled"

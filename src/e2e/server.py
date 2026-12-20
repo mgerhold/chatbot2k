@@ -43,7 +43,7 @@ from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
-from chatbot2k.models.tts_event import TtsEvent
+from chatbot2k.models.tts_event import TtsOverlayEvent
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
@@ -150,7 +150,7 @@ class _EnglishDetector(LanguageDetector):
 
 
 def _tts_player(audio_store: TtsAudioStore) -> TtsPlayer:
-    async def publish(event: TtsEvent) -> None:
+    async def publish(event: TtsOverlayEvent) -> None:
         pass
 
     return TtsPlayer(

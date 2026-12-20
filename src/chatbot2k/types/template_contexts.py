@@ -326,6 +326,10 @@ class RewardScriptCard(BaseModel):
     sync: str
     # The settings that differ on Twitch.
     differences: list[str]
+    # Whether the script reads texts out (calls 'tts_say'), so the reward is paused while TTS is off.
+    is_tts: bool = False
+    # Whether the bot paused the reward because TTS is off.
+    is_paused_for_tts: bool = False
 
 
 @final
@@ -344,6 +348,8 @@ class AdminRewardScriptsContext(AdminContext):
     error: Optional[str]
     # Whether there are terms for the text moderation (without any, texts aren't really checked).
     has_terms: bool = True
+    # Whether TTS is on (`!tts on` / `!tts off`).
+    is_tts_enabled: bool = True
     # The moderators' page for uncertain texts (outside the admin area).
     reviews_path: str = REVIEWS_PATH
 

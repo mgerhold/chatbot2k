@@ -25,3 +25,5 @@ class TtsOutcome(StrEnum):
     PLAYED = "played"
     # Synthesis failed; the parts of the text that were synthesized before the failure were played.
     FAILED = "failed"
+    # Skipped (`TtsPlayer.skip`), or TTS was turned off, before or while it was played.
+    SKIPPED = "skipped"
