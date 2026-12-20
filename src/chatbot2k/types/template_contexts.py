@@ -413,10 +413,43 @@ class ReviewCard(BaseModel):
 
 
 @final
-class ModerationReviewsContext(CommonContext):
+class TtsQueueCard(BaseModel):
+    """A text in the moderators' view of the TTS queue."""
+
     model_config = ConfigDict(frozen=True)
 
+    id: str
+    text: str
+    # `None` for texts that don't come from a redemption.
+    user_display_name: Optional[str]
+    reward_title: Optional[str]
+    # E.g. "Sentence 2 of 4" (only for the text being read out).
+    progress: Optional[str] = None
+    # A `TtsOutcome` value, for finished texts.
+    outcome: Optional[str] = None
+    skipped_by: Optional[str] = None
+    # When it was queued, or finished (for finished texts), formatted.
+    time: str
+
+
+@final
+class TtsQueueView(BaseModel):
+    """Everything the TTS queue page shows (and reloads when something changes)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    is_enabled: bool
+    playing: Optional[TtsQueueCard]
+    waiting: list[TtsQueueCard]
+    recent: list[TtsQueueCard]
     reviews: list[ReviewCard]
+
+
+@final
+class ModerationTtsContext(CommonContext):
+    model_config = ConfigDict(frozen=True)
+
+    queue: TtsQueueView
 
 
 @final

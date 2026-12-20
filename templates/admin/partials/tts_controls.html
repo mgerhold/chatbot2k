@@ -11,12 +11,13 @@
                   attrs={"data-testid": "tts-switch"}) }}
     </form>
     <div class="flex flex-wrap items-center gap-3">
-        {{ button("Skip the current text", icon="x", attrs={"hx-post": request.app.url_path_for("skip_tts"), "hx-swap": "none",
-                                                             "data-testid": "tts-skip"}) }}
+        {{ button("Open the TTS queue", icon="queue", href=request.app.url_path_for("moderation_tts"),
+                  attrs={"data-testid": "tts-queue-link"}) }}
     </div>
     <p class="text-small text-fg-secondary">Turning it off stops the text being read out, refunds the texts that wait,
         and pauses the rewards whose script calls <code>'tts_say'</code> on Twitch. Turning it on again resumes them.
-        Moderators can turn it off and on in the chat: <code>!tts off</code>, <code>!tts on</code>.</p>
+        Moderators can turn it off and on in the chat (<code>!tts off</code>, <code>!tts on</code>), and see and skip
+        the texts on the TTS queue page.</p>
 </section>
 {%- if reward_scripts is defined and oob is defined and oob %}
 {% include "admin/partials/reward_script_list.html" %}

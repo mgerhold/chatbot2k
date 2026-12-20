@@ -34,7 +34,7 @@
     Before a script runs, the viewer's text is checked against the terms on the
     <a class="link" href="{{ request.app.url_path_for('admin_text_moderation') }}">Text Moderation</a> page. Texts that
     may contain a blocked term wait for a moderator, who is asked in the chat to decide on the
-    <a class="link" href="{{ reviews_path }}">review page</a>.
+    <a class="link" href="{{ reviews_path }}">TTS queue</a> page.
     {%- if not has_terms %} <strong>There are no blocked terms yet:</strong> import the bundled lists before you show a
     reward that reads texts out.{% endif %}
     {% endcall %}

@@ -21,7 +21,7 @@ class TtsHandler(CommandHandler):
     """`!tts off` and `!tts on`: moderators stop TTS when something slips through (see `TtsSwitch`).
 
     There is no `!tts skip`: moderators hear the stream with a delay, so by the time they react, the text may be over
-    and a skip would hit the next one. Skipping a particular text belongs in the web interface."""
+    and a skip would hit the next one. Moderators skip a particular text on the TTS queue page."""
 
     COMMAND_NAME = "tts"
     _OFF_COMMAND = "off"

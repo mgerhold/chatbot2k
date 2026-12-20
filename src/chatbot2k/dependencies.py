@@ -8,6 +8,7 @@ from typing import Final
 from typing import Optional
 
 import jwt
+from cachetools import TTLCache
 from fastapi import Depends
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -190,25 +191,33 @@ async def get_broadcaster_user(
     return current_user
 
 
+# Whether a Twitch user is a moderator of the channel, by user ID.
+_MODERATOR_CHECK_CACHE: Final = TTLCache[str, bool](maxsize=200, ttl=60.0)
+
+
 async def get_moderator_user(
     current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
     viewer: Annotated[Optional[Viewer], Depends(get_current_viewer)],
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> UserInfo:
-    """Dependency that ensures the logged-in user is a moderator (logged in with Twitch)."""
+    """Dependency that ensures the logged-in user is a moderator (logged in with Twitch). The answer is cached for a
+    minute, since live pages (e.g. the TTS queue) load often; a moderator who loses the role loses access within it."""
     _require_twitch_login(viewer)
-    twitch: Final = await get_authenticated_twitch_client(app_state, current_user.id)
-    try:
-        broadcaster_id: Final = await get_broadcaster_id(twitch, app_state.config.twitch_channel)
-
-        if not await is_user_moderator(twitch, broadcaster_id, current_user.id):
-            raise HTTPException(
-                status_code=HTTPStatus.FORBIDDEN,
-                detail="Moderator access required",
-            )
-        return current_user
-    finally:
-        await twitch.close()
+    is_moderator = _MODERATOR_CHECK_CACHE.get(current_user.id)
+    if is_moderator is None:
+        twitch: Final = await get_authenticated_twitch_client(app_state, current_user.id)
+        try:
+            broadcaster_id: Final = await get_broadcaster_id(twitch, app_state.config.twitch_channel)
+            is_moderator = await is_user_moderator(twitch, broadcaster_id, current_user.id)
+        finally:
+            await twitch.close()
+        _MODERATOR_CHECK_CACHE[current_user.id] = is_moderator
+    if not is_moderator:
+        raise HTTPException(
+            status_code=HTTPStatus.FORBIDDEN,
+            detail="Moderator access required",
+        )
+    return current_user
 
 
 async def _is_the_broadcaster_without_tokens(app_state: AppState, twitch_user_id: str) -> bool:

@@ -1,5 +1,5 @@
 """End-to-end tests for the text moderation (#303): the admin page with the terms (/admin/text-moderation) and the
-moderators' review page (/moderation/reviews)."""
+moderators' review section of the TTS queue page (/moderation/tts)."""
 
 import asyncio
 from datetime import UTC
@@ -80,7 +80,7 @@ def _held(data: E2EData) -> None:
 
 
 def test_a_moderator_allows_a_held_redemption(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
-    page.goto("/moderation/reviews")
+    page.goto("/moderation/tts")
     expect(page.get_by_text("Nothing to decide")).to_be_visible()
 
     _held(data)
@@ -88,7 +88,7 @@ def test_a_moderator_allows_a_held_redemption(page: Page, data: E2EData, e2e_sta
     decision: Final = asyncio.run_coroutine_threadsafe(
         e2e_state.review_board.wait("redemption-1", timeout_seconds=30), e2e_state.server_loop
     )
-    page.goto("/moderation/reviews")
+    # The page updates live: the redemption shows up without a reload.
     review = page.get_by_test_id("review")
     expect(review).to_contain_text("No spoiler please")
     expect(review).to_contain_text("9 min left")
