@@ -27,9 +27,7 @@ class TranslationKey(StrEnum):
     # Sent to the chat when a redemption's text waits for a moderator. Placeholders: {broadcaster}, {user}, {reward},
     # {url} (the review page)
     REWARD_REDEMPTION_HELD = "REWARD_REDEMPTION_HELD"
-    # The answers to `!tts skip`, `!tts off` and `!tts on`.
-    TTS_SKIPPED = "TTS_SKIPPED"
-    TTS_NOTHING_TO_SKIP = "TTS_NOTHING_TO_SKIP"
+    # The answers to `!tts off` and `!tts on`.
     TTS_DISABLED = "TTS_DISABLED"
     TTS_ENABLED = "TTS_ENABLED"
     # Added to the answer to `!tts off` or `!tts on` if Twitch didn't pause or resume some rewards. Placeholders:

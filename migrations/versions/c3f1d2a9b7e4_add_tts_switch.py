@@ -19,8 +19,6 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 _TRANSLATIONS: Final = {
-    "TTS_SKIPPED": "Skipped the text that was being read out.",
-    "TTS_NOTHING_TO_SKIP": "No text is being read out right now.",
     "TTS_DISABLED": "TTS is off: the TTS rewards are paused, and texts that were waiting are refunded.",
     "TTS_ENABLED": "TTS is on again.",
     "TTS_REWARDS_NOT_UPDATED": "Twitch didn't update these rewards: {rewards} ({error})",

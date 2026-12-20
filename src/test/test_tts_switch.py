@@ -292,7 +292,8 @@ async def test_the_chat_command(switched: _Switched) -> None:
     command: Final = _Command(switched)
     assert command.handler.min_required_permission_level == PermissionLevel.MODERATOR
 
-    assert await command.run("skip") == ["[TTS_NOTHING_TO_SKIP]"]
+    # Moderators hear the stream with a delay: skipping isn't a chat command.
+    assert await command.run("skip") is None
     assert await command.run("off") == ["[TTS_DISABLED]"]
     assert not is_tts_enabled(switched.setup.database)
     assert switched.player.enqueue("Hello.").outcome == TtsOutcome.SKIPPED

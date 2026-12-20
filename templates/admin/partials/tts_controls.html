@@ -16,7 +16,7 @@
     </div>
     <p class="text-small text-fg-secondary">Turning it off stops the text being read out, refunds the texts that wait,
         and pauses the rewards whose script calls <code>'tts_say'</code> on Twitch. Turning it on again resumes them.
-        Moderators can do the same in the chat: <code>!tts skip</code>, <code>!tts off</code>, <code>!tts on</code>.</p>
+        Moderators can turn it off and on in the chat: <code>!tts off</code>, <code>!tts on</code>.</p>
 </section>
 {%- if reward_scripts is defined and oob is defined and oob %}
 {% include "admin/partials/reward_script_list.html" %}

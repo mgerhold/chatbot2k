@@ -796,7 +796,7 @@ class _ChatSendFunction(BuiltinFunction):
 class _TtsSayFunction(BuiltinFunction):
     """
     Reads a text out on the overlay and waits until it has been played. Returns 'played', 'failed',
-    'rejected' (e.g. too long or too many texts waiting) or 'skipped' (a moderator stopped it, or TTS
+    'rejected' (e.g. too long or too many texts waiting) or 'skipped' (it was skipped, or TTS
     is off). The language ('en' or 'de') is optional;
     without it, it is detected. Only available in reward scripts, so that TTS is gated by channel points.
 

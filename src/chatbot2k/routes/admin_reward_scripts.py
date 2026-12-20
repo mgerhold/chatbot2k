@@ -536,7 +536,8 @@ async def skip_tts(
     app_state: Annotated[AppState, Depends(get_app_state)],
     rewards_api: Annotated[TwitchRewardsApi, Depends(get_rewards_api)],
 ) -> Response:
-    """Stops the text being read out (like `!tts skip`). Answers with a toast only."""
+    """Stops the text being read out. Answers with a toast only. (Not a chat command: moderators hear the stream with a
+    delay, so they can't tell which text a skip would hit.)"""
     skipped: Final = await TtsSwitch.of(app_state, rewards_api).skip(by=_BY_BROADCASTER)
     return trigger_toast(
         Response(status_code=200),

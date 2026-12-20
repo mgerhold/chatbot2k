@@ -562,8 +562,8 @@ These functions are only available in reward scripts; saving a command script th
 - **`'redeem_reward'()`**, **`'redeem_cost'()`** – Title and cost of the reward
 - **`'tts_say'(text)`**, **`'tts_say'(text, language)`** – Reads the text out on the overlay and waits until it
   has been played. The language (`'en'` or `'de'`) is detected if left out. Returns `'played'`, `'failed'`,
-  `'rejected'` (e.g. empty or too long text, or too many texts waiting), `'skipped'` (a moderator stopped it with
-  `!tts skip`, or TTS is off), or, without reading anything out,
+  `'rejected'` (e.g. empty or too long text, or too many texts waiting), `'skipped'` (skipped on the Reward
+  Scripts page, or TTS is off), or, without reading anything out,
   `'blocked'` or `'uncertain'` if the text contains or may contain a blocked term. Texts a moderator allowed count as
   allowed, also as part of a longer text.
 - **`'moderator_review'(text)`** – Asks a moderator whether the text may be used (in chat, like above) and waits for
@@ -609,14 +609,15 @@ synthesizing competes with the texts read out on stream.
 
 **Moderator controls.** Moderators (and the broadcaster) can stop TTS in the chat:
 
-- `!tts skip` stops the text being read out. Its `'tts_say'` returns `'skipped'`, and the script decides (the script
-  above refunds).
 - `!tts off` stops the text being read out, and the texts waiting to be read out get `'skipped'`. Redemptions of TTS
   rewards that wait for a moderator are refunded. The TTS rewards are paused on Twitch, so viewers can't redeem them
   meanwhile; a redemption that still comes in is refunded. A **TTS reward** is a reward whose script calls `'tts_say'`.
 - `!tts on` turns TTS on again and resumes the rewards the bot paused. Rewards you paused yourself stay paused.
 
-The **Reward Scripts** page has the same switch and a skip button. TTS stays off after the bot restarts.
+The **Reward Scripts** page has the same switch, and a button that skips the text being read out: its `'tts_say'`
+returns `'skipped'`, and the script decides (the script above refunds). There is no chat command for skipping, since
+moderators hear the stream with a delay and couldn't tell which text a skip would hit. TTS stays off after the bot
+restarts.
 
 ---
 

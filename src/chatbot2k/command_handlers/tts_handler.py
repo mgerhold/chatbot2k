@@ -18,10 +18,12 @@ from chatbot2k.types.permission_level import PermissionLevel
 
 @final
 class TtsHandler(CommandHandler):
-    """`!tts skip`, `!tts off` and `!tts on`: moderators stop TTS when something slips through (see `TtsSwitch`)."""
+    """`!tts off` and `!tts on`: moderators stop TTS when something slips through (see `TtsSwitch`).
+
+    There is no `!tts skip`: moderators hear the stream with a delay, so by the time they react, the text may be over
+    and a skip would hit the next one. Skipping a particular text belongs in the web interface."""
 
     COMMAND_NAME = "tts"
-    _SKIP_COMMAND = "skip"
     _OFF_COMMAND = "off"
     _ON_COMMAND = "on"
 
@@ -41,9 +43,6 @@ class TtsHandler(CommandHandler):
         switch: Final = TtsSwitch.of(self._app_state, self._rewards_api())
         by: Final = f"{chat_command.source_message.sender_name} (chat)"
         match chat_command.arguments[0].lower():
-            case TtsHandler._SKIP_COMMAND:
-                skipped = await switch.skip(by=by)
-                text = self._translation(TranslationKey.TTS_SKIPPED if skipped else TranslationKey.TTS_NOTHING_TO_SKIP)
             case TtsHandler._OFF_COMMAND:
                 result = await switch.set_enabled(False, by=by)
                 text = self._with_problems(self._translation(TranslationKey.TTS_DISABLED), result)
@@ -75,14 +74,12 @@ class TtsHandler(CommandHandler):
     @property
     @override
     def usages(self) -> list[str]:
-        subcommands: Final = "|".join((TtsHandler._SKIP_COMMAND, TtsHandler._OFF_COMMAND, TtsHandler._ON_COMMAND))
-        return [f"!{TtsHandler.COMMAND_NAME} [{subcommands}]"]
+        return [f"!{TtsHandler.COMMAND_NAME} [{TtsHandler._OFF_COMMAND}|{TtsHandler._ON_COMMAND}]"]
 
     @property
     def description(self) -> str:
         return (
-            f"`!{TtsHandler.COMMAND_NAME} {TtsHandler._SKIP_COMMAND}` stops the text that is being read out. "
-            + f"`!{TtsHandler.COMMAND_NAME} {TtsHandler._OFF_COMMAND}` turns text-to-speech off: the rewards that "
+            f"`!{TtsHandler.COMMAND_NAME} {TtsHandler._OFF_COMMAND}` turns text-to-speech off: the rewards that "
             + "read texts out are paused, and the texts waiting to be read out are refunded. "
             + f"`!{TtsHandler.COMMAND_NAME} {TtsHandler._ON_COMMAND}` turns it on again."
         )
