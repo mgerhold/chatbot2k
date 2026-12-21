@@ -8,6 +8,7 @@
 import htmx from "htmx.org";
 
 import { initBroadcastPreviewContent } from "./components/broadcast-preview.js";
+import { initBusyRequests } from "./components/busy-request.js";
 import { initClipPlayerContent, initClipPlayers } from "./components/clip-player.js";
 import { initCommandNameChecks, initCommandNameContent } from "./components/command-name.js";
 import { initConfirmTexts } from "./components/confirm-text.js";
@@ -56,6 +57,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initCommandNameChecks();
     initSettingsForms();
     initLiveReloads();
+    initBusyRequests();
 
     document.body.addEventListener("toast", (event) => showToast(event.detail));
 

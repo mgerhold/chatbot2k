@@ -145,8 +145,12 @@
         <button type="button" class="strip-key strip-key-solo" data-strip-solo
                 aria-pressed="{{ 'true' if channel.is_soloed else 'false' }}" aria-label="Solo {{ channel.label }}">S</button>
         {%- endif %}
-        <button type="button" class="strip-key" aria-label="Test {{ channel.label }}" hx-swap="none"
-                hx-post="{{ request.app.url_path_for('test_mixer_channel', channel=ch) }}">{{ icon("play", size="sm") }}</button>
+        {#- Busy until the server answers: for TTS, it synthesizes the test sentence first (seconds). #}
+        <button type="button" class="strip-key strip-key-test" aria-label="Test {{ channel.label }}" hx-swap="none"
+                hx-post="{{ request.app.url_path_for('test_mixer_channel', channel=ch) }}"
+                hx-disabled-elt="this" data-busy-on-request>
+            {{- icon("play", size="sm", class="strip-key-icon") }}{{ icon("spin", size="sm", class="icon-spin strip-key-spinner") -}}
+        </button>
     </div>
     <div class="strip-nameplate">
         {{ icon(channel.icon, size="sm", class="strip-icon") }}

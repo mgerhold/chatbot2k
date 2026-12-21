@@ -246,6 +246,32 @@ def test_the_tts_test_button_reads_out_a_sentence(page: Page, e2e_state: E2EAppS
     assert overlay.evaluate("window.__tones") == 0
 
 
+def test_the_test_button_is_busy_while_the_tts_sentence_is_synthesized(page: Page, e2e_state: E2EAppState) -> None:
+    overlay = page.context.new_page()
+    _open_overlay(overlay, e2e_state)
+    page.goto("/admin/mixer")
+    button = page.get_by_role("button", name="Test TTS")
+    e2e_state.tts_engine.is_released.clear()
+    try:
+        button.click()
+
+        # While the engine synthesizes: busy (a spinner instead of the play icon) and not pressable again.
+        expect(button).to_have_attribute("aria-busy", "true")
+        expect(button).to_be_disabled()
+        expect(button.locator(".strip-key-spinner")).to_be_visible()
+        expect(button.locator(".strip-key-icon")).to_be_hidden()
+        assert_accessible(page)
+    finally:
+        e2e_state.tts_engine.is_released.set()
+
+    expect(page.get_by_role("status").filter(has_text="(TTS)")).to_be_visible()
+    expect(button).not_to_have_attribute("aria-busy", "true")
+    expect(button).to_be_enabled()
+    expect(button.locator(".strip-key-icon")).to_be_visible()
+    expect(button.locator(".strip-key-spinner")).to_be_hidden()
+    _wait_for_routed_media(overlay, [("tts", 1.0)])
+
+
 def test_entrance_sounds_play_through_their_own_channel(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
     data.add_clip("hello", seconds=10.0)
     e2e_state.database.store_mixer_channel_setting(channel="entrance_sound", volume=0.3, is_muted=False)
