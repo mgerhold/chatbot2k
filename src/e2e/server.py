@@ -261,8 +261,13 @@ class E2EAppState:
         """Sends an event to every connected overlay. Called from the test thread, not the server's."""
         if self.server_loop is None:
             raise AssertionError("The server isn't running.")
-        for queue in self.overlay_event_queues.values():
-            self.server_loop.call_soon_threadsafe(queue.put_nowait, event)
+
+        def _send() -> None:
+            # On the server's thread, where overlays connect and disconnect: the dict can't change meanwhile.
+            for queue in self.overlay_event_queues.values():
+                queue.put_nowait(event)
+
+        self.server_loop.call_soon_threadsafe(_send)
 
     async def publish_overlay_event(self, event: OverlayEvent) -> None:
         """Sends an event to every connected overlay (from the server's own thread, like `AppState`)."""
