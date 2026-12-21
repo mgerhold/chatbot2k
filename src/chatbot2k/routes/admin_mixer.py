@@ -1,5 +1,5 @@
 """The audio mixer (#318, #392): its page (channel strips like on a mixing desk), the routes that change it, the test
-buttons and the level meters. (The admin overview has a smaller mixer card as well.)
+buttons and the level meters. (The admin overview shows what's muted or soloed, and links to the page.)
 
 The test buttons play something real where they can: a random soundboard clip, a random entrance sound, or a test
 sentence synthesized by the TTS engine. The master channel, and a channel with nothing to play (or a failed
@@ -139,26 +139,6 @@ async def set_mixer_channel(
     try:
         await update_mixer_channel(app_state, channel, request_data.model_dump(exclude_none=True))
     except (ValidationError, ValueError) as error:
-        raise _unprocessable(error) from error
-    return Response(status_code=200)
-
-
-@final
-class _SetVolumeRequest(BaseModel):
-    volume: float
-
-
-@router.post("/{channel}/volume", name="set_mixer_channel_volume")
-async def set_mixer_channel_volume(
-    channel: MixerChannel,
-    request_data: _SetVolumeRequest,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-) -> Response:
-    """Saves the fader of a channel (linear gain). Sent by the volume control (`frontend/components/clip-player.js`),
-    which sends `{"volume": ...}` only."""
-    try:
-        await update_mixer_channel(app_state, channel, {"volume": request_data.volume})
-    except ValidationError as error:
         raise _unprocessable(error) from error
     return Response(status_code=200)
 

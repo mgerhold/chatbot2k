@@ -1,5 +1,5 @@
 """End-to-end tests for the level meters (#385) and limiters (#386) of the mixer: they run on the overlay and are
-shown and set on the admin overview."""
+shown and set on the mixer page."""
 
 import time
 from typing import Final
@@ -54,7 +54,7 @@ def test_the_meters_show_what_the_overlay_plays(page: Page, e2e_state: E2EAppSta
     overlay = page.context.new_page()
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
-    page.goto("/admin/")
+    page.goto("/admin/mixer")
     meters = page.get_by_test_id("mixer")
     expect(meters.get_by_test_id("level-meter")).to_have_count(4)
     # Nothing plays yet: an overlay that measures silence.
@@ -75,7 +75,7 @@ def test_the_meters_show_what_the_overlay_plays(page: Page, e2e_state: E2EAppSta
 
 
 def test_without_an_overlay_the_meters_say_so(page: Page) -> None:
-    page.goto("/admin/")
+    page.goto("/admin/mixer")
 
     expect(page.get_by_test_id("meter-status")).to_have_text(
         "No overlay connected: meters need the overlay running (OBS)."
@@ -89,7 +89,7 @@ def test_an_overlay_that_sends_no_levels_is_reported(page: Page, e2e_state: E2EA
     _open_overlay(overlay, e2e_state, click=False)
     page.bring_to_front()
 
-    page.goto("/admin/")
+    page.goto("/admin/mixer")
 
     expect(page.get_by_test_id("meter-status")).to_have_text(_NO_LEVELS)
 
@@ -98,10 +98,10 @@ def test_a_limiter_switched_on_keeps_a_loud_channel_below_its_ceiling(page: Page
     overlay = page.context.new_page()
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
-    page.goto("/admin/")
+    page.goto("/admin/mixer")
     limiter = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="tts"]'))
 
-    limiter.get_by_text("Limiter", exact=True).click()
+    limiter.get_by_role("button", name="Limiter settings, TTS").click()
     limiter.get_by_role("switch", name="Bypass the limiter of TTS").uncheck()
     expect(limiter.locator("[data-limiter-state]")).to_have_text("On")
     ceiling = limiter.get_by_role("slider", name="Ceiling")
@@ -166,9 +166,9 @@ def test_a_limiter_the_overlay_doesnt_run_is_reported(page: Page, e2e_state: E2E
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
 
-    page.goto("/admin/")
+    page.goto("/admin/mixer")
     limiter = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="master"]'))
-    limiter.get_by_text("Limiter", exact=True).click()
+    limiter.get_by_role("button", name="Limiter settings, Master").click()
 
     expect(limiter.get_by_test_id("limiter-inactive")).to_be_visible()
 
@@ -181,9 +181,9 @@ def test_without_levels_the_limiters_arent_called_inactive(page: Page, e2e_state
     _open_overlay(overlay, e2e_state, click=False)
     page.bring_to_front()
 
-    page.goto("/admin/")
+    page.goto("/admin/mixer")
     limiter = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="master"]'))
-    limiter.get_by_text("Limiter", exact=True).click()
+    limiter.get_by_role("button", name="Limiter settings, Master").click()
 
     expect(page.get_by_test_id("meter-status")).to_contain_text("whether the limiters run")
     page.wait_for_timeout(1500)

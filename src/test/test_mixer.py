@@ -325,7 +325,7 @@ def test_an_overlay_that_connects_gets_the_version_and_then_the_current_mixer_st
 def test_setting_a_volume_saves_it_and_tells_the_overlays(app_state: _AppState) -> None:
     queue: Final = app_state.connect_overlay()
 
-    response: Final = _make_client(app_state).post("/admin/mixer/tts/volume", json={"volume": 1.5})
+    response: Final = _make_client(app_state).post("/admin/mixer/tts", json={"volume": 1.5})
 
     assert response.status_code == 200
     state: Final = load_mixer_state(app_state.database)
@@ -337,7 +337,7 @@ def test_changing_a_channel_saves_it_and_tells_the_overlays(app_state: _AppState
     queue: Final = app_state.connect_overlay()
     client: Final = _make_client(app_state)
 
-    assert client.post("/admin/mixer/master/volume", json={"volume": 0.7}).status_code == 200
+    assert client.post("/admin/mixer/master", json={"volume": 0.7}).status_code == 200
     assert client.post("/admin/mixer/master", json={"is_muted": True}).status_code == 200
     assert client.post("/admin/mixer/tts", json={"input_gain_db": -4.5, "is_soloed": True}).status_code == 200
 
@@ -350,9 +350,9 @@ def test_changing_a_channel_saves_it_and_tells_the_overlays(app_state: _AppState
 @pytest.mark.parametrize(
     ("path", "body"),
     [
-        ("/admin/mixer/tts/volume", {"volume": 2.0}),
-        ("/admin/mixer/tts/volume", {"volume": -0.1}),
-        ("/admin/mixer/alerts/volume", {"volume": 0.5}),
+        ("/admin/mixer/tts", {"volume": 2.0}),
+        ("/admin/mixer/tts", {"volume": -0.1}),
+        ("/admin/mixer/alerts", {"volume": 0.5}),
         ("/admin/mixer/tts", {"is_muted": "maybe"}),
         ("/admin/mixer/tts", {"input_gain_db": 24.5}),
         ("/admin/mixer/tts", {"input_gain_db": -24.5}),
@@ -488,24 +488,30 @@ def test_the_test_button_says_when_no_overlay_is_connected(app_state: _AppState)
     assert toast["title"] == "No overlay connected"
 
 
-def test_the_overview_shows_the_mixer(app_state: _AppState) -> None:
-    app_state.database.store_mixer_channel_setting(channel="tts", volume=0.45, is_muted=True)
+@pytest.mark.parametrize(
+    ("settings", "text"),
+    [
+        ([], "Every channel is on."),
+        ([("tts", True, False), ("master", True, False)], "Muted: TTS, Master."),
+        ([("soundboard", False, True)], "Soloed: Soundboard (the other channels are silent)."),
+    ],
+)
+def test_the_overview_says_whats_muted_or_soloed_and_links_to_the_mixer(
+    app_state: _AppState, settings: list[tuple[str, bool, bool]], text: str
+) -> None:
+    for channel, is_muted, is_soloed in settings:
+        app_state.database.store_mixer_channel_setting(
+            channel=channel, volume=1.0, is_muted=is_muted, is_soloed=is_soloed
+        )
 
     response: Final = _make_client(app_state).get("/admin/")
 
     assert response.status_code == 200
-    channels: Final = find_all_by_test_id(response.text, "mixer-channel")
-    assert [channel["data-channel"] for channel in channels] == ["soundboard", "entrance_sound", "tts", "master"]
-    assert 'id="volume-mixer-tts"' in response.text
-    # 0.45 is −6.9 dB, shown at the nearest half dB.
-    assert 'value="-7.0"' in response.text
-    assert "−7.0 dB" in response.text
-    assert 'data-save-url="/admin/mixer/tts/volume"' in response.text
-    # The faders go up to +6 dB.
-    assert 'max="6"' in response.text
-    assert 'hx-post="/admin/mixer/master/test"' in response.text
-    assert 'id="mixer-mute-tts" name="is_muted" checked' in response.text
-    assert 'data-url="/admin/mixer/tts"' in response.text
+    assert len(find_all_by_test_id(response.text, "mixer-summary")) == 1
+    assert text in response.text
+    assert 'href="/admin/mixer"' in response.text
+    # The controls are on the mixer page.
+    assert find_all_by_test_id(response.text, "mixer-strip") == []
 
 
 # --- Limiters (#386) ------------------------------------------------------------------------------------------------
@@ -563,14 +569,14 @@ def test_invalid_limiter_settings_are_refused(app_state: _AppState, body: dict[s
     assert _drain(queue) == []
 
 
-def test_the_overview_shows_a_limiter_per_channel(app_state: _AppState) -> None:
+def test_the_mixer_page_shows_a_limiter_per_channel(app_state: _AppState) -> None:
     app_state.database.store_limiter_setting(
         LimiterSetting(
             channel="master", is_bypassed=False, ceiling_db=-3.0, output_gain_db=2.0, release_ms=200.0, lookahead_ms=4.0
         )
     )
 
-    response: Final = _make_client(app_state).get("/admin/")
+    response: Final = _make_client(app_state).get("/admin/mixer")
 
     limiters: Final = find_all_by_test_id(response.text, "limiter")
     assert [limiter["data-limiter-channel"] for limiter in limiters] == [
@@ -581,11 +587,12 @@ def test_the_overview_shows_a_limiter_per_channel(app_state: _AppState) -> None:
     ]
     assert [limiter["data-enabled"] for limiter in limiters] == ["false", "false", "false", "true"]
     assert 'data-url="/admin/mixer/master/limiter"' in response.text
-    assert 'id="limiter-master-bypass" name="is_bypassed" checked' not in response.text
-    assert 'id="limiter-tts-bypass" name="is_bypassed" checked' in response.text
+    assert 'id="strip-master-limiter-bypass" name="is_bypassed" checked' not in response.text
+    assert 'id="strip-tts-limiter-bypass" name="is_bypassed" checked' in response.text
     assert "−3.0 dBFS" in response.text
     assert "2.0 dB" in response.text
     assert "200 ms" in response.text
+    assert 'hx-post="/admin/mixer/master/test"' in response.text
 
 
 # --- Mixer page (#392) ----------------------------------------------------------------------------------------------
