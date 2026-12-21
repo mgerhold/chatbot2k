@@ -78,20 +78,20 @@ class E2EData:
         self.database: Final = database
         self._clips_directory: Final = clips_directory
 
-    def _clip_file(self, name: str, *, video: bool = False) -> str:
+    def _clip_file(self, name: str, *, video: bool = False, seconds: float = 0.3) -> str:
         if video:
             filename = f"{name}.webm"
             (self._clips_directory / filename).write_bytes(_TEST_VIDEO.read_bytes())
         else:
             filename = f"{name}.wav"
-            (self._clips_directory / filename).write_bytes(silent_wav())
+            (self._clips_directory / filename).write_bytes(silent_wav(seconds))
         return filename
 
-    def add_clip(self, name: str, *, uploader: str | None = None, video: bool = False) -> None:
-        """A soundboard clip: a short silent WAV file, or with `video`, a one-second WebM video."""
+    def add_clip(self, name: str, *, uploader: str | None = None, video: bool = False, seconds: float = 0.3) -> None:
+        """A soundboard clip: a silent WAV file (`seconds` long), or with `video`, a one-second WebM video."""
         self.database.add_soundboard_command(
             name=name,
-            filename=self._clip_file(name, video=video),
+            filename=self._clip_file(name, video=video, seconds=seconds),
             uploader_twitch_id="2" if uploader else None,
             uploader_twitch_login=uploader.lower() if uploader else None,
             uploader_twitch_display_name=uploader,
