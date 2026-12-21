@@ -108,9 +108,8 @@ def test_the_reload_waits_until_the_sound_has_played(page: Page, e2e_state: E2EA
     _open_overlay(page, e2e_state)
     audio_id = e2e_state.tts_audio_store.add(silent_wav(8.0), keep_for_seconds=60)
     e2e_state.send_to_overlays(TtsEvent(tts_audio_url=f"/overlay/tts/{audio_id}.wav", volume=1.0))
-    # Wait until it really plays (through the mixer, or without it if the audio context isn't running): the mixer
-    # lists it when it starts, and drops it if it fails or ends.
-    playing: Final = "window.overlayMixer.routedMedia().length + window.overlayMixer.mediaVolumes().length === 1"
+    # Wait until it really plays: the mixer lists it when it starts, and drops it if it fails or ends.
+    playing: Final = "window.overlayMixer.mediaVolumes().length === 1"
     page.wait_for_function(playing, polling=50)
     page.wait_for_timeout(300)
     assert page.evaluate(playing)
