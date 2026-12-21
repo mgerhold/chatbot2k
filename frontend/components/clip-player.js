@@ -315,17 +315,38 @@ async function saveVolume(control, volume) {
     }
 }
 
-function setVolume(control, percent, { save = true } = {}) {
-    const clamped = Math.min(100, Math.max(0, Math.round(percent)));
+// The volume faders work in dB (see `chatbot2k.utils.volume_fader`, which does the same conversion): a position is a
+// level from MIN_DB to 0 dB, or OFF_POSITION (one step below MIN_DB) for silent. Volumes are saved as linear gain.
+const MIN_DB = -60;
+const STEP_DB = 0.5;
+const OFF_POSITION = MIN_DB - 1;
+
+function faderPosition(value) {
+    const position = Math.round(Math.min(0, Math.max(OFF_POSITION, value)) / STEP_DB) * STEP_DB;
+    return position < MIN_DB ? OFF_POSITION : position;
+}
+
+function faderGain(position) {
+    return position < MIN_DB ? 0 : 10 ** (position / 20);
+}
+
+function faderLabel(position) {
+    return position < MIN_DB ? "Off" : `${position.toFixed(1)} dB`.replace("-", "−");
+}
+
+function setVolume(control, value, { save = true } = {}) {
+    const position = faderPosition(value);
+    const gain = faderGain(position);
+    const label = faderLabel(position);
     const input = control.querySelector("[data-volume-input]");
-    input.value = String(clamped);
-    input.style.setProperty("--range-fill", `${clamped}%`);
-    input.setAttribute("aria-valuetext", `${clamped}%`);
-    control.querySelector("[data-volume-value]").textContent = `${clamped}%`;
+    input.value = String(position);
+    input.style.setProperty("--range-fill", `${((position - OFF_POSITION) / -OFF_POSITION) * 100}%`);
+    input.setAttribute("aria-valuetext", label);
+    control.querySelector("[data-volume-value]").textContent = label;
 
     const player = control.closest("[data-clip-player]");
     if (player) {
-        player.dataset.volume = String(clamped / 100);
+        player.dataset.volume = String(gain);
         if (player === activePlayer) {
             applyVolume();
         }
@@ -334,7 +355,7 @@ function setVolume(control, percent, { save = true } = {}) {
         window.clearTimeout(saveTimers.get(control));
         saveTimers.set(
             control,
-            window.setTimeout(() => saveVolume(control, clamped / 100), 400),
+            window.setTimeout(() => saveVolume(control, gain), 400),
         );
     }
 }

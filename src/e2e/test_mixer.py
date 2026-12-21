@@ -13,6 +13,7 @@ from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.models.tts_event import TtsEvent
+from chatbot2k.utils.volume_fader import fader_gain
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.helpers import silent_wav
@@ -56,10 +57,15 @@ def _channel_state(state: E2EAppState, channel: MixerChannel) -> MixerChannelSta
     return load_mixer_state(state.database).channel(channel)
 
 
+def _is_close(actual: MixerChannelState, expected: MixerChannelState) -> bool:
+    # The volume comes from a dB value converted in the browser.
+    return actual.is_muted == expected.is_muted and abs(actual.volume - expected.volume) < 1e-9
+
+
 def _wait_for_saved(state: E2EAppState, channel: MixerChannel, expected: MixerChannelState) -> None:
     # The volume control saves shortly after the last change.
     deadline: Final = time.monotonic() + 5
-    while _channel_state(state, channel) != expected:
+    while not _is_close(_channel_state(state, channel), expected):
         assert time.monotonic() < deadline, f"{channel} is {_channel_state(state, channel)}, not {expected}"
         time.sleep(0.05)
 
@@ -71,13 +77,28 @@ def test_mixer_card_saves_volume_and_mute(page: Page, e2e_state: E2EAppState) ->
     assert_accessible(page)
 
     tts = mixer.locator('[data-channel="tts"]')
-    tts.get_by_role("slider", name="TTS").fill("40")
+    # The faders work in dB; the volume is saved as linear gain.
+    tts_slider = tts.get_by_role("slider", name="TTS")
+    expect(tts_slider).to_have_value("0")
+    expect(tts).to_contain_text("0.0 dB")
+    tts_slider.fill("-6")
     expect(tts.get_by_role("status")).to_contain_text("Saved")
-    _wait_for_saved(e2e_state, MixerChannel.TTS, MixerChannelState(volume=0.4))
+    expect(tts).to_contain_text("−6.0 dB")
+    _wait_for_saved(e2e_state, MixerChannel.TTS, MixerChannelState(volume=fader_gain(-6.0)))
 
     tts.get_by_role("button", name="Decrease TTS volume").click()
-    expect(tts.get_by_role("slider", name="TTS")).to_have_value("35")
-    _wait_for_saved(e2e_state, MixerChannel.TTS, MixerChannelState(volume=0.35))
+    expect(tts_slider).to_have_value("-7")
+    _wait_for_saved(e2e_state, MixerChannel.TTS, MixerChannelState(volume=fader_gain(-7.0)))
+
+    # The lowest position is off.
+    soundboard = mixer.locator('[data-channel="soundboard"]')
+    soundboard.get_by_role("slider", name="Soundboard").fill("-61")
+    expect(soundboard).to_contain_text("Off")
+    expect(soundboard.get_by_role("slider", name="Soundboard")).to_have_attribute("aria-valuetext", "Off")
+    _wait_for_saved(e2e_state, MixerChannel.SOUNDBOARD, MixerChannelState(volume=0.0))
+    soundboard.get_by_role("button", name="Increase Soundboard volume").click()
+    expect(soundboard).to_contain_text("−60.0 dB")
+    _wait_for_saved(e2e_state, MixerChannel.SOUNDBOARD, MixerChannelState(volume=fader_gain(-60.0)))
 
     master_mute = mixer.get_by_role("switch", name="Mute Master")
     master_mute.click()
@@ -85,11 +106,11 @@ def test_mixer_card_saves_volume_and_mute(page: Page, e2e_state: E2EAppState) ->
     expect(master_mute).to_be_checked()
     _wait_for_saved(e2e_state, MixerChannel.MASTER, MixerChannelState(is_muted=True))
     # The other channels didn't change.
-    assert _channel_state(e2e_state, MixerChannel.SOUNDBOARD) == MixerChannelState()
+    assert _channel_state(e2e_state, MixerChannel.ENTRANCE_SOUND) == MixerChannelState()
 
     # The saved state is shown after a reload.
     page.reload()
-    expect(page.get_by_role("slider", name="TTS")).to_have_value("35")
+    expect(page.get_by_role("slider", name="TTS")).to_have_value("-7")
     expect(page.get_by_role("switch", name="Mute Master")).to_be_checked()
 
 
@@ -134,10 +155,10 @@ def test_the_overlay_follows_the_mixer_live(page: Page, e2e_state: E2EAppState) 
 
     # Changes reach the media while they play.
     page.goto("/admin/")
-    page.get_by_role("slider", name="TTS").fill("20")
-    _wait_for_media_volumes(overlay, [("tts", 0.16)])
-    page.get_by_role("slider", name="Master").fill("50")
-    _wait_for_media_volumes(overlay, [("tts", 0.08)])
+    page.get_by_role("slider", name="TTS").fill("-20")
+    _wait_for_media_volumes(overlay, [("tts", 0.8 * 0.1)])
+    page.get_by_role("slider", name="Master").fill("-6")
+    _wait_for_media_volumes(overlay, [("tts", 0.8 * 0.1 * fader_gain(-6.0))])
     page.get_by_role("switch", name="Mute TTS").click()
     _wait_for_media_volumes(overlay, [("tts", 0.0)])
 
@@ -145,7 +166,7 @@ def test_the_overlay_follows_the_mixer_live(page: Page, e2e_state: E2EAppState) 
     page.get_by_role("button", name="Test Master").click()
     expect(page.get_by_role("status").filter(has_text="Played a test tone for Master")).to_be_visible()
     overlay.wait_for_function("window.__tones === 1", polling=100)
-    _wait_for_gain(overlay, "master", 0.5)
+    _wait_for_gain(overlay, "master", fader_gain(-6.0))
 
 
 def test_the_tts_test_button_reads_out_a_sentence(page: Page, e2e_state: E2EAppState) -> None:
