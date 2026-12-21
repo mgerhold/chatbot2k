@@ -39,6 +39,11 @@ from chatbot2k.scripting_engine.event_data import format_field
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.value import NumberValue
+from chatbot2k.stage.animations import AnimationPhase
+from chatbot2k.stage.animations import parse_animation
+from chatbot2k.stage.assets import default_asset_resolver
+from chatbot2k.stage.script_effects import ElementRequest
+from chatbot2k.stage.templates import require_template
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import GiftSubsEvent
 from chatbot2k.twitch_events.models import ResubMessageEvent
@@ -265,6 +270,39 @@ async def test_texts_with_a_blocked_term_are_not_read_out_on_stream_either() -> 
     assert outcome == TtsSayOutcome.PLAYED
     entries: Final = [fake_events.live_effect_entry(effect) for effect in effects.recorded]
     assert [entry.title for entry in entries] == ["Not read out: blocked term", "Read out on stream"]
+
+
+@pytest.mark.asyncio
+async def test_overlay_effects_happen_through_the_live_effects_on_stream_and_are_listed() -> None:
+    live: Final = PreviewEffects()
+    effects: Final = RecordingEffects(live)
+    template: Final = require_template("alert")
+    request: Final = ElementRequest(
+        template=template,
+        root=template.root,
+        text="Hi",
+        enter=parse_animation("pop", AnimationPhase.ENTER),
+        exit=parse_animation("fade", AnimationPhase.EXIT),
+        layer_id=None,
+    )
+
+    handle: Final = await effects.stage.show(request)
+    sound: Final = default_asset_resolver().sounds()[0]
+    await effects.stage.play_sound(sound)
+    await effects.end_run()
+
+    # The live effects did it (here a preview, which records it), and the timeline lists it.
+    assert [type(effect).__name__ for effect in live.recorded] == [
+        "OverlayShowEffect",
+        "SoundEffect",
+        "OverlayHideEffect",
+    ]
+    entries: Final = [fake_events.live_effect_entry(effect) for effect in effects.recorded]
+    assert [entry.title for entry in entries] == [
+        "Shown on the overlay: the template 'alert'",
+        f"Played on the overlay: the sound '{sound.name}'",
+    ]
+    assert handle == "preview-1"
 
 
 @pytest.mark.asyncio

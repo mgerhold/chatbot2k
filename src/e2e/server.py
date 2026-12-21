@@ -294,6 +294,8 @@ class E2EAppState:
         self.meter_relay = MeterRelay()
         self.event_script_handler = None
         self.sent_chat_messages = []
+        # The elements of the last test's scripts (the overlays aren't reset, see `__init__`).
+        self.stage.elements.clear()
 
     def reconnect_overlays(self) -> None:
         """Ends the event streams of the connected overlays, as a restart of the server would; they reconnect."""

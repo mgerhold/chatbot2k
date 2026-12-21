@@ -673,7 +673,7 @@
       let stage = null;
       const stageReady = (
         window.StageRenderer
-          ? window.StageRenderer.start({ host: document.getElementById("stage"), preview: IS_PREVIEW })
+          ? window.StageRenderer.start({ host: document.getElementById("stage"), preview: IS_PREVIEW, connectMedia: connectVideo })
           : Promise.resolve({ renderer: null, error: "The renderer's script didn't load." })
       )
         .catch((error) => ({ renderer: null, error: String((error && error.message) || error) }))
@@ -683,6 +683,16 @@
           reportStatus();
           return started;
         });
+
+      // The sound of a video element: on the element's layer, in the mixer channel of the overlay's sounds. The
+      // preview stays silent.
+      function connectVideo(video, volume, layerId) {
+        if (IS_PREVIEW) {
+          video.muted = true;
+          return null;
+        }
+        return connectToMixer(video, "overlay", volume, layerId);
+      }
 
       function withStage(apply) {
         stageReady.then((started) => {
@@ -705,6 +715,7 @@
         isPreview: IS_PREVIEW,
         status: () => ({ renderer: stage ? stage.renderer : null, error: stage ? stage.error : null, clientId }),
         layers: () => (stage && stage.layers ? stage.layers.state : null),
+        elements: () => (stage && stage.elements ? stage.elements() : []),
       };
 
       // ---- SSE hookup with auto-reconnect ----
@@ -734,6 +745,12 @@
             } else if (data && data.stage_layers && typeof data.stage_layers === "object") {
               applyLayerAudio(data.stage_layers);
               withStage((started) => started.applyLayers(data.stage_layers));
+            } else if (data && data.element_show && typeof data.element_show === "object") {
+              withStage((started) => started.showElement(data.element_show));
+            } else if (data && data.element_hide && typeof data.element_hide === "object") {
+              withStage((started) => started.hideElement(data.element_hide.id, data.element_hide.exit));
+            } else if (data && Array.isArray(data.stage_elements)) {
+              withStage((started) => started.setElements(data.stage_elements));
             } else if (data && data.mixer && typeof data.mixer === "object") {
               applyMixer(data.mixer);
             } else if (data && typeof data.mixer_test === "string") {

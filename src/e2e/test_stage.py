@@ -167,3 +167,58 @@ def test_a_new_key_locks_out_the_old_url(
     assert old_url != e2e_state.overlay_url()
     assert page.request.get(old_url).status == 403
     assert page.request.get(e2e_state.overlay_url()).status == 200
+
+
+def test_a_template_shows_on_the_overlay_and_leaves_after_its_duration(page: Page, e2e_state: E2EAppState) -> None:
+    """#347: an element made from a built-in template (with a GIF and text) renders on the overlay, enters, and leaves
+    after its template's duration, timed by the server."""
+    overlay: Final = page.context.new_page()
+    _open_overlay(overlay, e2e_state)
+    page.goto("/admin/stage")
+
+    page.get_by_test_id("test-template").select_option("alert")
+    page.get_by_label("Text", exact=True).fill("Thanks for the follow!")
+    page.get_by_role("button", name="Show on the overlay").click()
+    expect(page.get_by_text("Showing “alert” on the overlay.")).to_be_visible()
+
+    # It's built (the sparkle GIF loaded), and its pop animation ends fully visible at full size.
+    overlay.wait_for_function(
+        "(() => { const e = window.overlayStage.elements(); "
+        + "return e.length === 1 && e[0].ready && e[0].alpha === 1 && e[0].scale === 1; })()",
+        polling=100,
+        timeout=5000,
+    )
+    element: Final = overlay.evaluate("window.overlayStage.elements()[0]")
+    assert element["template"] == "alert"
+    assert element["layerId"] is None
+    # The Stage page's preview shows it, too.
+    preview: Final = page.frame_locator("[data-testid='stage-preview']")
+    expect(preview.locator("canvas")).to_have_count(1)
+    expect(page.get_by_test_id("stage-elements")).to_have_attribute("data-showing-count", "1")
+
+    # 450 ms pop + 5 s, then it leaves (fade, 400 ms) and is removed.
+    overlay.wait_for_function("window.overlayStage.elements().length === 0", polling=100, timeout=9000)
+    _wait_until(lambda: e2e_state.stage.elements == {}, "The server still has the element")
+    expect(page.get_by_test_id("stage-elements")).to_have_attribute("data-showing-count", "0")
+
+
+def test_an_element_on_a_hidden_layer_is_hidden(page: Page, e2e_state: E2EAppState) -> None:
+    e2e_state.database.add_stage_layer("Alerts")
+    overlay: Final = page.context.new_page()
+    _open_overlay(overlay, e2e_state)
+    page.goto("/admin/stage")
+    layer_id: Final = load_stage_layers(e2e_state.database).layers[0].id
+
+    page.get_by_test_id("test-template").select_option("toast")
+    page.get_by_label("Layer", exact=True).select_option(str(layer_id))
+    page.get_by_role("button", name="Show on the overlay").click()
+    overlay.wait_for_function(
+        "(() => { const e = window.overlayStage.elements(); return e.length === 1 && e[0].ready; })()",
+        polling=100,
+        timeout=5000,
+    )
+    assert overlay.evaluate("window.overlayStage.elements()[0].layerId") == layer_id
+    assert overlay.evaluate("window.overlayStage.elements()[0].visible") is True
+
+    page.get_by_test_id("stage-layer").get_by_test_id("layer-visibility").click()
+    overlay.wait_for_function("window.overlayStage.elements()[0].visible === false", polling=100, timeout=5000)

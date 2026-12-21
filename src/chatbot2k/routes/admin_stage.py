@@ -6,6 +6,7 @@ Included in the admin router, so only the broadcaster can use it. The forms are 
 updated part of the page; without JavaScript they redirect back to the page.
 """
 
+import asyncio
 from typing import Annotated
 from typing import Final
 from typing import Optional
@@ -29,6 +30,16 @@ from chatbot2k.dependencies import get_templates
 from chatbot2k.mixer import MixerChannel
 from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import channel_label
+from chatbot2k.stage.animations import AnimationPhase
+from chatbot2k.stage.animations import UnknownAnimationError
+from chatbot2k.stage.animations import animation_names
+from chatbot2k.stage.animations import parse_animation
+from chatbot2k.stage.assets import default_asset_resolver
+from chatbot2k.stage.elements import ElementError
+from chatbot2k.stage.elements import find_element
+from chatbot2k.stage.elements import hide_element
+from chatbot2k.stage.elements import load_persistent_elements
+from chatbot2k.stage.elements import show_element
 from chatbot2k.stage.hub import OverlayStatus
 from chatbot2k.stage.layers import MAX_LAYER_NAME_LENGTH
 from chatbot2k.stage.layers import LayerError
@@ -43,12 +54,20 @@ from chatbot2k.stage.layers import update_layer
 from chatbot2k.stage.overlay_key import OVERLAY_KEY_PARAMETER
 from chatbot2k.stage.overlay_key import get_overlay_key
 from chatbot2k.stage.overlay_key import rotate_overlay_key
+from chatbot2k.stage.templates import BUILTIN_TEMPLATES
+from chatbot2k.stage.templates import MAX_TEXT_LENGTH
+from chatbot2k.stage.templates import TemplateError
+from chatbot2k.stage.templates import fill_template
+from chatbot2k.stage.templates import require_template
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminStageContext
 from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.template_contexts import StageElementRow
+from chatbot2k.types.template_contexts import StageElementsView
 from chatbot2k.types.template_contexts import StageLayerRow
 from chatbot2k.types.template_contexts import StageOverlayStatusView
 from chatbot2k.types.template_contexts import StageSoundRouteRow
+from chatbot2k.types.template_contexts import StageTemplateRow
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
 from chatbot2k.utils.htmx import close_dialogs
@@ -95,6 +114,12 @@ def sound_route_rows(state: StageLayersState) -> list[StageSoundRouteRow]:
             kind=kind.value,
             label=channel_label(MixerChannel(kind.value)),
             layer_id=state.sound_routes.get(kind),
+            help=(
+                "Sounds of scripts ('sound_play') and of videos in elements. Elements from scripts show on this layer, "
+                + "too, unless the script names another."
+                if kind == SoundKind.OVERLAY
+                else None
+            ),
         )
         for kind in SoundKind
     ]
@@ -107,6 +132,33 @@ def overlay_status_view(status: OverlayStatus) -> StageOverlayStatusView:
         renderers=renderers,
         is_rendering_unavailable=status.is_rendering_unavailable,
         renderer_errors=list(status.renderer_errors),
+    )
+
+
+def template_rows() -> list[StageTemplateRow]:
+    return [
+        StageTemplateRow(
+            name=template.name, description=template.description, duration_seconds=template.duration_ms / 1000.0
+        )
+        for template in BUILTIN_TEMPLATES
+    ]
+
+
+def elements_view(app_state: AppState) -> StageElementsView:
+    names: Final = {layer.id: layer.name for layer in load_stage_layers(app_state.database).layers}
+    persistent: Final = load_persistent_elements(app_state.database)
+    persistent_ids: Final = {element.id for element in persistent}
+    return StageElementsView(
+        persistent=[
+            StageElementRow(
+                id=element.id,
+                template=element.template,
+                text=element.text,
+                layer_name=None if element.layer_id is None else names.get(element.layer_id),
+            )
+            for element in persistent
+        ],
+        showing_count=sum(1 for element_id in app_state.stage.elements if element_id not in persistent_ids),
     )
 
 
@@ -131,6 +183,10 @@ async def admin_stage(
         layers=layer_rows(state),
         sound_routes=sound_route_rows(state),
         max_layer_name_length=MAX_LAYER_NAME_LENGTH,
+        templates=template_rows(),
+        enter_animations=animation_names(AnimationPhase.ENTER),
+        max_text_length=MAX_TEXT_LENGTH,
+        elements=elements_view(app_state),
     )
     response: Final = templates.TemplateResponse(request=request, name="admin/stage.html", context=context.model_dump())
     # The page contains the overlay's key.
@@ -359,3 +415,107 @@ async def rotate_stage_overlay_key(
             message="The old overlay URL no longer works. Paste the new URL into the browser source in OBS.",
         ),
     )
+
+
+# The test elements' timers (kept, so they aren't garbage-collected while they wait).
+_test_timers: Final[set[asyncio.Task[None]]] = set()
+
+
+async def _hide_later(app_state: AppState, element_id: str, seconds: float) -> None:
+    await asyncio.sleep(seconds)
+    shown: Final = find_element(app_state, element_id)
+    if shown is not None and not shown.is_persistent:
+        await hide_element(app_state, element_id)
+
+
+@router.get("/elements", name="admin_stage_elements")
+async def admin_stage_elements(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The elements on the overlay alone (reloaded whenever `admin_stage_status_changes` says so)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/stage_elements.html",
+        context={"elements": elements_view(app_state).model_dump()},
+    )
+
+
+@router.post("/elements/test", name="test_stage_template")
+async def test_stage_template(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    template: Annotated[str, Form()] = "",
+    text: Annotated[str, Form()] = "",
+    animation: Annotated[str, Form()] = "",
+    layer_id: Annotated[str, Form()] = "",
+) -> Response:
+    """Shows an element on the overlay like a script would, and lets it leave after its template's duration."""
+    try:
+        chosen: Final = require_template(template)
+        enter: Final = parse_animation(animation or chosen.enter, AnimationPhase.ENTER)
+        layer: Final = _layer_choice(app_state, layer_id)
+        shown: Final = await show_element(
+            app_state,
+            template=chosen,
+            root=fill_template(chosen, text, default_asset_resolver()),
+            text=text,
+            enter=enter,
+            exit=parse_animation(chosen.exit, AnimationPhase.EXIT),
+            layer_id=layer,
+        )
+    except (TemplateError, ElementError, UnknownAnimationError, LayerError) as error:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return htmx_error_response(str(error), status_code=422)
+    timer: Final = asyncio.create_task(_hide_later(app_state, shown.element.id, shown.remaining_seconds()))
+    _test_timers.add(timer)
+    timer.add_done_callback(_test_timers.discard)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_stage"), status_code=303)
+    connected: Final = app_state.stage.overlay_count(app_state.overlay_event_queues) > 0
+    toast: Final = (
+        Toast(kind=ToastKind.SUCCESS, message=f"Showing “{chosen.name}” on the overlay.")
+        if connected
+        else Toast(kind=ToastKind.WARNING, message="No overlay is connected, so it only shows in the preview.")
+    )
+    return trigger_toast(Response(status_code=204), toast)
+
+
+def _layer_choice(app_state: AppState, layer_id: str) -> Optional[int]:
+    """The test form's layer: '' for the layer of the overlay's sounds, else a layer's ID."""
+    if not layer_id:
+        route: Final = load_stage_layers(app_state.database).route(SoundKind.OVERLAY)
+        return None if route is None else route.id
+    try:
+        parsed: Final = int(layer_id)
+    except ValueError:
+        raise LayerError("This layer doesn't exist (any more).") from None
+    if load_stage_layers(app_state.database).layer(parsed) is None:
+        raise LayerError("This layer doesn't exist (any more).")
+    return parsed
+
+
+@router.post("/elements/{element_id}/remove", name="remove_stage_element")
+async def remove_stage_element(
+    element_id: str,
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """Removes a persistent element (it leaves with its exit animation)."""
+    removed: Final = await hide_element(app_state, element_id)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_stage"), status_code=303)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/stage_elements.html",
+        context={"elements": elements_view(app_state).model_dump()},
+    )
+    toast: Final = (
+        Toast(kind=ToastKind.SUCCESS, message="Element removed.")
+        if removed
+        else Toast(kind=ToastKind.INFO, message="This element was already gone.")
+    )
+    return trigger_toast(response, toast)

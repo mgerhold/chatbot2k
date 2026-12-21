@@ -4,6 +4,9 @@ from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.models.tts_event import TtsEvent
 from chatbot2k.models.tts_event import TtsStopEvent
 from chatbot2k.overlay_version import OverlayReconnectEvent
+from chatbot2k.stage.elements import ElementHideEvent
+from chatbot2k.stage.elements import ElementShowEvent
+from chatbot2k.stage.elements import StageElementsEvent
 from chatbot2k.stage.layers import StageLayersEvent
 from chatbot2k.stage.protocol import OverlayClientEvent
 
@@ -18,4 +21,7 @@ type OverlayEvent = (
     | OverlayReconnectEvent
     | OverlayClientEvent
     | StageLayersEvent
+    | ElementShowEvent
+    | ElementHideEvent
+    | StageElementsEvent
 )

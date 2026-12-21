@@ -131,19 +131,28 @@ Everything else under `/admin` stays with the broadcaster.
 
 ### Overlay and Audio Mixer
 
-The overlay (`/overlay`) is one browser source in OBS. It plays soundboard clips (also the clips of raid event
-actions), entrance sounds and TTS. It mixes the sound itself, so add it to OBS once and set its volume in the admin
-area: the **Mixer** in the live controls of the admin overview (broadcaster only) has a volume (0–100 %), a mute switch
-and a **Test** button (a short tone on the overlay) per channel:
+The overlay is one browser source in OBS (1920×1080). Its URL contains a secret key: copy it from the **Stage** page
+of the admin area (broadcaster only), which also explains the OBS setup and can generate a new key (the old URL stops
+working). The key is kept out of the bot's logs. The overlay shows elements from scripts (alerts made from templates,
+see [Overlay Functions](#overlay-functions)) with PixiJS, and plays soundboard clips (also the clips of raid event
+actions), entrance sounds, TTS and the scripts' sounds. On the Stage page you can add **layers**: each can be shown,
+hidden, reordered, muted and given a volume, and each kind of sound can be put on a layer (a hidden layer hides its
+elements and mutes its sounds). The page shows whether an overlay is connected and what it renders with, a small live
+preview, and a form to try the templates.
+
+The overlay mixes the sound itself, so add it to OBS once and set its volume in the admin area: the **Mixer** in the
+live controls of the admin overview (broadcaster only) has a volume (0–100 %), a mute switch and a **Test** button (a
+short tone on the overlay) per channel:
 
 | Channel | Plays |
 |---|---|
 | Soundboard | soundboard clips, from chat commands and raid event actions |
 | Entrance sounds | entrance sounds |
 | TTS | texts read out by `'tts_say'` |
+| Overlay | sounds of scripts (`'sound_play'`) and of videos in elements |
 | Master | everything |
 
-A sound's volume is master × channel × clip (only soundboard clips have a volume of their own, set on the
+A sound's volume is master × channel × layer × clip (only soundboard clips have a volume of their own, set on the
 **Soundboard** page). Changes are saved and apply right away, also to sounds that are playing. The overlay uses the Web
 Audio API. In a normal browser (not OBS), it can only play sound after you have clicked the page once.
 
@@ -657,6 +666,39 @@ PRINT 'date'('%Y-%m-%d');             // 2026-01-02
 
 - **`'chat_send'(text)`** – Sends a chat message right away (before the script's output). Returns `''`. A script
   can send at most 5 messages this way.
+
+#### Overlay Functions
+
+Scripts show **elements** on the overlay, made from **templates**, and play sounds. Without a connected overlay, these
+functions work, but nothing shows or plays (`'overlay_connected'()` tells). The built-in templates are `alert` (a card
+at the top with a sparkle), `banner` (along the bottom edge), `toast` (top right) and `big-text` (in the middle); the
+Stage page shows them with their durations and lets you try them. The animations are `fade`, `pop`, `shake`, `none`
+and `slide-in`/`slide-out` (from or to the left; also `-left`, `-right`, `-top`, `-bottom`, e.g. `slide-in-top`).
+
+- **`'overlay_show'(template)`**, **`(template, text)`**, **`(template, text, animation)`**,
+  **`(template, text, animation, layer)`** – Shows an element and returns its **handle** right away (without waiting
+  for the animation). The text replaces `{text}` in the template. Without an animation (or with `''`), it enters with
+  the template's. Without a layer, it shows on the layer the "Overlay" sounds are put on (Stage page), or above every
+  layer. The element **leaves when the script ends** (with the template's exit animation), unless it is persistent.
+- **`'overlay_wait'(handle)`**, **`(handle, milliseconds)`** – Waits until the element has entered and then shown for
+  its template's duration (or the milliseconds given). Returns `'true'`, or `'false'` right away if it doesn't show.
+  The bot times this itself (the overlay doesn't report back), and it doesn't count against the script timeout.
+- **`'overlay_hide'(handle)`**, **`(handle, animation)`** – Lets the element leave. Returns `'true'`, or `'false'`
+  if it doesn't show (any more).
+- **`'overlay_persist'(handle)`** – Keeps the element after the script has ended, also when the bot restarts, until a
+  script hides it or it is removed on the Stage page. Returns `'true'` or `'false'`.
+- **`'overlay_connected'()`** – `'true'` if an overlay is connected (the Stage page's preview doesn't count).
+- **`'sound_play'(sound)`** – Plays a sound (`'chime'` or `'pop'`) in the mixer channel "Overlay". Returns `''`.
+
+```
+// An event script for follows
+LET card = 'overlay_show'('alert', 'Thanks for the follow, ' + 'event_user'() + '!');
+PRINT 'sound_play'('chime');
+LET shown = 'overlay_wait'(card);   // the alert's 5 seconds; it leaves when the script ends
+```
+
+In test runs, the result lists what would show and play, without waiting; fake events run on stream and replays
+show and play for real.
 
 #### Text Functions
 

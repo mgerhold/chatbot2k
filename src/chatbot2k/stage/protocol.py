@@ -3,9 +3,15 @@
 Server -> overlay, on the event stream (`/overlay/events?key=...`), each a JSON object with one top-level key:
 
 - When an overlay connects, in this order: `overlay_version` (#382), `overlay_client` (`OverlayClientEvent`), `mixer`
-  (#392), `stage_layers` (`chatbot2k.stage.layers.StageLayersEvent`). Changes made from then on follow as they
-  happen. The overlay keeps no state of its own: what it needs after a reload, the server sends again.
+  (#392), `stage_layers` (`chatbot2k.stage.layers.StageLayersEvent`), `stage_elements` (the persistent elements,
+  `chatbot2k.stage.elements.StageElementsEvent`). Changes made from then on follow as they happen. The overlay keeps
+  no state of its own: what it needs after a reload, the server sends again.
 - `stage_layers` again whenever a layer or a sound route changes (the whole state).
+- `element_show` (`chatbot2k.stage.elements.ElementShowEvent`): a new element, with its tree (`chatbot2k.stage.
+  templates`), its layer and its enter animation. `element_hide` (`ElementHideEvent`): it leaves with its exit
+  animation and is removed afterwards. Animations come with their duration (`chatbot2k.stage.animations`), which the
+  overlay keeps exactly.
+- Sounds of `'sound_play'` come as `clip_url` messages with the sound kind `overlay`, like soundboard clips.
 
 Overlay -> server:
 

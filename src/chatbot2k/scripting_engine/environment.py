@@ -24,6 +24,8 @@ from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.scripting_engine.event_data import EventContext
 from chatbot2k.scripting_engine.stores import BasicPersistentStore
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
+from chatbot2k.stage.script_effects import StageEffects
+from chatbot2k.stage.script_effects import UnavailableStageEffects
 from chatbot2k.tts.types import TtsLanguage
 
 # How many chat messages one script run may send with 'chat_send', so that a loop can't flood the chat.
@@ -70,6 +72,18 @@ class Effects(ABC):
     @abstractmethod
     async def request_review(self, text: str) -> ReviewDecision:
         """Asks a moderator whether the text may be used, and waits for the decision."""
+
+    @property
+    def stage(self) -> StageEffects:
+        """The overlay (#347): elements and sounds. Not available unless an implementation provides it."""
+        return _UNAVAILABLE_STAGE
+
+    async def end_run(self) -> None:
+        """The script run has ended (also if it failed): e.g. its elements on the overlay leave."""
+        await self.stage.end_run()
+
+
+_UNAVAILABLE_STAGE: Final = UnavailableStageEffects()
 
 
 @final

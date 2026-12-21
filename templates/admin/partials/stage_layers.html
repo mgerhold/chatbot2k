@@ -108,7 +108,7 @@
             <div class="field">
                 <label for="route-{{ route.kind }}">{{ route.label }}</label>
                 <div class="select-wrapper">
-                    <select class="input" id="route-{{ route.kind }}" name="layer_id" data-testid="sound-route">
+                    <select class="input" id="route-{{ route.kind }}" name="layer_id" data-testid="sound-route"{% if route.help %} aria-describedby="route-{{ route.kind }}-help"{% endif %}>
                         <option value=""{% if route.layer_id is none %} selected{% endif %}>No layer</option>
                         {%- for layer in layers %}
                         <option value="{{ layer.id }}"{% if route.layer_id == layer.id %} selected{% endif %}>{{ layer.name }}</option>
@@ -116,6 +116,7 @@
                     </select>
                     {{ icon("chevron", size="sm") }}
                 </div>
+                {%- if route.help %}<p class="field-help" id="route-{{ route.kind }}-help">{{ route.help }}</p>{% endif %}
             </div>
             <noscript>{{ button("Save", type="submit") }}</noscript>
         </form>

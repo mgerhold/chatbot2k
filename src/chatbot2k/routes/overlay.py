@@ -28,6 +28,8 @@ from chatbot2k.mixer import load_mixer_state
 from chatbot2k.overlay_version import OverlayReconnectEvent
 from chatbot2k.overlay_version import OverlayVersionEvent
 from chatbot2k.overlay_version import get_overlay_version
+from chatbot2k.stage.elements import StageElementsEvent
+from chatbot2k.stage.elements import load_persistent_elements
 from chatbot2k.stage.layers import StageLayersEvent
 from chatbot2k.stage.layers import load_stage_layers
 from chatbot2k.stage.overlay_key import OVERLAY_KEY_PARAMETER
@@ -115,6 +117,8 @@ async def overlay_events(
             yield sse_encode(OverlayClientEvent(overlay_client=uuid)).encode("utf-8")
             yield sse_encode(MixerEvent(mixer=load_mixer_state(app_state.database))).encode("utf-8")
             yield sse_encode(StageLayersEvent(stage_layers=load_stage_layers(app_state.database))).encode("utf-8")
+            persistent: Final = load_persistent_elements(app_state.database)
+            yield sse_encode(StageElementsEvent(stage_elements=persistent)).encode("utf-8")
             while True:
                 if app_state.is_shutting_down.is_set() or await request.is_disconnected():
                     break

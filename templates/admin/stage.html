@@ -1,5 +1,7 @@
 {% extends "admin/base.html" %}
 {% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import text_field %}
 
 {#- The Stage page (#346): the overlay URL (with its secret key) and the OBS setup, the connected overlays, a live
     preview, and the layers with their sound routes. The mixer, and later the assets, alerts and widgets, belong here
@@ -30,6 +32,58 @@
     <div id="stage-layers">
         {% include "admin/partials/stage_layers.html" %}
     </div>
+
+    <section class="card flex flex-col gap-4" aria-labelledby="stage-elements-heading">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h3" id="stage-elements-heading">Elements</h2>
+            <p class="text-small text-fg-secondary">Scripts show elements made from templates with
+                <code>'overlay_show'(template, text, animation)</code>. Try a template here: it shows on the overlay
+                (and in the preview) for its duration, then leaves.</p>
+        </div>
+        <form class="grid gap-3 md:grid-cols-2" method="post" action="{{ request.app.url_path_for('test_stage_template') }}"
+              hx-post="{{ request.app.url_path_for('test_stage_template') }}" hx-swap="none" data-testid="stage-template-test">
+            <div class="field">
+                <label for="test-template">Template</label>
+                <div class="select-wrapper">
+                    <select class="input" id="test-template" name="template" data-testid="test-template">
+                        {%- for template in templates %}
+                        <option value="{{ template.name }}">{{ template.name }} ({{ template.duration_seconds | round(1) }} s): {{ template.description }}</option>
+                        {%- endfor %}
+                    </select>
+                    {{ icon("chevron", size="sm") }}
+                </div>
+            </div>
+            {{ text_field("text", "Text", value="Thanks for the follow!", id="test-text",
+                          attrs={"maxlength": max_text_length, "autocomplete": "off"}) }}
+            <div class="field">
+                <label for="test-animation">Enter animation</label>
+                <div class="select-wrapper">
+                    <select class="input" id="test-animation" name="animation">
+                        <option value="" selected>The template's</option>
+                        {%- for name in enter_animations %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+                    </select>
+                    {{ icon("chevron", size="sm") }}
+                </div>
+            </div>
+            <div class="field">
+                <label for="test-layer">Layer</label>
+                <div class="select-wrapper">
+                    <select class="input" id="test-layer" name="layer_id">
+                        <option value="" selected>Where the overlay's sounds go</option>
+                        {%- for layer in layers %}<option value="{{ layer.id }}">{{ layer.name }}</option>{% endfor %}
+                    </select>
+                    {{ icon("chevron", size="sm") }}
+                </div>
+            </div>
+            <div class="md:col-span-2">{{ button("Show on the overlay", variant="primary", type="submit", icon="play") }}</div>
+        </form>
+        {#- Reloaded whenever the status reloads (an element showing or leaving notifies it, too): one event stream
+            for both. -#}
+        <div id="stage-elements" hx-get="{{ request.app.url_path_for('admin_stage_elements') }}"
+             hx-trigger="live-reload from:#stage-status" hx-swap="innerHTML">
+            {% include "admin/partials/stage_elements.html" %}
+        </div>
+    </section>
 
     <section class="card flex flex-col gap-3" aria-labelledby="stage-more-heading">
         <h2 class="text-h3" id="stage-more-heading">More for the overlay</h2>

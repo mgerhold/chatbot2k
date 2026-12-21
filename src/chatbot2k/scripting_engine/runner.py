@@ -111,6 +111,8 @@ async def run_script(
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+        # E.g. the run's elements on the overlay leave (scripts it called share its effects).
+        await environment.effects.end_run()
 
 
 @final
