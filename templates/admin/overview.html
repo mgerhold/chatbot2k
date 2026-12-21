@@ -69,7 +69,7 @@
                         data-channel="{{ channel.channel }}">
                         {{ volume_control(channel.volume, label="mixer-" ~ channel.channel, name=channel.label,
                                           save_url=request.app.url_path_for("set_mixer_channel_volume", channel=channel.channel),
-                                          save_while_dragging=True) }}
+                                          save_while_dragging=True, max_db=6) }}
                         {#- Level meter (#385): RMS as the bar, peak as the marker; filled in by mixer-meters.js. -#}
                         {{ level_meter({"data-level-meter": channel.channel, "data-testid": "level-meter"}) }}
                         <div class="flex items-center gap-3">
@@ -77,7 +77,7 @@
                                 {{ switch("is_muted", "Mute", checked=channel.is_muted, id="mixer-mute-" ~ channel.channel,
                                           status="Muted" if channel.is_muted else "Not muted",
                                           attrs={"data-mixer-mute": "", "aria-label": "Mute " ~ channel.label,
-                                                 "data-url": request.app.url_path_for("set_mixer_channel_muted", channel=channel.channel)}) }}
+                                                 "data-url": request.app.url_path_for("set_mixer_channel", channel=channel.channel)}) }}
                             </div>
                             {{ button("Test", icon="play",
                                       attrs={"aria-label": "Test " ~ channel.label, "hx-swap": "none",

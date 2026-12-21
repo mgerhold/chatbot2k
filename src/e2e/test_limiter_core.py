@@ -114,16 +114,16 @@ def test_below_the_ceiling_the_sound_passes_unchanged_but_delayed(page: Page) ->
         assert abs(output[0][i] - signal[0][i - delay]) < 1e-6, i
 
 
-def test_the_input_gain_drives_quiet_sounds_up_to_the_ceiling(page: Page) -> None:
-    # A sine at −12 dBFS with +12 dB input gain: 0 dBFS into a limiter at −3 dBFS.
+def test_the_output_gain_applies_after_limiting(page: Page) -> None:
+    # A sine at 0 dBFS, limited to −12 dBFS, then +6 dB output gain: −6 dBFS.
     _, output = _render(
         page,
-        signal="0.25 * Math.sin(2 * Math.PI * 500 * i / sampleRate)",
-        settings={"enabled": True, "ceilingDb": -3.0, "inputGainDb": 12.0},
+        signal="Math.sin(2 * Math.PI * 500 * i / sampleRate)",
+        settings={"enabled": True, "ceilingDb": -12.0, "outputGainDb": 6.0},
     )
 
     steady: Final = output[0][int(0.05 * _SAMPLE_RATE) :]
-    assert abs(max(abs(sample) for sample in steady) - _amplitude(-3.0)) < 0.005
+    assert abs(max(abs(sample) for sample in steady) - _amplitude(-6.0)) < 0.005
 
 
 def test_both_channels_get_the_same_gain(page: Page) -> None:

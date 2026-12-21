@@ -23,7 +23,6 @@ from fastapi import Depends
 from fastapi import HTTPException
 from pydantic import BaseModel
 from pydantic import ConfigDict
-from pydantic import Field
 from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
@@ -70,22 +69,52 @@ def mixer_channel_controls(database: Database) -> list[MixerChannelControl]:
         MixerChannelControl(
             channel=channel.value,
             label=channel_label(channel),
+            input_gain_db=state.channel(channel).input_gain_db,
             volume=state.channel(channel).volume,
             is_muted=state.channel(channel).is_muted,
-            limiter=state.limiters[channel],
+            is_soloed=state.channel(channel).is_soloed,
+            limiter=state.channel(channel).limiter,
         )
         for channel in (MixerChannel.SOUNDBOARD, MixerChannel.ENTRANCE_SOUND, MixerChannel.TTS, MixerChannel.MASTER)
     ]
 
 
+def _unprocessable(error: ValidationError | ValueError) -> HTTPException:
+    if isinstance(error, ValidationError):
+        return HTTPException(status_code=422, detail=error.errors(include_url=False, include_input=False))
+    return HTTPException(status_code=422, detail=str(error))
+
+
+@final
+class _SetChannelRequest(BaseModel):
+    """The settings of a channel strip to change (the others stay). The ranges are those of `MixerChannelState`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_gain_db: Optional[float] = None
+    # The fader, as linear gain.
+    volume: Optional[float] = None
+    is_muted: Optional[bool] = None
+    is_soloed: Optional[bool] = None
+
+
+@router.post("/{channel}", name="set_mixer_channel")
+async def set_mixer_channel(
+    channel: MixerChannel,
+    request_data: _SetChannelRequest,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> Response:
+    """Changes the input gain, fader, mute or solo of a channel (the master has no input gain and no solo)."""
+    try:
+        await update_mixer_channel(app_state, channel, request_data.model_dump(exclude_none=True))
+    except (ValidationError, ValueError) as error:
+        raise _unprocessable(error) from error
+    return Response(status_code=200)
+
+
 @final
 class _SetVolumeRequest(BaseModel):
-    volume: float = Field(ge=0.0, le=1.0)
-
-
-@final
-class _SetMutedRequest(BaseModel):
-    is_muted: bool
+    volume: float
 
 
 @router.post("/{channel}/volume", name="set_mixer_channel_volume")
@@ -94,19 +123,12 @@ async def set_mixer_channel_volume(
     request_data: _SetVolumeRequest,
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> Response:
-    """Saves the volume of a channel (0.0–1.0). Sent by the volume control (`frontend/components/clip-player.js`)."""
-    await update_mixer_channel(app_state, channel, volume=request_data.volume)
-    return Response(status_code=200)
-
-
-@router.post("/{channel}/muted", name="set_mixer_channel_muted")
-async def set_mixer_channel_muted(
-    channel: MixerChannel,
-    request_data: _SetMutedRequest,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-) -> Response:
-    """Mutes or unmutes a channel. Sent by the mute switch (`frontend/components/mixer.js`)."""
-    await update_mixer_channel(app_state, channel, is_muted=request_data.is_muted)
+    """Saves the fader of a channel (linear gain). Sent by the volume control (`frontend/components/clip-player.js`),
+    which sends `{"volume": ...}` only."""
+    try:
+        await update_mixer_channel(app_state, channel, {"volume": request_data.volume})
+    except ValidationError as error:
+        raise _unprocessable(error) from error
     return Response(status_code=200)
 
 
@@ -116,9 +138,9 @@ class _SetLimiterRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    is_enabled: Optional[bool] = None
+    is_bypassed: Optional[bool] = None
     ceiling_db: Optional[float] = None
-    input_gain_db: Optional[float] = None
+    output_gain_db: Optional[float] = None
     release_ms: Optional[float] = None
     lookahead_ms: Optional[float] = None
 
@@ -129,12 +151,12 @@ async def set_mixer_channel_limiter(
     request_data: _SetLimiterRequest,
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> Response:
-    """Changes settings of a channel's limiter (#386). Sent by the limiter section of the mixer card
+    """Changes settings of a channel's limiter (#386). Sent by the limiter's settings
     (`frontend/components/limiter.js`)."""
     try:
         await update_limiter(app_state, channel, request_data.model_dump(exclude_none=True))
     except ValidationError as error:
-        raise HTTPException(status_code=422, detail=error.errors(include_url=False, include_input=False)) from error
+        raise _unprocessable(error) from error
     return Response(status_code=200)
 
 
@@ -224,11 +246,11 @@ async def test_mixer_channel(
     for event in test_sound.events:
         await app_state.publish_overlay_event(event)
     state: Final = load_mixer_state(app_state.database)
-    is_silent: Final = state.channel(channel).is_muted or (channel != MixerChannel.MASTER and state.master.is_muted)
+    is_silent: Final = state.is_silenced(channel)
     message: Final = (
         (f"{test_sound.fallback_reason} " if test_sound.fallback_reason is not None else "")
         + f"Played {test_sound.description} on the overlay."
-        + (" It's muted, so you won't hear it." if is_silent else "")
+        + (" It's muted (or another channel is soloed), so you won't hear it." if is_silent else "")
     )
     return trigger_toast(
         response,

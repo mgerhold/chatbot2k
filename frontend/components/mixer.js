@@ -1,4 +1,4 @@
-// Mute switches of the audio mixer (admin overview). The volume sliders are volume controls (clip-player.js), and
+// Mute switches of the audio mixer (admin overview; they post `{is_muted}` to the channel's URL). The volume sliders are volume controls (clip-player.js), and
 // the test buttons post with htmx.
 //
 // A switch shows the requested state right away. If saving fails, it goes back and shows the error (and a toast).

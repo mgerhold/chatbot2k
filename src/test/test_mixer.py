@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlmodel import SQLModel
 
 from chatbot2k.channel_connection import ChannelConnectionManager
@@ -24,6 +25,7 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.entrance_sounds import EntranceSoundHandler
+from chatbot2k.mixer import MAX_VOLUME
 from chatbot2k.mixer import LimiterSettings
 from chatbot2k.mixer import MixerChannel
 from chatbot2k.mixer import MixerChannelState
@@ -150,44 +152,88 @@ def _drain(queue: asyncio.Queue[OverlayEvent]) -> list[OverlayEvent]:
 # --- Saving ---------------------------------------------------------------------------------------------------------
 
 
-def test_channels_that_were_never_changed_are_at_full_volume(app_state: _AppState) -> None:
+def test_channels_that_were_never_changed_are_at_0_db_with_their_effects_bypassed(app_state: _AppState) -> None:
     state: Final = load_mixer_state(app_state.database)
 
-    assert state.master == MixerChannelState(volume=1.0, is_muted=False)
-    assert set(state.kinds) == set(SoundKind)
-    assert all(channel == MixerChannelState(volume=1.0, is_muted=False) for channel in state.kinds.values())
+    assert set(state.channels) == set(MixerChannel)
+    for channel in MixerChannel:
+        assert state.channel(channel) == MixerChannelState(
+            input_gain_db=0.0, volume=1.0, is_muted=False, is_soloed=False, effects=(LimiterSettings(),)
+        )
+        assert state.channel(channel).limiter.is_bypassed
 
 
 def test_a_saved_channel_is_loaded_again(app_state: _AppState) -> None:
     app_state.database.store_mixer_channel_setting(channel="tts", volume=0.4, is_muted=True)
-    app_state.database.store_mixer_channel_setting(channel="tts", volume=0.3, is_muted=True)
+    app_state.database.store_mixer_channel_setting(
+        channel="tts", volume=1.5, is_muted=True, input_gain_db=-3.0, is_soloed=True
+    )
 
     state: Final = load_mixer_state(app_state.database)
 
-    assert state.kinds[SoundKind.TTS] == MixerChannelState(volume=0.3, is_muted=True)
-    assert state.kinds[SoundKind.SOUNDBOARD] == MixerChannelState()
-    assert state.master == MixerChannelState()
+    assert state.channel(MixerChannel.TTS) == MixerChannelState(
+        input_gain_db=-3.0, volume=1.5, is_muted=True, is_soloed=True
+    )
+    assert state.channel(MixerChannel.SOUNDBOARD) == MixerChannelState()
+    assert state.channel(MixerChannel.MASTER) == MixerChannelState()
 
 
-def test_the_database_refuses_volumes_out_of_range(app_state: _AppState) -> None:
-    with pytest.raises(ValueError, match="between 0.0 and 1.0"):
-        app_state.database.store_mixer_channel_setting(channel="tts", volume=1.5, is_muted=False)
-
-
-def test_changing_the_volume_keeps_the_mute_switch_and_tells_the_overlays(app_state: _AppState) -> None:
+def test_changing_the_volume_keeps_the_other_settings_and_tells_the_overlays(app_state: _AppState) -> None:
     queue: Final = app_state.connect_overlay()
 
     async def _change() -> None:
-        await update_mixer_channel(app_state, MixerChannel.MASTER, is_muted=True)  # type: ignore[arg-type]
-        await update_mixer_channel(app_state, MixerChannel.MASTER, volume=0.5)  # type: ignore[arg-type]
+        await update_mixer_channel(app_state, MixerChannel.TTS, {"is_muted": True, "input_gain_db": 6.0})  # type: ignore[arg-type]
+        await update_mixer_channel(app_state, MixerChannel.TTS, {"volume": 0.5})  # type: ignore[arg-type]
 
     asyncio.run(_change())
 
     state: Final = load_mixer_state(app_state.database)
-    assert state.master == MixerChannelState(volume=0.5, is_muted=True)
+    assert state.channel(MixerChannel.TTS) == MixerChannelState(input_gain_db=6.0, volume=0.5, is_muted=True)
     events: Final = _drain(queue)
     assert len(events) == 2
     assert events[-1] == MixerEvent(mixer=state)
+
+
+def test_the_fader_goes_up_to_6_db() -> None:
+    assert MixerChannelState(volume=MAX_VOLUME).volume == pytest.approx(10 ** (6 / 20))  # pyright: ignore[reportUnknownMemberType]
+    with pytest.raises(ValidationError):
+        MixerChannelState(volume=MAX_VOLUME + 0.01)
+
+
+def test_the_effects_must_fill_the_slots() -> None:
+    with pytest.raises(ValidationError, match="slots"):
+        MixerChannelState(effects=())
+
+
+@pytest.mark.parametrize("changes", [{"input_gain_db": 3.0}, {"is_soloed": True}])
+def test_the_master_has_no_input_gain_and_no_solo(app_state: _AppState, changes: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="no input gain and no solo"):
+        asyncio.run(update_mixer_channel(app_state, MixerChannel.MASTER, changes))  # type: ignore[arg-type]
+
+
+def test_solo_silences_the_other_channels_but_not_the_master() -> None:
+    state: Final = MixerState(
+        channels={
+            MixerChannel.MASTER: MixerChannelState(),
+            MixerChannel.SOUNDBOARD: MixerChannelState(is_soloed=True),
+            MixerChannel.ENTRANCE_SOUND: MixerChannelState(),
+            MixerChannel.TTS: MixerChannelState(is_soloed=True, is_muted=True),
+        }
+    )
+
+    assert state.is_any_soloed
+    assert not state.is_silenced(MixerChannel.MASTER)
+    assert not state.is_silenced(MixerChannel.SOUNDBOARD)
+    assert state.is_silenced(MixerChannel.ENTRANCE_SOUND)
+    # Mute wins over solo.
+    assert state.is_silenced(MixerChannel.TTS)
+
+
+def test_a_muted_master_silences_everything() -> None:
+    state: Final = MixerState(channels={MixerChannel.MASTER: MixerChannelState(is_muted=True)})
+
+    assert all(state.is_silenced(channel) for channel in MixerChannel)
+    assert not MixerState().is_any_soloed
 
 
 # --- Overlay events -------------------------------------------------------------------------------------------------
@@ -195,33 +241,39 @@ def test_changing_the_volume_keeps_the_mute_switch_and_tells_the_overlays(app_st
 
 def test_the_mixer_event_is_what_the_overlay_reads() -> None:
     state: Final = MixerState(
-        master=MixerChannelState(volume=0.8),
-        kinds={
-            SoundKind.SOUNDBOARD: MixerChannelState(),
-            SoundKind.ENTRANCE_SOUND: MixerChannelState(),
-            SoundKind.TTS: MixerChannelState(volume=0.25, is_muted=True),
-        },
+        channels={
+            MixerChannel.MASTER: MixerChannelState(volume=0.8),
+            MixerChannel.TTS: MixerChannelState(input_gain_db=-6.0, volume=0.25, is_muted=True, is_soloed=True),
+        }
     )
     data: Final = json.loads(MixerEvent(mixer=state).model_dump_json())
 
+    limiter: Final = {
+        "type": "limiter",
+        "is_bypassed": True,
+        "ceiling_db": -1.0,
+        "output_gain_db": 0.0,
+        "release_ms": 100.0,
+        "lookahead_ms": 5.0,
+    }
     assert data == {
         "mixer": {
-            "master": {"volume": 0.8, "is_muted": False},
-            "kinds": {
-                "soundboard": {"volume": 1.0, "is_muted": False},
-                "entrance_sound": {"volume": 1.0, "is_muted": False},
-                "tts": {"volume": 0.25, "is_muted": True},
-            },
-            "limiters": {
-                channel: {
-                    "is_enabled": False,
-                    "ceiling_db": -1.0,
+            "channels": {
+                "master": {
                     "input_gain_db": 0.0,
-                    "release_ms": 100.0,
-                    "lookahead_ms": 5.0,
-                }
-                for channel in ("master", "soundboard", "entrance_sound", "tts")
-            },
+                    "volume": 0.8,
+                    "is_muted": False,
+                    "is_soloed": False,
+                    "effects": [limiter],
+                },
+                "tts": {
+                    "input_gain_db": -6.0,
+                    "volume": 0.25,
+                    "is_muted": True,
+                    "is_soloed": True,
+                    "effects": [limiter],
+                },
+            }
         }
     }
     assert json.loads(MixerTestEvent(mixer_test=MixerChannel.TTS).model_dump_json()) == {"mixer_test": "tts"}
@@ -272,33 +324,40 @@ def test_an_overlay_that_connects_gets_the_version_and_then_the_current_mixer_st
 def test_setting_a_volume_saves_it_and_tells_the_overlays(app_state: _AppState) -> None:
     queue: Final = app_state.connect_overlay()
 
-    response: Final = _make_client(app_state).post("/admin/mixer/tts/volume", json={"volume": 0.35})
+    response: Final = _make_client(app_state).post("/admin/mixer/tts/volume", json={"volume": 1.5})
 
     assert response.status_code == 200
     state: Final = load_mixer_state(app_state.database)
-    assert state.kinds[SoundKind.TTS] == MixerChannelState(volume=0.35)
+    assert state.channel(MixerChannel.TTS) == MixerChannelState(volume=1.5)
     assert _drain(queue) == [MixerEvent(mixer=state)]
 
 
-def test_muting_a_channel_saves_it_and_tells_the_overlays(app_state: _AppState) -> None:
+def test_changing_a_channel_saves_it_and_tells_the_overlays(app_state: _AppState) -> None:
     queue: Final = app_state.connect_overlay()
     client: Final = _make_client(app_state)
 
     assert client.post("/admin/mixer/master/volume", json={"volume": 0.7}).status_code == 200
-    assert client.post("/admin/mixer/master/muted", json={"is_muted": True}).status_code == 200
+    assert client.post("/admin/mixer/master", json={"is_muted": True}).status_code == 200
+    assert client.post("/admin/mixer/tts", json={"input_gain_db": -4.5, "is_soloed": True}).status_code == 200
 
     state: Final = load_mixer_state(app_state.database)
-    assert state.master == MixerChannelState(volume=0.7, is_muted=True)
+    assert state.channel(MixerChannel.MASTER) == MixerChannelState(volume=0.7, is_muted=True)
+    assert state.channel(MixerChannel.TTS) == MixerChannelState(input_gain_db=-4.5, is_soloed=True)
     assert _drain(queue)[-1] == MixerEvent(mixer=state)
 
 
 @pytest.mark.parametrize(
     ("path", "body"),
     [
-        ("/admin/mixer/tts/volume", {"volume": 1.01}),
+        ("/admin/mixer/tts/volume", {"volume": 2.0}),
         ("/admin/mixer/tts/volume", {"volume": -0.1}),
         ("/admin/mixer/alerts/volume", {"volume": 0.5}),
-        ("/admin/mixer/tts/muted", {"is_muted": "maybe"}),
+        ("/admin/mixer/tts", {"is_muted": "maybe"}),
+        ("/admin/mixer/tts", {"input_gain_db": 24.5}),
+        ("/admin/mixer/tts", {"input_gain_db": -24.5}),
+        ("/admin/mixer/tts", {"pan": 0.5}),
+        ("/admin/mixer/master", {"is_soloed": True}),
+        ("/admin/mixer/master", {"input_gain_db": 1.0}),
     ],
 )
 def test_invalid_changes_are_refused(app_state: _AppState, path: str, body: dict[str, object]) -> None:
@@ -409,6 +468,17 @@ def test_the_test_button_says_when_the_channel_is_muted(app_state: _AppState) ->
     assert "muted" in toast["message"]
 
 
+def test_the_test_button_says_when_another_channel_is_soloed(app_state: _AppState) -> None:
+    app_state.connect_overlay()
+    app_state.database.store_mixer_channel_setting(channel="soundboard", volume=1.0, is_muted=False, is_soloed=True)
+
+    response: Final = _make_client(app_state).post("/admin/mixer/tts/test", headers=_HTMX)
+
+    toast: Final = json.loads(response.headers["HX-Trigger"])["toast"]
+    assert toast["kind"] == "warning"
+    assert "soloed" in toast["message"]
+
+
 def test_the_test_button_says_when_no_overlay_is_connected(app_state: _AppState) -> None:
     response: Final = _make_client(app_state).post("/admin/mixer/soundboard/test", headers=_HTMX)
 
@@ -430,34 +500,39 @@ def test_the_overview_shows_the_mixer(app_state: _AppState) -> None:
     assert 'value="-7.0"' in response.text
     assert "−7.0 dB" in response.text
     assert 'data-save-url="/admin/mixer/tts/volume"' in response.text
+    # The faders go up to +6 dB.
+    assert 'max="6"' in response.text
     assert 'hx-post="/admin/mixer/master/test"' in response.text
     assert 'id="mixer-mute-tts" name="is_muted" checked' in response.text
+    assert 'data-url="/admin/mixer/tts"' in response.text
 
 
 # --- Limiters (#386) ------------------------------------------------------------------------------------------------
 
 
-def test_limiters_are_off_until_changed(app_state: _AppState) -> None:
-    assert load_mixer_state(app_state.database).limiters == {channel: LimiterSettings() for channel in MixerChannel}
+def test_limiters_are_bypassed_until_changed(app_state: _AppState) -> None:
+    state: Final = load_mixer_state(app_state.database)
+
+    assert all(state.channel(channel).limiter == LimiterSettings(is_bypassed=True) for channel in MixerChannel)
 
 
 def test_changing_a_limiter_saves_it_and_tells_the_overlays(app_state: _AppState) -> None:
     queue: Final = app_state.connect_overlay()
     client: Final = _make_client(app_state)
 
-    response: Final = client.post("/admin/mixer/tts/limiter", json={"is_enabled": True, "ceiling_db": -6.0})
+    response: Final = client.post("/admin/mixer/tts/limiter", json={"is_bypassed": False, "ceiling_db": -6.0})
     assert response.status_code == 200
     # Only the changed settings change.
-    client.post("/admin/mixer/tts/limiter", json={"release_ms": 250.0})
+    client.post("/admin/mixer/tts/limiter", json={"release_ms": 250.0, "output_gain_db": 3.0})
 
-    expected: Final = LimiterSettings(is_enabled=True, ceiling_db=-6.0, release_ms=250.0)
+    expected: Final = LimiterSettings(is_bypassed=False, ceiling_db=-6.0, release_ms=250.0, output_gain_db=3.0)
     state: Final = load_mixer_state(app_state.database)
-    assert state.limiters[MixerChannel.TTS] == expected
-    assert state.limiters[MixerChannel.MASTER] == LimiterSettings()
+    assert state.channel(MixerChannel.TTS).limiter == expected
+    assert state.channel(MixerChannel.MASTER).limiter == LimiterSettings()
     events: Final = _drain(queue)
     assert len(events) == 2
     assert isinstance(events[-1], MixerEvent)
-    assert events[-1].mixer.limiters[MixerChannel.TTS] == expected
+    assert events[-1].mixer.channel(MixerChannel.TTS).limiter == expected
 
 
 @pytest.mark.parametrize(
@@ -465,14 +540,16 @@ def test_changing_a_limiter_saves_it_and_tells_the_overlays(app_state: _AppState
     [
         {"ceiling_db": 0.5},
         {"ceiling_db": -31.0},
-        {"input_gain_db": -1.0},
-        {"input_gain_db": 12.5},
+        {"output_gain_db": -1.0},
+        {"output_gain_db": 12.5},
+        {"input_gain_db": 3.0},
         {"release_ms": 5.0},
         {"release_ms": 1001.0},
         {"lookahead_ms": 0.5},
         {"lookahead_ms": 11.0},
         {"knee_db": 3.0},
-        {"is_enabled": "maybe"},
+        {"is_enabled": True},
+        {"is_bypassed": "maybe"},
     ],
 )
 def test_invalid_limiter_settings_are_refused(app_state: _AppState, body: dict[str, object]) -> None:
@@ -481,14 +558,14 @@ def test_invalid_limiter_settings_are_refused(app_state: _AppState, body: dict[s
     response: Final = _make_client(app_state).post("/admin/mixer/tts/limiter", json=body)
 
     assert response.status_code == 422
-    assert load_mixer_state(app_state.database).limiters[MixerChannel.TTS] == LimiterSettings()
+    assert load_mixer_state(app_state.database).channel(MixerChannel.TTS).limiter == LimiterSettings()
     assert _drain(queue) == []
 
 
 def test_the_overview_shows_a_limiter_per_channel(app_state: _AppState) -> None:
     app_state.database.store_limiter_setting(
         LimiterSetting(
-            channel="master", is_enabled=True, ceiling_db=-3.0, input_gain_db=2.0, release_ms=200.0, lookahead_ms=4.0
+            channel="master", is_bypassed=False, ceiling_db=-3.0, output_gain_db=2.0, release_ms=200.0, lookahead_ms=4.0
         )
     )
 
@@ -501,8 +578,10 @@ def test_the_overview_shows_a_limiter_per_channel(app_state: _AppState) -> None:
         "tts",
         "master",
     ]
+    assert [limiter["data-enabled"] for limiter in limiters] == ["false", "false", "false", "true"]
     assert 'data-url="/admin/mixer/master/limiter"' in response.text
-    assert 'id="limiter-master-enabled" name="is_enabled" checked' in response.text
-    assert 'id="limiter-tts-enabled" name="is_enabled" checked' not in response.text
+    assert 'id="limiter-master-bypass" name="is_bypassed" checked' not in response.text
+    assert 'id="limiter-tts-bypass" name="is_bypassed" checked' in response.text
     assert "−3.0 dBFS" in response.text
+    assert "2.0 dB" in response.text
     assert "200 ms" in response.text

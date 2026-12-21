@@ -4,9 +4,11 @@
 //     new AudioWorkletNode(context, "level-meter", { processorOptions: { reportIntervalSeconds, rmsWindowSeconds } })
 //   About every `reportIntervalSeconds` (default 0.05) it posts `{ peak, rms }` to its port.
 //
-// - "limiter" (#386): a lookahead peak limiter; its output never goes above the ceiling.
+// - "limiter" (#386): a lookahead peak limiter; the limited signal never goes above the ceiling, then the output
+//   (makeup) gain applies (#392).
 //     new AudioWorkletNode(context, "limiter", { processorOptions: { settings } })
-//   Settings: `{ enabled, ceilingDb, inputGainDb, releaseMs, lookaheadMs }`, at the start and then live on its port. While it's on,
+//   Settings: `{ enabled, ceilingDb, outputGainDb, releaseMs, lookaheadMs }`, at the start and then live on its port.
+//   While it's on,
 //   about every 50 ms it posts `{ input: { peak, rms }, output: { peak, rms }, gainReduction, gainReductionMax }`;
 //   while it's off, `null` once. Off, the audio passes unchanged and without delay.
 //
@@ -129,9 +131,9 @@ class LimiterCore {
     this.configure({});
   }
 
-  configure({ ceilingDb = -1, inputGainDb = 0, releaseMs = 100, lookaheadMs = 5 }) {
+  configure({ ceilingDb = -1, outputGainDb = 0, releaseMs = 100, lookaheadMs = 5 }) {
     this.ceiling = 10 ** (ceilingDb / 20);
-    this.inputGain = 10 ** (inputGainDb / 20);
+    this.outputGain = 10 ** (outputGainDb / 20);
     this.lookahead = Math.max(1, Math.min(this.capacity - 1, Math.round((lookaheadMs / 1000) * sampleRate)));
     // The gain reaches the needed one within the lookahead (five time constants: within 1 %).
     this.attack = Math.exp(-1 / (this.lookahead / 5));
@@ -144,8 +146,8 @@ class LimiterCore {
     this.gain = 1;
   }
 
-  // Limits `frames` frames of `input` into `output`. `inputCopy` receives the input after the input gain (for the
-  // input meter). Returns the lowest gain of the block.
+  // Limits `frames` frames of `input` into `output` (and applies the output gain). `inputCopy` receives the input
+  // (for the input meter). Returns the lowest gain of the block.
   process(input, output, inputCopy, frames) {
     const channels = Math.min(output.length, input.length, MAX_CHANNELS);
     const capacity = this.capacity;
@@ -153,7 +155,7 @@ class LimiterCore {
     for (let i = 0; i < frames; i++) {
       let peak = 0;
       for (let channel = 0; channel < channels; channel++) {
-        const sample = input[channel][i] * this.inputGain;
+        const sample = input[channel][i];
         inputCopy[channel][i] = sample;
         this.delays[channel][this.writePosition] = sample;
         const magnitude = sample < 0 ? -sample : sample;
@@ -185,7 +187,8 @@ class LimiterCore {
       const readPosition = (this.writePosition - this.lookahead + capacity) % capacity;
       for (let channel = 0; channel < channels; channel++) {
         const limited = this.delays[channel][readPosition] * this.gain;
-        output[channel][i] = limited > this.ceiling ? this.ceiling : limited < -this.ceiling ? -this.ceiling : limited;
+        const clamped = limited > this.ceiling ? this.ceiling : limited < -this.ceiling ? -this.ceiling : limited;
+        output[channel][i] = clamped * this.outputGain;
       }
       for (let channel = channels; channel < output.length; channel++) output[channel][i] = 0;
       this.writePosition = (this.writePosition + 1) % capacity;

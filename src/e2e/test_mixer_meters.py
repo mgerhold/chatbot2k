@@ -102,7 +102,7 @@ def test_a_limiter_switched_on_keeps_a_loud_channel_below_its_ceiling(page: Page
     limiter = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="tts"]'))
 
     limiter.get_by_text("Limiter", exact=True).click()
-    limiter.get_by_role("switch", name="Limiter for TTS").check()
+    limiter.get_by_role("switch", name="Bypass the limiter of TTS").uncheck()
     expect(limiter.locator("[data-limiter-state]")).to_have_text("On")
     ceiling = limiter.get_by_role("slider", name="Ceiling")
     ceiling.fill("-12")
@@ -133,13 +133,13 @@ def test_a_limiter_switched_on_keeps_a_loud_channel_below_its_ceiling(page: Page
     expect(limiter.get_by_test_id("limiter-inactive")).to_be_hidden()
 
     # Saved, for the next overlay.
-    tts_limiter = load_mixer_state(e2e_state.database).limiters[MixerChannel.TTS]
-    assert tts_limiter.is_enabled
+    tts_limiter = load_mixer_state(e2e_state.database).channel(MixerChannel.TTS).limiter
+    assert not tts_limiter.is_bypassed
     assert tts_limiter.ceiling_db == -12.0
 
 
 _LIMITER_ON: Final = LimiterSetting(
-    channel="master", is_enabled=True, ceiling_db=-1.0, input_gain_db=0.0, release_ms=100.0, lookahead_ms=5.0
+    channel="master", is_bypassed=False, ceiling_db=-1.0, output_gain_db=0.0, release_ms=100.0, lookahead_ms=5.0
 )
 
 # Makes the overlay page an old one, without limiters: the worklet's "limiter" processor does nothing and reports

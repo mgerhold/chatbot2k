@@ -28,17 +28,17 @@
 {%- endmacro %}
 
 {#- The limiter of a mixer channel: a collapsed section with its switch and settings. Its meters are part of the
-    summary, so they stay visible while the section is collapsed (and are hidden while the limiter is off). -#}
+    summary, so they stay visible while the section is collapsed (and are hidden while the limiter is bypassed). -#}
 {% macro limiter_section(channel, save_url) -%}
 {%- set limiter = channel.limiter -%}
 {%- set id = "limiter-" ~ channel.channel -%}
 <details class="limiter" data-limiter data-limiter-channel="{{ channel.channel }}" data-url="{{ save_url }}"
-         data-enabled="{{ 'true' if limiter.is_enabled else 'false' }}" data-testid="limiter">
+         data-enabled="{{ 'false' if limiter.is_bypassed else 'true' }}" data-testid="limiter">
     <summary class="limiter-summary">
         <span class="limiter-heading">
             {{ icon("chevron", size="sm", class="limiter-chevron") }}<span>Limiter</span>
-            <span class="limiter-state" data-limiter-state data-state="{{ 'on' if limiter.is_enabled else 'off' }}">
-                {{- "On" if limiter.is_enabled else "Off" -}}
+            <span class="limiter-state" data-limiter-state data-state="{{ 'off' if limiter.is_bypassed else 'on' }}">
+                {{- "Bypassed" if limiter.is_bypassed else "On" -}}
             </span>
         </span>
         <span class="limiter-meters" aria-hidden="true">
@@ -54,18 +54,18 @@
         </span>
     </summary>
     <div class="limiter-body">
-        {{ switch("is_enabled", "Limiter on", checked=limiter.is_enabled, id=id ~ "-enabled",
-                  attrs={"data-limiter-enabled": "", "aria-label": "Limiter for " ~ channel.label}) }}
+        {{ switch("is_bypassed", "Bypass", checked=limiter.is_bypassed, id=id ~ "-bypass",
+                  attrs={"data-limiter-bypass": "", "aria-label": "Bypass the limiter of " ~ channel.label}) }}
         <p class="text-small text-warning" data-limiter-inactive data-testid="limiter-inactive" role="status" hidden>
             Limiter inactive: the overlay doesn't run it. Reload the overlay page (e.g. in OBS).</p>
         <p class="text-small text-danger" data-limiter-error role="alert" hidden></p>
         {{ setting_slider("ceiling_db", "Ceiling", limiter.ceiling_db, -30, 0, 0.5, "dBFS", id ~ "-ceiling") }}
-        {{ setting_slider("input_gain_db", "Input gain", limiter.input_gain_db, 0, 12, 0.5, "dB", id ~ "-input-gain") }}
+        {{ setting_slider("output_gain_db", "Output gain", limiter.output_gain_db, 0, 12, 0.5, "dB", id ~ "-output-gain") }}
         {{ setting_slider("release_ms", "Release", limiter.release_ms, 10, 1000, 10, "ms", id ~ "-release", digits=0) }}
         {{ setting_slider("lookahead_ms", "Lookahead", limiter.lookahead_ms, 1, 10, 0.5, "ms", id ~ "-lookahead") }}
         <p class="text-small text-fg-secondary">Keeps the {{ channel.label if channel.channel != "master" else "overall" }}
-            output below the ceiling. Input gain makes quieter sounds louder up to it. Lookahead delays the sound a
-            little (a few ms).</p>
+            output below the ceiling; the output gain makes it louder afterwards. Lookahead delays the sound a little
+            (a few ms). Bypassed, the sound passes unchanged.</p>
     </div>
 </details>
 {%- endmacro %}
