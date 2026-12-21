@@ -11,9 +11,12 @@ and `true`/`false` for yes/no fields.
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
+from typing import Optional
 from typing import final
 
 from chatbot2k.moderation.cleaning import clean_text
+from chatbot2k.twitch_events.cheermotes import DEFAULT_CHEERMOTE_PREFIXES
+from chatbot2k.twitch_events.cheermotes import strip_cheermotes
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import FollowEvent
 from chatbot2k.twitch_events.models import GiftSubsEvent
@@ -86,7 +89,8 @@ EVENT_FIELDS: Final[dict[str, EventField]] = {
     "message": EventField(
         "",
         _kinds(TwitchEventKind.RESUB_MESSAGE, TwitchEventKind.CHEER),
-        "The viewer's text, without links and noise (may be empty)",
+        "The viewer's text, without links and noise, and without the cheermotes of cheers (e.g. 'Cheer100'); may be "
+        + "empty",
     ),
     "message_raw": EventField(
         "", _kinds(TwitchEventKind.RESUB_MESSAGE, TwitchEventKind.CHEER), "The viewer's text as they wrote it"
@@ -152,10 +156,12 @@ def _unix(timestamp: datetime) -> int:
     return int(timestamp.timestamp())
 
 
-def _message_fields(message: str) -> dict[str, EventFieldValue]:
+def _message_fields(message: str, *, cheermote_prefixes: Optional[frozenset[str]] = None) -> dict[str, EventFieldValue]:
     # Like a reward's text with the default settings: links and noise (long runs of digits or symbols) are removed.
-    # 'tts_say' checks every text against the blocked terms anyway, whatever the script makes of it.
-    return {"message": clean_text(message), "message_raw": message}
+    # 'tts_say' checks every text against the blocked terms anyway, whatever the script makes of it. For cheers, the
+    # cheermotes ("Cheer100") are removed as well, so TTS doesn't read them out.
+    cleaned: Final = message if cheermote_prefixes is None else strip_cheermotes(message, cheermote_prefixes)
+    return {"message": clean_text(cleaned), "message_raw": message}
 
 
 def _hype_train_fields(event: HypeTrainEvent) -> dict[str, EventFieldValue]:
@@ -168,7 +174,7 @@ def _hype_train_fields(event: HypeTrainEvent) -> dict[str, EventFieldValue]:
     }
 
 
-def _kind_fields(event: TwitchEvent) -> dict[str, EventFieldValue]:
+def _kind_fields(event: TwitchEvent, cheermote_prefixes: frozenset[str]) -> dict[str, EventFieldValue]:
     """The fields that only some kinds of events have."""
     match event:
         case SubscribeEvent():
@@ -193,7 +199,7 @@ def _kind_fields(event: TwitchEvent) -> dict[str, EventFieldValue]:
         case CheerEvent():
             return {
                 "is_anonymous": event.is_anonymous,
-                **_message_fields(event.message),
+                **_message_fields(event.message, cheermote_prefixes=cheermote_prefixes),
                 "bits": event.bits,
                 "amount": event.bits,
             }
@@ -229,8 +235,11 @@ def _kind_fields(event: TwitchEvent) -> dict[str, EventFieldValue]:
             return {}
 
 
-def event_fields(event: TwitchEvent) -> dict[str, EventFieldValue]:
-    """Every field of `EVENT_FIELDS` for the event, with the empty value where the field doesn't apply."""
+def event_fields(
+    event: TwitchEvent, *, cheermote_prefixes: frozenset[str] = DEFAULT_CHEERMOTE_PREFIXES
+) -> dict[str, EventFieldValue]:
+    """Every field of `EVENT_FIELDS` for the event, with the empty value where the field doesn't apply.
+    `cheermote_prefixes` are the cheermotes removed from the `message` of cheers (see `CheermotePrefixes`)."""
     user: Final = event.user
     values: Final[dict[str, EventFieldValue]] = {name: field.empty for name, field in EVENT_FIELDS.items()}
     values.update(
@@ -242,7 +251,7 @@ def event_fields(event: TwitchEvent) -> dict[str, EventFieldValue]:
             "user_id": "" if user is None else user.user_id,
         }
     )
-    kind_fields: Final = _kind_fields(event)
+    kind_fields: Final = _kind_fields(event, cheermote_prefixes)
     unknown: Final = kind_fields.keys() - EVENT_FIELDS.keys()
     if unknown:
         raise AssertionError(f"Fields missing from EVENT_FIELDS: {sorted(unknown)}")
@@ -265,6 +274,6 @@ def format_field(value: EventFieldValue) -> str:
 class EventContext:
     """The event an event script runs for (also for the scripts it calls)."""
 
-    def __init__(self, event: TwitchEvent) -> None:
+    def __init__(self, event: TwitchEvent, *, cheermote_prefixes: frozenset[str] = DEFAULT_CHEERMOTE_PREFIXES) -> None:
         self.event: Final = event
-        self.fields: Final = event_fields(event)
+        self.fields: Final = event_fields(event, cheermote_prefixes=cheermote_prefixes)
