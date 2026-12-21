@@ -1479,16 +1479,8 @@
         line-height: var(--text-small--line-height);
     }
 
-    .volume-control-status[data-state="saved"] {
-        color: var(--cb-success);
-    }
-
     .volume-control-status[data-state="error"] {
         color: var(--cb-danger);
-    }
-
-    .volume-control-status[data-state="saving"] {
-        color: var(--cb-fg-muted);
     }
 
     /* Level meter of a mixer channel (#385; mixer-meters.js sets --meter-rms and --meter-peak, 0 to 100 %).
@@ -1496,6 +1488,7 @@
     .level-meter {
         --meter-rms: 0%;
         --meter-peak: 0%;
+        display: block;
         position: relative;
         height: 6px;
         border-radius: 3px;
@@ -1565,11 +1558,41 @@
 
     .limiter-summary {
         display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding-bottom: 4px;
+        cursor: pointer;
+        list-style: none;
+    }
+
+    .limiter-summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .limiter-heading {
+        display: flex;
         align-items: center;
         gap: 8px;
         min-height: 44px;
-        cursor: pointer;
         font-weight: 600;
+    }
+
+    /* Points right while collapsed, down while expanded. */
+    .limiter-chevron {
+        flex: none;
+        color: var(--cb-fg-muted);
+        transform: rotate(-90deg);
+        transition: transform 150ms ease;
+    }
+
+    .limiter[open] .limiter-chevron {
+        transform: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .limiter-chevron {
+            transition: none;
+        }
     }
 
     .limiter-summary:focus-visible {
@@ -1596,6 +1619,11 @@
         padding-top: 4px;
     }
 
+    /* In the summary: visible while the limiter is on, also with the section collapsed. */
+    .limiter[data-enabled="false"] .limiter-meters {
+        display: none;
+    }
+
     .limiter-meters {
         display: grid;
         grid-template-columns: auto 1fr;
@@ -1610,6 +1638,7 @@
     .reduction-meter {
         --reduction: 0%;
         --reduction-max: 0%;
+        display: block;
         position: relative;
         height: 6px;
         border-radius: 3px;

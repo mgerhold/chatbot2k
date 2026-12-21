@@ -63,7 +63,7 @@
                     Changes apply right away, also to sounds that are playing.</p>
                 <p class="text-small text-fg-secondary" data-meter-status data-testid="meter-status" role="status"
                    hidden></p>
-                <ul class="grid gap-3 md:grid-cols-2" role="list">
+                <ul class="grid items-start gap-3 md:grid-cols-2" role="list">
                     {%- for channel in mixer_channels %}
                     <li class="card flex flex-col gap-2 bg-background" data-testid="mixer-channel"
                         data-channel="{{ channel.channel }}">
