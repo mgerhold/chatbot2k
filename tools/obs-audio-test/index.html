@@ -189,13 +189,23 @@
     registerProcessor("limiter", Limiter);`;
   const LimiterCore = new Function(`${LIMITER_CORE}; return LimiterCore;`)();
 
-  // An AudioWorklet can't be loaded from a blob URL when this page is a local file (origin "null"): then the same
-  // limiter runs in a ScriptProcessorNode (deprecated; it runs on the page's main thread, so a large buffer keeps it
-  // from dropping out). The status line next to the buttons shows which one is used.
-  const workletReady = (ctx.audioWorklet
-    ? ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([LIMITER_SOURCE], { type: "text/javascript" })))
-    : Promise.reject(new Error("no AudioWorklet"))
-  ).then(() => true, () => false);
+  // The limiter runs in an AudioWorklet, loaded from a data: URL: when this page is a local file (origin "null"),
+  // Chromium refuses a blob: URL, but accepts a data: URL. If both fail, the same limiter runs in a ScriptProcessorNode
+  // (deprecated; it runs on the page's main thread and can drop out). The page shows which one is used.
+  const workletReady = (async () => {
+    if (!ctx.audioWorklet) return false;
+    const urls = [
+      `data:text/javascript;base64,${btoa(unescape(encodeURIComponent(LIMITER_SOURCE)))}`,
+      URL.createObjectURL(new Blob([LIMITER_SOURCE], { type: "text/javascript" })),
+    ];
+    for (const url of urls) {
+      try {
+        await ctx.audioWorklet.addModule(url);
+        return true;
+      } catch {}
+    }
+    return false;
+  })();
 
   function makeScriptProcessorLimiter() {
     const node = ctx.createScriptProcessor(4096, 1, 1);
@@ -458,7 +468,8 @@
       const test = TESTS[index];
       rows.forEach((row, i) => row.classList.toggle("active", i === index));
       document.getElementById("now-title").textContent = `${index + 1}. ${test.title}`;
-      document.getElementById("now-detail").textContent = test.detail;
+      document.getElementById("now-detail").textContent =
+        test.detail + (test.needsLimiter ? ` Limiter runs in: ${limiterKind}.` : "");
       document.getElementById("now-expect").textContent = `OBS meter if the route works: ${test.expect} dBFS`;
       meters.in.peakOfTest = meters.out.peakOfTest = -Infinity;
       let stop = null;

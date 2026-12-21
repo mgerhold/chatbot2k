@@ -48,8 +48,9 @@ Chromium), so the browser isn't the question. Only OBS is.
 Tests 9 and 10 move the volume 250 ms before the loud part (timers aren't sample-exact), so the end of the quiet part
 is quieter as well.
 
-Please send back: the OBS meter peaks for each test (tests 9 and 10 matter most now), whether tests 6–8 still sound
-distorted, and the "Page meter" column (visible in the OBS preview or in Interact).
+Results so far (OBS 33.0.3): every route reaches the expected level, including the live changes in tests 9 and 10.
+Tests 6–8 had artifacts while the limiter ran in the `ScriptProcessorNode` fallback (see the notes); check that they're
+clean with the AudioWorklet.
 
 ## Notes
 
@@ -57,11 +58,9 @@ distorted, and the "Page meter" column (visible in the OBS preview or in Interac
   automatically). The signal is delayed by 5 ms, and the gain is already down when a peak arrives, so it doesn't bend
   the waveform. On a sine it holds exactly −18.00 dBFS with no measurable harmonic distortion. The first version reacted
   to each sample and distorted.
-- It runs as an AudioWorklet when the page is served over HTTP. As a local file (origin `null`), Chromium refuses to
-  load the worklet from a blob URL, so it runs in a `ScriptProcessorNode` instead (the status line next to the buttons
-  says which). That one runs on the page's main thread; with the first version's small buffer (5 ms) it crackled in
-  OBS, so it now uses 4096 samples. The real overlay is served over HTTP and would use the worklet. To test the
-  worklet in OBS: run `python3 -m http.server 8765` in this folder and use `http://localhost:8765/` as the source URL
-  instead of the local file.
+- It runs as an AudioWorklet, loaded from a `data:` URL. As a local file (origin `null`), Chromium refuses to load a
+  worklet from a `blob:` URL but accepts a `data:` URL. Only if both fail does it run in a `ScriptProcessorNode`, which
+  runs on the page's main thread and dropped out in OBS (audible artifacts in tests 6–8 of the first two runs). The
+  test's description line says which one is used.
 - `captureStream()` delivers the element's audio before its own volume. Test 2 shows −6 dBFS on the page's input meter
   even though the element plays at 0.25. Meters fed from it have to multiply in the volume themselves.
