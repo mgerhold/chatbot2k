@@ -39,6 +39,7 @@ from chatbot2k.dependencies import get_templates
 from chatbot2k.mixer import MixerChannel
 from chatbot2k.mixer import MixerTestEvent
 from chatbot2k.mixer import SoundKind
+from chatbot2k.mixer import channel_icon
 from chatbot2k.mixer import channel_label
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.mixer import update_limiter
@@ -80,6 +81,7 @@ def mixer_channel_controls(database: Database) -> list[MixerChannelControl]:
         MixerChannelControl(
             channel=channel.value,
             label=channel_label(channel),
+            icon=channel_icon(channel),
             input_gain_db=state.channel(channel).input_gain_db,
             volume=state.channel(channel).volume,
             is_muted=state.channel(channel).is_muted,

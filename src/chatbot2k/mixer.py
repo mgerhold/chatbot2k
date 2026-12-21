@@ -14,10 +14,10 @@ gain per layer before the channel strip.
 The settings are saved in the database. Every change is sent to the connected overlays at once (`MixerEvent`), so it
 also changes sounds that are playing; an overlay that (re)connects gets the current state first.
 
-To add a kind of sound (e.g. alerts or sounds played by scripts): add it to `SoundKind` and `_CHANNEL_LABELS`, and
-send the kind along with the overlay event that plays the sound. To add an effect: add its settings model to
-`EffectSettings` and its type to `EFFECT_SLOTS` (in signal order), a table for its settings, and its node to the
-overlay.
+To add a kind of sound (e.g. alerts or sounds played by scripts): add it to `SoundKind`, `_CHANNEL_LABELS` and
+`_CHANNEL_ICONS`, and send the kind along with the overlay event that plays the sound. To add an effect: add its
+settings model to `EffectSettings` and its type to `EFFECT_SLOTS` (in signal order), a table for its settings, and its
+node to the overlay.
 """
 
 from collections.abc import Mapping
@@ -67,6 +67,14 @@ _CHANNEL_LABELS: Final[dict[MixerChannel, str]] = {
     MixerChannel.MASTER: "Master",
 }
 
+# The icons of the channel strips (symbols in static/icons.svg).
+_CHANNEL_ICONS: Final[dict[MixerChannel, str]] = {
+    MixerChannel.SOUNDBOARD: "pads",
+    MixerChannel.ENTRANCE_SOUND: "entrance",
+    MixerChannel.TTS: "speaking-head",
+    MixerChannel.MASTER: "sliders",
+}
+
 # The fader goes up to +6 dB (as linear gain, like every volume).
 MAX_FADER_DB: Final = 6.0
 MAX_VOLUME: Final = 10.0 ** (MAX_FADER_DB / 20.0)
@@ -76,6 +84,10 @@ MAX_INPUT_GAIN_DB: Final = 24.0
 
 def channel_label(channel: MixerChannel) -> str:
     return _CHANNEL_LABELS[channel]
+
+
+def channel_icon(channel: MixerChannel) -> str:
+    return _CHANNEL_ICONS[channel]
 
 
 @final

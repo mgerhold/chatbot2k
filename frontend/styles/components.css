@@ -2089,6 +2089,10 @@
         text-align: center;
     }
 
+    .strip-icon {
+        color: var(--cb-fg-secondary);
+    }
+
     .strip-name {
         font-weight: 600;
         line-height: 1.25;
@@ -2096,6 +2100,10 @@
 
     .strip-master .strip-nameplate {
         background: color-mix(in oklab, var(--cb-accent) 14%, transparent);
+    }
+
+    .strip-master .strip-icon {
+        color: var(--cb-accent);
     }
 
     .strip-master .strip-name {

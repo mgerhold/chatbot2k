@@ -56,14 +56,14 @@
             {%- set soloed = mixer_channels | selectattr("is_soloed") | map(attribute="label") | list %}
             <section class="card flex flex-col gap-3" aria-labelledby="mixer-heading" data-testid="mixer-summary">
                 <h3 class="flex items-center gap-2 text-h3" id="mixer-heading">
-                    {{ icon("volume", class="flex-none text-accent") }}<span>Mixer</span>
+                    {{ icon("sliders", class="flex-none text-accent") }}<span>Mixer</span>
                 </h3>
                 <p class="text-fg-secondary">
                     {%- if muted %}Muted: {{ muted | join(", ") }}.{% endif %}
                     {%- if soloed %} Soloed: {{ soloed | join(", ") }} (the other channels are silent).{% endif %}
                     {%- if not muted and not soloed %}Every channel is on.{% endif -%}
                 </p>
-                <div>{{ button("Open the mixer", icon="volume", href=request.app.url_path_for("admin_mixer")) }}</div>
+                <div>{{ button("Open the mixer", icon="sliders", href=request.app.url_path_for("admin_mixer")) }}</div>
             </section>
         </div>
     </section>

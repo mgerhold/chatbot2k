@@ -292,6 +292,8 @@ class MixerChannelControl(BaseModel):
     # A `MixerChannel` value, e.g. "tts".
     channel: str
     label: str
+    # The name of its icon in static/icons.svg.
+    icon: str
     input_gain_db: float
     # The fader, as linear gain.
     volume: float
