@@ -102,8 +102,11 @@
     view.setUint16(32, 2, true); view.setUint16(34, 16, true);
     text(36, "data"); view.setUint32(40, frames * 2, true);
     const fade = Math.round(SAMPLE_RATE * 0.01);
+    const crossfade = Math.round(SAMPLE_RATE * 0.02);
     for (let i = 0; i < frames; i++) {
-      const amplitude = dbToGain(i < frames / 2 ? QUIET_DB : LOUD_DB);
+      // From quiet to loud over 20 ms around the middle (a jump would click).
+      const t = Math.min(1, Math.max(0, (i - frames / 2) / crossfade + 0.5));
+      const amplitude = dbToGain(QUIET_DB + (LOUD_DB - QUIET_DB) * t);
       const edge = Math.min(1, i / fade, (frames - 1 - i) / fade);
       const sample = Math.sin((2 * Math.PI * 440 * i) / SAMPLE_RATE) * amplitude * edge;
       view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
@@ -113,7 +116,8 @@
   const signalUrl = makeWav();
 
   // ---- Audio context and the page's own meters -----------------------------------------------------------------------
-  const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+  // The browser's default sample rate, like the overlay (the WAV file is resampled).
+  const ctx = new AudioContext();
   const inputAnalyser = ctx.createAnalyser();
   const outputAnalyser = ctx.createAnalyser();
   inputAnalyser.fftSize = outputAnalyser.fftSize = 2048;
@@ -122,51 +126,81 @@
   output.connect(outputAnalyser);
   outputAnalyser.connect(ctx.destination);
 
-  // A peak limiter (no makeup gain, unlike DynamicsCompressorNode): instant attack, 100 ms release.
-  const LIMITER_SOURCE = `
-    class Limiter extends AudioWorkletProcessor {
-      constructor(options) {
-        super();
-        this.threshold = options.processorOptions.threshold;
+  // A lookahead peak limiter (no makeup gain, unlike DynamicsCompressorNode). The signal is delayed by 5 ms; the gain
+  // follows the lowest gain any sample in that window needs, smoothed (attack within the lookahead, 100 ms release),
+  // so the gain is down before a peak arrives instead of bending the waveform. A final clamp catches the rest.
+  // The same core runs in an AudioWorklet or, as a fallback, in a ScriptProcessorNode.
+  const LIMITER_CORE = `
+    class LimiterCore {
+      constructor(sampleRate, threshold) {
+        this.threshold = threshold;
+        this.lookahead = Math.max(1, Math.round(0.005 * sampleRate));
+        this.delay = new Float32Array(this.lookahead);
+        this.position = 0;
+        this.index = 0;
+        // Sliding minimum of the needed gains over the lookahead window (monotonic queue).
+        this.queueIndex = [];
+        this.queueGain = [];
+        this.attack = Math.exp(-1 / (this.lookahead / 5));
         this.release = Math.exp(-1 / (0.1 * sampleRate));
         this.gain = 1;
       }
-      process(inputs, outputs) {
-        const input = inputs[0], out = outputs[0];
-        if (!input.length) return true;
-        for (let i = 0; i < input[0].length; i++) {
-          let peak = 0;
-          for (const channel of input) peak = Math.max(peak, Math.abs(channel[i]));
-          const target = peak > this.threshold ? this.threshold / peak : 1;
-          this.gain = target < this.gain ? target : target + (this.gain - target) * this.release;
-          for (let c = 0; c < out.length; c++) out[c][i] = (input[c] || input[0])[i] * this.gain;
+      process(input, output) {
+        for (let i = 0; i < input.length; i++) {
+          const x = input[i];
+          const peak = Math.abs(x);
+          const needed = peak > this.threshold ? this.threshold / peak : 1;
+          while (this.queueGain.length && this.queueGain[this.queueGain.length - 1] >= needed) {
+            this.queueGain.pop();
+            this.queueIndex.pop();
+          }
+          this.queueGain.push(needed);
+          this.queueIndex.push(this.index);
+          while (this.queueIndex[0] <= this.index - this.lookahead) {
+            this.queueIndex.shift();
+            this.queueGain.shift();
+          }
+          const target = this.queueGain[0];
+          const coefficient = target < this.gain ? this.attack : this.release;
+          this.gain = target + (this.gain - target) * coefficient;
+          const delayed = this.delay[this.position];
+          this.delay[this.position] = x;
+          this.position = (this.position + 1) % this.lookahead;
+          const y = delayed * this.gain;
+          output[i] = Math.max(-this.threshold, Math.min(this.threshold, y));
+          this.index++;
         }
+      }
+    }`;
+  const LIMITER_SOURCE = LIMITER_CORE + `
+    class Limiter extends AudioWorkletProcessor {
+      constructor(options) {
+        super();
+        this.core = new LimiterCore(sampleRate, options.processorOptions.threshold);
+      }
+      process(inputs, outputs) {
+        const input = inputs[0];
+        if (!input.length) return true;
+        this.core.process(input[0], outputs[0][0]);
+        for (let c = 1; c < outputs[0].length; c++) outputs[0][c].set(outputs[0][0]);
         return true;
       }
     }
     registerProcessor("limiter", Limiter);`;
+  const LimiterCore = new Function(`${LIMITER_CORE}; return LimiterCore;`)();
+
   // An AudioWorklet can't be loaded from a blob URL when this page is a local file (origin "null"): then the same
-  // limiter runs in a ScriptProcessorNode (deprecated, but available everywhere). The page shows which one is used.
+  // limiter runs in a ScriptProcessorNode (deprecated; it runs on the page's main thread, so a large buffer keeps it
+  // from dropping out). The status line next to the buttons shows which one is used.
   const workletReady = (ctx.audioWorklet
     ? ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([LIMITER_SOURCE], { type: "text/javascript" })))
     : Promise.reject(new Error("no AudioWorklet"))
   ).then(() => true, () => false);
 
   function makeScriptProcessorLimiter() {
-    const node = ctx.createScriptProcessor(256, 1, 1);
-    const threshold = dbToGain(LIMIT_DB);
-    const release = Math.exp(-1 / (0.1 * ctx.sampleRate));
-    let gain = 1;
-    node.onaudioprocess = (event) => {
-      const input = event.inputBuffer.getChannelData(0);
-      const out = event.outputBuffer.getChannelData(0);
-      for (let i = 0; i < input.length; i++) {
-        const peak = Math.abs(input[i]);
-        const target = peak > threshold ? threshold / peak : 1;
-        gain = target < gain ? target : target + (gain - target) * release;
-        out[i] = input[i] * gain;
-      }
-    };
+    const node = ctx.createScriptProcessor(4096, 1, 1);
+    const core = new LimiterCore(ctx.sampleRate, dbToGain(LIMIT_DB));
+    node.onaudioprocess = (event) => core.process(event.inputBuffer.getChannelData(0), event.outputBuffer.getChannelData(0));
     return node;
   }
 
@@ -207,6 +241,9 @@
   // ---- The routes ----------------------------------------------------------------------------------------------------
   // Each `start` plays the signal through one route and returns a function that tears it down.
   const QUARTER = 0.25; // −12 dB
+  // The live-change tests move the volume shortly before the loud part (timers aren't sample-exact), so the whole loud
+  // part plays after the change.
+  const CHANGE_AT_MS = PART_SECONDS * 1000 - 250;
   const expectFor = (quiet, loud) => `quiet ${quiet}, loud ${loud}`;
 
   function mediaElement() {
@@ -352,6 +389,42 @@
         source.connect(limiter).connect(output);
         source.start();
         return () => { try { source.stop(); } catch {} source.disconnect(); limiter.disconnect(); };
+      },
+    },
+    {
+      title: "Old overlay route, volume changed while playing",
+      detail: "Exactly the overlay before #378: element → clip gain → channel gain → master gain. Just before the loud part, the " +
+        "channel gain moves to 0.25 like a slider (setTargetAtTime). Loud −6 = live changes don't arrive.",
+      expect: expectFor("−24", "−18"),
+      async start() {
+        const el = mediaElement();
+        el.crossOrigin = "anonymous";
+        const source = ctx.createMediaElementSource(el);
+        const clipGain = ctx.createGain();
+        const channelGain = ctx.createGain();
+        const masterGain = ctx.createGain();
+        source.connect(inputAnalyser);
+        source.connect(clipGain).connect(channelGain).connect(masterGain).connect(output);
+        await el.play();
+        const timer = setTimeout(() => channelGain.gain.setTargetAtTime(QUARTER, ctx.currentTime, 0.02), CHANGE_AT_MS);
+        return () => {
+          clearTimeout(timer);
+          el.pause();
+          for (const node of [source, clipGain, channelGain, masterGain]) node.disconnect();
+        };
+      },
+    },
+    {
+      title: "Element volume changed while playing",
+      detail: "What the overlay does now (#378): just before the loud part, the element's volume moves to 0.25 like a slider.",
+      expect: expectFor("−24", "−18"),
+      async start() {
+        const el = mediaElement();
+        const playing = el.play();
+        const source = await captured(el);
+        await playing;
+        const timer = setTimeout(() => { el.volume = QUARTER; }, CHANGE_AT_MS);
+        return () => { clearTimeout(timer); el.pause(); source.disconnect(); };
       },
     },
   ];
