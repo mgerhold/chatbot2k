@@ -4,6 +4,7 @@ import time
 from collections.abc import Callable
 from typing import Final
 
+import pytest
 from playwright.sync_api import Locator
 from playwright.sync_api import Page
 from playwright.sync_api import expect
@@ -46,10 +47,10 @@ def test_the_mixer_page_shows_a_strip_per_channel_with_the_master_last(page: Pag
     page.goto("/admin/")
     viewport: Final = page.viewport_size
     if viewport is not None and viewport["width"] >= 1024:
-        page.get_by_role("navigation", name="Admin sections").get_by_role("link", name="Mixer").click()
+        page.get_by_role("navigation", name="Admin sections").get_by_role("link", name="Audio Mixer").click()
     else:
         page.get_by_role("navigation", name="Admin").get_by_role("button", name="More").click()
-        page.get_by_role("navigation", name="All admin sections").get_by_role("link", name="Mixer").click()
+        page.get_by_role("navigation", name="All admin sections").get_by_role("link", name="Audio Mixer").click()
     expect(page).to_have_url("/admin/mixer")
 
     strips = page.get_by_test_id("mixer-strip")
@@ -106,7 +107,7 @@ def test_the_strips_change_the_overlay(page: Page, e2e_state: E2EAppState) -> No
     # Mute.
     tts.get_by_role("button", name="Mute TTS").click()
     expect(tts).to_have_attribute("data-muted", "true")
-    expect(tts.get_by_text("Muted", exact=True)).to_be_visible()
+    expect(tts.get_by_role("button", name="Mute TTS")).to_have_attribute("aria-pressed", "true")
     _wait_for_gain(overlay, "tts", 0.0)
     _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.is_muted and not state.is_soloed)
 
@@ -114,6 +115,57 @@ def test_the_strips_change_the_overlay(page: Page, e2e_state: E2EAppState) -> No
     fader.dblclick()
     expect(fader).to_have_attribute("aria-valuetext", "0.0 dB")
     _wait_until(e2e_state, MixerChannel.TTS, lambda state: abs(state.volume - 1.0) < 1e-9)
+
+
+def _desk_layout(page: Page) -> list[list[float]]:
+    """The size of the mixer desk and the boxes of everything on its strips, relative to the strips. Clicking a button
+    may scroll the page or the strips (and the master strip is sticky), so both are scrolled back first."""
+    return page.get_by_test_id("mixer").evaluate(
+        """(desk) => {
+            const strips = desk.querySelector(".desk-strips");
+            window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+            strips.scrollTo({ left: 0, behavior: "instant" });
+            const origin = strips.getBoundingClientRect();
+            // Hidden elements (e.g. closed popovers) have no box.
+            const boxes = [...strips.querySelectorAll("*")].filter((el) => el.getClientRects().length > 0).map((el) => {
+                const r = el.getBoundingClientRect();
+                return [r.x - origin.x, r.y - origin.y, r.width, r.height];
+            });
+            const size = desk.getBoundingClientRect();
+            return [[size.width, size.height, origin.width, origin.height, strips.scrollWidth], ...boxes];
+        }"""
+    )
+
+
+def _assert_same_layout(page: Page, expected: list[list[float]]) -> None:
+    actual: Final = _desk_layout(page)
+    assert len(actual) == len(expected)
+    for actual_box, expected_box in zip(actual, expected, strict=True):
+        assert actual_box == pytest.approx(expected_box, abs=0.1)  # pyright: ignore[reportUnknownMemberType]
+
+
+def test_mute_and_solo_dont_shift_the_layout(page: Page, e2e_state: E2EAppState) -> None:
+    page.goto("/admin/mixer")
+    tts = page.locator('[data-strip-channel="tts"]')
+    mute = tts.get_by_role("button", name="Mute TTS")
+    solo = tts.get_by_role("button", name="Solo TTS")
+    master_mute = page.get_by_role("button", name="Mute Master")
+    before: Final = _desk_layout(page)
+
+    mute.click()
+    expect(mute).to_have_attribute("aria-pressed", "true")
+    _assert_same_layout(page, before)
+    solo.click()
+    expect(solo).to_have_attribute("aria-pressed", "true")
+    expect(page.locator('[data-strip-channel="soundboard"]')).to_have_attribute("data-solo-silenced", "true")
+    _assert_same_layout(page, before)
+    mute.click()
+    expect(mute).to_have_attribute("aria-pressed", "false")
+    _assert_same_layout(page, before)
+    master_mute.click()
+    expect(master_mute).to_have_attribute("aria-pressed", "true")
+    _assert_same_layout(page, before)
+    _wait_until(e2e_state, MixerChannel.MASTER, lambda state: state.is_muted)
 
 
 def test_the_limiter_slot_switches_the_bypass_and_opens_the_settings(page: Page, e2e_state: E2EAppState) -> None:

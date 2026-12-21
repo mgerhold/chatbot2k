@@ -2199,27 +2199,6 @@
         color: var(--cb-accent);
     }
 
-    .strip-badge {
-        display: none;
-        font-family: var(--font-mono);
-        font-size: 10px;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-    }
-
-    .strip-badge-muted {
-        color: var(--cb-danger);
-    }
-
-    .strip-badge-solo {
-        color: var(--cb-warning);
-    }
-
-    .strip[data-muted="true"] .strip-badge-muted,
-    .strip[data-soloed="true"]:not([data-muted="true"]) .strip-badge-solo {
-        display: inline;
-    }
-
     /* A muted strip, or one that a solo silences: the fader and the meter dim. */
     .strip[data-muted="true"] .strip-fader,
     .strip[data-solo-silenced="true"] .strip-fader {
