@@ -13,7 +13,9 @@ The page is self-contained: it generates its test signal itself and needs no ser
 
 ## Running it in OBS
 
-1. Add a **Browser** source. Check **Local file** and select `tools/obs-audio-test/index.html`.
+1. Add a **Browser** source. Check **Local file** and select `tools/obs-audio-test/index.html`. For the limiter tests
+   (6–8), serve the page from localhost instead: run `python3 -m http.server 8765` in this folder and use
+   `http://localhost:8765/` as the URL (see the notes).
 2. Set the width to **1920** and the height to **1080**, and check **Control audio via OBS**.
 3. Open the OBS **audio mixer** and watch the meter of this source. The page runs all tests in a loop. Each test plays
    1.5 s at **−24 dBFS** and then 1.5 s at **−6 dBFS** (a 440 Hz tone, with a 20 ms fade between the parts), and the
@@ -58,9 +60,11 @@ clean with the AudioWorklet.
   automatically). The signal is delayed by 5 ms, and the gain is already down when a peak arrives, so it doesn't bend
   the waveform. On a sine it holds exactly −18.00 dBFS with no measurable harmonic distortion. The first version reacted
   to each sample and distorted.
-- It runs as an AudioWorklet, loaded from a `data:` URL. As a local file (origin `null`), Chromium refuses to load a
-  worklet from a `blob:` URL but accepts a `data:` URL. Only if both fail does it run in a `ScriptProcessorNode`, which
-  runs on the page's main thread and dropped out in OBS (audible artifacts in tests 6–8 of the first two runs). The
-  test's description line says which one is used.
+- It runs as an AudioWorklet, loaded from a `data:` URL (as a `file://` page, Chromium refuses a `blob:` URL but
+  accepts a `data:` URL). AudioWorklet only exists in a **secure context** (https, localhost, `file://`). OBS's
+  "Local file" serves the page as `http://absolute/...`, which isn't one, so there the limiter runs in a
+  `ScriptProcessorNode`. That runs on the page's main thread and drops out in OBS (audible artifacts in tests 6–8). The
+  test's description line says which one runs and why. The real overlay is served over https, so it would use the
+  worklet.
 - `captureStream()` delivers the element's audio before its own volume. Test 2 shows −6 dBFS on the page's input meter
   even though the element plays at 0.25. Meters fed from it have to multiply in the volume themselves.

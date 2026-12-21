@@ -190,10 +190,18 @@
   const LimiterCore = new Function(`${LIMITER_CORE}; return LimiterCore;`)();
 
   // The limiter runs in an AudioWorklet, loaded from a data: URL: when this page is a local file (origin "null"),
-  // Chromium refuses a blob: URL, but accepts a data: URL. If both fail, the same limiter runs in a ScriptProcessorNode
-  // (deprecated; it runs on the page's main thread and can drop out). The page shows which one is used.
+  // Chromium refuses a blob: URL, but accepts a data: URL. AudioWorklet only exists in a secure context (https,
+  // localhost, file://); OBS's "Local file" serves the page as http://absolute/..., which isn't one. Without a worklet,
+  // the same limiter runs in a ScriptProcessorNode (deprecated; it runs on the page's main thread and can drop out).
+  // The page shows which one is used, and why.
+  let workletProblem = "";
   const workletReady = (async () => {
-    if (!ctx.audioWorklet) return false;
+    if (!ctx.audioWorklet) {
+      workletProblem = window.isSecureContext
+        ? "this browser has no AudioWorklet"
+        : `no AudioWorklet: ${location.origin} isn't a secure context; serve the page from localhost`;
+      return false;
+    }
     const urls = [
       `data:text/javascript;base64,${btoa(unescape(encodeURIComponent(LIMITER_SOURCE)))}`,
       URL.createObjectURL(new Blob([LIMITER_SOURCE], { type: "text/javascript" })),
@@ -204,6 +212,7 @@
         return true;
       } catch {}
     }
+    workletProblem = "the AudioWorklet module didn't load";
     return false;
   })();
 
@@ -462,7 +471,7 @@
   async function run(indices) {
     const id = ++runId;
     await ctx.resume().catch(() => {});
-    if (!(await workletReady)) limiterKind = "ScriptProcessorNode";
+    if (!(await workletReady)) limiterKind = `ScriptProcessorNode (${workletProblem})`;
     for (const index of indices) {
       if (id !== runId) return;
       const test = TESTS[index];
