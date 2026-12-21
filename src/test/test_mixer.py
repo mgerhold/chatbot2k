@@ -410,7 +410,9 @@ def test_the_overview_shows_the_mixer(app_state: _AppState) -> None:
     channels: Final = find_all_by_test_id(response.text, "mixer-channel")
     assert [channel["data-channel"] for channel in channels] == ["soundboard", "entrance_sound", "tts", "master"]
     assert 'id="volume-mixer-tts"' in response.text
-    assert 'value="45"' in response.text
+    # 0.45 is −6.9 dB, shown at the nearest half dB.
+    assert 'value="-7.0"' in response.text
+    assert "−7.0 dB" in response.text
     assert 'data-save-url="/admin/mixer/tts/volume"' in response.text
     assert 'hx-post="/admin/mixer/master/test"' in response.text
     assert 'id="mixer-mute-tts" name="is_muted" checked' in response.text
