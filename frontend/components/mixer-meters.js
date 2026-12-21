@@ -1,4 +1,4 @@
-// Level meters of the audio mixer (#385, admin overview). The overlay measures the levels; the server relays them as
+// Level meters of the audio mixer (#385; admin overview and mixer page). The overlay measures the levels; the server relays them as
 // server-sent events (`MeterSnapshot`, see src/chatbot2k/meters.py) to the card's `data-url`.
 //
 // Also the meters of the limiters (#386): input, gain reduction and output, and a note when a limiter that is on
@@ -80,7 +80,9 @@ function initMeterCard(card) {
         limiters.push({
             section,
             channel,
-            reduction: section.querySelector('[data-limiter-meter="reduction"]'),
+            // (The mixer page shows it twice: in the effect slot and in its settings.)
+            reductions: [...section.querySelectorAll('[data-limiter-meter="reduction"]')],
+            reductionTexts: [...section.querySelectorAll("[data-limiter-reduction-text]")],
             value: 0,
             heldMax: 0,
             heldAt: 0,
@@ -102,7 +104,15 @@ function initMeterCard(card) {
         const reading = snapshot.limiters?.[limiter.channel];
         limiter.value = reading?.gain_reduction ?? 0;
         const max = reading?.gain_reduction_max ?? 0;
-        limiter.reduction.dataset.reductionDb = reading ? String(max) : "";
+        for (const reduction of limiter.reductions) {
+            reduction.dataset.reductionDb = reading ? String(max) : "";
+        }
+        const text = reading && limiter.value < -0.05 ? `−${(-limiter.value).toFixed(1)}` : "0.0";
+        for (const reductionText of limiter.reductionTexts) {
+            if (reductionText.textContent !== text) {
+                reductionText.textContent = text;
+            }
+        }
         if (max <= limiter.heldMax) {
             limiter.heldMax = max;
             limiter.heldAt = now;
@@ -118,6 +128,8 @@ function initMeterCard(card) {
             note.hidden = !showNote;
         }
         limiter.section.dataset.active = String(Boolean(reading));
+        // Reducing noticeably now (the effect slot's light turns yellow).
+        limiter.section.dataset.limiting = String(Boolean(reading) && limiter.value < -0.5);
     }
 
     function onSnapshot(snapshot) {
@@ -150,8 +162,10 @@ function initMeterCard(card) {
                     ? limiter.value
                     : Math.min(0, Math.max(limiter.value, limiter.heldMax + PEAK_FALL_DB_PER_SECOND * seconds));
             }
-            limiter.reduction.style.setProperty("--reduction", `${reductionPosition(limiter.value)}%`);
-            limiter.reduction.style.setProperty("--reduction-max", `${reductionPosition(limiter.heldMax)}%`);
+            for (const reduction of limiter.reductions) {
+                reduction.style.setProperty("--reduction", `${reductionPosition(limiter.value)}%`);
+                reduction.style.setProperty("--reduction-max", `${reductionPosition(limiter.heldMax)}%`);
+            }
         }
         for (const meter of meters) {
             if (meter.heldPeak !== null && now - meter.heldAt > PEAK_HOLD_MS) {

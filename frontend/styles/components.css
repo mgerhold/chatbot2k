@@ -1664,6 +1664,623 @@
         background: var(--cb-warning);
     }
 
+    /* Vertical level meter (beside the faders of the mixer page): fills from the bottom. */
+    .level-meter-vertical {
+        width: 10px;
+        height: auto;
+        flex: none;
+        margin: 10px 0 10px 4px;
+    }
+
+    .level-meter-vertical .level-meter-rms {
+        background: linear-gradient(
+            to top,
+            var(--cb-success) 0 80%,
+            var(--cb-warning) 80% 95%,
+            var(--cb-danger) 95% 100%
+        );
+        clip-path: inset(calc(100% - var(--meter-rms)) 0 0 0);
+    }
+
+    .level-meter-vertical .level-meter-peak {
+        top: auto;
+        left: 0;
+        right: 0;
+        width: auto;
+        height: 2px;
+        bottom: calc(var(--meter-peak) - 2px);
+    }
+
+    /* The mixer page (#392): channel strips like on a mixing desk. The channels scroll sideways when there's no
+       room; the master sits on the right, set apart by a divider, and stays in view on phones. */
+    .desk {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 12px;
+    }
+
+    .desk-strips {
+        display: flex;
+        gap: 8px;
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        scroll-snap-type: x proximity;
+    }
+
+    .desk-channels {
+        display: flex;
+        gap: 8px;
+    }
+
+    .desk-master {
+        display: flex;
+        margin-left: 8px;
+        padding-left: 16px;
+        border-left: 2px solid var(--cb-divider);
+    }
+
+    .strip {
+        display: flex;
+        flex: none;
+        flex-direction: column;
+        width: 172px;
+        padding: 12px 10px 0;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-md);
+        background: var(--cb-background);
+        scroll-snap-align: start;
+    }
+
+    .strip-master {
+        width: 188px;
+        border-color: var(--cb-border);
+        background: var(--cb-raised);
+    }
+
+    .strip-section {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-height: 82px;
+        margin-bottom: 12px;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--cb-divider);
+    }
+
+    .strip-label {
+        font-family: var(--font-mono);
+        font-size: 10px;
+        line-height: 1;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--cb-fg-muted);
+    }
+
+    .strip-gain {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    .strip-gain-none {
+        display: flex;
+        align-items: center;
+        min-height: 48px;
+        font-size: var(--text-small);
+        line-height: var(--text-small--line-height);
+        color: var(--cb-fg-muted);
+    }
+
+    .strip-value {
+        font-family: var(--font-mono);
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        color: var(--cb-fg);
+    }
+
+    /* The gain knob is drawn; a transparent range input on top does the work (pointer, keyboard, screen readers).
+       --knob: 0 (−24 dB) to 1 (+24 dB); 0 dB at 12 o'clock. */
+    .gain-knob {
+        --knob: 0.5;
+        --knob-angle: calc((var(--knob) - 0.5) * 270deg);
+        position: relative;
+        flex: none;
+        width: 48px;
+        height: 48px;
+        border-radius: 9999px;
+        background:
+            radial-gradient(circle, var(--cb-surface) 0 58%, transparent 59%),
+            conic-gradient(
+                from min(0deg, var(--knob-angle)),
+                var(--cb-accent) 0 max(var(--knob-angle), calc(var(--knob-angle) * -1)),
+                transparent 0
+            ),
+            conic-gradient(from -135deg, var(--cb-divider) 0 270deg, transparent 0);
+    }
+
+    .gain-knob::after {
+        content: "";
+        position: absolute;
+        top: 9px;
+        left: calc(50% - 1px);
+        width: 2px;
+        height: 10px;
+        border-radius: 1px;
+        background: var(--cb-fg);
+        transform-origin: 50% 15px;
+        transform: rotate(var(--knob-angle));
+    }
+
+    .gain-knob input {
+        position: absolute;
+        inset: -2px;
+        width: calc(100% + 4px);
+        height: calc(100% + 4px);
+        margin: 0;
+        opacity: 0;
+        cursor: ew-resize;
+    }
+
+    .gain-knob:has(input:focus-visible) {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 3px;
+    }
+
+    /* An effect slot: the power light (on = not bypassed) and the name, which opens the settings. */
+    .effect-slot {
+        display: grid;
+        grid-template-columns: 36px 1fr;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-sm);
+        background: var(--cb-surface);
+    }
+
+    .effect-slot[data-enabled="true"] {
+        border-color: color-mix(in oklab, var(--cb-success) 45%, var(--cb-divider));
+    }
+
+    .effect-slot[data-enabled="true"][data-limiting="true"] {
+        border-color: color-mix(in oklab, var(--cb-warning) 60%, var(--cb-divider));
+    }
+
+    .effect-slot-power,
+    .effect-slot-open {
+        min-height: 44px;
+        border: 0;
+        background: transparent;
+        color: var(--cb-fg);
+        font: inherit;
+        cursor: pointer;
+    }
+
+    .effect-slot-power {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-right: 1px solid var(--cb-divider);
+        border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+    }
+
+    .effect-slot-open {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 4px;
+        padding: 6px 8px;
+        border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+        text-align: left;
+    }
+
+    .effect-slot-power:hover,
+    .effect-slot-open:hover {
+        background: var(--cb-raised);
+    }
+
+    .effect-slot-power:focus-visible,
+    .effect-slot-open:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: -2px;
+    }
+
+    .effect-slot-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 4px;
+        font-size: var(--text-small);
+        line-height: 1.1;
+        font-weight: 600;
+    }
+
+    .effect-slot-title .icon {
+        color: var(--cb-fg-muted);
+        transform: rotate(-90deg);
+    }
+
+    .effect-slot-state {
+        font-size: 11px;
+        line-height: 1;
+        color: var(--cb-fg-muted);
+    }
+
+    .effect-slot-reduction {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        gap: 6px;
+        font-family: var(--font-mono);
+        font-size: 10px;
+        line-height: 1;
+        color: var(--cb-fg-secondary);
+    }
+
+    .effect-slot[data-enabled="true"] .effect-slot-state,
+    .effect-slot[data-enabled="false"] .effect-slot-reduction {
+        display: none;
+    }
+
+    .effect-slot[data-limiting="true"] [data-limiter-reduction-text] {
+        color: var(--cb-warning);
+    }
+
+    .effect-led {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 9999px;
+        background: var(--cb-divider);
+        box-shadow: inset 0 0 0 1px var(--cb-border);
+    }
+
+    .effect-slot[data-enabled="true"] .effect-led {
+        background: var(--cb-success);
+        box-shadow: 0 0 6px color-mix(in oklab, var(--cb-success) 70%, transparent);
+    }
+
+    .effect-slot[data-enabled="true"][data-limiting="true"] .effect-led {
+        background: var(--cb-warning);
+        box-shadow: 0 0 6px color-mix(in oklab, var(--cb-warning) 70%, transparent);
+    }
+
+    /* The settings of an effect (Popover API: Esc and clicks outside close it). Beside the slot on wide screens
+       (placed by mixer-desk.js), a bottom sheet on phones. */
+    .effect-popover {
+        position: fixed;
+        inset: auto;
+        width: 320px;
+        max-height: calc(100dvh - 24px);
+        overflow: auto;
+        margin: 0;
+        padding: 0;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-lg);
+        background: var(--cb-surface);
+        color: var(--cb-fg);
+        box-shadow: var(--shadow-overlay);
+    }
+
+    .effect-popover-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 8px 0 16px;
+    }
+
+    .effect-popover-header h2 {
+        flex: 1;
+    }
+
+    .effect-popover-body {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 4px 16px 16px;
+    }
+
+    .effect-popover-handle {
+        display: none;
+        width: 36px;
+        height: 4px;
+        margin: 8px auto 0;
+        border-radius: 9999px;
+        background: var(--cb-border);
+    }
+
+    .effect-meters {
+        padding: 4px 0;
+    }
+
+    /* Fader area: scale, fader, meter. The scale's ticks are at --tick (0–1) of the fader's travel. */
+    .strip-fader {
+        display: flex;
+        justify-content: center;
+        align-items: stretch;
+        gap: 4px;
+        height: 280px;
+        padding: 2px 0;
+    }
+
+    .strip-scale {
+        position: relative;
+        flex: none;
+        width: 26px;
+        font-family: var(--font-mono);
+        font-size: 10px;
+        line-height: 1;
+        color: var(--cb-fg-muted);
+    }
+
+    .strip-scale span {
+        position: absolute;
+        right: 0;
+        bottom: calc(10px + (100% - 20px) * var(--tick));
+        transform: translateY(50%);
+        font-variant-numeric: tabular-nums;
+    }
+
+    .strip-scale span::after {
+        content: "";
+        display: inline-block;
+        width: 4px;
+        height: 1px;
+        margin-left: 3px;
+        vertical-align: middle;
+        background: var(--cb-border);
+    }
+
+    .strip-scale .strip-scale-zero {
+        color: var(--cb-fg);
+    }
+
+    /* A native range input, turned vertical (bottom = off), with a wide flat cap like a desk fader. */
+    .desk-fader {
+        --range-fill: 0%;
+        appearance: none;
+        writing-mode: vertical-lr;
+        direction: rtl;
+        width: var(--cb-target);
+        height: 100%;
+        margin: 0;
+        background: transparent;
+        cursor: pointer;
+    }
+
+    .desk-fader::-webkit-slider-runnable-track {
+        width: 6px;
+        height: 100%;
+        border-radius: 9999px;
+        background: linear-gradient(to top, var(--cb-accent) var(--range-fill), var(--cb-raised) var(--range-fill));
+        box-shadow: inset 0 0 0 1px var(--cb-divider);
+    }
+
+    .desk-fader::-moz-range-track {
+        width: 6px;
+        border-radius: 9999px;
+        background: var(--cb-raised);
+    }
+
+    .desk-fader::-moz-range-progress {
+        width: 6px;
+        border-radius: 9999px;
+        background: var(--cb-accent);
+    }
+
+    .desk-fader::-webkit-slider-thumb {
+        appearance: none;
+        width: 36px;
+        height: 20px;
+        margin-left: -15px;
+        border: 1px solid var(--cb-border);
+        border-radius: 4px;
+        background:
+            linear-gradient(var(--cb-fg) 0 0) center / 70% 2px no-repeat,
+            linear-gradient(to bottom, var(--cb-raised), var(--cb-surface));
+        box-shadow: var(--shadow-raised);
+    }
+
+    .desk-fader::-moz-range-thumb {
+        width: 36px;
+        height: 20px;
+        border: 1px solid var(--cb-border);
+        border-radius: 4px;
+        background:
+            linear-gradient(var(--cb-fg) 0 0) center / 70% 2px no-repeat,
+            linear-gradient(to bottom, var(--cb-raised), var(--cb-surface));
+    }
+
+    .desk-fader:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 2px;
+        border-radius: var(--radius-sm);
+    }
+
+    .strip-fader-value {
+        display: block;
+        margin: 8px 0 10px;
+        text-align: center;
+    }
+
+    .strip-keys {
+        display: flex;
+        justify-content: center;
+        gap: 6px;
+        margin-bottom: 10px;
+    }
+
+    .strip-key {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: var(--cb-target);
+        min-height: var(--cb-target);
+        padding: 0 8px;
+        border: 1px solid var(--cb-border);
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--cb-fg-secondary);
+        font: inherit;
+        font-family: var(--font-mono);
+        font-size: var(--text-small);
+        font-weight: 500;
+        cursor: pointer;
+    }
+
+    .strip-key:hover {
+        background: var(--cb-raised);
+        color: var(--cb-fg);
+    }
+
+    .strip-key:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 2px;
+    }
+
+    .strip-key-mute[aria-pressed="true"] {
+        border-color: var(--cb-danger);
+        background: var(--cb-danger-surface);
+        color: var(--cb-danger);
+    }
+
+    .strip-key-solo[aria-pressed="true"] {
+        border-color: var(--cb-warning);
+        background: color-mix(in oklab, var(--cb-warning) 22%, transparent);
+        color: var(--cb-warning);
+    }
+
+    .strip-nameplate {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        min-height: 64px;
+        margin: auto -10px 0;
+        padding: 10px 8px 12px;
+        border-top: 1px solid var(--cb-divider);
+        border-radius: 0 0 var(--radius-md) var(--radius-md);
+        text-align: center;
+    }
+
+    .strip-name {
+        font-weight: 600;
+        line-height: 1.25;
+    }
+
+    .strip-master .strip-nameplate {
+        background: color-mix(in oklab, var(--cb-accent) 14%, transparent);
+    }
+
+    .strip-master .strip-name {
+        font-family: var(--font-mono);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--cb-accent);
+    }
+
+    .strip-badge {
+        display: none;
+        font-family: var(--font-mono);
+        font-size: 10px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+    }
+
+    .strip-badge-muted {
+        color: var(--cb-danger);
+    }
+
+    .strip-badge-solo {
+        color: var(--cb-warning);
+    }
+
+    .strip[data-muted="true"] .strip-badge-muted,
+    .strip[data-soloed="true"]:not([data-muted="true"]) .strip-badge-solo {
+        display: inline;
+    }
+
+    /* A muted strip, or one that a solo silences: the fader and the meter dim. */
+    .strip[data-muted="true"] .strip-fader,
+    .strip[data-solo-silenced="true"] .strip-fader {
+        opacity: 0.45;
+    }
+
+    @media (max-width: 47.99rem) {
+        .desk {
+            margin: 0 -16px;
+            padding: 8px;
+            border-right: 0;
+            border-left: 0;
+            border-radius: 0;
+        }
+
+        .desk-strips,
+        .desk-channels {
+            gap: 6px;
+        }
+
+        /* Room for three 44 px keys. */
+        .strip {
+            width: 152px;
+            padding: 10px 6px 0;
+        }
+
+        .strip-master {
+            width: 152px;
+        }
+
+        .strip-nameplate {
+            margin: auto -6px 0;
+        }
+
+        /* The master stays in view while the channels scroll underneath it. */
+        .desk-master {
+            position: sticky;
+            right: 0;
+            z-index: 1;
+            margin-left: 0;
+            padding: 0 0 0 8px;
+            border-left: 0;
+            background: var(--cb-surface);
+            box-shadow: -12px 0 16px -8px rgb(0 0 0 / 0.6);
+        }
+
+        .strip-fader {
+            height: 220px;
+        }
+
+        .strip-scale {
+            width: 22px;
+        }
+
+        .strip-keys {
+            gap: 4px;
+        }
+
+        .gain-knob {
+            width: 44px;
+            height: 44px;
+        }
+
+        .effect-popover {
+            right: 0;
+            bottom: 0;
+            left: 0;
+            width: 100%;
+            max-height: 85dvh;
+            border-bottom: 0;
+            border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+        }
+
+        .effect-popover::backdrop {
+            background: var(--cb-scrim);
+        }
+
+        .effect-popover-handle {
+            display: block;
+        }
+    }
+
     /* Admin soundboard library: a table from 1024 px; below, every row is two lines (command and uploader, then
        player, date and chevron) and opens the edit sheet when tapped. */
     .clip-table-wrapper {

@@ -191,6 +191,7 @@ class AdminDashboardActivePage(StrEnum):
     SCRIPTS = "scripts"
     TEXT_MODERATION = "text_moderation"
     COMPONENTS = "components"
+    MIXER = "mixer"
 
 
 class AdminContext(CommonContext):
@@ -297,6 +298,10 @@ class MixerChannelControl(BaseModel):
     is_muted: bool
     is_soloed: bool
     limiter: LimiterSettings
+    # For the strips of the mixer page (see `chatbot2k.utils.desk_fader`).
+    fader_position: float
+    fader_label: str
+    input_gain_label: str
 
 
 @final
@@ -651,6 +656,17 @@ class AdminOverviewContext(AdminContext):
     sections: list[AdminSectionSummary]
     is_soundboard_enabled: bool
     mixer_channels: list[MixerChannelControl]
+
+
+@final
+class AdminMixerContext(AdminContext):
+    """The mixer page (#392): a channel strip per channel, the master last."""
+
+    model_config = ConfigDict(frozen=True)
+
+    mixer_channels: list[MixerChannelControl]
+    # The dB scale beside the faders: (label, position in % of the travel, whether it's 0 dB).
+    fader_scale: list[tuple[str, float, bool]]
 
 
 @final

@@ -1,0 +1,53 @@
+{% extends "admin/base.html" %}
+{% from "components/mixer.html" import channel_strip with context %}
+
+{#- The mixer page (#392): a channel strip per kind of sound on the overlay, like on a mixing desk, with the master on
+    the right. On narrow screens the strips scroll sideways and the master stays in view. -#}
+
+{% block title %}{{ bot_name }} — Mixer{% endblock %}
+
+{% block dashboard_content %}
+<div class="flex flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Broadcaster / Live</p>
+        <h1 class="text-h1 lg:text-display">Mixer</h1>
+        <p class="text-fg-secondary">How the sounds on the overlay are mixed. Each channel runs from top to bottom: input
+            gain, effects, fader, then mute and solo. Every channel feeds the master. Changes apply right away, also to
+            sounds that are playing.</p>
+    </header>
+
+    <section class="card desk" aria-label="Mixer" data-testid="mixer" data-mixer-meters
+             data-url="{{ request.app.url_path_for('mixer_meters') }}">
+        <p class="text-small text-fg-secondary desk-status" data-meter-status data-testid="meter-status" role="status"
+           hidden></p>
+        <div class="desk-strips">
+            <div class="desk-channels">
+                {%- for channel in mixer_channels if channel.channel != "master" %}
+                {{ channel_strip(channel, fader_scale) }}
+                {%- endfor %}
+            </div>
+            <div class="desk-master">
+                {%- for channel in mixer_channels if channel.channel == "master" %}
+                {{ channel_strip(channel, fader_scale) }}
+                {%- endfor %}
+            </div>
+        </div>
+    </section>
+
+    <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="mixer-help-heading">
+        <h2 class="text-h3 text-fg" id="mixer-help-heading">How it works</h2>
+        <ul class="flex list-disc flex-col gap-1 pl-5">
+            <li><strong class="text-fg">Gain</strong> sets the level going into the channel's effects (−24 to +24 dB).
+                The master has none: it gets the sum of the channels.</li>
+            <li><strong class="text-fg">Effects</strong> are bypassed until you switch them on with their light. The
+                name opens the settings.</li>
+            <li><strong class="text-fg">Fader</strong>: from off up to +6 dB. Double-click it (or the gain) to go back
+                to 0 dB. The meter beside it shows the level after the fader (bar: average, line: peak).</li>
+            <li><strong class="text-fg">M</strong> mutes a channel. <strong class="text-fg">S</strong> solos it: while
+                any channel is soloed, the others are silent on stream (the master never is). Mute and solo are saved.</li>
+            <li><strong class="text-fg">Test</strong> plays a random clip, a random entrance sound or a TTS test
+                sentence on the overlay (Master: a short tone).</li>
+        </ul>
+    </section>
+</div>
+{% endblock %}
