@@ -1,0 +1,423 @@
+<!doctype html>
+<!--
+  OBS audio routing test (Stage concept, #345).
+
+  Answers: with "Control audio via OBS", which audio routes inside a browser source does OBS actually record? This
+  decides whether the overlay can process audio in the page (limiter, per-channel meters), see tools/obs-audio-test/
+  README.md. Self-contained: the test signal is generated here, so OBS can load this file as a local file.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OBS audio routing test</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; background: transparent; font-family: system-ui, sans-serif; color: #f4f0ff; }
+  main { box-sizing: border-box; width: 1920px; height: 1080px; padding: 36px 64px; background: rgba(16, 12, 28, 0.92); }
+  h1 { margin: 0 0 8px; font-size: 40px; }
+  .hint { margin: 0 0 16px; font-size: 22px; color: #c8bfe0; }
+  .now { display: grid; grid-template-columns: 1fr 520px; gap: 32px; margin-bottom: 16px; padding: 18px 28px;
+         border: 3px solid #b98cff; border-radius: 16px; background: rgba(185, 140, 255, 0.08); }
+  .now-title { font-size: 36px; font-weight: 700; }
+  .now-detail { margin-top: 6px; font-size: 24px; color: #ddd3f5; }
+  .now-expect { margin-top: 10px; font-size: 24px; }
+  .meters { display: grid; gap: 14px; align-content: center; }
+  .meter-label { display: flex; justify-content: space-between; font-size: 22px; }
+  .meter { height: 26px; border-radius: 6px; background: #2b2440; overflow: hidden; position: relative; }
+  .meter-fill { height: 100%; width: 0; background: linear-gradient(90deg, #5fd38d 0%, #5fd38d 70%, #f2c94c 85%, #eb5757 100%); }
+  .meter-hold { position: absolute; top: 0; bottom: 0; width: 3px; background: #fff; left: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 20px; }
+  th, td { padding: 5px 12px; text-align: left; border-bottom: 1px solid #3a3155; vertical-align: top; }
+  th { color: #c8bfe0; font-weight: 600; }
+  tr.active td { background: rgba(185, 140, 255, 0.16); }
+  td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .controls { display: flex; gap: 12px; margin-bottom: 14px; }
+  button { font: inherit; font-size: 20px; padding: 4px 16px; border-radius: 8px; border: 2px solid #b98cff;
+           background: #2b2440; color: inherit; cursor: pointer; }
+  .status { font-size: 22px; color: #c8bfe0; align-self: center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>OBS audio routing test</h1>
+  <p class="hint">
+    Watch the meter of this browser source in the OBS audio mixer. Every test plays the same signal: 1.5 s
+    <b>quiet (−24 dBFS)</b>, then 1.5 s <b>loud (−6 dBFS)</b>. Note the meter's peak for both parts.
+    Click (OBS: right-click the source → Interact) to restart, or pick a single test.
+  </p>
+  <div class="controls">
+    <button type="button" id="run-all">Run all tests</button>
+    <button type="button" id="stop">Stop</button>
+    <span class="status" id="status">Starting…</span>
+  </div>
+
+  <section class="now">
+    <div>
+      <div class="now-title" id="now-title">–</div>
+      <div class="now-detail" id="now-detail"></div>
+      <div class="now-expect" id="now-expect"></div>
+    </div>
+    <div class="meters">
+      <div>
+        <div class="meter-label"><span>Measured in the page: input</span><span id="in-value">–</span></div>
+        <div class="meter"><div class="meter-fill" id="in-fill"></div><div class="meter-hold" id="in-hold"></div></div>
+      </div>
+      <div>
+        <div class="meter-label"><span>Measured in the page: output</span><span id="out-value">–</span></div>
+        <div class="meter"><div class="meter-fill" id="out-fill"></div><div class="meter-hold" id="out-hold"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <table>
+    <thead>
+      <tr><th>#</th><th>Route</th><th>OBS meter if the route works</th><th>Page meter (input / output peak)</th><th></th></tr>
+    </thead>
+    <tbody id="tests"></tbody>
+  </table>
+</main>
+
+<script>
+(() => {
+  "use strict";
+
+  // ---- Test signal: 440 Hz sine, 1.5 s at −24 dBFS, then 1.5 s at −6 dBFS (as a WAV file, played by a media element) --
+  const SAMPLE_RATE = 48000;
+  const QUIET_DB = -24;
+  const LOUD_DB = -6;
+  const PART_SECONDS = 1.5;
+  const LIMIT_DB = -18;
+  const LIMIT_LABEL = "−18";
+  const dbToGain = (db) => 10 ** (db / 20);
+  const gainToDb = (gain) => (gain > 0 ? 20 * Math.log10(gain) : -Infinity);
+
+  function makeWav() {
+    const frames = Math.round(SAMPLE_RATE * PART_SECONDS * 2);
+    const buffer = new ArrayBuffer(44 + frames * 2);
+    const view = new DataView(buffer);
+    const text = (offset, value) => { for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i)); };
+    text(0, "RIFF"); view.setUint32(4, 36 + frames * 2, true); text(8, "WAVE");
+    text(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, SAMPLE_RATE, true); view.setUint32(28, SAMPLE_RATE * 2, true);
+    view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    text(36, "data"); view.setUint32(40, frames * 2, true);
+    const fade = Math.round(SAMPLE_RATE * 0.01);
+    for (let i = 0; i < frames; i++) {
+      const amplitude = dbToGain(i < frames / 2 ? QUIET_DB : LOUD_DB);
+      const edge = Math.min(1, i / fade, (frames - 1 - i) / fade);
+      const sample = Math.sin((2 * Math.PI * 440 * i) / SAMPLE_RATE) * amplitude * edge;
+      view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
+    }
+    return URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
+  }
+  const signalUrl = makeWav();
+
+  // ---- Audio context and the page's own meters -----------------------------------------------------------------------
+  const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+  const inputAnalyser = ctx.createAnalyser();
+  const outputAnalyser = ctx.createAnalyser();
+  inputAnalyser.fftSize = outputAnalyser.fftSize = 2048;
+  // The output analyser sits in front of the destination; everything the page plays through Web Audio passes it.
+  const output = ctx.createGain();
+  output.connect(outputAnalyser);
+  outputAnalyser.connect(ctx.destination);
+
+  // A peak limiter (no makeup gain, unlike DynamicsCompressorNode): instant attack, 100 ms release.
+  const LIMITER_SOURCE = `
+    class Limiter extends AudioWorkletProcessor {
+      constructor(options) {
+        super();
+        this.threshold = options.processorOptions.threshold;
+        this.release = Math.exp(-1 / (0.1 * sampleRate));
+        this.gain = 1;
+      }
+      process(inputs, outputs) {
+        const input = inputs[0], out = outputs[0];
+        if (!input.length) return true;
+        for (let i = 0; i < input[0].length; i++) {
+          let peak = 0;
+          for (const channel of input) peak = Math.max(peak, Math.abs(channel[i]));
+          const target = peak > this.threshold ? this.threshold / peak : 1;
+          this.gain = target < this.gain ? target : target + (this.gain - target) * this.release;
+          for (let c = 0; c < out.length; c++) out[c][i] = (input[c] || input[0])[i] * this.gain;
+        }
+        return true;
+      }
+    }
+    registerProcessor("limiter", Limiter);`;
+  // An AudioWorklet can't be loaded from a blob URL when this page is a local file (origin "null"): then the same
+  // limiter runs in a ScriptProcessorNode (deprecated, but available everywhere). The page shows which one is used.
+  const workletReady = (ctx.audioWorklet
+    ? ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([LIMITER_SOURCE], { type: "text/javascript" })))
+    : Promise.reject(new Error("no AudioWorklet"))
+  ).then(() => true, () => false);
+
+  function makeScriptProcessorLimiter() {
+    const node = ctx.createScriptProcessor(256, 1, 1);
+    const threshold = dbToGain(LIMIT_DB);
+    const release = Math.exp(-1 / (0.1 * ctx.sampleRate));
+    let gain = 1;
+    node.onaudioprocess = (event) => {
+      const input = event.inputBuffer.getChannelData(0);
+      const out = event.outputBuffer.getChannelData(0);
+      for (let i = 0; i < input.length; i++) {
+        const peak = Math.abs(input[i]);
+        const target = peak > threshold ? threshold / peak : 1;
+        gain = target < gain ? target : target + (gain - target) * release;
+        out[i] = input[i] * gain;
+      }
+    };
+    return node;
+  }
+
+  let limiterKind = "AudioWorklet";
+  function makeLimiter() {
+    if (limiterKind === "AudioWorklet") {
+      return new AudioWorkletNode(ctx, "limiter", { processorOptions: { threshold: dbToGain(LIMIT_DB) } });
+    }
+    return makeScriptProcessorLimiter();
+  }
+
+  const meters = {
+    in: { analyser: inputAnalyser, hold: -Infinity, holdUntil: 0, peakOfTest: -Infinity },
+    out: { analyser: outputAnalyser, hold: -Infinity, holdUntil: 0, peakOfTest: -Infinity },
+  };
+  const samples = new Float32Array(2048);
+  const meterPercent = (db) => Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+  const formatDb = (db) => (Number.isFinite(db) && db > -100 ? `${db.toFixed(1)} dBFS`.replace("-", "−") : "silent");
+
+  function updateMeters() {
+    const now = performance.now();
+    for (const [name, meter] of Object.entries(meters)) {
+      meter.analyser.getFloatTimeDomainData(samples);
+      let peak = 0;
+      for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+      const db = gainToDb(peak);
+      meter.peakOfTest = Math.max(meter.peakOfTest, db);
+      if (db >= meter.hold || now > meter.holdUntil) { meter.hold = db; meter.holdUntil = now + 1500; }
+      document.getElementById(`${name}-fill`).style.width = `${meterPercent(db)}%`;
+      document.getElementById(`${name}-hold`).style.left = `${meterPercent(meter.hold)}%`;
+      document.getElementById(`${name}-value`).textContent = formatDb(db);
+    }
+    requestAnimationFrame(updateMeters);
+  }
+  requestAnimationFrame(updateMeters);
+  // (In a background tab, animation frames pause; OBS renders the source, so they run there.)
+
+  // ---- The routes ----------------------------------------------------------------------------------------------------
+  // Each `start` plays the signal through one route and returns a function that tears it down.
+  const QUARTER = 0.25; // −12 dB
+  const expectFor = (quiet, loud) => `quiet ${quiet}, loud ${loud}`;
+
+  function mediaElement() {
+    const el = new Audio(signalUrl);
+    el.preload = "auto";
+    return el;
+  }
+
+  // The media element's own stream, as a Web Audio source, without rerouting the element (unlike
+  // createMediaElementSource). Waits until the stream has its audio track.
+  function captured(el) {
+    const stream = el.captureStream ? el.captureStream() : el.mozCaptureStream();
+    return new Promise((resolve) => {
+      const ready = () => {
+        if (!stream.getAudioTracks().length) return false;
+        const source = ctx.createMediaStreamSource(stream);
+        source.connect(inputAnalyser);
+        resolve(source);
+        return true;
+      };
+      if (!ready()) stream.addEventListener("addtrack", ready, { once: true });
+    });
+  }
+
+  const TESTS = [
+    {
+      title: "Reference: media element, full volume",
+      detail: "Like the overlay before any mixing. Calibrates the OBS meter.",
+      expect: expectFor("−24", "−6"),
+      async start() {
+        const el = mediaElement();
+        const playing = el.play();
+        // Only measured: the captured stream doesn't change what the element plays.
+        const source = await captured(el);
+        await playing;
+        return () => { el.pause(); source.disconnect(); };
+      },
+    },
+    {
+      title: "Media element volume 0.25 (−12 dB)",
+      detail: "What the overlay does now (#378).",
+      expect: expectFor("−36", "−18"),
+      async start() {
+        const el = mediaElement();
+        el.volume = QUARTER;
+        const playing = el.play();
+        const source = await captured(el);
+        await playing;
+        return () => { el.pause(); source.disconnect(); };
+      },
+    },
+    {
+      title: "createMediaElementSource → gain 0.25",
+      detail: "The overlay's old route. Same as the reference = OBS bypasses Web Audio for media; louder = recorded twice.",
+      expect: expectFor("−36", "−18"),
+      async start() {
+        const el = mediaElement();
+        const source = ctx.createMediaElementSource(el);
+        const gain = ctx.createGain();
+        gain.gain.value = QUARTER;
+        source.connect(inputAnalyser);
+        source.connect(gain).connect(output);
+        await el.play();
+        return () => { el.pause(); source.disconnect(); gain.disconnect(); };
+      },
+    },
+    {
+      title: "captureStream → gain 0.25, element muted",
+      detail: "Silent = muting the element also silences its captured stream.",
+      expect: expectFor("−36", "−18"),
+      async start() {
+        const el = mediaElement();
+        el.muted = true;
+        const playing = el.play();
+        const source = await captured(el);
+        const gain = ctx.createGain();
+        gain.gain.value = QUARTER;
+        source.connect(gain).connect(output);
+        await playing;
+        return () => { el.pause(); source.disconnect(); gain.disconnect(); };
+      },
+    },
+    {
+      title: "captureStream → gain 0.25, element volume 0",
+      detail: "Like the previous test, but with the volume at 0 instead of muted.",
+      expect: expectFor("−36", "−18"),
+      async start() {
+        const el = mediaElement();
+        el.volume = 0;
+        const playing = el.play();
+        const source = await captured(el);
+        const gain = ctx.createGain();
+        gain.gain.value = QUARTER;
+        source.connect(gain).connect(output);
+        await playing;
+        return () => { el.pause(); source.disconnect(); gain.disconnect(); };
+      },
+    },
+    {
+      title: `captureStream → limiter at ${LIMIT_LABEL} dBFS, element muted`,
+      detail: "The in-page limiter. The loud part should be held at the threshold.",
+      expect: expectFor("−24", LIMIT_LABEL),
+      needsLimiter: true,
+      async start() {
+        const el = mediaElement();
+        el.muted = true;
+        const playing = el.play();
+        const source = await captured(el);
+        const limiter = makeLimiter();
+        source.connect(limiter).connect(output);
+        await playing;
+        return () => { el.pause(); source.disconnect(); limiter.disconnect(); };
+      },
+    },
+    {
+      title: `captureStream → limiter at ${LIMIT_LABEL} dBFS, element volume 0`,
+      detail: "The limiter again, with the volume at 0 instead of muted.",
+      expect: expectFor("−24", LIMIT_LABEL),
+      needsLimiter: true,
+      async start() {
+        const el = mediaElement();
+        el.volume = 0;
+        const playing = el.play();
+        const source = await captured(el);
+        const limiter = makeLimiter();
+        source.connect(limiter).connect(output);
+        await playing;
+        return () => { el.pause(); source.disconnect(); limiter.disconnect(); };
+      },
+    },
+    {
+      title: "Decoded buffer (AudioBufferSourceNode) → limiter",
+      detail: "No media element at all: the file is decoded and played by Web Audio (fallback if captureStream fails).",
+      expect: expectFor("−24", LIMIT_LABEL),
+      needsLimiter: true,
+      async start() {
+        const data = await (await fetch(signalUrl)).arrayBuffer();
+        const buffer = await ctx.decodeAudioData(data);
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        const limiter = makeLimiter();
+        source.connect(inputAnalyser);
+        source.connect(limiter).connect(output);
+        source.start();
+        return () => { try { source.stop(); } catch {} source.disconnect(); limiter.disconnect(); };
+      },
+    },
+  ];
+
+  // ---- Running -------------------------------------------------------------------------------------------------------
+  const tbody = document.getElementById("tests");
+  const rows = TESTS.map((test, index) => {
+    const row = document.createElement("tr");
+    row.innerHTML = `<td>${index + 1}</td><td></td><td class="num"></td><td class="num">–</td><td></td>`;
+    row.children[1].textContent = test.title;
+    row.children[2].textContent = test.expect;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Play";
+    button.addEventListener("click", () => run([index]));
+    row.children[4].append(button);
+    tbody.append(row);
+    return row;
+  });
+
+  const statusEl = document.getElementById("status");
+  let runId = 0;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function run(indices) {
+    const id = ++runId;
+    await ctx.resume().catch(() => {});
+    if (!(await workletReady)) limiterKind = "ScriptProcessorNode";
+    for (const index of indices) {
+      if (id !== runId) return;
+      const test = TESTS[index];
+      rows.forEach((row, i) => row.classList.toggle("active", i === index));
+      document.getElementById("now-title").textContent = `${index + 1}. ${test.title}`;
+      document.getElementById("now-detail").textContent = test.detail;
+      document.getElementById("now-expect").textContent = `OBS meter if the route works: ${test.expect} dBFS`;
+      meters.in.peakOfTest = meters.out.peakOfTest = -Infinity;
+      let stop = null;
+      try {
+        statusEl.textContent = `Test ${index + 1} of ${TESTS.length}` + (test.needsLimiter ? ` (limiter: ${limiterKind})` : "");
+        stop = await Promise.race([test.start(), sleep(3000).then(() => { throw new Error("didn't start within 3 s"); })]);
+        await sleep(PART_SECONDS * 2000 + 300);
+        rows[index].children[3].textContent = `${formatDb(meters.in.peakOfTest)} / ${formatDb(meters.out.peakOfTest)}`;
+      } catch (error) {
+        rows[index].children[3].textContent = `failed: ${error.message}`;
+      } finally {
+        if (stop) stop();
+      }
+      await sleep(1200);
+    }
+    if (id === runId) {
+      statusEl.textContent = "Done. Restarting in 5 s (click Stop to stay here).";
+      rows.forEach((row) => row.classList.remove("active"));
+      await sleep(5000);
+      if (id === runId) run(TESTS.map((_, i) => i));
+    }
+  }
+
+  document.getElementById("run-all").addEventListener("click", () => run(TESTS.map((_, i) => i)));
+  document.getElementById("stop").addEventListener("click", () => {
+    runId++;
+    statusEl.textContent = "Stopped.";
+  });
+  // OBS starts audio without a click; a normal browser only after one.
+  run(TESTS.map((_, i) => i));
+  document.addEventListener("pointerdown", () => ctx.resume().catch(() => {}), { once: true });
+})();
+</script>
+</body>
+</html>
