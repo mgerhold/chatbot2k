@@ -101,60 +101,88 @@ def test_test_button_without_an_overlay_says_so(page: Page) -> None:
     expect(page.get_by_role("status").filter(has_text="No overlay connected")).to_be_visible()
 
 
+def _wait_for_media_volumes(page: Page, expected: list[tuple[str, float]]) -> None:
+    """Waits until the media playing on the overlay have these kinds and volumes (in the order they started)."""
+    page.wait_for_function(
+        """(expected) => {
+          const actual = window.overlayMixer.mediaVolumes();
+          return actual.length === expected.length && actual.every(
+            (media, i) => media.kind === expected[i][0] && Math.abs(media.volume - expected[i][1]) < 0.001
+          );
+        }""",
+        arg=expected,
+        polling=100,
+    )
+
+
+def _play_long_tts(state: E2EAppState, volume: float) -> None:
+    audio_id = state.tts_audio_store.add(silent_wav(10.0), keep_for_seconds=60)
+    state.send_to_overlays(TtsEvent(tts_audio_url=f"/overlay/tts/{audio_id}.wav", volume=volume))
+
+
 def test_the_overlay_follows_the_mixer_live(page: Page, e2e_state: E2EAppState) -> None:
     e2e_state.database.store_mixer_channel_setting(channel="tts", volume=0.5, is_muted=False)
     overlay = page.context.new_page()
     _open_overlay(overlay, e2e_state)
     # The overlay starts with the saved settings.
     overlay.wait_for_function("window.overlayMixer.state().kinds.tts?.volume === 0.5")
-    _wait_for_gain(overlay, "master", 1.0)
 
+    # Media get master × kind × clip as their own volume (with "Control audio via OBS", OBS takes their audio
+    # directly, so only that volume counts there).
+    _play_long_tts(e2e_state, volume=0.8)
+    _wait_for_media_volumes(overlay, [("tts", 0.4)])
+
+    # Changes reach the media while they play.
     page.goto("/admin/")
+    page.get_by_role("slider", name="TTS").fill("20")
+    _wait_for_media_volumes(overlay, [("tts", 0.16)])
+    page.get_by_role("slider", name="Master").fill("50")
+    _wait_for_media_volumes(overlay, [("tts", 0.08)])
+    page.get_by_role("switch", name="Mute TTS").click()
+    _wait_for_media_volumes(overlay, [("tts", 0.0)])
+
+    # The test tone of the master is synthesized, and plays through the master gain.
     page.get_by_role("button", name="Test Master").click()
     expect(page.get_by_role("status").filter(has_text="Played a test tone for Master")).to_be_visible()
     overlay.wait_for_function("window.__tones === 1", polling=100)
-    # The TTS test reads out a test sentence (synthesized, not a tone) through the TTS channel.
-    page.get_by_role("button", name="Test TTS").click()
-    expect(page.get_by_role("status").filter(has_text="(TTS)")).to_be_visible()
-    _wait_for_gain(overlay, "tts", 0.5)
-    assert overlay.evaluate("window.__tones") == 1
+    _wait_for_gain(overlay, "master", 0.5)
 
-    # Changes reach the overlay right away (also while a sound plays through the channel).
-    page.get_by_role("slider", name="TTS").fill("20")
-    _wait_for_gain(overlay, "tts", 0.2)
-    page.get_by_role("switch", name="Mute TTS").click()
-    _wait_for_gain(overlay, "tts", 0.0)
-    page.get_by_role("slider", name="Master").fill("60")
-    _wait_for_gain(overlay, "master", 0.6)
-    _wait_for_gain(overlay, "tts", 0.0)
+
+def test_the_tts_test_button_reads_out_a_sentence(page: Page, e2e_state: E2EAppState) -> None:
+    overlay = page.context.new_page()
+    _open_overlay(overlay, e2e_state)
+
+    page.goto("/admin/")
+    page.get_by_role("button", name="Test TTS").click()
+
+    expect(page.get_by_role("status").filter(has_text="(TTS)")).to_be_visible()
+    _wait_for_media_volumes(overlay, [("tts", 1.0)])
+    assert overlay.evaluate("window.__tones") == 0
 
 
 def test_entrance_sounds_play_through_their_own_channel(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
-    data.add_clip("hello")
+    data.add_clip("hello", seconds=10.0)
     e2e_state.database.store_mixer_channel_setting(channel="entrance_sound", volume=0.3, is_muted=False)
+    e2e_state.database.store_mixer_channel_setting(channel="soundboard", volume=0.6, is_muted=False)
     _open_overlay(page, e2e_state)
 
     e2e_state.send_to_overlays(
-        SoundboardEvent(clip_url="/static/soundboard/hello.wav", volume=1.0, sound_kind=SoundKind.ENTRANCE_SOUND)
+        SoundboardEvent(clip_url="/static/soundboard/hello.wav", volume=0.5, sound_kind=SoundKind.ENTRANCE_SOUND)
     )
 
-    _wait_for_gain(page, "entrance_sound", 0.3)
-    assert page.evaluate("window.overlayMixer.gain('soundboard')") is None
-    assert page.evaluate("window.overlayMixer.unmixedVolumes()") == []
+    _wait_for_media_volumes(page, [("entrance_sound", 0.15)])
 
 
-def test_without_a_running_audio_context_the_volume_is_set_on_the_media(page: Page, e2e_state: E2EAppState) -> None:
-    """In a browser that wasn't clicked, the audio context stays suspended; media mustn't be silent because of it."""
+def test_without_a_running_audio_context_the_media_still_follow_the_mixer(page: Page, e2e_state: E2EAppState) -> None:
+    """In a browser that wasn't clicked, the audio context stays suspended; that mustn't matter for media."""
     e2e_state.database.store_mixer_channel_setting(channel="master", volume=0.5, is_muted=False)
     e2e_state.database.store_mixer_channel_setting(channel="tts", volume=0.5, is_muted=False)
     _open_overlay(page, e2e_state, click=False)
     if page.evaluate("window.overlayMixer.contextState()") == "running":
         pytest.skip("This browser starts the audio context without a click.")
-    audio_id = e2e_state.tts_audio_store.add(silent_wav(5.0), keep_for_seconds=60)
-    e2e_state.send_to_overlays(TtsEvent(tts_audio_url=f"/overlay/tts/{audio_id}.wav", volume=0.8))
+    _play_long_tts(e2e_state, volume=0.8)
 
-    page.wait_for_function("window.overlayMixer.unmixedVolumes().length === 1")
-    assert abs(page.evaluate("window.overlayMixer.unmixedVolumes()[0]") - 0.2) < 0.001
+    _wait_for_media_volumes(page, [("tts", 0.2)])
     # Changes apply to it as well.
     page.request.post("/admin/mixer/tts/volume", data={"volume": 1.0})
-    page.wait_for_function("Math.abs(window.overlayMixer.unmixedVolumes()[0] - 0.4) < 0.001")
+    _wait_for_media_volumes(page, [("tts", 0.4)])

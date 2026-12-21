@@ -44,22 +44,23 @@
       }
 
       // ---- Audio mixer (#318) ----
-      // Every sound plays through the Web Audio API:
-      //   media element -> clip gain -> kind gain (soundboard, entrance_sound, tts) -> master gain -> speakers
-      // so the effective volume is master × kind × clip. The admin overview changes the kind and master gains live
-      // (`mixer` events, also sent when the overlay connects). The Stage (#346) will insert a gain per layer between
-      // the kind gain and the master gain (see `channelInput`).
+      // The effective volume of a clip or of TTS audio is master × kind (soundboard, entrance_sound, tts) × clip. It is
+      // set on the media element itself (`HTMLMediaElement.volume`), and updated live while the media plays whenever
+      // the admin overview changes the mixer (`mixer` events, also sent when the overlay connects).
       //
-      // OBS browser sources may always play audio. Normal browsers start the audio context suspended until the page
-      // was clicked; media that starts while it's suspended plays without the mixer instead (`HTMLMediaElement.volume`,
-      // see `connectToMixer`), so it isn't silent.
+      // Media elements are deliberately not routed through the Web Audio API: with "Control audio via OBS", OBS takes
+      // the audio of media elements directly, so gain nodes after them have no effect there, while the element's
+      // volume does. The Stage (#346) will multiply a layer's volume in as well.
+      //
+      // Only the test tone of the mixer ("Test" button) is synthesized with the Web Audio API; it plays through a gain
+      // per kind and the master gain, which follow the mixer the same way.
       const DEFAULT_CHANNEL = { volume: 1.0, is_muted: false };
       const mixerState = { master: DEFAULT_CHANNEL, kinds: {} };
       let audioContext = null;
       let masterGain = null;
-      const kindGains = new Map(); // kind -> GainNode
-      // Media playing without the mixer: their volume is updated when the mixer changes.
-      const unmixed = new Set(); // { el, kind, clipVolume }
+      const kindGains = new Map(); // kind -> GainNode (test tone only)
+      // The media playing now: their volume is updated when the mixer changes.
+      const mixedMedia = new Set(); // { el, kind, clipVolume }
 
       function clamp01(value) {
         return Math.max(0.0, Math.min(1.0, value));
@@ -88,7 +89,7 @@
         return audioContext;
       }
 
-      // Where a sound of this kind enters the mixer. (With layers: the layer's gain node, which feeds the kind gain.)
+      // Where the test tone of this kind enters the mixer.
       function channelInput(kind) {
         let gain = kindGains.get(kind);
         if (!gain) {
@@ -100,29 +101,15 @@
         return gain;
       }
 
-      // Routes a media element through the mixer, or (while the audio context isn't running) sets its volume directly.
+      // Sets the media element's volume from the mixer, and keeps it up to date until the returned function is called.
       function connectToMixer(el, kind, clipVolume) {
-        const ctx = getAudioContext();
-        if (ctx && ctx.state === "running") {
-          try {
-            const source = ctx.createMediaElementSource(el);
-            const clipGain = ctx.createGain();
-            clipGain.gain.value = clamp01(clipVolume);
-            source.connect(clipGain);
-            clipGain.connect(channelInput(kind));
-            el.volume = 1.0;
-            return () => {
-              try { source.disconnect(); clipGain.disconnect(); } catch {}
-            };
-          } catch {}
-        }
         const entry = { el, kind, clipVolume };
-        unmixed.add(entry);
-        applyUnmixedVolume(entry);
-        return () => unmixed.delete(entry);
+        mixedMedia.add(entry);
+        applyMediaVolume(entry);
+        return () => mixedMedia.delete(entry);
       }
 
-      function applyUnmixedVolume(entry) {
+      function applyMediaVolume(entry) {
         entry.el.volume = clamp01(
           channelGain(mixerState.master) * channelGain(kindChannel(entry.kind)) * clamp01(entry.clipVolume)
         );
@@ -145,7 +132,7 @@
           setGain(masterGain, channelGain(mixerState.master));
           for (const [kind, gain] of kindGains) setGain(gain, channelGain(kindChannel(kind)));
         }
-        for (const entry of unmixed) applyUnmixedVolume(entry);
+        for (const entry of mixedMedia) applyMediaVolume(entry);
       }
 
       // A short tone through the channel ("Test" button in the mixer). "master" plays straight into the master gain.
@@ -184,7 +171,8 @@
           const node = channel === "master" ? masterGain : kindGains.get(channel);
           return node ? (gainTargets.has(node) ? gainTargets.get(node) : node.gain.value) : null;
         },
-        unmixedVolumes: () => [...unmixed].map((entry) => entry.el.volume),
+        // The volumes of the media playing now, as `{ kind, volume }`.
+        mediaVolumes: () => [...mixedMedia].map((entry) => ({ kind: entry.kind, volume: entry.el.volume })),
       };
 
       function resumeAudio() {
