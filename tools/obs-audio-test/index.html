@@ -32,6 +32,8 @@
   tr.active td { background: rgba(185, 140, 255, 0.16); }
   td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
   .controls { display: flex; gap: 12px; margin-bottom: 14px; }
+  select { font: inherit; font-size: 20px; padding: 4px 8px; border-radius: 8px; border: 2px solid #b98cff;
+           background: #2b2440; color: inherit; }
   button { font: inherit; font-size: 20px; padding: 4px 16px; border-radius: 8px; border: 2px solid #b98cff;
            background: #2b2440; color: inherit; cursor: pointer; }
   .status { font-size: 22px; color: #c8bfe0; align-self: center; }
@@ -48,6 +50,12 @@
   <div class="controls">
     <button type="button" id="run-all">Run all tests</button>
     <button type="button" id="stop">Stop</button>
+    <label class="status" for="keep-alive">Keep the audio output running:</label>
+    <select id="keep-alive">
+      <option value="off">off</option>
+      <option value="silence">digital silence</option>
+      <option value="noise">noise at −120 dBFS</option>
+    </select>
     <span class="status" id="status">Starting…</span>
   </div>
 
@@ -503,6 +511,44 @@
   }
 
   document.getElementById("run-all").addEventListener("click", () => run(TESTS.map((_, i) => i)));
+  // ---- Keeping the audio output running ------------------------------------------------------------------------------
+  // The first sound after a pause may crackle while the browser restarts its audio output and OBS picks the stream up
+  // again. A permanent signal keeps the Web Audio output running: digital silence (a ConstantSourceNode at 0), or
+  // noise far below audibility, in case silence lets the output stop anyway. Only sounds that play through Web Audio
+  // share this output; a media element playing directly (tests 1, 2, 10) has an output stream of its own.
+  let keepAliveNode = null;
+  function setKeepAlive(mode) {
+    if (keepAliveNode) {
+      try { keepAliveNode.stop(); } catch {}
+      keepAliveNode.disconnect();
+      keepAliveNode = null;
+    }
+    if (mode === "silence") {
+      keepAliveNode = ctx.createConstantSource();
+      keepAliveNode.offset.value = 0;
+    } else if (mode === "noise") {
+      const seconds = 2;
+      const buffer = ctx.createBuffer(1, ctx.sampleRate * seconds, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      const amplitude = dbToGain(-120);
+      for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * amplitude;
+      keepAliveNode = ctx.createBufferSource();
+      keepAliveNode.buffer = buffer;
+      keepAliveNode.loop = true;
+    }
+    if (keepAliveNode) {
+      // Straight to the destination, past the page's output meter.
+      keepAliveNode.connect(ctx.destination);
+      keepAliveNode.start();
+      ctx.resume().catch(() => {});
+    }
+  }
+  const keepAliveSelect = document.getElementById("keep-alive");
+  const initialKeepAlive = new URLSearchParams(location.search).get("keep-alive");
+  if (initialKeepAlive) keepAliveSelect.value = initialKeepAlive;
+  keepAliveSelect.addEventListener("change", () => setKeepAlive(keepAliveSelect.value));
+  setKeepAlive(keepAliveSelect.value);
+
   document.getElementById("stop").addEventListener("click", () => {
     runId++;
     statusEl.textContent = "Stopped.";
