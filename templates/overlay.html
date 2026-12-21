@@ -43,11 +43,153 @@
         }
       }
 
-      async function primeAudio() {
+      // ---- Audio mixer (#318) ----
+      // Every sound plays through the Web Audio API:
+      //   media element -> clip gain -> kind gain (soundboard, entrance_sound, tts) -> master gain -> speakers
+      // so the effective volume is master × kind × clip. The admin overview changes the kind and master gains live
+      // (`mixer` events, also sent when the overlay connects). The Stage (#346) will insert a gain per layer between
+      // the kind gain and the master gain (see `channelInput`).
+      //
+      // OBS browser sources may always play audio. Normal browsers start the audio context suspended until the page
+      // was clicked; media that starts while it's suspended plays without the mixer instead (`HTMLMediaElement.volume`,
+      // see `connectToMixer`), so it isn't silent.
+      const DEFAULT_CHANNEL = { volume: 1.0, is_muted: false };
+      const mixerState = { master: DEFAULT_CHANNEL, kinds: {} };
+      let audioContext = null;
+      let masterGain = null;
+      const kindGains = new Map(); // kind -> GainNode
+      // Media playing without the mixer: their volume is updated when the mixer changes.
+      const unmixed = new Set(); // { el, kind, clipVolume }
+
+      function clamp01(value) {
+        return Math.max(0.0, Math.min(1.0, value));
+      }
+
+      function channelGain(channel) {
+        return channel.is_muted ? 0.0 : clamp01(channel.volume);
+      }
+
+      function kindChannel(kind) {
+        return mixerState.kinds[kind] || DEFAULT_CHANNEL;
+      }
+
+      function getAudioContext() {
+        if (audioContext) return audioContext;
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return null;
         try {
-          const Ctx = window.AudioContext || window.webkitAudioContext;
-          if (Ctx) await new Ctx().resume();
-        } catch {}
+          audioContext = new Ctx();
+        } catch {
+          return null;
+        }
+        masterGain = audioContext.createGain();
+        masterGain.gain.value = channelGain(mixerState.master);
+        masterGain.connect(audioContext.destination);
+        return audioContext;
+      }
+
+      // Where a sound of this kind enters the mixer. (With layers: the layer's gain node, which feeds the kind gain.)
+      function channelInput(kind) {
+        let gain = kindGains.get(kind);
+        if (!gain) {
+          gain = audioContext.createGain();
+          gain.gain.value = channelGain(kindChannel(kind));
+          gain.connect(masterGain);
+          kindGains.set(kind, gain);
+        }
+        return gain;
+      }
+
+      // Routes a media element through the mixer, or (while the audio context isn't running) sets its volume directly.
+      function connectToMixer(el, kind, clipVolume) {
+        const ctx = getAudioContext();
+        if (ctx && ctx.state === "running") {
+          try {
+            const source = ctx.createMediaElementSource(el);
+            const clipGain = ctx.createGain();
+            clipGain.gain.value = clamp01(clipVolume);
+            source.connect(clipGain);
+            clipGain.connect(channelInput(kind));
+            el.volume = 1.0;
+            return () => {
+              try { source.disconnect(); clipGain.disconnect(); } catch {}
+            };
+          } catch {}
+        }
+        const entry = { el, kind, clipVolume };
+        unmixed.add(entry);
+        applyUnmixedVolume(entry);
+        return () => unmixed.delete(entry);
+      }
+
+      function applyUnmixedVolume(entry) {
+        entry.el.volume = clamp01(
+          channelGain(mixerState.master) * channelGain(kindChannel(entry.kind)) * clamp01(entry.clipVolume)
+        );
+      }
+
+      // The gain each node is heading for (`AudioParam.value` lags behind while it ramps, and browsers may not update
+      // it at all while nothing plays through the node).
+      const gainTargets = new WeakMap(); // GainNode -> number
+
+      function setGain(gainNode, value) {
+        gainTargets.set(gainNode, value);
+        // A short ramp, so that moving a slider doesn't click.
+        gainNode.gain.setTargetAtTime(value, audioContext.currentTime, 0.02);
+      }
+
+      function applyMixer(state) {
+        mixerState.master = state.master || DEFAULT_CHANNEL;
+        mixerState.kinds = state.kinds || {};
+        if (audioContext) {
+          setGain(masterGain, channelGain(mixerState.master));
+          for (const [kind, gain] of kindGains) setGain(gain, channelGain(kindChannel(kind)));
+        }
+        for (const entry of unmixed) applyUnmixedVolume(entry);
+      }
+
+      // A short tone through the channel ("Test" button in the mixer). "master" plays straight into the master gain.
+      function playTestTone(channel) {
+        const ctx = getAudioContext();
+        if (!ctx) return;
+        const play = () => {
+          const target = channel === "master" ? masterGain : channelInput(channel);
+          const oscillator = ctx.createOscillator();
+          const envelope = ctx.createGain();
+          const start = ctx.currentTime + 0.01;
+          oscillator.type = "sine";
+          oscillator.frequency.setValueAtTime(660, start);
+          oscillator.frequency.setValueAtTime(880, start + 0.15);
+          envelope.gain.setValueAtTime(0.0, start);
+          envelope.gain.linearRampToValueAtTime(0.5, start + 0.02);
+          envelope.gain.setValueAtTime(0.5, start + 0.28);
+          envelope.gain.linearRampToValueAtTime(0.0, start + 0.35);
+          oscillator.connect(envelope);
+          envelope.connect(target);
+          oscillator.start(start);
+          oscillator.stop(start + 0.36);
+          oscillator.onended = () => {
+            try { oscillator.disconnect(); envelope.disconnect(); } catch {}
+          };
+        };
+        if (ctx.state === "running") play();
+        else ctx.resume().then(play, () => {});
+      }
+
+      // Read-only view of the mixer, for the end-to-end tests and for debugging (e.g. in OBS's browser source console).
+      window.overlayMixer = {
+        state: () => JSON.parse(JSON.stringify(mixerState)),
+        contextState: () => (audioContext ? audioContext.state : null),
+        gain: (channel) => {
+          const node = channel === "master" ? masterGain : kindGains.get(channel);
+          return node ? (gainTargets.has(node) ? gainTargets.get(node) : node.gain.value) : null;
+        },
+        unmixedVolumes: () => [...unmixed].map((entry) => entry.el.volume),
+      };
+
+      function resumeAudio() {
+        const ctx = getAudioContext();
+        if (ctx && ctx.state !== "running") ctx.resume().catch(() => {});
       }
 
       function restartMedia(el) {
@@ -64,7 +206,7 @@
         el.play();
       }
 
-      function playClip(url, volume) {
+      function playClip(url, volume, kind) {
         const key = canonicalKey(url);
         const existing = playing.get(key);
 
@@ -85,9 +227,8 @@
         el.autoplay = true;
         el.crossOrigin = "anonymous";
         
-        // Set volume (clamp to valid range 0.0-1.0)
-        el.volume = Math.max(0.0, Math.min(1.0, volume));
-        
+        const disconnect = connectToMixer(el, kind, volume);
+
         if (!isAudio) {
           el.className = "overlay-video";
           el.playsInline = true;
@@ -111,6 +252,7 @@
         function dispose() {
           if (el._disposed) return;
           el._disposed = true;
+          disconnect();
           try { el.pause(); } catch {}
           try { el.removeAttribute("src"); el.load?.(); } catch {}
           try { el.remove(); } catch {}
@@ -144,12 +286,14 @@
         ttsPlaying = true;
         const el = new Audio(next.url);
         el.preload = "auto";
-        el.volume = Math.max(0.0, Math.min(1.0, next.volume));
+        el.crossOrigin = "anonymous";
+        const disconnect = connectToMixer(el, "tts", next.volume);
         let finished = false;
         const release = () => {
           if (finished) return false;
           finished = true;
           stopCurrentTts = null;
+          disconnect();
           try { el.pause(); el.removeAttribute("src"); el.load(); } catch {}
           return true;
         };
@@ -189,13 +333,18 @@
         eventSource.onmessage = (ev) => {
           try {
             const data = JSON.parse(ev.data);
-            if (data && data.tts_stop === true) {
+            if (data && data.mixer && typeof data.mixer === "object") {
+              applyMixer(data.mixer);
+            } else if (data && typeof data.mixer_test === "string") {
+              playTestTone(data.mixer_test);
+            } else if (data && data.tts_stop === true) {
               stopTts();
             } else if (data && typeof data.tts_audio_url === "string" && data.tts_audio_url.length) {
               enqueueTts(data.tts_audio_url, typeof data.volume === "number" ? data.volume : 1.0);
             } else if (data && typeof data.clip_url === "string" && data.clip_url.length) {
               const volume = typeof data.volume === "number" ? data.volume : 1.0;
-              playClip(data.clip_url, volume);
+              const kind = typeof data.sound_kind === "string" ? data.sound_kind : "soundboard";
+              playClip(data.clip_url, volume, kind);
             }
           } catch {}
         };
@@ -209,7 +358,9 @@
       }
 
       connect();
-      primeAudio();
+      // In OBS the audio context runs right away; in a normal browser only after the page was clicked.
+      resumeAudio();
+      for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, resumeAudio);
     })();
 </script>
 </body>

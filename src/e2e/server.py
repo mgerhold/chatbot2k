@@ -251,6 +251,11 @@ class E2EAppState:
         for queue in self.overlay_event_queues.values():
             self.server_loop.call_soon_threadsafe(queue.put_nowait, event)
 
+    async def publish_overlay_event(self, event: OverlayEvent) -> None:
+        """Sends an event to every connected overlay (from the server's own thread, like `AppState`)."""
+        for queue in self.overlay_event_queues.values():
+            await queue.put(event)
+
     @property
     def is_soundboard_enabled(self) -> bool:
         return self._is_soundboard_enabled

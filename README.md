@@ -20,7 +20,7 @@ Chatbot2k is a multi-platform chatbot application with an integrated web dashboa
 - **Soundboard** – Upload, play, and delete audio/video clips
 - **Live Notifications** – Configure Twitch channels for stream-live notifications
 - **Moderation** – A moderator area at `/moderation/` (see [Moderator Area](#moderator-area))
-- **Overlay** – Embedded media player for OBS/streaming software
+- **Overlay** – Embedded media player for OBS/streaming software (see [Overlay and Audio Mixer](#overlay-and-audio-mixer))
 
 ### Command Types
 - **Static Commands** – Simple text responses (e.g., `!discord` → "Join my Discord: discord.gg/...")
@@ -109,6 +109,24 @@ in. The moderator area has:
 - **TTS Queue** (`/moderation/tts`, see [Reward Script Functions](#reward-script-functions)).
 
 Everything else under `/admin` stays with the broadcaster.
+
+### Overlay and Audio Mixer
+
+The overlay (`/overlay`) is one browser source in OBS. It plays soundboard clips (also the clips of raid event
+actions), entrance sounds and TTS. It mixes the sound itself, so add it to OBS once and set its volume in the admin
+area: the **Mixer** in the live controls of the admin overview (broadcaster only) has a volume (0–100 %), a mute switch
+and a **Test** button (a short tone on the overlay) per channel:
+
+| Channel | Plays |
+|---|---|
+| Soundboard | soundboard clips, from chat commands and raid event actions |
+| Entrance sounds | entrance sounds |
+| TTS | texts read out by `'tts_say'` |
+| Master | everything |
+
+A sound's volume is master × channel × clip (only soundboard clips have a volume of their own, set on the
+**Soundboard** page). Changes are saved and apply right away, also to sounds that are playing. The overlay uses the Web
+Audio API. In a normal browser (not OBS), it can only play sound after you have clicked the page once.
 
 ### Development Tools
 

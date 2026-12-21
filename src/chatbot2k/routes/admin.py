@@ -43,6 +43,7 @@ from chatbot2k.dependencies import get_templates
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.routes import admin_components
+from chatbot2k.routes import admin_mixer
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import admin_twitch_channel
@@ -272,6 +273,7 @@ async def admin_overview(
         active_page=AdminDashboardActivePage.OVERVIEW,
         sections=_admin_section_summaries(app_state, common_context.pending_clips_count),
         is_soundboard_enabled=app_state.is_soundboard_enabled,
+        mixer_channels=admin_mixer.mixer_channel_controls(app_state.database),
     )
     return templates.TemplateResponse(
         request=request,
@@ -2709,6 +2711,7 @@ async def delete_event_action(
 
 # The component review page of the redesign (only for the broadcaster, like every admin page).
 router.include_router(admin_components.router)
+router.include_router(admin_mixer.router)
 router.include_router(admin_twitch_channel.router)
 router.include_router(admin_reward_scripts.router)
 router.include_router(admin_text_moderation.router)

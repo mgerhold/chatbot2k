@@ -36,6 +36,7 @@ from chatbot2k.database.tables import DiscordLogin
 from chatbot2k.database.tables import EmailVerificationToken
 from chatbot2k.database.tables import EntranceSound
 from chatbot2k.database.tables import LiveNotificationChannel
+from chatbot2k.database.tables import MixerChannelSetting
 from chatbot2k.database.tables import ModerationTerm
 from chatbot2k.database.tables import ModeratorActivity
 from chatbot2k.database.tables import Notification
@@ -1487,3 +1488,22 @@ class Database:
                     .limit(limit)
                 ).all()
             )
+
+    def get_mixer_channel_settings(self) -> list[MixerChannelSetting]:
+        """The saved settings of the audio mixer's channels (channels that were never changed have no row)."""
+        with self._session() as s:
+            return list(s.exec(select(MixerChannelSetting)).all())
+
+    def store_mixer_channel_setting(self, *, channel: str, volume: float, is_muted: bool) -> None:
+        """Saves the volume (0.0–1.0) and the mute switch of a channel of the audio mixer."""
+        if not 0.0 <= volume <= 1.0:
+            raise ValueError("Volume must be between 0.0 and 1.0")
+        with self._session() as s:
+            object_ = s.get(MixerChannelSetting, channel)
+            if object_ is None:
+                object_ = MixerChannelSetting(channel=channel, volume=volume, is_muted=is_muted)
+            else:
+                object_.volume = volume
+                object_.is_muted = is_muted
+            s.add(object_)
+            s.commit()

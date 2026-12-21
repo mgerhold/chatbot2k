@@ -276,6 +276,19 @@ class AdminLiveNotificationsContext(AdminContext):
 
 
 @final
+class MixerChannelControl(BaseModel):
+    """One channel of the audio mixer on the admin overview (see `chatbot2k.mixer`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # A `MixerChannel` value, e.g. "tts".
+    channel: str
+    label: str
+    volume: float
+    is_muted: bool
+
+
+@final
 class AdminSectionSummary(BaseModel):
     """One admin section on the overview: its name, link and how many entries it has (e.g. 3 "clips")."""
 
@@ -560,6 +573,7 @@ class AdminOverviewContext(AdminContext):
 
     sections: list[AdminSectionSummary]
     is_soundboard_enabled: bool
+    mixer_channels: list[MixerChannelControl]
 
 
 @final
