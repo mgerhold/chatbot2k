@@ -2,8 +2,6 @@
 {% from "components/icons.html" import icon %}
 {% from "components/buttons.html" import button %}
 {% from "components/forms.html" import switch %}
-{% from "components/media.html" import volume_control %}
-{% from "components/mixer.html" import level_meter, limiter_section %}
 {% from "components/overlays.html" import confirm_dialog %}
 
 {% block title %}Admin - {{ bot_name }}{% endblock %}
@@ -53,41 +51,19 @@
                 <p class="text-small text-fg-secondary">Updates live when changed here or from chat.</p>
             </section>
 
-            {#- The audio mixer (#318): one channel per kind of sound on the overlay, plus master. -#}
-            <section class="card flex flex-col gap-3 md:col-span-2" aria-labelledby="mixer-heading" data-testid="mixer"
-                     data-mixer-meters data-url="{{ request.app.url_path_for('mixer_meters') }}">
+            {#- The audio mixer (#318) has its own page (#392): here what's muted or soloed, and a link to it. -#}
+            {%- set muted = mixer_channels | selectattr("is_muted") | map(attribute="label") | list %}
+            {%- set soloed = mixer_channels | selectattr("is_soloed") | map(attribute="label") | list %}
+            <section class="card flex flex-col gap-3" aria-labelledby="mixer-heading" data-testid="mixer-summary">
                 <h3 class="flex items-center gap-2 text-h3" id="mixer-heading">
                     {{ icon("volume", class="flex-none text-accent") }}<span>Mixer</span>
                 </h3>
-                <p class="text-fg-secondary">Volume of each kind of sound on the overlay, on top of each clip's own volume.
-                    Changes apply right away, also to sounds that are playing.</p>
-                <p class="text-small text-fg-secondary" data-meter-status data-testid="meter-status" role="status"
-                   hidden></p>
-                <ul class="grid items-start gap-3 md:grid-cols-2" role="list">
-                    {%- for channel in mixer_channels %}
-                    <li class="card flex flex-col gap-2 bg-background" data-testid="mixer-channel"
-                        data-channel="{{ channel.channel }}">
-                        {{ volume_control(channel.volume, label="mixer-" ~ channel.channel, name=channel.label,
-                                          save_url=request.app.url_path_for("set_mixer_channel_volume", channel=channel.channel),
-                                          save_while_dragging=True, max_db=6) }}
-                        {#- Level meter (#385): RMS as the bar, peak as the marker; filled in by mixer-meters.js. -#}
-                        {{ level_meter({"data-level-meter": channel.channel, "data-testid": "level-meter"}) }}
-                        <div class="flex items-center gap-3">
-                            <div class="min-w-0 flex-1">
-                                {{ switch("is_muted", "Mute", checked=channel.is_muted, id="mixer-mute-" ~ channel.channel,
-                                          status="Muted" if channel.is_muted else "Not muted",
-                                          attrs={"data-mixer-mute": "", "aria-label": "Mute " ~ channel.label,
-                                                 "data-url": request.app.url_path_for("set_mixer_channel", channel=channel.channel)}) }}
-                            </div>
-                            {{ button("Test", icon="play",
-                                      attrs={"aria-label": "Test " ~ channel.label, "hx-swap": "none",
-                                             "hx-post": request.app.url_path_for("test_mixer_channel", channel=channel.channel)}) }}
-                        </div>
-                        {{ limiter_section(channel, request.app.url_path_for("set_mixer_channel_limiter", channel=channel.channel)) }}
-                    </li>
-                    {%- endfor %}
-                </ul>
-                <p class="text-small text-fg-secondary">Master applies to every sound. The meters show what the overlay plays, after the volume (bar: average, line: peak). Test plays a random clip, a random entrance sound or a TTS test sentence on the overlay (Master: a short tone).</p>
+                <p class="text-fg-secondary">
+                    {%- if muted %}Muted: {{ muted | join(", ") }}.{% endif %}
+                    {%- if soloed %} Soloed: {{ soloed | join(", ") }} (the other channels are silent).{% endif %}
+                    {%- if not muted and not soloed %}Every channel is on.{% endif -%}
+                </p>
+                <div>{{ button("Open the mixer", icon="volume", href=request.app.url_path_for("admin_mixer")) }}</div>
             </section>
         </div>
     </section>
