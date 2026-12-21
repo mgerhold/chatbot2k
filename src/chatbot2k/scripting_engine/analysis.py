@@ -6,10 +6,12 @@ from typing import Final
 from typing import Optional
 from typing import final
 
+from chatbot2k.scripting_engine.event_data import EVENT_FIELDS
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.builtins import FUNCTION_TRIGGER_KINDS
 from chatbot2k.scripting_engine.types.builtins import REDEMPTION_DECISION_FUNCTIONS
+from chatbot2k.scripting_engine.types.builtins import unknown_event_field_message
 from chatbot2k.scripting_engine.types.expressions import BinaryOperationExpression
 from chatbot2k.scripting_engine.types.expressions import BinaryOperator
 from chatbot2k.scripting_engine.types.expressions import BoolLiteralExpression
@@ -76,6 +78,8 @@ def check_script(script: Script, triggers: TriggerKind | Iterable[TriggerKind]) 
       calls with a computed name are rejected at runtime, and so are decisions inside called
       scripts and evaluated code.
     - The initial values of stores must not call any of these functions.
+    - `'event_field'(name)` with a literal name must name a field that events have.
+    - An event script gets no arguments, so it can't declare any.
     """
     kinds: Final = frozenset({triggers}) if isinstance(triggers, TriggerKind) else frozenset(triggers)
     problems: Final[list[str]] = []
@@ -85,13 +89,19 @@ def check_script(script: Script, triggers: TriggerKind | Iterable[TriggerKind]) 
         problems.extend(
             f"The initial value of store '{store.name}' must not call '{name}'." for name in sorted(store_calls)
         )
+    unknown_fields: Final = set[str]()
     for statement in script.statements:
-        restricted_calls.update(_called_functions(_statement_expression(statement)) & FUNCTION_TRIGGER_KINDS.keys())
+        expression = _statement_expression(statement)
+        restricted_calls.update(_called_functions(expression) & FUNCTION_TRIGGER_KINDS.keys())
+        unknown_fields.update(_literal_event_fields(expression) - EVENT_FIELDS.keys())
 
     for name in sorted(restricted_calls):
         allowed = FUNCTION_TRIGGER_KINDS[name]
         if not kinds or not kinds <= allowed:
             problems.append(_not_allowed_message(name, allowed, kinds))
+    problems.extend(unknown_event_field_message(field) for field in sorted(unknown_fields))
+    if TriggerKind.EVENT in kinds and script.parameters:
+        problems.append("An event script gets no arguments, so it can't have PARAMS.")
     if TriggerKind.REWARD in kinds:
         problems.extend(_check_decisions(script))
     return problems
@@ -109,6 +119,7 @@ def _not_allowed_message(name: str, allowed: frozenset[TriggerKind], kinds: froz
 _SCRIPT_NOUNS: Final = {
     TriggerKind.COMMAND: "chat command scripts",
     TriggerKind.REWARD: "reward scripts",
+    TriggerKind.EVENT: "event scripts",
 }
 
 
@@ -217,6 +228,21 @@ def _called_functions(expression: Expression) -> set[str]:
     for child in _children(expression):
         names.update(_called_functions(child))
     return names
+
+
+def _literal_event_fields(expression: Expression) -> set[str]:
+    """The field names that `'event_field'` is called with as a literal anywhere in the expression."""
+    fields: Final = set[str]()
+    if (
+        isinstance(expression, CallOperationExpression)
+        and _literal_callee(expression) == "event_field"
+        and len(expression.arguments) == 1
+        and isinstance(argument := expression.arguments[0], StringLiteralExpression)
+    ):
+        fields.add(argument.value)
+    for child in _children(expression):
+        fields.update(_literal_event_fields(child))
+    return fields
 
 
 def _contains_decision_in_loop(expression: Expression) -> bool:

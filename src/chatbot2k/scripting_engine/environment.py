@@ -1,5 +1,5 @@
 """What a running script can reach beyond its own variables: the persistent store, the effects
-(actions with side effects), the time budget and, for reward scripts, the redemption."""
+(actions with side effects), the time budget and, for reward scripts, the redemption (for event scripts, the event)."""
 
 import asyncio
 import time
@@ -21,6 +21,7 @@ from typing import final
 from typing import override
 
 from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.scripting_engine.event_data import EventContext
 from chatbot2k.scripting_engine.stores import BasicPersistentStore
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.tts.types import TtsLanguage
@@ -385,13 +386,16 @@ class ExecutionEnvironment:
     budget: ExecutionBudget
     # Only set when a reward script runs for a redemption (also for the scripts it calls).
     redemption: Optional[RedemptionContext] = None
+    # Only set when an event script runs for a Twitch event (also for the scripts it calls).
+    event: Optional[EventContext] = None
     # Whether this script may fulfill or refund the redemption: only the reward script itself may,
     # not the scripts it calls or code it evaluates.
     may_decide: bool = True
     # Where the script is, if someone wants to know (see `run_reward_script`).
     trace: Optional[ExecutionTrace] = None
-    # The kind of trigger that started the run (`TriggerKind`, e.g. "command"), as `'trigger'()` returns it. Scripts
-    # called by the script get the same. `None` where no trigger applies (e.g. the initial values of stores).
+    # The kind of trigger that started the run (`TriggerKind`, e.g. "command", and "event:follow" for events), as
+    # `'trigger'()` returns it. Scripts called by the script get the same. `None` where no trigger applies (e.g. the
+    # initial values of stores).
     trigger: Optional[str] = None
 
     def for_nested_script(self) -> "ExecutionEnvironment":

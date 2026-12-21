@@ -60,6 +60,7 @@ from chatbot2k.database.tables import Translation
 from chatbot2k.database.tables import TwitchChannelConnection
 from chatbot2k.database.tables import TwitchEventDailyStatistic
 from chatbot2k.database.tables import TwitchEventRecord
+from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.database.tables import TwitchTokenSet
 from chatbot2k.database.tables import UserProfile
 from chatbot2k.models.parameterized_command import ParameterizedCommand as ParameterizedCommandModel
@@ -83,6 +84,15 @@ class CommandScript(NamedTuple):
 
     command: str  # Without "!": a name or a regular expression.
     script: Script
+
+
+@final
+class EventScript(NamedTuple):
+    """A script with Twitch event triggers, and the kinds of events they react to."""
+
+    script: Script
+    # `TwitchEventKind` values, sorted.
+    event_kinds: list[str]
 
 
 _REWARD_SETTINGS: Final = (
@@ -598,6 +608,70 @@ class Database:
                 .where(ScriptTrigger.kind == TriggerKind.COMMAND)
             ).all()
             return [CommandScript(command=trigger.argument or "", script=script) for trigger, script in rows]
+
+    def add_event_script(
+        self,
+        *,
+        name: str,
+        source_code: str,
+        script_json: str,
+        stores: list[ScriptStoreData],
+        event_kinds: Iterable[str],
+    ) -> None:
+        """Adds a script with a Twitch event trigger per kind of event (`TwitchEventKind` values), and its stores. Its
+        code is never public: only chat commands are listed on the Commands page. Raises `ValueError` if a script with
+        the name exists."""
+        with self._session() as s:
+            if s.get(Script, name) is not None:
+                raise ValueError(f"Script '{name}' already exists")
+            s.add(Script(name=name, source_code=source_code, script_json=script_json, is_code_public=False))
+            s.add_all(
+                ScriptTrigger(id=uuid4().hex, script_name=name, kind=TriggerKind.EVENT, argument=kind)
+                for kind in sorted(set(event_kinds))
+            )
+            s.add_all(_store_rows(name, stores))
+            s.commit()
+
+    def set_event_triggers(self, script_name: str, event_kinds: Iterable[str]) -> None:
+        """Sets the kinds of events the script reacts to: adds and removes its Twitch event triggers (its other
+        triggers stay). The script stays even without any trigger left. Raises `KeyError`."""
+        wanted: Final = set(event_kinds)
+        with self._session() as s:
+            if s.get(Script, script_name) is None:
+                raise KeyError(f"Script '{script_name}' not found")
+            existing: Final = s.exec(
+                select(ScriptTrigger).where(
+                    ScriptTrigger.script_name == script_name, ScriptTrigger.kind == TriggerKind.EVENT
+                )
+            ).all()
+            for trigger in existing:
+                if trigger.argument not in wanted:
+                    s.delete(trigger)
+            kept: Final = {trigger.argument for trigger in existing}
+            s.add_all(
+                ScriptTrigger(id=uuid4().hex, script_name=script_name, kind=TriggerKind.EVENT, argument=kind)
+                for kind in sorted(wanted - kept)
+            )
+            s.commit()
+
+    def get_event_scripts(self, event_kind: Optional[str] = None) -> list[EventScript]:
+        """The scripts with Twitch event triggers (only those reacting to `event_kind`, if given), by name."""
+        with self._session() as s:
+            rows: Final = s.exec(
+                select(ScriptTrigger, Script)
+                .join(Script, col(Script.name) == col(ScriptTrigger.script_name))
+                .where(ScriptTrigger.kind == TriggerKind.EVENT)
+            ).all()
+        kinds: Final[dict[str, set[str]]] = {}
+        scripts: Final[dict[str, Script]] = {}
+        for trigger, script in rows:
+            kinds.setdefault(script.name, set()).add(trigger.argument or "")
+            scripts[script.name] = script
+        return [
+            EventScript(script=scripts[name], event_kinds=sorted(kinds[name]))
+            for name in sorted(scripts)
+            if event_kind is None or event_kind in kinds[name]
+        ]
 
     def remove_script(self, name: str) -> bool:
         """Remove a script with its triggers and stores (and the rewards of its reward triggers, but not on Twitch).
@@ -1623,6 +1697,69 @@ class Database:
             s.add(record)
             s.commit()
             return True
+
+    def add_event_script_run(self, run: TwitchEventScriptRun) -> TwitchEventScriptRun:
+        """Records that an event script started for an event (#340)."""
+        with self._session() as s:
+            s.add(run)
+            s.commit()
+            s.refresh(run)
+            return run
+
+    def finish_event_script_run(
+        self,
+        run_id: int,
+        *,
+        finished_at: datetime,
+        output: Optional[str],
+        error: Optional[str],
+        error_line: Optional[int],
+    ) -> bool:
+        """Records how an event script run ended. Returns `False` if the run is gone (e.g. its event was deleted)."""
+        with self._session() as s:
+            run: Final = s.get(TwitchEventScriptRun, run_id)
+            if run is None:
+                return False
+            run.finished_at = finished_at
+            run.output = output
+            run.error = error
+            run.error_line = error_line
+            s.add(run)
+            s.commit()
+            return True
+
+    def get_event_script_runs(self, message_ids: Iterable[str]) -> list[TwitchEventScriptRun]:
+        """The script runs of the events, in the order they started."""
+        ids: Final = list(message_ids)
+        if not ids:
+            return []
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(TwitchEventScriptRun)
+                    .where(col(TwitchEventScriptRun.message_id).in_(ids))
+                    .order_by(col(TwitchEventScriptRun.started_at), col(TwitchEventScriptRun.id))
+                ).all()
+            )
+
+    def finish_unfinished_event_script_runs(
+        self, *, started_before: datetime, finished_at: datetime, error: str
+    ) -> set[str]:
+        """Marks the runs that started before `started_before` and never finished (the bot stopped meanwhile) as failed
+        with `error`. Returns the message IDs of their events."""
+        with self._session() as s:
+            runs: Final = s.exec(
+                select(TwitchEventScriptRun).where(
+                    col(TwitchEventScriptRun.finished_at).is_(None),
+                    col(TwitchEventScriptRun.started_at) < started_before,
+                )
+            ).all()
+            for run in runs:
+                run.finished_at = finished_at
+                run.error = error
+                s.add(run)
+            s.commit()
+            return {run.message_id for run in runs}
 
     def get_recent_twitch_events(self, *, limit: int, kind: Optional[str] = None) -> list[TwitchEventRecord]:
         """The latest events (of the kind, if given), the newest first."""

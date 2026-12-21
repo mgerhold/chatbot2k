@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.event_log import record_of_event
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import FollowEvent
@@ -102,3 +103,38 @@ def test_the_navigation_leads_to_the_event_log(page: Page) -> None:
 
     expect(page).to_have_url("/admin/event-log")
     expect(page.get_by_text("No events yet")).to_be_visible()
+
+
+@pytest.mark.usefixtures("data")
+def test_the_event_scripts_outcome_is_shown(page: Page, e2e_state: E2EAppState) -> None:
+    def record_with_runs() -> None:
+        e2e_state.database.add_twitch_event(record_of_event(_cheer("cheer-1", 100)))
+        e2e_state.database.set_twitch_event_outcome("cheer-1", "failed")
+        e2e_state.database.add_event_script_run(
+            TwitchEventScriptRun(
+                message_id="cheer-1", script_name="thanks", started_at=_AT, finished_at=_AT, output="Thanks, Viewer!"
+            )
+        )
+        e2e_state.database.add_event_script_run(
+            TwitchEventScriptRun(
+                message_id="cheer-1",
+                script_name="broken",
+                started_at=_AT,
+                finished_at=_AT,
+                error="Events have no field 'nope'.",
+                error_line=2,
+            )
+        )
+        e2e_state.twitch_event_changes.notify()
+
+    _in_server(e2e_state, record_with_runs)
+    page.goto("/admin/event-log")
+
+    event = page.get_by_test_id("event")
+    expect(event.get_by_test_id("event-outcome")).to_have_text("A script failed")
+    runs = event.get_by_role("list", name="Event scripts").get_by_role("listitem")
+    expect(runs).to_have_count(2)
+    expect(runs.first).to_contain_text("thanks ran")
+    expect(runs.first).to_contain_text("Output: Thanks, Viewer!")
+    expect(runs.last).to_contain_text("broken failed in line 2")
+    assert_accessible(page)

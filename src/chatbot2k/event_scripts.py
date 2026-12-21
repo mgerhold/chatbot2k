@@ -1,0 +1,232 @@
+"""Running the event scripts (#340): when a Twitch event comes in, every script with a trigger for its kind runs in the
+background, with real effects (chat messages, TTS), like a reward script for a redemption.
+
+`EventScriptHandler.handle` gets every event from the dispatcher (`AppState.twitch_events`). It records the event in the
+event log (`chatbot2k.event_log`) first, and stores what the scripts did with it there: the outcome of the event
+(`EventScriptsOutcome`) and, per script, a `TwitchEventScriptRun` with the script's output or its error and line.
+
+**Late events never run scripts** (decided in #340): an alert for a follow from minutes ago would only confuse the
+stream. An event is late if Twitch sent it more than `LATE_TOLERANCE` ago, which only absorbs normal delivery delays.
+Twitch delivers an event again if it isn't sure that it arrived, also after the bot restarted: deliveries of an event
+that was recorded before never run scripts (most of them don't even reach the dispatcher, see
+`MonitoredStreamsManager`), and a delivery of an event the bot missed carries Twitch's time of the event, so it is late.
+Late events are recorded as "skipped (late)"; they can be run again by hand (#343) with `EventScriptHandler.start`.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable
+from collections.abc import Callable
+from contextlib import suppress
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
+from enum import StrEnum
+from typing import Final
+from typing import Optional
+from typing import final
+
+from chatbot2k.app_state import AppState
+from chatbot2k.command_handlers.loader import make_script_caller
+from chatbot2k.command_handlers.script_command_handler import script_max_steps
+from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
+from chatbot2k.database.engine import Database
+from chatbot2k.database.engine import EventScript
+from chatbot2k.database.tables import TwitchEventScriptRun
+from chatbot2k.event_log import EventLog
+from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
+from chatbot2k.scripting_engine.effects import LiveEffects
+from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
+from chatbot2k.scripting_engine.environment import Effects
+from chatbot2k.scripting_engine.runner import EventScriptResult
+from chatbot2k.scripting_engine.runner import run_event_script
+from chatbot2k.scripting_engine.types.ast import Script
+from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
+from chatbot2k.tts.player import TtsRequestInfo
+from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
+from chatbot2k.twitch_events.models import TwitchEvent
+from chatbot2k.utils.changes import ChangeSignal
+
+logger: Final = logging.getLogger(__name__)
+
+# An event that Twitch sent longer ago than this doesn't run scripts (see the module's documentation). A constant, not
+# a setting: it only absorbs normal delivery delays.
+LATE_TOLERANCE: Final = timedelta(seconds=30)
+# The error of a run that didn't finish because the bot stopped.
+INTERRUPTED_ERROR: Final = "The bot stopped while the script was running."
+
+
+@final
+class EventScriptsOutcome(StrEnum):
+    """What the event scripts did with an event, as the event log shows it (`TwitchEventRecord.outcome`)."""
+
+    # Twitch sent the event too long ago (or again, after the bot restarted): no script ran.
+    SKIPPED_LATE = "skipped (late)"
+    RUNNING = "running"
+    # Every script ran without an error.
+    RAN = "ran"
+    # At least one script failed or timed out.
+    FAILED = "failed"
+
+
+@final
+class EventScriptHandler:
+    def __init__(
+        self,
+        *,
+        app_state: AppState,
+        database: Database,
+        event_log: EventLog,
+        # The effects of one script run for an event: chat messages and TTS.
+        make_effects: Callable[[TwitchEvent, str], Effects],
+        call_script: ScriptCaller,
+        timeout_seconds: Callable[[], float],
+        # How many steps an event script may take (General Settings).
+        max_steps: Callable[[], int] = lambda: DEFAULT_MAX_STEPS,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        # Notified whenever a run starts or ends (for the live list of the Event Log page).
+        changes: Optional[ChangeSignal] = None,
+    ) -> None:
+        self._app_state: Final = app_state
+        self._database: Final = database
+        self._event_log: Final = event_log
+        self._make_effects: Final = make_effects
+        self._call_script: Final = call_script
+        self._timeout_seconds: Final = timeout_seconds
+        self._max_steps: Final = max_steps
+        self._now: Final = now
+        self._changes: Final = changes or ChangeSignal()
+        # Runs that started before this are left over from the last time the bot ran (see `run`).
+        self._created_at: Final = now()
+        self._tasks: Final[set[asyncio.Task[None]]] = set()
+
+    def subscribe(self, dispatcher: TwitchEventDispatcher) -> Callable[[], None]:
+        """Handles every event the dispatcher passes on. Returns a function that ends the subscription."""
+        return dispatcher.subscribe(TwitchEvent, self.handle)
+
+    async def handle(self, event: TwitchEvent) -> None:
+        """Records the event, and runs its scripts in the background unless it is late. Returns quickly, as dispatcher
+        handlers have to."""
+        if not await self._event_log.record(event):
+            # Twitch delivered it again (e.g. after a restart): it was handled when it came in first.
+            logger.info(f"Not running event scripts for the Twitch event {event.message_id}: it was recorded before.")
+            return
+        if self.is_late(event):
+            logger.info(
+                f"Not running event scripts for the late Twitch event {event.message_id} ({event.kind}), sent at "
+                + f"{event.timestamp.isoformat()}."
+            )
+            self._set_outcome(event, EventScriptsOutcome.SKIPPED_LATE)
+            return
+        self.start(event)
+
+    def is_late(self, event: TwitchEvent) -> bool:
+        return self._now() - event.timestamp > LATE_TOLERANCE
+
+    def start(self, event: TwitchEvent) -> bool:
+        """Runs the scripts of the event's kind in the background, whether the event is late or not (e.g. for a replay
+        by hand, #343). The event must be recorded in the event log. Returns whether any script reacts to the event."""
+        scripts: Final = self._database.get_event_scripts(event.kind.value)
+        if not scripts:
+            return False
+        self._set_outcome(event, EventScriptsOutcome.RUNNING)
+        task: Final = asyncio.create_task(self._run_scripts(event, scripts))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return True
+
+    async def wait_until_idle(self) -> None:
+        """Waits until the started scripts have finished (for tests)."""
+        while self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    async def run(self) -> None:
+        """Marks the runs that the bot's last stop interrupted as failed. Cancels the running scripts when cancelled:
+        their runs stay unfinished until the next start."""
+        try:
+            try:
+                for message_id in self._database.finish_unfinished_event_script_runs(
+                    started_before=self._created_at, finished_at=self._now(), error=INTERRUPTED_ERROR
+                ):
+                    self._database.set_twitch_event_outcome(message_id, EventScriptsOutcome.FAILED)
+                self._changes.notify()
+            except Exception:
+                logger.exception("Marking the interrupted event script runs failed.")
+            await asyncio.Event().wait()
+        finally:
+            for task in self._tasks:
+                task.cancel()
+            with suppress(asyncio.CancelledError):
+                await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    async def _run_scripts(self, event: TwitchEvent, scripts: list[EventScript]) -> None:
+        # The scripts run independently (#337): one waiting for its TTS doesn't hold up the others.
+        succeeded: Final = await asyncio.gather(*(self._run_script(event, script) for script in scripts))
+        self._set_outcome(event, EventScriptsOutcome.RAN if all(succeeded) else EventScriptsOutcome.FAILED)
+
+    async def _run_script(self, event: TwitchEvent, event_script: EventScript) -> bool:
+        """Runs one script for the event and records how it ended. Returns whether it ran without an error."""
+        name: Final = event_script.script.name
+        run: Final = self._database.add_event_script_run(
+            TwitchEventScriptRun(message_id=event.message_id, script_name=name, started_at=self._now())
+        )
+        self._changes.notify()
+        try:
+            result = await run_event_script(
+                Script.model_validate_json(event_script.script.script_json),
+                event=event,
+                effects=self._make_effects(event, name),
+                persistent_store=DatabasePersistentStore(self._database),
+                call_script=self._call_script,
+                app_state=self._app_state,
+                timeout_seconds=self._timeout_seconds(),
+                max_steps=self._max_steps(),
+            )
+        except Exception as e:
+            logger.exception(f"Running the event script “{name}” failed.")
+            result = EventScriptResult(output=None, error=str(e))
+        if result.error is not None:
+            logger.warning(f"The event script “{name}” failed for the Twitch event {event.message_id}: {result.error}")
+        if run.id is not None:
+            self._database.finish_event_script_run(
+                run.id,
+                finished_at=self._now(),
+                output=result.output or None,
+                error=result.error,
+                error_line=result.error_line,
+            )
+        self._changes.notify()
+        return result.error is None
+
+    def _set_outcome(self, event: TwitchEvent, outcome: EventScriptsOutcome) -> None:
+        if self._database.set_twitch_event_outcome(event.message_id, outcome):
+            self._changes.notify()
+
+
+def create_event_script_handler(
+    app_state: AppState, *, event_log: EventLog, send_chat_message: Callable[[str], Awaitable[None]]
+) -> EventScriptHandler:
+    """The handler as the bot uses it: real chat messages and TTS."""
+
+    def make_effects(event: TwitchEvent, script_name: str) -> Effects:
+        return LiveEffects(
+            send_chat_message=send_chat_message,
+            tts_player=app_state.tts_player,
+            # For the moderators' view of the TTS queue: who caused the event, and which script reads the text out.
+            tts_info=TtsRequestInfo(
+                redemption_id=event.message_id,
+                user_display_name="Anonymous" if event.user is None else event.user.display_name,
+                reward_title=script_name,
+            ),
+        )
+
+    return EventScriptHandler(
+        app_state=app_state,
+        database=app_state.database,
+        event_log=event_log,
+        make_effects=make_effects,
+        call_script=make_script_caller(app_state),
+        timeout_seconds=lambda: script_timeout_seconds(app_state.database),
+        max_steps=lambda: script_max_steps(app_state.database),
+        changes=app_state.twitch_event_changes,
+    )

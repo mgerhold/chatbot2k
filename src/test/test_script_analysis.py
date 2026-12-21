@@ -117,12 +117,16 @@ def test_decisions_by_a_computed_name_do_not_count() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    "function_call", ["'tts_say'('hi')", "'redeem_input'()", "'redeem_fulfill'()", "'redeem_refund'('no')"]
-)
+@pytest.mark.parametrize("function_call", ["'redeem_input'()", "'redeem_fulfill'()", "'redeem_refund'('no')"])
 def test_command_scripts_must_not_call_reward_only_functions(function_call: str) -> None:
     name: Final = function_call.split("'")[1]
     assert _check(f"PRINT {function_call};", ScriptKind.COMMAND) == [f"'{name}' can only be used in reward scripts."]
+
+
+def test_command_scripts_must_not_read_texts_out() -> None:
+    assert _check("PRINT 'tts_say'('hi');", ScriptKind.COMMAND) == [
+        "'tts_say' can only be used in event scripts and reward scripts."
+    ]
 
 
 def test_command_scripts_may_send_chat_messages() -> None:

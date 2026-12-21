@@ -17,7 +17,8 @@ Chatbot2k is a multi-platform chatbot application with an integrated web dashboa
 ### Web Dashboard
 - **General Settings** – Configure basic application settings
 - **Commands Management** – View all available commands
-- **Scripts** – All scripts and what starts them (chat commands, channel point rewards), filtered by trigger
+- **Scripts** – All scripts and what starts them (chat commands, Twitch events, channel point rewards), filtered by
+  trigger
 - **Soundboard** – Upload, play, and delete audio/video clips
 - **Live Notifications** – Configure Twitch channels for stream-live notifications
 - **Event Log** – The channel's latest Twitch events, filtered by kind and updated live (see
@@ -87,8 +88,8 @@ as an OAuth redirect URL of that app, and set `TWITCH_CHANNEL_CONNECTION_REDIREC
 - `moderator:read:followers` (follows), `channel:read:subscriptions` (subs, resubs and gift subs), `bits:read` (cheers)
   and `channel:read:hype_train` (hype trains), which let the bot receive these Twitch events of the channel with
   EventSub, along with stream online/offline and incoming raids, which need no scope. The bot subscribes only to the
-  events whose scope was granted. The events are recorded in the [Event Log](#event-log); event scripts will react to
-  them;
+  events whose scope was granted. The events are recorded in the [Event Log](#event-log), and
+  [event scripts](#event-script-functions) react to them;
 - `channel:manage:raids`, which isn't used yet: it's asked for now, so the broadcaster won't have to reconnect again
   when scripts can start raids.
 
@@ -104,6 +105,8 @@ hype trains, stream online/offline) is recorded once (by its Twitch message ID),
 months, gift subs, bits, raiders, hype train level), the viewer's text and Twitch's payload. Anonymous gifts and cheers,
 hype trains and online/offline are recorded without a viewer; the hype train contributors aren't stored. The
 broadcaster's **Event Log** page (`/admin/event-log`) lists the latest 50 events, filtered by kind, and updates live.
+It also shows what the [event scripts](#event-script-functions) did with each event: "Scripts ran", "A script failed"
+or "Skipped (late)", and per script its output, or its error with the line.
 
 Events are deleted after 30 days. Viewers see, export and delete theirs on the privacy page, like their redemptions.
 Anonymous daily statistics (per day (UTC) and kind: the number of events, bits, gift subs and raiders; no names or IDs)
@@ -633,7 +636,8 @@ Call functions using `'function_name'(args...)`. All function names must be stri
 - **`'random'(min, max)`** – Random float between min and max
 - **`'timestamp'()`** – Current Unix timestamp (seconds since epoch)
 - **`'date'(format)`** – Current UTC date/time (Python `strftime` format)
-- **`'trigger'()`** – The kind of trigger that started the run: `'command'` or `'reward'`
+- **`'trigger'()`** – The kind of trigger that started the run: `'command'`, `'reward'`, or `'event:'` and the
+  event's kind for event scripts (e.g. `'event:follow'`)
 
 **Examples:**
 
@@ -696,7 +700,8 @@ the channel's blocked terms from Twitch (needs `moderator:read:blocked_terms`) a
 ones and removes the ones that are gone on Twitch; terms that were on the list already keep their settings.
 
 These functions are only available in reward scripts (scripts whose triggers are all rewards); saving a script with
-another trigger that calls one of them fails.
+another trigger that calls one of them fails. `'tts_say'` is also available in
+[event scripts](#event-script-functions).
 
 - **`'redeem_user'()`**, **`'redeem_user_login'()`** – Display name and login of the viewer
 - **`'redeem_input'()`** – The text the viewer entered (empty if the reward takes no input), cleaned up as the
@@ -766,6 +771,71 @@ the text being read out or remove a waiting one: its `'tts_say'` returns `'skipp
 above refunds). The buttons act on exactly the text they belong to, so the stream delay doesn't matter: if the text has
 ended meanwhile, nothing is skipped. That's also why there is no chat command for skipping. The page has the TTS switch
 as well.
+
+#### Event Script Functions
+
+Event scripts run when something happens on the channel: they are scripts with Twitch event triggers. The broadcaster
+adds them in the admin area under **Scripts** (filter "Twitch events"): a name (lowercase; it can't be changed, since
+the script's stores belong to it), the events it reacts to, and the code. Every event the bot receives is recorded in
+the [Event Log](#event-log), and every script with a trigger for its kind runs in the background, independently of the others, with the same limits as other scripts (see [Limits](#limits)).
+The script's output is **not** sent to the chat (use `'chat_send'`); it is shown in the Event Log, with errors and
+their line.
+
+**Late events don't run scripts.** An event that Twitch sent more than 30 seconds ago (e.g. delivered again after the
+bot was offline or restarted) is recorded as "Skipped (late)", since an alert for something that happened minutes ago
+would only confuse the stream. Events that were recorded before never run scripts again.
+
+These functions are only available in event scripts (scripts whose triggers are all Twitch events):
+
+- **`'event_type'()`** – The kind of event: `'follow'`, `'subscribe'`, `'resub_message'`, `'gift_subs'`, `'cheer'`,
+  `'raid'`, `'hype_train_begin'`, `'hype_train_progress'`, `'hype_train_end'`, `'stream_online'` or
+  `'stream_offline'`
+- **`'event_user'()`**, **`'event_user_login'()`** – Display name and login of the viewer who caused the event (the
+  raiding broadcaster for raids); empty for anonymous gifts and cheers, hype trains and online/offline
+- **`'event_field'(name)`** – A field of the event (below). Every event has every field; fields that don't apply to its
+  kind are empty: `''`, `0` or `false`. Like every function, it returns text: numbers as whole numbers (turn them into
+  numbers with `$`, e.g. `$'event_field'('months') >= 12`) and `true`/`false`. An unknown name fails (when saving, if
+  it's written as a literal).
+
+| Field | Kinds | Meaning |
+|---|---|---|
+| `kind` | all | The kind of event (as `'event_type'()`) |
+| `timestamp` | all | When Twitch sent the event (Unix timestamp) |
+| `user`, `user_login`, `user_id` | follows, subs, resubs, gift subs, cheers, raids | The viewer's display name, login and Twitch user ID |
+| `is_anonymous` | gift subs, cheers | Whether the gift or cheer is anonymous |
+| `amount` | resubs, gift subs, cheers, raids | The main number: months, gifted subs, bits or raiders |
+| `tier` | subs, resubs, gift subs | 1, 2 or 3 (Prime subs are tier 1) |
+| `is_gift` | subs | Whether the sub was gifted (a gift bomb sends one per recipient) |
+| `message` | resubs, cheers | The viewer's text without links and noise (may be empty) |
+| `message_raw` | resubs, cheers | The viewer's text as they wrote it |
+| `months`, `streak_months`, `duration_months` | resubs | Months in total, in a row (0 if not shared), paid for at once |
+| `gift_count`, `cumulative_gift_count` | gift subs | Subs gifted now, and in the channel so far (0 if anonymous or not shared) |
+| `bits` | cheers | The bits cheered |
+| `viewers` | raids | The raiders |
+| `level`, `points`, `train_type`, `is_shared_train` | hype trains | Level, points in total, `'regular'`/`'golden_kappa'`/`'treasure'`, shared with other channels |
+| `progress`, `goal`, `expires_at` | hype train begin/progress | Points at the level, needed for the next one, when it ends without more |
+| `all_time_high_level`, `all_time_high_points` | hype train begin | The channel's records |
+| `started_at` | hype trains, stream online | When the hype train or the stream started (Unix timestamp) |
+| `ended_at`, `cooldown_ends_at` | hype train end | When it ended, and when the next one can start (Unix timestamps) |
+| `stream_type` | stream online | `'live'`, `'playlist'`, `'watch_party'`, `'premiere'` or `'rerun'` |
+
+These are interim functions: once the language has records, `event()` will return all of these fields as one record
+(`TwitchEvent`), with the same names.
+
+Event scripts can read texts out with **`'tts_say'`** (see [Reward Script Functions](#reward-script-functions)). The
+viewer's texts of resubs and cheers are viewer texts like a reward's text: `'tts_say'` checks every text against the
+blocked terms of the **Text Moderation** page and returns `'blocked'` or `'uncertain'` without reading it out. Event
+scripts can't ask a moderator (`'moderator_review'`), so a text that may contain a blocked term isn't read out.
+
+```
+LET who = 'event_user'();
+LET kind = 'event_type'();
+LET thanks = kind == 'cheer' ? 'Thanks for the ' + 'event_field'('bits') + ' bits, ' + who + '!'
+    : 'Thanks for the resub, ' + who + '!';
+PRINT 'chat_send'(thanks);
+LET message = 'event_field'('message');
+LET result = message == '' ? 'nothing' : 'tts_say'(who + ' says: ' + message);
+```
 
 ### Limits
 

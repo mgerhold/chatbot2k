@@ -1,0 +1,153 @@
+"""Scripts with Twitch event triggers, as the Scripts page adds, edits and deletes them (#340). They run when an event
+of one of their kinds comes in (see `chatbot2k.event_scripts`).
+
+The broadcaster names an event script when adding it. The name can't be changed afterwards: the script's stores are
+keyed by it, and other scripts call it by it (`'!sub-alert'()`).
+"""
+
+import re
+from dataclasses import dataclass
+from typing import Final
+from typing import Optional
+from typing import final
+
+from chatbot2k.app_state import AppState
+from chatbot2k.database.tables import Script
+from chatbot2k.event_log import KIND_LABELS
+from chatbot2k.scripting_engine.compiler import CompileError
+from chatbot2k.scripting_engine.compiler import carry_over_store_values
+from chatbot2k.scripting_engine.compiler import compile_script
+from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.twitch_events.models import TwitchEventKind
+
+# The longest name the editor accepts.
+MAX_NAME_LENGTH: Final = 50
+# Lowercase, since scripts are called by their name in lowercase.
+_NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+# A starting point for new event scripts.
+NEW_EVENT_SCRIPT_SOURCE: Final = """LET who = 'event_user'();
+PRINT 'chat_send'('Thank you, ' + who + '!');"""
+
+
+@final
+@dataclass(frozen=True)
+class EventScriptForm:
+    """The editor's fields, as entered."""
+
+    name: str = ""
+    # `TwitchEventKind` values.
+    event_kinds: tuple[str, ...] = ()
+    source_code: str = ""
+
+    @classmethod
+    def of(cls, script: Script, event_kinds: list[str]) -> "EventScriptForm":
+        return cls(name=script.name, event_kinds=tuple(event_kinds), source_code=script.source_code)
+
+
+@final
+class EventScriptError(Exception):
+    """Saving failed. `errors` maps a field name ("name", "event_kinds" or "source") to the message shown next to it."""
+
+    def __init__(self, errors: dict[str, str]) -> None:
+        super().__init__(" ".join(errors.values()))
+        self.errors: Final = errors
+
+
+def event_kind_choices() -> list[tuple[str, str]]:
+    """The kinds of events a script can react to: (value, label), as the editor lists them."""
+    return [(kind.value, label) for kind, label in KIND_LABELS.items()]
+
+
+def event_kinds_of(app_state: AppState, script_name: str) -> Optional[list[str]]:
+    """The kinds of events the script reacts to, or `None` if it has no Twitch event trigger."""
+    for event_script in app_state.database.get_event_scripts():
+        if event_script.script.name == script_name:
+            return event_script.event_kinds
+    return None
+
+
+def _trigger_kinds(app_state: AppState, script_name: Optional[str]) -> frozenset[TriggerKind]:
+    """The kinds of the script's triggers (a script edited here has a Twitch event trigger)."""
+    if script_name is None:
+        return frozenset({TriggerKind.EVENT})
+    return frozenset(
+        {TriggerKind.EVENT}
+        | {TriggerKind(trigger.kind) for trigger in app_state.database.get_script_triggers(script_name)}
+    )
+
+
+def _validate_name(app_state: AppState, text: str) -> str | dict[str, str]:
+    name: Final = text.strip()
+    if not name:
+        return {"name": "Enter a name."}
+    if len(name) > MAX_NAME_LENGTH:
+        return {"name": f"Use at most {MAX_NAME_LENGTH} characters."}
+    if not _NAME.fullmatch(name):
+        return {"name": "Use lowercase letters, digits, - and _ (starting with a letter or digit)."}
+    if app_state.database.get_script(name) is not None:
+        return {"name": "A script with this name already exists."}
+    return name
+
+
+def _validate_event_kinds(event_kinds: tuple[str, ...]) -> list[str] | dict[str, str]:
+    known: Final = {kind.value for kind in TwitchEventKind}
+    kinds: Final = sorted({kind for kind in event_kinds if kind in known})
+    if not kinds:
+        return {"event_kinds": "Choose at least one event."}
+    return kinds
+
+
+async def create(app_state: AppState, form: EventScriptForm) -> str:
+    """Saves a new script with a Twitch event trigger per chosen kind of event. Returns its name. Raises
+    `EventScriptError`."""
+    name: Final = _validate_name(app_state, form.name)
+    kinds: Final = _validate_event_kinds(form.event_kinds)
+    errors: Final = {**(name if isinstance(name, dict) else {}), **(kinds if isinstance(kinds, dict) else {})}
+    compiled: Final = await compile_script(
+        name if isinstance(name, str) else "new", form.source_code, _trigger_kinds(app_state, None), app_state
+    )
+    if isinstance(compiled, CompileError):
+        errors["source"] = "\n".join(compiled.messages)
+    if errors or not isinstance(name, str) or not isinstance(kinds, list) or isinstance(compiled, CompileError):
+        raise EventScriptError(errors)
+    app_state.database.add_event_script(
+        name=name,
+        source_code=form.source_code,
+        script_json=compiled.script_json,
+        stores=compiled.stores,
+        event_kinds=kinds,
+    )
+    return name
+
+
+async def update(app_state: AppState, script_name: str, form: EventScriptForm) -> None:
+    """Saves the script's code (stores keep their values if their type stays the same) and the kinds of events it
+    reacts to. Raises `EventScriptError` and `KeyError`."""
+    script: Final = app_state.database.get_script(script_name)
+    if script is None:
+        raise KeyError(script_name)
+    kinds: Final = _validate_event_kinds(form.event_kinds)
+    errors: Final = dict(kinds) if isinstance(kinds, dict) else {}
+    compiled: Final = await compile_script(
+        script_name, form.source_code, _trigger_kinds(app_state, script_name), app_state
+    )
+    if isinstance(compiled, CompileError):
+        errors["source"] = "\n".join(compiled.messages)
+    if errors or not isinstance(kinds, list) or isinstance(compiled, CompileError):
+        raise EventScriptError(errors)
+    app_state.database.update_script(
+        name=script_name,
+        source_code=form.source_code,
+        script_json=compiled.script_json,
+        stores=carry_over_store_values(app_state.database.get_script_stores(script_name), compiled),
+        is_code_public=script.is_code_public,
+    )
+    app_state.database.set_event_triggers(script_name, kinds)
+
+
+def delete(app_state: AppState, script_name: str) -> None:
+    """Deletes the script's Twitch event triggers, and the script with its stores unless it has other triggers. Raises
+    `KeyError`."""
+    if not app_state.database.remove_triggers(script_name, TriggerKind.EVENT):
+        raise KeyError(script_name)

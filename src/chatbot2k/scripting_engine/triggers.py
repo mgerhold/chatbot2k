@@ -8,13 +8,16 @@ from typing import final
 
 @final
 class TriggerKind(StrEnum):
-    """The kinds of triggers. More are planned (Twitch events, daemons, chat patterns, and no trigger at all for
-    library scripts): they are added here, in `FUNCTION_TRIGGER_KINDS` and in the scripts page's filter."""
+    """The kinds of triggers. More are planned (daemons, chat patterns, and no trigger at all for library scripts):
+    they are added here, in `FUNCTION_TRIGGER_KINDS` and in the scripts page's filter."""
 
     # A chat command, e.g. `!hello`. Runs from chat check the script's permission level (`PERMISSION moderator;`).
     COMMAND = "command"
     # A channel point reward: the script runs when a viewer redeems it, and decides about the redemption.
     REWARD = "reward"
+    # A Twitch event of the channel (#340), e.g. a follow or a cheer. The trigger's argument is the event's kind
+    # (`TwitchEventKind`); a script reacts to several kinds with one trigger per kind.
+    EVENT = "event"
 
     @property
     def label(self) -> str:
@@ -24,3 +27,5 @@ class TriggerKind(StrEnum):
                 return "Chat commands"
             case TriggerKind.REWARD:
                 return "Rewards"
+            case TriggerKind.EVENT:
+                return "Twitch events"

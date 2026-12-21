@@ -18,6 +18,7 @@ from pydantic import ConfigDict
 
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import Database
+from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.event_log import EVENT_RETENTION_DAYS
 from chatbot2k.moderator_activity import MODERATOR_ACTIVITY_RETENTION_DAYS
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
@@ -241,6 +242,19 @@ class RedemptionData(BaseModel):
 
 
 @final
+class EventScriptRunData(BaseModel):
+    """What an event script did for a Twitch event the user caused."""
+
+    model_config = ConfigDict(frozen=True)
+
+    script: str
+    started_at: datetime
+    # What the script printed, or why it failed.
+    output: Optional[str]
+    error: Optional[str]
+
+
+@final
 class TwitchEventData(BaseModel):
     """A Twitch event the user caused in the broadcaster's channel (e.g. a follow, a sub, a cheer or a raid)."""
 
@@ -258,6 +272,7 @@ class TwitchEventData(BaseModel):
     raw_payload: str
     # What the event scripts did with it.
     outcome: Optional[str]
+    script_runs: list[EventScriptRunData] = []
 
 
 @final
@@ -315,6 +330,10 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
     entrance_sound: Final = database.get_entrance_sound_by_twitch_user_id(twitch_user_id=user_id)
     raid_action: Final = database.get_raid_event_action_for_twitch_user_only(twitch_user_id=user_id)
     live_notification: Final = database.get_live_notification_channel_by_broadcaster_id(broadcaster_id=user_id)
+    twitch_events: Final = database.get_twitch_events_by_user(user_id=user_id)
+    runs: Final[dict[str, list[TwitchEventScriptRun]]] = {}
+    for run in database.get_event_script_runs(record.message_id for record in twitch_events):
+        runs.setdefault(run.message_id, []).append(run)
     return PersonalData(
         twitch=TwitchAccountData(
             user_id=user_id,
@@ -408,8 +427,14 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
                 message=record.user_message,
                 raw_payload=record.raw_payload,
                 outcome=record.outcome,
+                script_runs=[
+                    EventScriptRunData(
+                        script=run.script_name, started_at=_as_utc(run.started_at), output=run.output, error=run.error
+                    )
+                    for run in runs.get(record.message_id, [])
+                ],
             )
-            for record in database.get_twitch_events_by_user(user_id=user_id)
+            for record in twitch_events
         ],
     )
 

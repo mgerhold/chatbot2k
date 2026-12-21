@@ -1,0 +1,58 @@
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import text_field, textarea_field, checkbox_group %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- Content of the event script sheet (#record-editor-panel, #340): adding (`script_name` is none) or editing. Saving
+    closes the sheet and updates the list; problems come back here with inline errors (422). The name can only be set
+    when adding: the script's stores are keyed by it. -#}
+{%- set editing = script_name is not none -%}
+{%- set action = request.app.url_path_for("update_event_script") if editing
+                 else request.app.url_path_for("add_event_script") -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title break-words" id="record-editor-title">{{ "Edit " ~ script_name if editing else "Add event script" }}</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="event-script-editor">
+    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
+        {%- if editing %}
+        <input type="hidden" name="name" value="{{ script_name }}">
+        {%- else %}
+        {{ text_field("name", "Name", value=form.name, id="event-script-name", required=True, error=errors.get("name"),
+                      placeholder="e.g. sub-alert", mono=True,
+                      help="Lowercase letters, digits, - and _. It can't be changed later: the script's stored values belong to it, and other scripts call it by it.",
+                      attrs={"maxlength": max_name_length, "autocomplete": "off", "autocapitalize": "off",
+                             "spellcheck": "false"}) }}
+        {%- endif %}
+
+        <div data-testid="script-triggers">
+            {{ checkbox_group("event_kinds", "Twitch events", event_kinds, selected=form.event_kinds, columns=True,
+                              error=errors.get("event_kinds"),
+                              help="The script runs when one of them comes in. 'event_type'() tells which one it was.") }}
+        </div>
+
+        {{ textarea_field("source_code", "Script", value=form.source_code, id="event-script-source", rows=8, mono=True,
+                          required=True, error=errors.get("source"),
+                          help="Read the event with 'event_type'(), 'event_user'() and 'event_field'(name), e.g. 'event_field'('months'). Send chat messages with 'chat_send'(text) and read texts out with 'tts_say'(text): the script's output isn't sent to the chat, but shown in the Event Log.",
+                          attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
+
+        <p class="text-small text-fg-secondary">Events that arrive more than 30 seconds late (e.g. after the bot
+            restarted) don't run scripts. The <a class="link" href="{{ request.app.url_path_for('admin_event_log') }}">Event
+            Log</a> shows what the scripts did with each event.</p>
+
+        <div class="dialog-actions">
+            {%- if editing %}
+            {{ button("Delete", variant="danger", class="mr-auto", attrs={"data-dialog-open": "event-script-delete", "aria-haspopup": "dialog"}) }}
+            {%- endif %}
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {{ button("Save event script" if editing else "Add event script", variant="primary", type="submit") }}
+        </div>
+    </form>
+</div>
+{%- if editing %}
+{{ confirm_dialog("event-script-delete", "Delete " ~ script_name ~ "?",
+                  "The script and its stored values are deleted. This can't be undone.",
+                  request.app.url_path_for("delete_event_script"), "Delete",
+                  hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"},
+                  hidden_fields={"name": script_name}) }}
+{%- endif %}

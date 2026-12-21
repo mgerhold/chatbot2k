@@ -1,7 +1,9 @@
 {% from "components/badges.html" import pill %}
 {% from "components/feedback.html" import empty_state %}
-{#- The latest Twitch events on the Event Log page. Expects `events` and `kind_filter` (none: all kinds). Replaced as a
-    whole by the kind filter and by the live reloads. -#}
+{#- The latest Twitch events on the Event Log page, with what the event scripts did with them (#340). Expects `events`
+    and `kind_filter` (none: all kinds). Replaced as a whole by the kind filter and by the live reloads. -#}
+{%- set outcomes = {"skipped (late)": ("Skipped (late)", "warning"), "running": ("Scripts running", None),
+                    "ran": ("Scripts ran", "success"), "failed": ("A script failed", "danger")} -%}
 <div id="event-list">
 {%- if events %}
 <ul class="flex flex-col gap-3" data-testid="events">
@@ -11,11 +13,31 @@
         <div class="flex flex-wrap items-center gap-2">
             <span class="font-medium">{{ event.description }}</span>
             {{ pill(event.kind_label) }}
-            {%- if event.outcome %}{{ pill(event.outcome, tone="info") }}{% endif %}
+            {%- if event.outcome %}
+            {%- set label, tone = outcomes.get(event.outcome, (event.outcome, "info")) %}
+            <span data-testid="event-outcome" data-outcome="{{ event.outcome }}">{{ pill(label, tone=tone) }}</span>
+            {%- endif %}
             <time class="ml-auto text-small text-fg-secondary" datetime="{{ event.occurred_at_iso }}">{{ event.occurred_at }}</time>
         </div>
         {%- if event.message %}
         <p class="break-words text-fg-secondary">“{{ event.message }}”</p>
+        {%- endif %}
+        {%- if event.runs %}
+        <ul class="flex flex-col gap-1 text-small" aria-label="Event scripts">
+            {%- for run in event.runs %}
+            <li class="flex flex-col gap-0.5" data-testid="event-script-run">
+                <span><span class="font-mono">{{ run.script_name }}</span>
+                    {%- if run.is_running %} <span class="text-fg-secondary">is running…</span>
+                    {%- elif run.error %} <span class="text-danger">failed{% if run.error_line %} in line {{ run.error_line }}{% endif %}</span>
+                    {%- else %} <span class="text-fg-secondary">ran</span>{% endif %}</span>
+                {%- if run.error %}
+                <span class="break-words whitespace-pre-line text-danger">{{ run.error }}</span>
+                {%- elif run.output %}
+                <span class="break-words whitespace-pre-line text-fg-secondary">Output: {{ run.output }}</span>
+                {%- endif %}
+            </li>
+            {%- endfor %}
+        </ul>
         {%- endif %}
     </li>
     {%- endfor %}

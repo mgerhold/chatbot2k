@@ -1,7 +1,9 @@
 """The event log (#339): every Twitch event of the broadcaster's channel is recorded (`TwitchEventRecord`), for the
 admin page "Event Log" and later the event history widget (#354), the stream summary (#363) and replays (#343).
 
-`EventLog.record` subscribes to every event of the dispatcher (`AppState.twitch_events`). Events are personal data
+Every event of the dispatcher (`AppState.twitch_events`) is recorded with `EventLog.record`: by the event scripts'
+handler (`chatbot2k.event_scripts`), which records an event before it runs the event's scripts, so that the scripts'
+outcome can be stored with it (or by `EventLog.subscribe` without event scripts). Events are personal data
 (they name the viewer): they are deleted after `EVENT_RETENTION_DAYS`, and listed, exported and deleted on the privacy
 page. Each event is also counted in the anonymous daily statistics (`TwitchEventDailyStatistic`) when it is recorded,
 which are kept for good.
@@ -185,12 +187,18 @@ class EventLog:
 
     def subscribe(self, dispatcher: TwitchEventDispatcher) -> Callable[[], None]:
         """Records every event the dispatcher passes on. Returns a function that ends the subscription."""
-        return dispatcher.subscribe(TwitchEvent, self.record)
+        return dispatcher.subscribe(TwitchEvent, self._record)
 
-    async def record(self, event: TwitchEvent) -> None:
-        """Records the event (once per message ID; quick, as dispatcher handlers have to be)."""
-        if self._database.add_twitch_event(record_of_event(event)):
-            self._changes.notify()
+    async def record(self, event: TwitchEvent) -> bool:
+        """Records the event (once per message ID; quick, as dispatcher handlers have to be). Returns `False` if it was
+        recorded before."""
+        if not self._database.add_twitch_event(record_of_event(event)):
+            return False
+        self._changes.notify()
+        return True
+
+    async def _record(self, event: TwitchEvent) -> None:
+        await self.record(event)
 
     def purge(self) -> int:
         """Deletes the events older than `EVENT_RETENTION_DAYS`. Returns how many there were."""

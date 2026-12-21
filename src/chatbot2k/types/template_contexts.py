@@ -346,6 +346,21 @@ class RedemptionCard(BaseModel):
 
 
 @final
+class EventScriptRunCard(BaseModel):
+    """A run of an event script for an event in the list of the Event Log page (#340)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    script_name: str
+    is_running: bool
+    # What the script printed (`None`: nothing).
+    output: Optional[str]
+    # Why it failed, with the line of the script that ran then (if known).
+    error: Optional[str]
+    error_line: Optional[int]
+
+
+@final
 class TwitchEventCard(BaseModel):
     """A Twitch event in the list of the Event Log page."""
 
@@ -361,8 +376,9 @@ class TwitchEventCard(BaseModel):
     message: Optional[str]
     occurred_at: str  # Formatted for the broadcaster's locale and time zone.
     occurred_at_iso: str
-    # What the event scripts did with it (#340).
+    # What the event scripts did with it (#340): an `EventScriptsOutcome` value, and its runs of event scripts.
     outcome: Optional[str]
+    runs: list[EventScriptRunCard] = []
 
 
 @final
@@ -415,6 +431,17 @@ class CommandScriptCard(BaseModel):
 
 
 @final
+class EventScriptCard(BaseModel):
+    """A script with Twitch event triggers in the list of the Scripts page (#340)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    script_name: str
+    # The kinds of events it reacts to, as the Event Log's filter names them (e.g. "Follows").
+    events: list[str]
+
+
+@final
 class ScriptFilterTab(BaseModel):
     """A tab of the filter by trigger kind on the Scripts page."""
 
@@ -437,6 +464,7 @@ class AdminScriptsContext(AdminContext):
     trigger_filter: Optional[str]
     filters: list[ScriptFilterTab]
     command_scripts: list[CommandScriptCard] = []
+    event_scripts: list[EventScriptCard] = []
     reward_scripts: list[RewardScriptCard] = []
     # The latest redemptions, the newest first.
     redemptions: list[RedemptionCard] = []

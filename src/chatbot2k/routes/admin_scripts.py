@@ -1,6 +1,7 @@
 """Admin page "Scripts" (#337): every script with its triggers, filtered by the kind of trigger (/admin/scripts?trigger=
-command, and /admin/reward-scripts for the rewards alone). Scripts with a chat command trigger are added, edited, tested
-and deleted here; reward triggers have their own editor (`chatbot2k.routes.admin_reward_scripts`).
+command, and /admin/reward-scripts for the rewards alone). Scripts with a chat command trigger and scripts with Twitch
+event triggers (#340) are added, edited and deleted here (command scripts are also tested here); reward triggers have
+their own editor (`chatbot2k.routes.admin_reward_scripts`).
 
 Included in the admin router, so only the broadcaster can open it.
 """
@@ -20,6 +21,7 @@ from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k import command_scripts
+from chatbot2k import event_script_editing
 from chatbot2k.app_state import AppState
 from chatbot2k.channel_rewards import MAX_CUSTOM_REWARDS
 from chatbot2k.command_handlers.script_command_handler import permission_level_of
@@ -30,6 +32,13 @@ from chatbot2k.database.tables import Script
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.event_log import kind_label
+from chatbot2k.event_script_editing import MAX_NAME_LENGTH
+from chatbot2k.event_script_editing import NEW_EVENT_SCRIPT_SOURCE
+from chatbot2k.event_script_editing import EventScriptError
+from chatbot2k.event_script_editing import EventScriptForm
+from chatbot2k.event_script_editing import event_kind_choices
+from chatbot2k.event_script_editing import event_kinds_of
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.reward_scripts import RewardScriptService
@@ -40,11 +49,13 @@ from chatbot2k.routes.admin_reward_scripts import reward_cards
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script as ScriptAst
 from chatbot2k.tts.state import is_tts_enabled
+from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminScriptsContext
 from chatbot2k.types.template_contexts import CommandScriptCard
 from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.template_contexts import EventScriptCard
 from chatbot2k.types.template_contexts import ScriptFilterTab
 from chatbot2k.utils.htmx import HX_RESWAP_HEADER
 from chatbot2k.utils.htmx import Toast
@@ -61,6 +72,7 @@ PRINT 'Hello, ' + name + '!';"""
 
 type _Text = Annotated[str, Form()]
 type _Checkbox = Annotated[Optional[str], Form()]
+type _Choices = Annotated[list[str], Form()]
 
 
 def _permission_badge(script_json: str) -> Optional[str]:
@@ -95,6 +107,18 @@ def command_script_cards(app_state: AppState) -> list[CommandScriptCard]:
         for name, script in scripts.items()
     ]
     return sorted(cards, key=lambda card: card.commands[0].lower())
+
+
+def event_script_cards(app_state: AppState) -> list[EventScriptCard]:
+    """The scripts with Twitch event triggers, by name."""
+    order: Final = {kind.value: index for index, kind in enumerate(TwitchEventKind)}
+    return [
+        EventScriptCard(
+            script_name=event_script.script.name,
+            events=[kind_label(kind) for kind in sorted(event_script.event_kinds, key=lambda kind: order.get(kind, 0))],
+        )
+        for event_script in app_state.database.get_event_scripts()
+    ]
 
 
 def _filters(app_state: AppState) -> list[ScriptFilterTab]:
@@ -144,6 +168,7 @@ async def _page(
             "trigger_filter": None if trigger is None else trigger.value,
             "filters": _filters(app_state),
             "command_scripts": command_script_cards(app_state) if trigger in (None, TriggerKind.COMMAND) else [],
+            "event_scripts": event_script_cards(app_state) if trigger in (None, TriggerKind.EVENT) else [],
             **reward_fields,
         }
     )
@@ -334,3 +359,132 @@ async def test_command_script(
     if outcome and isinstance(outcome[0], str):
         return result(errors=[str(message) for message in outcome])
     return result(timeline=list(outcome))
+
+
+def _event_editor_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    script_name: Optional[str],
+    form: EventScriptForm,
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The event script sheet's content: adding (`script_name=None`) or editing, with inline errors (422)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/event_script_editor.html",
+        context={
+            "script_name": script_name,
+            "form": form,
+            "errors": errors or {},
+            "event_kinds": event_kind_choices(),
+            "max_name_length": MAX_NAME_LENGTH,
+        },
+        status_code=422 if errors else 200,
+    )
+
+
+def _event_list_response(request: Request, templates: Jinja2Templates, app_state: AppState, toast: Toast) -> Response:
+    """After a change: the list (out of band), closing the sheet, and a toast."""
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/event_script_list.html",
+        context={"event_scripts": [card.model_dump() for card in event_script_cards(app_state)], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, toast)
+
+
+def _event_kinds(app_state: AppState, script_name: str) -> list[str]:
+    kinds: Final = event_kinds_of(app_state, script_name)
+    if kinds is None:
+        raise HTTPException(status_code=404, detail="The script doesn't exist anymore.")
+    return kinds
+
+
+def _event_form(name: str, event_kinds: list[str], source_code: str) -> EventScriptForm:
+    # Browsers send line breaks as CRLF.
+    return EventScriptForm(name=name, event_kinds=tuple(event_kinds), source_code=source_code.replace("\r\n", "\n"))
+
+
+@router.get("/scripts/event/new", name="new_event_script_editor")
+async def new_event_script_editor(
+    request: Request, templates: Annotated[Jinja2Templates, Depends(get_templates)]
+) -> Response:
+    return _event_editor_response(
+        request, templates, script_name=None, form=EventScriptForm(source_code=NEW_EVENT_SCRIPT_SOURCE)
+    )
+
+
+@router.get("/scripts/event/edit", name="event_script_editor")
+async def event_script_editor(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: str,
+) -> Response:
+    kinds: Final = _event_kinds(app_state, name)
+    script: Final = app_state.database.get_script(name)
+    if script is None:
+        raise HTTPException(status_code=404, detail="The script doesn't exist anymore.")
+    return _event_editor_response(request, templates, script_name=name, form=EventScriptForm.of(script, kinds))
+
+
+@router.post("/scripts/event/add", name="add_event_script")
+async def add_event_script(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: _Text = "",
+    event_kinds: _Choices = [],  # noqa: B006 (FastAPI copies the default)
+    source_code: _Text = "",
+) -> Response:
+    form: Final = _event_form(name, event_kinds, source_code)
+    try:
+        added: Final = await event_script_editing.create(app_state, form)
+    except EventScriptError as e:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return _event_editor_response(request, templates, script_name=None, form=form, errors=e.errors)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_scripts"), status_code=303)
+    return _event_list_response(request, templates, app_state, Toast(kind=ToastKind.SUCCESS, message=f"{added} added."))
+
+
+@router.post("/scripts/event/update", name="update_event_script")
+async def update_event_script(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: _Text = "",
+    event_kinds: _Choices = [],  # noqa: B006 (FastAPI copies the default)
+    source_code: _Text = "",
+) -> Response:
+    _event_kinds(app_state, name)
+    form: Final = _event_form(name, event_kinds, source_code)
+    try:
+        await event_script_editing.update(app_state, name, form)
+    except EventScriptError as e:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return _event_editor_response(request, templates, script_name=name, form=form, errors=e.errors)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_scripts"), status_code=303)
+    return _event_list_response(request, templates, app_state, Toast(kind=ToastKind.SUCCESS, message=f"{name} saved."))
+
+
+@router.post("/scripts/event/delete", name="delete_event_script")
+async def delete_event_script(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: _Text = "",
+) -> Response:
+    _event_kinds(app_state, name)
+    event_script_editing.delete(app_state, name)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_scripts"), status_code=303)
+    return _event_list_response(
+        request, templates, app_state, Toast(kind=ToastKind.SUCCESS, message=f"{name} deleted.")
+    )
