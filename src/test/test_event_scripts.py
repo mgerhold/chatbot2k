@@ -3,7 +3,10 @@ and the handler that runs the scripts for incoming Twitch events (late events, s
 event log)."""
 
 import asyncio
+from collections.abc import Awaitable
+from collections.abc import Callable
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -262,7 +265,7 @@ async def test_cheers_raids_hype_trains_and_stream_online_have_their_fields() ->
         "PRINT 'event_field'('bits') + '|' + 'event_field'('amount') + '|' + 'event_field'('message');",
         events[TwitchEventKind.CHEER],
     )
-    assert cheer.output == "250|250|Cheer250 hype!"
+    assert cheer.output == "250|250|hype!"
     raid: Final = await _run(
         "PRINT 'event_user'() + '|' + 'event_field'('viewers') + '|' + 'event_field'('amount');",
         events[TwitchEventKind.RAID],
@@ -380,7 +383,13 @@ def test_unknown_fields_and_parameters_are_found_when_saving() -> None:
 class _Setup:
     """A handler with recorded effects, a database and a clock."""
 
-    def __init__(self, database: Database, *, now: datetime = _NOW) -> None:
+    def __init__(
+        self,
+        database: Database,
+        *,
+        now: datetime = _NOW,
+        cheermote_prefixes: Optional[Callable[[], Awaitable[frozenset[str]]]] = None,
+    ) -> None:
         self.database = database
         self.now = now
         self.effects: dict[str, PreviewEffects] = {}
@@ -409,6 +418,7 @@ class _Setup:
             timeout_seconds=lambda: 5.0,
             now=lambda: self.now,
             changes=self.changes,
+            cheermote_prefixes=cheermote_prefixes,
         )
 
     async def add(self, name: str, source: str, *kinds: TwitchEventKind) -> None:
@@ -612,3 +622,52 @@ async def test_deleting_an_event_deletes_its_runs(setup: _Setup, database: Datab
 
     assert database.delete_twitch_events_by_user(user_id=_VIEWER.user_id) == 1
     assert setup.runs("follow-1") == []
+
+
+def _cheer_with(message: str) -> CheerEvent:
+    return replace(_cheer(), message=message)
+
+
+_CHEER_SCRIPT: Final = "PRINT 'chat_send'('[' + 'event_field'('message') + ']|' + 'event_field'('message_raw'));"
+
+
+@pytest.mark.asyncio
+async def test_a_cheer_message_loses_the_channels_own_cheermotes_but_the_raw_text_and_the_record_keep_them(
+    database: Database,
+) -> None:
+    calls: list[str] = []
+
+    async def cheermote_prefixes() -> frozenset[str]:
+        calls.append("get")
+        return frozenset({"cheer", "myprefix"})
+
+    setup: Final = _Setup(database, cheermote_prefixes=cheermote_prefixes)
+    await setup.add("cheer-alert", _CHEER_SCRIPT, TwitchEventKind.CHEER)
+    await setup.add("follow-alert", "PRINT 'done';", TwitchEventKind.FOLLOW)
+    message: Final = "MyPrefix1000 great stream cheer50"
+
+    await setup.handler.handle(_cheer_with(message))
+    await setup.handler.handle(_follow())
+    await setup.handler.wait_until_idle()
+
+    assert setup.chat("cheer-1", "cheer-alert") == [f"[great stream]|{message}"]
+    record: Final = database.get_twitch_event("cheer-1")
+    assert record is not None
+    assert record.user_message == message
+    # Only cheers ask for the prefixes.
+    assert calls == ["get"]
+
+
+@pytest.mark.asyncio
+async def test_a_cheer_message_loses_the_default_cheermotes_if_getting_the_prefixes_fails(database: Database) -> None:
+    async def cheermote_prefixes() -> frozenset[str]:
+        raise RuntimeError("Twitch can't be reached")
+
+    setup: Final = _Setup(database, cheermote_prefixes=cheermote_prefixes)
+    await setup.add("cheer-alert", _CHEER_SCRIPT, TwitchEventKind.CHEER)
+
+    await setup.handler.handle(_cheer_with("Cheer100 Kappa5 hi myprefix10"))
+    await setup.handler.wait_until_idle()
+
+    assert setup.chat("cheer-1", "cheer-alert") == ["[hi myprefix10]|Cheer100 Kappa5 hi myprefix10"]
+    assert setup.outcome("cheer-1") == EventScriptsOutcome.RAN

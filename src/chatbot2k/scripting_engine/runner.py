@@ -27,6 +27,7 @@ from chatbot2k.scripting_engine.stores import BasicPersistentStore
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
+from chatbot2k.twitch_events.cheermotes import DEFAULT_CHEERMOTE_PREFIXES
 from chatbot2k.twitch_events.models import TwitchEvent
 
 # Waiting for effects (e.g. a long TTS queue) may take this long in total per script run.
@@ -194,14 +195,16 @@ async def run_event_script(
     timeout_seconds: float,
     max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
     max_steps: int = DEFAULT_MAX_STEPS,
+    cheermote_prefixes: frozenset[str] = DEFAULT_CHEERMOTE_PREFIXES,
 ) -> EventScriptResult:
-    """Runs an event script for a Twitch event. Errors are returned in the result, not raised."""
+    """Runs an event script for a Twitch event. Errors are returned in the result, not raised. `cheermote_prefixes` are
+    the cheermotes removed from the `message` field of cheers."""
     trace: Final = ExecutionTrace(script.name)
     environment: Final = ExecutionEnvironment(
         persistent_store=persistent_store,
         effects=effects,
         budget=ExecutionBudget(max_steps=max_steps),
-        event=EventContext(event),
+        event=EventContext(event, cheermote_prefixes=cheermote_prefixes),
         trace=trace,
         trigger=event_trigger(event),
     )

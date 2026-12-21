@@ -43,7 +43,11 @@ from chatbot2k.scripting_engine.runner import run_event_script
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.tts.player import TtsRequestInfo
+from chatbot2k.twitch_events.cheermotes import DEFAULT_CHEERMOTE_PREFIXES
+from chatbot2k.twitch_events.cheermotes import CheermotePrefixes
+from chatbot2k.twitch_events.cheermotes import fetch_channel_cheermote_prefixes
 from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
+from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.utils.changes import ChangeSignal
 
@@ -86,6 +90,8 @@ class EventScriptHandler:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         # Notified whenever a run starts or ends (for the live list of the Event Log page).
         changes: Optional[ChangeSignal] = None,
+        # The cheermote prefixes removed from the `message` of cheers (asked once per cheer; see `CheermotePrefixes`).
+        cheermote_prefixes: Optional[Callable[[], Awaitable[frozenset[str]]]] = None,
     ) -> None:
         self._app_state: Final = app_state
         self._database: Final = database
@@ -96,6 +102,7 @@ class EventScriptHandler:
         self._max_steps: Final = max_steps
         self._now: Final = now
         self._changes: Final = changes or ChangeSignal()
+        self._cheermote_prefixes: Final = cheermote_prefixes
         # Runs that started before this are left over from the last time the bot ran (see `run`).
         self._created_at: Final = now()
         self._tasks: Final[set[asyncio.Task[None]]] = set()
@@ -160,11 +167,26 @@ class EventScriptHandler:
                 await asyncio.gather(*self._tasks, return_exceptions=True)
 
     async def _run_scripts(self, event: TwitchEvent, scripts: list[EventScript]) -> None:
+        cheermote_prefixes: Final = await self._get_cheermote_prefixes(event)
         # The scripts run independently (#337): one waiting for its TTS doesn't hold up the others.
-        succeeded: Final = await asyncio.gather(*(self._run_script(event, script) for script in scripts))
+        succeeded: Final = await asyncio.gather(
+            *(self._run_script(event, script, cheermote_prefixes) for script in scripts)
+        )
         self._set_outcome(event, EventScriptsOutcome.RAN if all(succeeded) else EventScriptsOutcome.FAILED)
 
-    async def _run_script(self, event: TwitchEvent, event_script: EventScript) -> bool:
+    async def _get_cheermote_prefixes(self, event: TwitchEvent) -> frozenset[str]:
+        if not isinstance(event, CheerEvent) or self._cheermote_prefixes is None:
+            return DEFAULT_CHEERMOTE_PREFIXES
+        try:
+            return await self._cheermote_prefixes()
+        except Exception:
+            # `CheermotePrefixes.get` doesn't fail, but the scripts must run whatever this does.
+            logger.exception("Getting the cheermote prefixes failed.")
+            return DEFAULT_CHEERMOTE_PREFIXES
+
+    async def _run_script(
+        self, event: TwitchEvent, event_script: EventScript, cheermote_prefixes: frozenset[str]
+    ) -> bool:
         """Runs one script for the event and records how it ended. Returns whether it ran without an error."""
         name: Final = event_script.script.name
         run: Final = self._database.add_event_script_run(
@@ -181,6 +203,7 @@ class EventScriptHandler:
                 app_state=self._app_state,
                 timeout_seconds=self._timeout_seconds(),
                 max_steps=self._max_steps(),
+                cheermote_prefixes=cheermote_prefixes,
             )
         except Exception as e:
             logger.exception(f"Running the event script “{name}” failed.")
@@ -220,6 +243,9 @@ def create_event_script_handler(
             ),
         )
 
+    cheermote_prefixes: Final = CheermotePrefixes(
+        lambda: fetch_channel_cheermote_prefixes(app_state.channel_connection)
+    )
     return EventScriptHandler(
         app_state=app_state,
         database=app_state.database,
@@ -229,4 +255,5 @@ def create_event_script_handler(
         timeout_seconds=lambda: script_timeout_seconds(app_state.database),
         max_steps=lambda: script_max_steps(app_state.database),
         changes=app_state.twitch_event_changes,
+        cheermote_prefixes=cheermote_prefixes.get,
     )
