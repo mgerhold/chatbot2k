@@ -64,7 +64,8 @@
                     <li class="card flex flex-col gap-2 bg-background" data-testid="mixer-channel"
                         data-channel="{{ channel.channel }}">
                         {{ volume_control(channel.volume, label="mixer-" ~ channel.channel, name=channel.label,
-                                          save_url=request.app.url_path_for("set_mixer_channel_volume", channel=channel.channel)) }}
+                                          save_url=request.app.url_path_for("set_mixer_channel_volume", channel=channel.channel),
+                                          save_while_dragging=True) }}
                         <div class="flex items-center gap-3">
                             <div class="min-w-0 flex-1">
                                 {{ switch("is_muted", "Mute", checked=channel.is_muted, id="mixer-mute-" ~ channel.channel,

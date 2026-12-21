@@ -60,11 +60,13 @@
     is off. The volume is saved as linear gain (see `chatbot2k.utils.volume_fader`). Slider plus −/+ buttons in steps
     of 1 dB. Used inside an admin clip player and in the mixer of the admin overview. With `name` (e.g. "TTS"), the
     heading shows it instead of "Volume", and the buttons say whose volume they change (several controls on one
-    page). -#}
-{% macro volume_control(volume, save_url=None, label="clip", name=None) -%}
+    page). With `save_while_dragging`, the volume is saved continuously while the slider is dragged (the mixer: it
+    changes what plays on the overlay right away), instead of once the slider rests. -#}
+{% macro volume_control(volume, save_url=None, label="clip", name=None, save_while_dragging=False) -%}
 {%- set fader = volume_fader(volume) -%}
 {%- set id = "volume-" ~ (label | replace("!", "") | replace(" ", "-")) -%}
-<div class="volume-control" data-volume-control{% if save_url %} data-save-url="{{ save_url }}"{% endif %}>
+<div class="volume-control" data-volume-control{% if save_url %} data-save-url="{{ save_url }}"{% endif %}
+     {%- if save_while_dragging %} data-save-while-dragging{% endif %}>
     <div class="volume-control-header">
         <label for="{{ id }}">{{ name or "Volume" }}</label>
         <span class="volume-control-value" data-volume-value aria-hidden="true">{{ fader.label }}</span>

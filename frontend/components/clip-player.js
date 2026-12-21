@@ -9,7 +9,8 @@
 //   also tells the duration.
 // - Otherwise, the duration is only known after a clip has been loaded once; until then the player shows "–:––".
 // - An admin player can contain a volume control (`[data-volume-control]`). With `data-save-url`, every change is
-//   saved right away (debounced) and the result is shown next to the slider.
+//   saved (debounced: once the slider rests) and the result is shown next to the slider. With
+//   `data-save-while-dragging` (the mixer), changes are also saved while the slider moves, so the overlay follows it.
 
 let media = null;
 let audioContext = null;
@@ -274,6 +275,34 @@ const posterObserver =
 // --- Volume control ---------------------------------------------------------------------------------------------
 
 const saveTimers = new WeakMap();
+// Per control: whether a save is running, and the newest volume still to be saved.
+const continuousSaves = new WeakMap();
+// The pause between two saves while a slider moves: about 10 volume changes a second reach the overlay.
+const CONTINUOUS_SAVE_INTERVAL_MS = 80;
+
+// Saves one volume after the other, always the newest one: while the slider moves, the saved volume follows it, and
+// requests can't overtake each other (the last one saved is always the slider's final position).
+function saveContinuously(control, volume) {
+    let state = continuousSaves.get(control);
+    if (!state) {
+        state = { busy: false, next: null };
+        continuousSaves.set(control, state);
+    }
+    state.next = volume;
+    if (state.busy) {
+        return;
+    }
+    state.busy = true;
+    (async () => {
+        while (state.next !== null) {
+            const next = state.next;
+            state.next = null;
+            await saveVolume(control, next);
+            await new Promise((resolve) => window.setTimeout(resolve, CONTINUOUS_SAVE_INTERVAL_MS));
+        }
+        state.busy = false;
+    })();
+}
 
 function setVolumeStatus(control, state, text) {
     const status = control.querySelector("[data-volume-status]");
@@ -352,11 +381,15 @@ function setVolume(control, value, { save = true } = {}) {
         }
     }
     if (save) {
-        window.clearTimeout(saveTimers.get(control));
-        saveTimers.set(
-            control,
-            window.setTimeout(() => saveVolume(control, gain), 400),
-        );
+        if ("saveWhileDragging" in control.dataset) {
+            saveContinuously(control, gain);
+        } else {
+            window.clearTimeout(saveTimers.get(control));
+            saveTimers.set(
+                control,
+                window.setTimeout(() => saveVolume(control, gain), 400),
+            );
+        }
     }
 }
 
