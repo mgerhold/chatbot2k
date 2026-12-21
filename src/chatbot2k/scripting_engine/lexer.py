@@ -68,7 +68,7 @@ class Lexer:
     def tokenize(self) -> list[Token]:
         tokens: Final[list[Token]] = []
         while not self._is_at_end():
-            self._discard_whitespace()
+            self._discard_whitespace_and_comments()
             match self._current():
                 case c if c in _SINGLE_CHAR_TOKENS:
                     self._advance()
@@ -220,9 +220,16 @@ class Lexer:
             ),
         )
 
-    def _discard_whitespace(self) -> None:
-        while self._current().isspace():
-            self._advance()
+    def _discard_whitespace_and_comments(self) -> None:
+        while True:
+            if self._current().isspace():
+                self._advance()
+            elif self._current() == "/" and self._peek() == "/":
+                # A `//` comment runs until the end of the line (the newline itself is whitespace).
+                while not self._is_at_end() and self._current() != "\n":
+                    self._advance()
+            else:
+                return
 
     def _is_at_end(self) -> bool:
         return self._current_offset >= len(self._source)

@@ -275,6 +275,17 @@ sort    split   string  STORE   true    with    yeet
 - Case-sensitive
 - Cannot be a reserved keyword
 
+### Comments
+
+`//` starts a comment that runs to the end of the line; there are no block comments. Inside a string literal, `//` is
+ordinary text, and a single `/` is still division. Comments also work in code evaluated with `!`.
+
+```
+STORE count = 0;  // how often the command ran
+count = count + 1;
+PRINT 'https://example.com'; // the '//' inside the string is not a comment
+```
+
 ### STORE Declarations
 
 Persistent variables saved to the database:

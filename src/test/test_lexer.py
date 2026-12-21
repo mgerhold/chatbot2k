@@ -308,3 +308,83 @@ def test_advance_returns_sentinel_at_end() -> None:
     # Subsequent advances should keep returning the sentinel character.
     second_result: Final = lexer._advance()  # type: ignore[reportPrivateUsage]
     assert second_result == "\0"
+
+
+def _token_types(source: str) -> list[TokenType]:
+    return [token.type for token in _tokenize_source(source)]
+
+
+def test_line_comment_is_skipped() -> None:
+    assert _token_types("PRINT 1; // a comment") == [
+        TokenType.PRINT,
+        TokenType.NUMBER_LITERAL,
+        TokenType.SEMICOLON,
+        TokenType.END_OF_INPUT,
+    ]
+
+
+def test_comment_only_source_yields_end_of_input() -> None:
+    assert _token_types("// just a comment") == [TokenType.END_OF_INPUT]
+    assert _token_types("//") == [TokenType.END_OF_INPUT]
+    assert _token_types("// first\n  // second\n") == [TokenType.END_OF_INPUT]
+
+
+def test_comment_ends_at_end_of_line() -> None:
+    source: Final = "LET x = 1; // comment with ; and 'quote\nPRINT x;"
+    tokens: Final = _tokenize_source(source)
+    assert [token.type for token in tokens] == [
+        TokenType.LET,
+        TokenType.IDENTIFIER,
+        TokenType.EQUALS,
+        TokenType.NUMBER_LITERAL,
+        TokenType.SEMICOLON,
+        TokenType.PRINT,
+        TokenType.IDENTIFIER,
+        TokenType.SEMICOLON,
+        TokenType.END_OF_INPUT,
+    ]
+    print_token: Final = tokens[5]
+    assert print_token.source_location == SourceLocation(source, offset=source.index("PRINT"), length=5)
+    assert print_token.source_location.range.start.line == 2
+    assert print_token.source_location.range.start.column == 1
+
+
+def test_comment_ends_at_crlf_line_ending() -> None:
+    source: Final = "// comment\r\nPRINT 1;"
+    tokens: Final = _tokenize_source(source)
+    assert tokens[0].type == TokenType.PRINT
+    assert tokens[0].source_location == SourceLocation(source, offset=source.index("PRINT"), length=5)
+
+
+def test_double_slash_inside_string_is_not_a_comment() -> None:
+    source: Final = "PRINT 'https://example.com'; // real comment"
+    tokens: Final = _tokenize_source(source)
+    assert [token.type for token in tokens] == [
+        TokenType.PRINT,
+        TokenType.STRING_LITERAL,
+        TokenType.SEMICOLON,
+        TokenType.END_OF_INPUT,
+    ]
+    assert tokens[1].source_location.lexeme == "'https://example.com'"
+
+
+def test_single_slash_is_still_division() -> None:
+    assert _token_types("6 / 3") == [
+        TokenType.NUMBER_LITERAL,
+        TokenType.SLASH,
+        TokenType.NUMBER_LITERAL,
+        TokenType.END_OF_INPUT,
+    ]
+    assert _token_types("6/3") == [
+        TokenType.NUMBER_LITERAL,
+        TokenType.SLASH,
+        TokenType.NUMBER_LITERAL,
+        TokenType.END_OF_INPUT,
+    ]
+    # A slash followed by a comment.
+    assert _token_types("6 / // comment\n3") == [
+        TokenType.NUMBER_LITERAL,
+        TokenType.SLASH,
+        TokenType.NUMBER_LITERAL,
+        TokenType.END_OF_INPUT,
+    ]
