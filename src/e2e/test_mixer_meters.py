@@ -1,4 +1,5 @@
-"""End-to-end tests for the level meters of the mixer (#385): measured on the overlay, shown on the admin overview."""
+"""End-to-end tests for the level meters (#385) and limiters (#386) of the mixer: they run on the overlay and are
+shown and set on the admin overview."""
 
 import time
 from typing import Final
@@ -6,6 +7,9 @@ from typing import Final
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.database.tables import LimiterSetting
+from chatbot2k.mixer import MixerChannel
+from chatbot2k.mixer import load_mixer_state
 from chatbot2k.models.tts_event import TtsEvent
 from e2e.helpers import assert_accessible
 from e2e.helpers import tone_wav
@@ -83,3 +87,65 @@ def test_an_overlay_that_sends_no_levels_is_reported(page: Page, e2e_state: E2EA
     expect(page.get_by_test_id("meter-status")).to_have_text(
         "The overlay sends no levels. It needs https (or localhost), and in a normal browser a click on the page."
     )
+
+
+def test_a_limiter_switched_on_keeps_a_loud_channel_below_its_ceiling(page: Page, e2e_state: E2EAppState) -> None:
+    overlay = page.context.new_page()
+    _open_overlay(overlay, e2e_state)
+    page.bring_to_front()
+    page.goto("/admin/")
+    limiter = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="tts"]'))
+
+    limiter.get_by_text("Limiter", exact=True).click()
+    limiter.get_by_role("switch", name="Limiter for TTS").check()
+    expect(limiter.locator("[data-limiter-state]")).to_have_text("On")
+    ceiling = limiter.get_by_role("slider", name="Ceiling")
+    ceiling.fill("-12")
+    expect(limiter.locator("[data-setting-value]").first).to_have_text("−12.0 dBFS")
+    overlay.wait_for_function("window.overlayMixer.activeLimiters().includes('tts')", polling=100)
+    assert_accessible(page)
+
+    # A sine at −6 dBFS peak: 6 dB above the ceiling.
+    audio_id: Final = e2e_state.tts_audio_store.add(tone_wav(8.0, amplitude=0.5), keep_for_seconds=60)
+    e2e_state.send_to_overlays(TtsEvent(tts_audio_url=f"/overlay/tts/{audio_id}.wav", volume=1.0))
+
+    _wait_for_level(page, "tts", "peakDb", -12.0)
+    _wait_for_level(page, "master", "peakDb", -12.0)
+    page.wait_for_function(
+        """() => {
+            const meter = document.querySelector('[data-limiter-channel="tts"] [data-limiter-meter="input"]');
+            return Math.abs(Number(meter.dataset.peakDb || 99) + 6) <= 1.5;
+        }""",
+        polling=100,
+    )
+    page.wait_for_function(
+        """() => {
+            const meter = document.querySelector('[data-limiter-channel="tts"] [data-limiter-meter="reduction"]');
+            return Math.abs(Number(meter.dataset.reductionDb || 99) + 6) <= 1.5;
+        }""",
+        polling=100,
+    )
+    expect(limiter.get_by_test_id("limiter-inactive")).to_be_hidden()
+
+    # Saved, for the next overlay.
+    tts_limiter = load_mixer_state(e2e_state.database).limiters[MixerChannel.TTS]
+    assert tts_limiter.is_enabled
+    assert tts_limiter.ceiling_db == -12.0
+
+
+def test_a_limiter_the_overlay_cant_run_is_reported(page: Page, e2e_state: E2EAppState) -> None:
+    e2e_state.database.store_limiter_setting(
+        LimiterSetting(
+            channel="master", is_enabled=True, ceiling_db=-1.0, input_gain_db=0.0, release_ms=100.0, lookahead_ms=5.0
+        )
+    )
+    # Not clicked: the audio context stays suspended, so the overlay runs no limiters (as without a secure context).
+    overlay = page.context.new_page()
+    _open_overlay(overlay, e2e_state, click=False)
+    page.bring_to_front()
+
+    page.goto("/admin/")
+    limiter = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="master"]'))
+    limiter.get_by_text("Limiter", exact=True).click()
+
+    expect(limiter.get_by_test_id("limiter-inactive")).to_be_visible()

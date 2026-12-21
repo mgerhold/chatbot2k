@@ -1,9 +1,9 @@
 """Level meters of the mixer (#385), measured in the overlay and shown in the web interface.
 
 The overlay measures peak and RMS after each kind gain and after the master gain (an AudioWorklet,
-`static/overlay/meter-worklet.js`) and sends them about 20 times a second over a WebSocket (`/overlay/meters`). This
-module relays them to the admin pages (server-sent events, `/admin/mixer/meters`). It keeps only the newest frame
-and stores nothing.
+`static/overlay/mixer-worklet.js`; the limiters of #386 report their own meters) and sends them about 20 times a second
+over a WebSocket (`/overlay/meters`). This module relays them to the admin pages (server-sent events,
+`/admin/mixer/meters`). It keeps only the newest frame and stores nothing.
 
 Several overlays can be connected (e.g. OBS and a browser tab). The meters show one of them: the one that connected
 to `/overlay/meters` first, and the next one when it disconnects.
@@ -45,13 +45,34 @@ class MeterReading(BaseModel):
     rms: Level = None
 
 
+# Gain reduction of a limiter in dB: 0 (none) or less.
+type GainReduction = Annotated[float, Field(ge=-200.0, le=0.0)]
+
+
+@final
+class LimiterReading(BaseModel):
+    """The meters of a channel's limiter (#386), while it's on: the level going in (after its input gain) and coming
+    out, and the gain reduction now and the most since the last frame."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    input: MeterReading
+    output: MeterReading
+    gain_reduction: GainReduction
+    gain_reduction_max: GainReduction
+
+
 @final
 class MeterFrame(BaseModel):
-    """What the overlay sends: the levels after each kind gain and after the master gain ("master")."""
+    """What the overlay sends: the levels of each channel ("master" too), after its gain and limiter; and the meters
+    of the limiters that are on (a limiter that is on but missing here can't run on the overlay)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     channels: dict[MixerChannel, MeterReading] = Field(max_length=len(MixerChannel))
+    limiters: dict[MixerChannel, LimiterReading] = Field(
+        default_factory=dict[MixerChannel, LimiterReading], max_length=len(MixerChannel)
+    )
 
 
 @final
@@ -66,6 +87,7 @@ class MeterSnapshot(BaseModel):
     # (AudioWorklet needs https or localhost), or the WebSocket doesn't get through a proxy.
     is_metering: bool
     channels: Optional[dict[MixerChannel, MeterReading]] = None
+    limiters: Optional[dict[MixerChannel, LimiterReading]] = None
 
 
 @final
@@ -112,4 +134,5 @@ class MeterRelay:
             overlays=overlays,
             is_metering=is_metering,
             channels=self._frame.channels if is_metering and self._frame is not None else None,
+            limiters=self._frame.limiters if is_metering and self._frame is not None else None,
         )

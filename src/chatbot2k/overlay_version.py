@@ -23,7 +23,7 @@ _PROJECT_ROOT: Final = Path(__file__).parent.parent.parent
 # Everything the overlay page runs. Add files here that the overlay loads (e.g. AudioWorklet modules).
 OVERLAY_FILES: Final[tuple[Path, ...]] = (
     _PROJECT_ROOT / "templates" / "overlay.html",
-    _PROJECT_ROOT / "static" / "overlay" / "meter-worklet.js",
+    _PROJECT_ROOT / "static" / "overlay" / "mixer-worklet.js",
 )
 
 

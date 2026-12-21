@@ -37,6 +37,7 @@ from chatbot2k.database.tables import DictionaryEntry
 from chatbot2k.database.tables import DiscordLogin
 from chatbot2k.database.tables import EmailVerificationToken
 from chatbot2k.database.tables import EntranceSound
+from chatbot2k.database.tables import LimiterSetting
 from chatbot2k.database.tables import LiveNotificationChannel
 from chatbot2k.database.tables import MixerChannelSetting
 from chatbot2k.database.tables import ModerationTerm
@@ -1709,6 +1710,17 @@ class Database:
         """The saved settings of the audio mixer's channels (channels that were never changed have no row)."""
         with self._session() as s:
             return list(s.exec(select(MixerChannelSetting)).all())
+
+    def get_limiter_settings(self) -> list[LimiterSetting]:
+        """The saved limiter settings of the audio mixer's channels (channels that were never changed have no row)."""
+        with self._session() as s:
+            return list(s.exec(select(LimiterSetting)).all())
+
+    def store_limiter_setting(self, setting: LimiterSetting) -> None:
+        """Saves the limiter settings of a channel of the audio mixer (validated by `chatbot2k.mixer`)."""
+        with self._session() as s:
+            s.merge(setting)
+            s.commit()
 
     def store_mixer_channel_setting(self, *, channel: str, volume: float, is_muted: bool) -> None:
         """Saves the volume (0.0–1.0) and the mute switch of a channel of the audio mixer."""

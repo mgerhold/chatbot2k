@@ -14,6 +14,7 @@ import { initConfirmTexts } from "./components/confirm-text.js";
 import { initDialogContent, initDialogs } from "./components/dialog.js";
 import { initFileInputs } from "./components/file-input.js";
 import { initLibraryContent } from "./components/library.js";
+import { initLimiterContent } from "./components/limiter.js";
 import { initLiveReloads } from "./components/live-reload.js";
 import { initMixerContent } from "./components/mixer.js";
 import { initMixerMetersContent } from "./components/mixer-meters.js";
@@ -97,6 +98,7 @@ htmx.onLoad((root) => {
     initSoundboardSwitchContent(root);
     initMixerContent(root);
     initMixerMetersContent(root);
+    initLimiterContent(root);
     initSoundboardLiveStatusContent(root);
     initNotificationsContent(root);
     initSettingsFormContent(root);

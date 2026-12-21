@@ -15,12 +15,16 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Annotated
 from typing import Final
+from typing import Optional
 from typing import final
 
 from fastapi import APIRouter
 from fastapi import Depends
+from fastapi import HTTPException
 from pydantic import BaseModel
+from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.responses import StreamingResponse
@@ -34,6 +38,7 @@ from chatbot2k.mixer import MixerTestEvent
 from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import channel_label
 from chatbot2k.mixer import load_mixer_state
+from chatbot2k.mixer import update_limiter
 from chatbot2k.mixer import update_mixer_channel
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_event import SoundboardEvent
@@ -67,6 +72,7 @@ def mixer_channel_controls(database: Database) -> list[MixerChannelControl]:
             label=channel_label(channel),
             volume=state.channel(channel).volume,
             is_muted=state.channel(channel).is_muted,
+            limiter=state.limiters[channel],
         )
         for channel in (MixerChannel.SOUNDBOARD, MixerChannel.ENTRANCE_SOUND, MixerChannel.TTS, MixerChannel.MASTER)
     ]
@@ -101,6 +107,34 @@ async def set_mixer_channel_muted(
 ) -> Response:
     """Mutes or unmutes a channel. Sent by the mute switch (`frontend/components/mixer.js`)."""
     await update_mixer_channel(app_state, channel, is_muted=request_data.is_muted)
+    return Response(status_code=200)
+
+
+@final
+class _SetLimiterRequest(BaseModel):
+    """The settings to change (the others stay). The ranges are those of `LimiterSettings`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    is_enabled: Optional[bool] = None
+    ceiling_db: Optional[float] = None
+    input_gain_db: Optional[float] = None
+    release_ms: Optional[float] = None
+    lookahead_ms: Optional[float] = None
+
+
+@router.post("/{channel}/limiter", name="set_mixer_channel_limiter")
+async def set_mixer_channel_limiter(
+    channel: MixerChannel,
+    request_data: _SetLimiterRequest,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> Response:
+    """Changes settings of a channel's limiter (#386). Sent by the limiter section of the mixer card
+    (`frontend/components/limiter.js`)."""
+    try:
+        await update_limiter(app_state, channel, request_data.model_dump(exclude_none=True))
+    except ValidationError as error:
+        raise HTTPException(status_code=422, detail=error.errors(include_url=False, include_input=False)) from error
     return Response(status_code=200)
 
 

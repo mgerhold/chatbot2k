@@ -61,7 +61,7 @@
       // was clicked; media that starts while it's suspended plays without the graph instead, with the mixer's volume
       // set on the element (`HTMLMediaElement.volume`, updated live), so it isn't silent.
       const DEFAULT_CHANNEL = { volume: 1.0, is_muted: false };
-      const mixerState = { master: DEFAULT_CHANNEL, kinds: {} };
+      const mixerState = { master: DEFAULT_CHANNEL, kinds: {}, limiters: {} };
       let audioContext = null;
       let masterGain = null;
       const kindGains = new Map(); // kind -> GainNode
@@ -106,7 +106,7 @@
           gain = audioContext.createGain();
           gain.gain.value = channelGain(kindChannel(kind));
           kindGains.set(kind, gain);
-          if (metersReady) insertMeter(kind, gain, masterGain);
+          if (metersReady) insertChannelEffects(kind, gain, masterGain);
           else gain.connect(masterGain);
         }
         return gain;
@@ -158,6 +158,9 @@
       function applyMixer(state) {
         mixerState.master = state.master || DEFAULT_CHANNEL;
         mixerState.kinds = state.kinds || {};
+        mixerState.limiters = state.limiters || {};
+        for (const [channel, limiter] of limiters) configureLimiter(channel, limiter);
+        if (metersReady) createChannels();
         if (audioContext) {
           setGain(masterGain, channelGain(mixerState.master));
           for (const [kind, gain] of kindGains) setGain(gain, channelGain(kindChannel(kind)));
@@ -193,20 +196,26 @@
         else ctx.resume().then(play, () => {});
       }
 
-      // ---- Level meters (#385) ----
-      // A pass-through AudioWorklet (static/overlay/meter-worklet.js) after each kind gain and after the master gain:
-      //   kind gain -> meter -> master gain -> meter -> speakers
-      // They measure post-fader, so a muted channel shows nothing. About 20 times a second the overlay sends the levels
-      // (dBFS) of all of them over a WebSocket to `/overlay/meters`; the mixer card on the admin overview shows them.
-      // The master meter's reports set the pace (timers are slowed down in background tabs; the audio isn't).
+      // ---- Limiters (#386) and level meters (#385) ----
+      // AudioWorklets (static/overlay/mixer-worklet.js) after each kind gain and after the master gain:
+      //   kind gain -> limiter -> meter -> master gain -> limiter -> meter -> speakers
+      // A limiter that is off passes the sound unchanged (and without its lookahead delay). The meters measure
+      // post-fader and post-limiter, so a muted channel shows nothing. About 20 times a second the overlay sends the
+      // levels (dBFS) of all of them, and the meters of the limiters that are on, over a WebSocket to `/overlay/meters`;
+      // the mixer card on the admin overview shows them. The master meter's reports set the pace (timers are slowed
+      // down in background tabs; the audio isn't).
       // AudioWorklet needs a secure context (https or localhost): elsewhere (e.g. an OBS "Local file" page) there are
-      // no meters, and the console says why.
-      const METER_WORKLET_URL = {{ asset_url("overlay/meter-worklet.js") | tojson }};
+      // no limiters and no meters, and the console says why (the mixer card says the limiters are inactive).
+      const METER_WORKLET_URL = {{ asset_url("overlay/mixer-worklet.js") | tojson }};
       // A meter that reported nothing for this long (e.g. the audio context stopped) counts as silent.
       const METER_STALE_AFTER = 150; // ms
       let metersReady = false;
       let metersOffReason = null;
       const meterReadings = new Map(); // channel ("master" or a kind) -> { peak, rms, at, peakSinceSend }
+      const limiters = new Map(); // channel -> AudioWorkletNode
+      // channel -> { input, output, gainReduction, gainReductionMax, at } (linear; peaks and the most gain reduction
+      // since the last frame); no entry while the limiter is off.
+      const limiterReadings = new Map();
       let meterSocket = null;
 
       function setUpMeters() {
@@ -214,31 +223,52 @@
           metersOffReason = window.isSecureContext
             ? "this browser has no AudioWorklet"
             : "AudioWorklet needs a secure context (https or localhost)";
-          console.log(`Level meters off: ${metersOffReason}.`);
+          console.log(`Limiters and level meters off: ${metersOffReason}.`);
           return;
         }
         audioContext.audioWorklet.addModule(METER_WORKLET_URL).then(
           () => {
             // Put the meters into the graph that exists by now (the kind gains made so far, and the master gain).
             masterGain.disconnect();
-            insertMeter("master", masterGain, audioContext.destination);
+            insertChannelEffects("master", masterGain, audioContext.destination);
             for (const [kind, gain] of kindGains) {
               gain.disconnect();
-              insertMeter(kind, gain, masterGain);
+              insertChannelEffects(kind, gain, masterGain);
             }
             metersReady = true;
+            createChannels();
             connectMeterSocket();
           },
           (error) => {
-            metersOffReason = `the meter worklet didn't load (${error})`;
-            console.log(`Level meters off: ${metersOffReason}.`);
-            // The graph is unchanged: everything still plays, just without meters.
+            metersOffReason = `the mixer worklet didn't load (${error})`;
+            console.log(`Limiters and level meters off: ${metersOffReason}.`);
+            // The graph is unchanged: everything still plays, just without limiters and meters.
           }
         );
       }
 
-      // Connects `from` -> meter -> `to`.
-      function insertMeter(channel, from, to) {
+      // Connects `from` -> limiter -> meter -> `to`.
+      function insertChannelEffects(channel, from, to) {
+        const limiter = new AudioWorkletNode(audioContext, "limiter", {
+          processorOptions: { settings: limiterSettings(channel) },
+        });
+        limiter.port.onmessage = (event) => {
+          const report = event.data;
+          if (!report) {
+            limiterReadings.delete(channel);
+            return;
+          }
+          const previous = limiterReadings.get(channel);
+          limiterReadings.set(channel, {
+            input: { peak: Math.max(report.input.peak, previous ? previous.input.peak : 0), rms: report.input.rms },
+            output: { peak: Math.max(report.output.peak, previous ? previous.output.peak : 0), rms: report.output.rms },
+            gainReduction: report.gainReduction,
+            gainReductionMax: Math.min(report.gainReductionMax, previous ? previous.gainReductionMax : 1),
+            at: performance.now(),
+          });
+        };
+        limiters.set(channel, limiter);
+
         const meter = new AudioWorkletNode(audioContext, "level-meter");
         meter.port.onmessage = (event) => {
           const { peak, rms } = event.data;
@@ -247,8 +277,36 @@
           meterReadings.set(channel, { peak, rms, at: performance.now(), peakSinceSend });
           if (channel === "master") sendMeters();
         };
-        from.connect(meter);
+        from.connect(limiter);
+        limiter.connect(meter);
         meter.connect(to);
+      }
+
+      // The settings of a channel's limiter, as the worklet takes them.
+      function limiterSettings(channel) {
+        const settings = mixerState.limiters[channel] || {};
+        return {
+          enabled: settings.is_enabled === true,
+          ceilingDb: settings.ceiling_db,
+          inputGainDb: settings.input_gain_db,
+          releaseMs: settings.release_ms,
+          lookaheadMs: settings.lookahead_ms,
+        };
+      }
+
+      function configureLimiter(channel, limiter) {
+        limiter.port.postMessage(limiterSettings(channel));
+      }
+
+      // A gain reduction in dB (0 or less), rounded to 0.1 dB.
+      function reductionDecibels(gain) {
+        return Math.max(-200, Math.min(0, Math.round(200 * Math.log10(Math.max(gain, 1e-10))) / 10));
+      }
+
+      // Every channel the mixer knows gets its gain, limiter and meter now, not only when its first sound plays: so its
+      // limiter runs, and the meters show it, from the start.
+      function createChannels() {
+        for (const kind of Object.keys(mixerState.kinds)) channelInput(kind);
       }
 
       // dBFS, rounded to 0.1 dB; null for silence.
@@ -267,7 +325,20 @@
             : { peak: null, rms: null };
           reading.peakSinceSend = 0;
         }
-        return { channels };
+        const limiterFrames = {};
+        for (const [channel, reading] of limiterReadings) {
+          if (now - reading.at > METER_STALE_AFTER) continue;
+          limiterFrames[channel] = {
+            input: { peak: toDecibels(reading.input.peak), rms: toDecibels(reading.input.rms) },
+            output: { peak: toDecibels(reading.output.peak), rms: toDecibels(reading.output.rms) },
+            gain_reduction: reductionDecibels(reading.gainReduction),
+            gain_reduction_max: reductionDecibels(reading.gainReductionMax),
+          };
+          reading.input.peak = 0;
+          reading.output.peak = 0;
+          reading.gainReductionMax = 1;
+        }
+        return { channels, limiters: limiterFrames };
       }
 
       function connectMeterSocket() {
@@ -315,6 +386,8 @@
           offReason: metersOffReason,
           connected: !!meterSocket && meterSocket.readyState === WebSocket.OPEN,
         }),
+        // The channels whose limiter is on and running.
+        activeLimiters: () => [...limiterReadings.keys()],
       };
 
       function resumeAudio() {

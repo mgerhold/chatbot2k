@@ -1537,6 +1537,104 @@
         background: var(--cb-danger);
     }
 
+    /* A slider for a setting with a unit (limiters, #386): label and value above the slider. */
+    .setting-slider {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .setting-slider-header {
+        display: flex;
+        justify-content: space-between;
+        font-size: var(--text-small);
+        line-height: var(--text-small--line-height);
+        color: var(--cb-fg-secondary);
+    }
+
+    .setting-slider-value {
+        color: var(--cb-accent);
+        font-variant-numeric: tabular-nums;
+    }
+
+    /* The limiter section of a mixer channel (#386), collapsed by default. */
+    .limiter {
+        border-top: 1px solid var(--cb-divider);
+        padding-top: 8px;
+    }
+
+    .limiter-summary {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 44px;
+        cursor: pointer;
+        font-weight: 600;
+    }
+
+    .limiter-summary:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 2px;
+        border-radius: var(--radius-sm);
+    }
+
+    .limiter-state {
+        font-size: var(--text-small);
+        line-height: var(--text-small--line-height);
+        font-weight: 400;
+        color: var(--cb-fg-secondary);
+    }
+
+    .limiter-state[data-state="on"] {
+        color: var(--cb-success);
+    }
+
+    .limiter-body {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding-top: 4px;
+    }
+
+    .limiter-meters {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        align-items: center;
+        gap: 6px 12px;
+        font-size: var(--text-small);
+        line-height: var(--text-small--line-height);
+        color: var(--cb-fg-secondary);
+    }
+
+    /* Gain reduction: 0 to −24 dB, growing from the right; the line is the held maximum. */
+    .reduction-meter {
+        --reduction: 0%;
+        --reduction-max: 0%;
+        position: relative;
+        height: 6px;
+        border-radius: 3px;
+        background: var(--cb-divider);
+        overflow: hidden;
+    }
+
+    .reduction-meter-bar {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        right: 0;
+        width: var(--reduction);
+        background: var(--cb-warning);
+    }
+
+    .reduction-meter-max {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        right: calc(var(--reduction-max) - 2px);
+        width: 2px;
+        background: var(--cb-warning);
+    }
+
     /* Admin soundboard library: a table from 1024 px; below, every row is two lines (command and uploader, then
        player, date and chevron) and opens the edit sheet when tapped. */
     .clip-table-wrapper {

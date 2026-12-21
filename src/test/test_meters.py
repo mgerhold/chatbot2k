@@ -132,6 +132,51 @@ def test_invalid_frames_are_refused(payload: dict[str, object]) -> None:
         MeterFrame.model_validate_json(json.dumps(payload))
 
 
+def test_frames_carry_the_meters_of_the_limiters_that_are_on() -> None:
+    relay: Final = MeterRelay(clock=_Clock())
+    source: Final = relay.connect()
+    frame: Final = MeterFrame.model_validate_json(
+        json.dumps(
+            {
+                "channels": {"tts": {"peak": -1.0, "rms": -4.0}},
+                "limiters": {
+                    "tts": {
+                        "input": {"peak": 2.5, "rms": -1.0},
+                        "output": {"peak": -1.0, "rms": -4.0},
+                        "gain_reduction": -2.0,
+                        "gain_reduction_max": -3.5,
+                    }
+                },
+            }
+        )
+    )
+
+    relay.publish(source, frame)
+
+    limiters: Final = relay.snapshot(overlays=1).limiters
+    assert limiters is not None
+    assert limiters[MixerChannel.TTS].gain_reduction_max == -3.5
+
+
+@pytest.mark.parametrize("gain_reduction", [0.5, -201.0])
+def test_gain_reductions_are_zero_or_less(gain_reduction: float) -> None:
+    reading: Final = {"peak": None, "rms": None}
+    with pytest.raises(ValidationError):
+        MeterFrame.model_validate(
+            {
+                "channels": {},
+                "limiters": {
+                    "tts": {
+                        "input": reading,
+                        "output": reading,
+                        "gain_reduction": gain_reduction,
+                        "gain_reduction_max": 0.0,
+                    }
+                },
+            }
+        )
+
+
 def test_silence_is_null() -> None:
     frame: Final = MeterFrame.model_validate_json('{"channels": {"tts": {"peak": null, "rms": null}}}')
 
@@ -199,4 +244,5 @@ def test_the_admin_stream_starts_with_the_current_levels() -> None:
         "overlays": 1,
         "is_metering": True,
         "channels": {"master": {"peak": -6.0, "rms": -9.0}},
+        "limiters": {},
     }
