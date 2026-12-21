@@ -20,6 +20,8 @@ Chatbot2k is a multi-platform chatbot application with an integrated web dashboa
 - **Scripts** – All scripts and what starts them (chat commands, channel point rewards), filtered by trigger
 - **Soundboard** – Upload, play, and delete audio/video clips
 - **Live Notifications** – Configure Twitch channels for stream-live notifications
+- **Event Log** – The channel's latest Twitch events, filtered by kind and updated live (see
+  [Event Log](#event-log))
 - **Moderation** – A moderator area at `/moderation/` (see [Moderator Area](#moderator-area))
 - **Overlay** – Embedded media player for OBS/streaming software (see [Overlay and Audio Mixer](#overlay-and-audio-mixer))
 
@@ -85,7 +87,8 @@ as an OAuth redirect URL of that app, and set `TWITCH_CHANNEL_CONNECTION_REDIREC
 - `moderator:read:followers` (follows), `channel:read:subscriptions` (subs, resubs and gift subs), `bits:read` (cheers)
   and `channel:read:hype_train` (hype trains), which let the bot receive these Twitch events of the channel with
   EventSub, along with stream online/offline and incoming raids, which need no scope. The bot subscribes only to the
-  events whose scope was granted. For now the events are only logged; event scripts will react to them;
+  events whose scope was granted. The events are recorded in the [Event Log](#event-log); event scripts will react to
+  them;
 - `channel:manage:raids`, which isn't used yet: it's asked for now, so the broadcaster won't have to reconnect again
   when scripts can start raids.
 
@@ -93,6 +96,18 @@ The bot checks the authorization every hour and refreshes the token when needed.
 one of the first two scopes is missing (e.g. after an update that needs another one), the admin area asks the
 broadcaster to connect again. Without an optional scope (e.g. connected before it was added), everything else keeps
 working, and the **Twitch Channel** page says what reconnecting would add.
+
+### Event Log
+
+Every Twitch event of the channel that the bot receives (see above: follows, subs, resubs, gift subs, cheers, raids,
+hype trains, stream online/offline) is recorded once (by its Twitch message ID), with the viewer, the amounts (tier,
+months, gift subs, bits, raiders, hype train level), the viewer's text and Twitch's payload. Anonymous gifts and cheers,
+hype trains and online/offline are recorded without a viewer; the hype train contributors aren't stored. The
+broadcaster's **Event Log** page (`/admin/event-log`) lists the latest 50 events, filtered by kind, and updates live.
+
+Events are deleted after 30 days. Viewers see, export and delete theirs on the privacy page, like their redemptions.
+Anonymous daily statistics (per day (UTC) and kind: the number of events, bits, gift subs and raiders; no names or IDs)
+are counted when an event is recorded and kept for good, for statistics and recaps.
 
 ### Moderator Area
 

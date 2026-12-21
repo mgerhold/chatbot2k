@@ -1,0 +1,495 @@
+"""Tests for the event log (#339): every Twitch event is recorded once, counted in the anonymous daily statistics,
+deleted after the retention time, and listed on the admin page "Event Log" (filtered by kind)."""
+
+import json
+from collections.abc import Iterator
+from datetime import UTC
+from datetime import date
+from datetime import datetime
+from datetime import timedelta
+from pathlib import Path
+from typing import Final
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlmodel import SQLModel
+
+from chatbot2k.database.engine import Database
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.event_log import EVENT_RETENTION_DAYS
+from chatbot2k.event_log import EventLog
+from chatbot2k.event_log import describe
+from chatbot2k.event_log import record_of_event
+from chatbot2k.routes import admin
+from chatbot2k.routes import commands as commands_routes
+from chatbot2k.routes import moderation
+from chatbot2k.routes import viewer
+from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
+from chatbot2k.twitch_events.models import CheerEvent
+from chatbot2k.twitch_events.models import FollowEvent
+from chatbot2k.twitch_events.models import GiftSubsEvent
+from chatbot2k.twitch_events.models import HypeTrainBeginEvent
+from chatbot2k.twitch_events.models import HypeTrainContribution
+from chatbot2k.twitch_events.models import HypeTrainEndEvent
+from chatbot2k.twitch_events.models import HypeTrainProgressEvent
+from chatbot2k.twitch_events.models import RaidEvent
+from chatbot2k.twitch_events.models import ResubMessageEvent
+from chatbot2k.twitch_events.models import StreamOfflineEvent
+from chatbot2k.twitch_events.models import StreamOnlineEvent
+from chatbot2k.twitch_events.models import SubscribeEvent
+from chatbot2k.twitch_events.models import TwitchEvent
+from chatbot2k.twitch_events.models import TwitchUser
+from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.changes import ChangeSignal
+from test.html_helpers import find_all_by_test_id
+
+_NOW: Final = datetime(2026, 12, 21, 18, 0, 0, tzinfo=UTC)
+_BROADCASTER: Final = TwitchUser(user_id="1337", login="cool_user", display_name="Cool_User")
+_VIEWER: Final = TwitchUser(user_id="1234", login="cool_viewer", display_name="Cool_Viewer")
+_RAIDER: Final = TwitchUser(user_id="555", login="raider", display_name="Raider")
+
+
+@pytest.fixture
+def database(tmp_path: Path) -> Iterator[Database]:
+    database = Database(tmp_path / "test.db")
+    SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    yield database
+
+
+@pytest.fixture
+def changes() -> ChangeSignal:
+    return ChangeSignal()
+
+
+@pytest.fixture
+def event_log(database: Database, changes: ChangeSignal) -> EventLog:
+    return EventLog(database=database, changes=changes, now=lambda: _NOW)
+
+
+def _follow(message_id: str = "follow-1", *, at: datetime = _NOW, user: TwitchUser = _VIEWER) -> FollowEvent:
+    return FollowEvent(
+        message_id=message_id,
+        timestamp=at,
+        broadcaster=_BROADCASTER,
+        user=user,
+        raw_payload=json.dumps({"user_id": user.user_id}),
+        followed_at=at,
+    )
+
+
+def _cheer(message_id: str, bits: int, *, anonymous: bool = False, at: datetime = _NOW) -> CheerEvent:
+    return CheerEvent(
+        message_id=message_id,
+        timestamp=at,
+        broadcaster=_BROADCASTER,
+        user=None if anonymous else _VIEWER,
+        raw_payload=json.dumps({"bits": bits, "is_anonymous": anonymous}),
+        bits=bits,
+        message=f"Cheer{bits} nice",
+        is_anonymous=anonymous,
+    )
+
+
+def _gift(message_id: str, total: int, *, anonymous: bool = False) -> GiftSubsEvent:
+    return GiftSubsEvent(
+        message_id=message_id,
+        timestamp=_NOW,
+        broadcaster=_BROADCASTER,
+        user=None if anonymous else _VIEWER,
+        raw_payload="{}",
+        total=total,
+        tier=1,
+        is_anonymous=anonymous,
+        cumulative_total=None,
+    )
+
+
+def _raid(message_id: str, viewers: int) -> RaidEvent:
+    return RaidEvent(
+        message_id=message_id, timestamp=_NOW, broadcaster=_BROADCASTER, user=_RAIDER, raw_payload="{}", viewers=viewers
+    )
+
+
+def _contribution() -> HypeTrainContribution:
+    return HypeTrainContribution(user=_VIEWER, type="bits", total=500)
+
+
+def _hype_train_payload() -> str:
+    return json.dumps(
+        {
+            "id": "train-1",
+            "level": 2,
+            "top_contributions": [{"user_id": "1234", "user_login": "cool_viewer", "type": "bits", "total": 500}],
+            "last_contribution": {"user_id": "1234", "user_login": "cool_viewer", "type": "bits", "total": 500},
+        }
+    )
+
+
+def _every_kind() -> list[TwitchEvent]:
+    hype_train: Final = {
+        "timestamp": _NOW,
+        "broadcaster": _BROADCASTER,
+        "raw_payload": _hype_train_payload(),
+        "hype_train_id": "train-1",
+        "level": 2,
+        "total": 1500,
+        "top_contributions": (_contribution(),),
+        "started_at": _NOW,
+        "train_type": "regular",
+        "is_shared_train": False,
+    }
+    return [
+        _follow(),
+        SubscribeEvent(
+            message_id="sub-1",
+            timestamp=_NOW,
+            broadcaster=_BROADCASTER,
+            user=_VIEWER,
+            raw_payload=json.dumps({"is_gift": False}),
+            tier=2,
+            is_gift=False,
+        ),
+        ResubMessageEvent(
+            message_id="resub-1",
+            timestamp=_NOW,
+            broadcaster=_BROADCASTER,
+            user=_VIEWER,
+            tier=1,
+            message="Love the stream",
+            cumulative_months=12,
+            streak_months=None,
+            duration_months=1,
+        ),
+        _gift("gift-1", 5),
+        _cheer("cheer-1", 100),
+        _raid("raid-1", 42),
+        HypeTrainBeginEvent(
+            message_id="train-begin",
+            progress=500,
+            goal=1000,
+            expires_at=_NOW,
+            all_time_high_level=3,
+            all_time_high_total=5000,
+            **hype_train,  # type: ignore[arg-type]
+        ),
+        HypeTrainProgressEvent(
+            message_id="train-progress",
+            progress=600,
+            goal=1000,
+            expires_at=_NOW,
+            **hype_train,  # type: ignore[arg-type]
+        ),
+        HypeTrainEndEvent(
+            message_id="train-end",
+            ended_at=_NOW,
+            cooldown_ends_at=_NOW,
+            **hype_train,  # type: ignore[arg-type]
+        ),
+        StreamOnlineEvent(
+            message_id="online-1",
+            timestamp=_NOW,
+            broadcaster=_BROADCASTER,
+            stream_id="stream-1",
+            stream_type="live",
+            started_at=_NOW,
+        ),
+        StreamOfflineEvent(message_id="offline-1", timestamp=_NOW, broadcaster=_BROADCASTER),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_every_kind_is_recorded(database: Database, event_log: EventLog, changes: ChangeSignal) -> None:
+    dispatcher: Final = TwitchEventDispatcher()
+    event_log.subscribe(dispatcher)
+
+    for event in _every_kind():
+        await dispatcher.publish(event)
+
+    records: Final = {record.message_id: record for record in database.get_recent_twitch_events(limit=100)}
+    assert len(records) == len(_every_kind())
+    assert changes.version == len(_every_kind())
+    follow: Final = records["follow-1"]
+    assert (follow.kind, follow.user_id, follow.user_login, follow.user_display_name) == (
+        "follow",
+        "1234",
+        "cool_viewer",
+        "Cool_Viewer",
+    )
+    assert follow.occurred_at.replace(tzinfo=UTC) == _NOW
+    assert json.loads(follow.raw_payload) == {"user_id": "1234"}
+    assert follow.outcome is None
+    assert records["sub-1"].tier == 2
+    resub: Final = records["resub-1"]
+    assert (resub.tier, resub.months, resub.user_message) == (1, 12, "Love the stream")
+    assert (records["gift-1"].gift_total, records["gift-1"].tier) == (5, 1)
+    assert (records["cheer-1"].bits, records["cheer-1"].user_message) == (100, "Cheer100 nice")
+    assert (records["raid-1"].viewers, records["raid-1"].user_login) == (42, "raider")
+    assert [records[key].level for key in ("train-begin", "train-progress", "train-end")] == [2, 2, 2]
+    for key in ("train-begin", "train-progress", "train-end", "online-1", "offline-1"):
+        assert records[key].user_id is None
+
+
+def test_hype_train_contributors_are_not_stored() -> None:
+    hype_train_event: Final = next(event for event in _every_kind() if isinstance(event, HypeTrainBeginEvent))
+
+    payload: Final = json.loads(record_of_event(hype_train_event).raw_payload)
+
+    assert payload == {"id": "train-1", "level": 2}
+
+
+@pytest.mark.asyncio
+async def test_anonymous_gifts_and_cheers_are_stored_without_a_user(database: Database, event_log: EventLog) -> None:
+    await event_log.record(_gift("gift-1", 3, anonymous=True))
+    await event_log.record(_cheer("cheer-1", 50, anonymous=True))
+
+    records: Final = database.get_recent_twitch_events(limit=10)
+    assert [record.user_id for record in records] == [None, None]
+    assert {describe(record) for record in records} == {
+        "Anonymous gifted 3 subs (Tier 1)",
+        "Anonymous cheered 50 bits",
+    }
+
+
+@pytest.mark.asyncio
+async def test_repeated_deliveries_are_recorded_once(
+    database: Database, event_log: EventLog, changes: ChangeSignal
+) -> None:
+    await event_log.record(_cheer("cheer-1", 100))
+    # E.g. after a restart, when the dispatcher doesn't remember the message ID anymore.
+    await event_log.record(_cheer("cheer-1", 100))
+
+    assert len(database.get_recent_twitch_events(limit=10)) == 1
+    assert changes.version == 1
+    statistics: Final = database.get_twitch_event_daily_statistics()
+    assert [(statistic.count, statistic.bits) for statistic in statistics] == [(1, 100)]
+
+
+@pytest.mark.asyncio
+async def test_daily_statistics_count_per_kind_and_day(database: Database, event_log: EventLog) -> None:
+    yesterday: Final = _NOW - timedelta(days=1)
+    await event_log.record(_cheer("cheer-1", 100))
+    await event_log.record(_cheer("cheer-2", 50, anonymous=True))
+    await event_log.record(_cheer("cheer-3", 10, at=yesterday))
+    await event_log.record(_gift("gift-1", 5))
+    await event_log.record(_gift("gift-2", 1, anonymous=True))
+    await event_log.record(_raid("raid-1", 42))
+    await event_log.record(_follow("follow-1"))
+
+    statistics: Final = [
+        (statistic.day, statistic.kind, statistic.count, statistic.bits, statistic.gift_subs, statistic.raid_viewers)
+        for statistic in database.get_twitch_event_daily_statistics()
+    ]
+    assert statistics == [
+        (date(2026, 12, 20), "cheer", 1, 10, 0, 0),
+        (date(2026, 12, 21), "cheer", 2, 150, 0, 0),
+        (date(2026, 12, 21), "follow", 1, 0, 0, 0),
+        (date(2026, 12, 21), "gift_subs", 2, 0, 6, 0),
+        (date(2026, 12, 21), "raid", 1, 0, 0, 42),
+    ]
+    assert [statistic.kind for statistic in database.get_twitch_event_daily_statistics(since=date(2026, 12, 21))] == [
+        "cheer",
+        "follow",
+        "gift_subs",
+        "raid",
+    ]
+    assert [statistic.kind for statistic in database.get_twitch_event_daily_statistics(until=date(2026, 12, 20))] == [
+        "cheer"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_old_events_are_deleted_but_the_statistics_stay(
+    database: Database, event_log: EventLog, changes: ChangeSignal
+) -> None:
+    old: Final = _NOW - timedelta(days=EVENT_RETENTION_DAYS, minutes=1)
+    recent: Final = _NOW - timedelta(days=EVENT_RETENTION_DAYS - 1)
+    await event_log.record(_cheer("old", 100, at=old))
+    await event_log.record(_cheer("recent", 10, at=recent))
+    version: Final = changes.version
+
+    assert event_log.purge() == 1
+
+    assert [record.message_id for record in database.get_recent_twitch_events(limit=10)] == ["recent"]
+    assert sum(statistic.bits for statistic in database.get_twitch_event_daily_statistics()) == 110
+    assert changes.version == version + 1
+    # Nothing to delete: nothing changes.
+    assert event_log.purge() == 0
+    assert changes.version == version + 1
+
+
+def test_the_outcome_of_the_event_scripts_can_be_stored(database: Database) -> None:
+    database.add_twitch_event(record_of_event(_follow()))
+
+    assert database.set_twitch_event_outcome("follow-1", "skipped (late)")
+    assert not database.set_twitch_event_outcome("unknown", "skipped (late)")
+
+    record: Final = database.get_twitch_event("follow-1")
+    assert record is not None and record.outcome == "skipped (late)"
+
+
+def test_deleting_a_users_events_keeps_the_others_and_the_statistics(database: Database) -> None:
+    database.add_twitch_event(record_of_event(_follow("mine")))
+    database.add_twitch_event(record_of_event(_follow("other", user=_RAIDER)))
+    database.add_twitch_event(record_of_event(_cheer("anonymous", 5, anonymous=True)))
+
+    assert database.delete_twitch_events_by_user(user_id=_VIEWER.user_id) == 1
+
+    assert {record.message_id for record in database.get_recent_twitch_events(limit=10)} == {"other", "anonymous"}
+    assert database.get_twitch_events_by_user(user_id=_VIEWER.user_id) == []
+    assert sum(statistic.count for statistic in database.get_twitch_event_daily_statistics()) == 3
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        (_follow(), "Cool_Viewer followed"),
+        (_raid("raid-1", 1), "Raider raided with 1 viewer"),
+        (_cheer("cheer-1", 1), "Cool_Viewer cheered 1 bit"),
+        (_gift("gift-1", 1), "Cool_Viewer gifted 1 sub (Tier 1)"),
+        (StreamOfflineEvent(message_id="offline", timestamp=_NOW, broadcaster=_BROADCASTER), "The stream went offline"),
+    ],
+)
+def test_describe(event: TwitchEvent, expected: str) -> None:
+    assert describe(record_of_event(event)) == expected
+
+
+def test_describe_the_other_kinds() -> None:
+    descriptions: Final = [describe(record_of_event(event)) for event in _every_kind()]
+
+    assert descriptions == [
+        "Cool_Viewer followed",
+        "Cool_Viewer subscribed (Tier 2)",
+        "Cool_Viewer resubscribed for 12 months (Tier 1)",
+        "Cool_Viewer gifted 5 subs (Tier 1)",
+        "Cool_Viewer cheered 100 bits",
+        "Raider raided with 42 viewers",
+        "A hype train started",
+        "The hype train is at level 2",
+        "The hype train ended at level 2",
+        "The stream went live",
+        "The stream went offline",
+    ]
+    gifted: Final = record_of_event(
+        SubscribeEvent(
+            message_id="sub-gift",
+            timestamp=_NOW,
+            broadcaster=_BROADCASTER,
+            user=_VIEWER,
+            raw_payload=json.dumps({"is_gift": True}),
+            tier=1,
+            is_gift=True,
+        )
+    )
+    assert describe(gifted) == "Cool_Viewer got a gifted sub (Tier 1)"
+
+
+# The admin page.
+
+_BROADCASTER_USER: Final = UserInfo(id="1337", login="cool_user", display_name="Cool_User")
+
+
+class _AppState:
+    def __init__(self, database: Database) -> None:
+        self.database = database
+        self.twitch_event_changes = ChangeSignal()
+
+
+def _client(database: Database) -> TestClient:
+    app = FastAPI()
+    app.include_router(admin.router)
+    app.include_router(moderation.router)
+    app.include_router(viewer.router)
+    app.include_router(commands_routes.router)
+    app.dependency_overrides[get_app_state] = lambda: _AppState(database)
+    app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER_USER
+    app.dependency_overrides[get_common_context] = lambda: CommonContext(
+        bot_name="TestBot",
+        author_name="Tester",
+        copyright_year=2026,
+        current_user=_BROADCASTER_USER,
+        profile_image_url=None,
+        is_broadcaster=True,
+        pending_clips_count=0,
+        unread_notifications_count=0,
+        total_notifications_count=0,
+    )
+    return TestClient(app, follow_redirects=False)
+
+
+def _record(database: Database, *events: TwitchEvent) -> None:
+    for event in events:
+        database.add_twitch_event(record_of_event(event))
+
+
+def test_the_page_lists_the_latest_events_first(database: Database) -> None:
+    _record(
+        database,
+        _follow("follow-1", at=_NOW - timedelta(minutes=2)),
+        _cheer("cheer-1", 100, at=_NOW - timedelta(minutes=1)),
+        _cheer("cheer-2", 5, anonymous=True),
+    )
+
+    response: Final = _client(database).get("/admin/event-log")
+
+    assert response.status_code == 200
+    assert ">Event Log</h1>" in response.text
+    events: Final = find_all_by_test_id(response.text, "event")
+    assert [event["data-message-id"] for event in events] == ["cheer-2", "cheer-1", "follow-1"]
+    assert "Anonymous cheered 5 bits" in response.text
+    assert "“Cheer100 nice”" in response.text
+    # The page is the current one in the navigation.
+    assert 'href="/admin/event-log" aria-current="page"' in response.text
+
+
+def test_the_page_says_when_there_are_no_events(database: Database) -> None:
+    response: Final = _client(database).get("/admin/event-log")
+
+    assert find_all_by_test_id(response.text, "event") == []
+    assert "No events yet" in response.text
+
+
+def test_the_page_filters_by_kind(database: Database) -> None:
+    _record(database, _follow("follow-1"), _cheer("cheer-1", 100), _raid("raid-1", 3))
+    client: Final = _client(database)
+
+    page: Final = client.get("/admin/event-log", params={"kind": "cheer"})
+    assert [event["data-kind"] for event in find_all_by_test_id(page.text, "event")] == ["cheer"]
+    assert '<option value="cheer" selected>' in page.text
+
+    events: Final = client.get("/admin/event-log/events", params={"kind": "raid"})
+    assert events.status_code == 200
+    assert [event["data-kind"] for event in find_all_by_test_id(events.text, "event")] == ["raid"]
+
+    empty: Final = client.get("/admin/event-log/events", params={"kind": "hype_train_end"})
+    assert find_all_by_test_id(empty.text, "event") == []
+    assert "No events of this kind" in empty.text
+
+    # An unknown kind (or none) shows every event.
+    for params in ({"kind": "nonsense"}, {}):
+        response = client.get("/admin/event-log/events", params=params)
+        assert len(find_all_by_test_id(response.text, "event")) == 3
+
+
+def test_the_outcome_is_shown(database: Database) -> None:
+    _record(database, _follow())
+    database.set_twitch_event_outcome("follow-1", "skipped (late)")
+
+    response: Final = _client(database).get("/admin/event-log")
+
+    assert "skipped (late)" in response.text
+
+
+def test_the_retention_is_explained(database: Database) -> None:
+    response: Final = _client(database).get("/admin/event-log")
+
+    assert f"Events are kept for {EVENT_RETENTION_DAYS} days" in response.text
+
+
+def test_the_overview_counts_the_events(database: Database) -> None:
+    _record(database, _follow("follow-1"), _cheer("cheer-1", 1))
+
+    assert database.count_twitch_events() == 2

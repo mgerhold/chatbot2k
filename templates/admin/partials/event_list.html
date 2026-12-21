@@ -1,0 +1,28 @@
+{% from "components/badges.html" import pill %}
+{% from "components/feedback.html" import empty_state %}
+{#- The latest Twitch events on the Event Log page. Expects `events` and `kind_filter` (none: all kinds). Replaced as a
+    whole by the kind filter and by the live reloads. -#}
+<div id="event-list">
+{%- if events %}
+<ul class="flex flex-col gap-3" data-testid="events">
+    {%- for event in events %}
+    <li class="card flex flex-col gap-2" data-testid="event" data-kind="{{ event.kind }}"
+        data-message-id="{{ event.message_id }}">
+        <div class="flex flex-wrap items-center gap-2">
+            <span class="font-medium">{{ event.description }}</span>
+            {{ pill(event.kind_label) }}
+            {%- if event.outcome %}{{ pill(event.outcome, tone="info") }}{% endif %}
+            <time class="ml-auto text-small text-fg-secondary" datetime="{{ event.occurred_at_iso }}">{{ event.occurred_at }}</time>
+        </div>
+        {%- if event.message %}
+        <p class="break-words text-fg-secondary">“{{ event.message }}”</p>
+        {%- endif %}
+    </li>
+    {%- endfor %}
+</ul>
+{%- elif kind_filter %}
+{{ empty_state("No events of this kind", "Choose “All events” to see the other kinds.", icon_name="inbox") }}
+{%- else %}
+{{ empty_state("No events yet", "Follows, subs, cheers, raids, hype trains and when the stream goes live show up here.", icon_name="inbox") }}
+{%- endif %}
+</div>

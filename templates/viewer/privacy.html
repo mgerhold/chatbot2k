@@ -44,7 +44,7 @@
               data-confirm-text="{{ logged_in_viewer.login_name }}">
             <p class="text-fg-secondary">
                 {%- if data.twitch %}
-                Your email address, notifications, channel point redemptions and clip suggestions are deleted, and
+                Your email address, notifications, channel point redemptions, Twitch events and clip suggestions are deleted, and
                 your name is removed from
                 approved clips. Entries the broadcaster set up for you are deleted, too, and the broadcaster is told
                 about it.
@@ -187,6 +187,30 @@
         </div>
         {%- else %}
         {{ empty("No channel point redemptions are stored.") }}
+        {%- endif %}
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="twitch-events-heading" data-testid="privacy-twitch-events">
+        <h2 class="text-h2" id="twitch-events-heading">Twitch events</h2>
+        {%- set count = data.twitch_events | length %}
+        {%- if count %}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <p class="text-fg-secondary">
+                {{ count }} event{{ "" if count == 1 else "s" }} in the channel with your Twitch name (e.g. follows, subs,
+                cheers and raids)
+                {%- if dates.oldest_twitch_event == dates.newest_twitch_event %}, from {{ dates.newest_twitch_event }}
+                {%- else %}, from {{ dates.oldest_twitch_event }} to {{ dates.newest_twitch_event }}{% endif %}.
+                They are deleted automatically after {{ event_retention_days }} days. Anonymous daily statistics (how
+                many there were) are kept, without your name.
+            </p>
+            {{ delete_entry("delete-twitch-events", "Delete your Twitch events?",
+                            "The broadcaster no longer sees them in the event log. Anonymous daily statistics are "
+                            ~ "kept. This can't be undone.",
+                            request.app.url_path_for("privacy_delete_twitch_events"), label="Delete all",
+                            confirm_label="Delete all") }}
+        </div>
+        {%- else %}
+        {{ empty("No Twitch events are stored.") }}
         {%- endif %}
     </section>
 

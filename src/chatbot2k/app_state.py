@@ -144,6 +144,11 @@ class AppState(ABC):
 
     @property
     @abstractmethod
+    def twitch_event_changes(self) -> ChangeSignal:
+        """Notified whenever a Twitch event is recorded in the event log or deleted from it (for the live list)."""
+
+    @property
+    @abstractmethod
     def twitch_events(self) -> TwitchEventDispatcher:
         """The Twitch events of the broadcaster's channel (follows, subs, cheers, raids, ...): subscribe to react."""
 

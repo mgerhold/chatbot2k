@@ -21,6 +21,7 @@ from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.command_handlers.dictionary_handler import DictionaryHandler
 from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.entrance_sounds import EntranceSoundHandler
+from chatbot2k.event_log import EventLog
 from chatbot2k.live_notifications import MonitoredStreamsManager
 from chatbot2k.redemptions import create_redemption_handler
 from chatbot2k.redemptions import redemption_of_event
@@ -181,6 +182,8 @@ async def run_main_loop(app_state: AppState) -> None:
 
     twitch_chat: Final = next(chat for chat in chats if isinstance(chat, TwitchChat))
     redemption_handler: Final = create_redemption_handler(app_state, send_chat_message=twitch_chat.send_message)
+    event_log: Final = EventLog(database=app_state.database, changes=app_state.twitch_event_changes)
+    event_log.subscribe(app_state.twitch_events)
 
     async def _on_redemption(event: ChannelPointsCustomRewardRedemptionAddEvent) -> None:
         redemption, redeemed_at = redemption_of_event(event)
@@ -233,6 +236,7 @@ async def run_main_loop(app_state: AppState) -> None:
         task_group.create_task(app_state.tts_player.run())
         task_group.create_task(app_state.channel_connection.run())
         task_group.create_task(redemption_handler.run())
+        task_group.create_task(event_log.run())
 
         while active_participant_indices:
             i, chat_message = await queue.get()

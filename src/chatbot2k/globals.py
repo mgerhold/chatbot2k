@@ -59,6 +59,7 @@ class Globals(AppState):
         self._is_shutting_down: Final = asyncio.Event()
         self._review_board: Final = ReviewBoard()
         self._redemption_changes: Final = ChangeSignal()
+        self._twitch_event_changes: Final = ChangeSignal()
         self._twitch_events: Final = TwitchEventDispatcher()
         self._tts_audio_store: Final = TtsAudioStore()
         self._tts_player: Final = TtsPlayer(
@@ -141,6 +142,11 @@ class Globals(AppState):
     @override
     def redemption_changes(self) -> ChangeSignal:
         return self._redemption_changes
+
+    @property
+    @override
+    def twitch_event_changes(self) -> ChangeSignal:
+        return self._twitch_event_changes
 
     @property
     @override

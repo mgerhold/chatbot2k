@@ -18,6 +18,7 @@ from sqlmodel import SQLModel
 from chatbot2k import personal_data
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
+from chatbot2k.database.tables import TwitchEventRecord
 from chatbot2k.dependencies import NotAuthenticatedException
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
@@ -42,6 +43,7 @@ class _AppState(SimpleNamespace):
     database: Database
     reloads: int = 0
     redemption_changes: ChangeSignal = ChangeSignal()
+    twitch_event_changes: ChangeSignal = ChangeSignal()
 
     def reload_command_handlers(self) -> None:
         self.reloads += 1
@@ -278,6 +280,45 @@ def test_redemptions_are_listed_and_can_be_deleted(client: TestClient, database:
     assert database.get_reward_redemptions_by_user(user_id=_VIEWER.id) == []
     assert len(database.get_reward_redemptions_by_user(user_id="8")) == 1
     again = client.post("/viewer/privacy/redemptions/delete")
+    assert again.headers["location"].endswith("?message=already_gone")
+
+
+def _add_twitch_event(database: Database, message_id: str, user_id: str) -> None:
+    database.add_twitch_event(
+        TwitchEventRecord(
+            message_id=message_id,
+            kind="follow",
+            occurred_at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+            user_id=user_id,
+            user_login="viewer",
+            user_display_name="Viewer",
+            raw_payload="{}",
+        )
+    )
+
+
+def test_twitch_events_are_listed_and_can_be_deleted(
+    client: TestClient, database: Database, app_state: _AppState
+) -> None:
+    assert "No Twitch events are stored." in _section(client.get("/viewer/privacy").text, "privacy-twitch-events")
+    _add_twitch_event(database, "mine", _VIEWER.id)
+    _add_twitch_event(database, "mine-too", _VIEWER.id)
+    _add_twitch_event(database, "not-mine", "8")
+
+    section = " ".join(_section(client.get("/viewer/privacy").text, "privacy-twitch-events").split())
+    assert "2 events in the channel with your Twitch name" in section
+    assert "deleted automatically after 30 days" in section
+    version = app_state.twitch_event_changes.version
+
+    response = client.post("/viewer/privacy/twitch-events/delete")
+
+    assert response.headers["location"].endswith("?message=twitch_events_deleted")
+    assert database.get_twitch_events_by_user(user_id=_VIEWER.id) == []
+    assert len(database.get_twitch_events_by_user(user_id="8")) == 1
+    assert app_state.twitch_event_changes.version == version + 1
+    # The anonymous statistics stay.
+    assert [statistic.count for statistic in database.get_twitch_event_daily_statistics()] == [3]
+    again = client.post("/viewer/privacy/twitch-events/delete")
     assert again.headers["location"].endswith("?message=already_gone")
 
 

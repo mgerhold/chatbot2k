@@ -222,6 +222,8 @@ class E2EAppState:
         self.review_board = ReviewBoard()
         # Notified when a redemption is recorded or changes (the live lists of recent redemptions).
         self.redemption_changes = ChangeSignal()
+        # Notified when a Twitch event is recorded (the live list of the Event Log page).
+        self.twitch_event_changes = ChangeSignal()
 
     def reset(self, database: Database) -> None:
         self.database = database
@@ -243,6 +245,7 @@ class E2EAppState:
         self.tts_player = _tts_player(self.tts_audio_store)
         self.review_board = ReviewBoard()
         self.redemption_changes = ChangeSignal()
+        self.twitch_event_changes = ChangeSignal()
 
     def send_to_overlays(self, event: OverlayEvent) -> None:
         """Sends an event to every connected overlay. Called from the test thread, not the server's."""

@@ -15,10 +15,12 @@ from chatbot2k import personal_data
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import TwitchUserVariants
 from chatbot2k.database.tables import RewardRedemption
+from chatbot2k.database.tables import TwitchEventRecord
 from chatbot2k.personal_data import NOT_PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import BroadcasterEntry
 from chatbot2k.personal_data import RedemptionData
+from chatbot2k.personal_data import TwitchEventData
 from chatbot2k.personal_data import collect_personal_data
 from chatbot2k.personal_data import delete_broadcaster_entry
 from chatbot2k.personal_data import delete_pending_clip
@@ -43,6 +45,7 @@ def _as_viewer(user: UserInfo) -> Viewer:
 # Column names that suggest data about a user.
 _USER_DATA_COLUMN: Final = re.compile(
     r"user_id|twitch_id|broadcaster_id|login|username|display_name|email|uploader|user_input$|review_text$"
+    + r"|user_message$|raw_payload$"
 )
 
 
@@ -110,6 +113,19 @@ def _add_everything(database: Database, clips: Path, user: UserInfo) -> None:
             reason="Too long.",
         )
     )
+    database.add_twitch_event(
+        TwitchEventRecord(
+            message_id=f"cheer-{user.id}",
+            kind="cheer",
+            occurred_at=datetime(2026, 12, 20, 13, 0, tzinfo=UTC),
+            user_id=user.id,
+            user_login=user.login,
+            user_display_name=user.display_name,
+            bits=100,
+            user_message=f"Cheer100 from {user.login}",
+            raw_payload=json.dumps({"user_id": user.id, "bits": 100}),
+        )
+    )
 
 
 def test_every_column_with_user_data_is_handled() -> None:
@@ -134,6 +150,7 @@ def test_nothing_stored(database: Database) -> None:
     assert data.email is None
     assert data.notifications == data.pending_clips == data.credited_clips == []
     assert data.redemptions == []
+    assert data.twitch_events == []
     assert data.broadcaster_entries == []
 
 
@@ -176,6 +193,20 @@ def test_collects_everything_and_only_the_users_data(database: Database, clips: 
             refund_reason="Too long.",
         )
     ]
+    assert data.twitch_events == [
+        TwitchEventData(
+            kind="cheer",
+            occurred_at=datetime(2026, 12, 20, 13, 0, tzinfo=UTC),
+            tier=None,
+            months=None,
+            gift_total=None,
+            bits=100,
+            viewers=None,
+            message="Cheer100 from viewer",
+            raw_payload=json.dumps({"user_id": "7", "bits": 100}),
+            outcome=None,
+        )
+    ]
     assert data.broadcaster_entries == list(BroadcasterEntry)
 
 
@@ -187,6 +218,7 @@ def test_export_leaves_out_the_login_tokens(database: Database, clips: Path) -> 
     assert exported["data"]["twitch"]["user_id"] == "7"
     assert exported["data"]["email"]["address"] == "viewer@example.com"
     assert exported["notes"]
+    assert [event["message"] for event in exported["data"]["twitch_events"]] == ["Cheer100 from viewer"]
     assert exported["data"]["twitch"]["login_expires_at"]
     assert '"access"' not in json.dumps(exported)
     assert '"refresh"' not in json.dumps(exported)
@@ -253,6 +285,9 @@ def test_delete_personal_data_deletes_everything_but_the_tokens(database: Databa
     assert data.email is None
     assert data.notifications == data.pending_clips == data.credited_clips == []
     assert data.redemptions == []
+    assert data.twitch_events == []
+    # The anonymous daily statistics stay.
+    assert [statistic.count for statistic in database.get_twitch_event_daily_statistics()] == [2]
     assert data.broadcaster_entries == []
     assert database.get_email_verification_tokens_by_twitch_user_id(twitch_user_id=_VIEWER.id) == []
     assert "approved7" in {command.name for command in database.get_soundboard_commands()}
