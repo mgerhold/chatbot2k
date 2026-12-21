@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Final
 from typing import final
 
+import numpy as np
 from playwright.sync_api import Locator
 from playwright.sync_api import Page
 from playwright.sync_api import expect
@@ -57,6 +58,20 @@ def silent_wav(seconds: float = 0.3) -> bytes:
         writer.setsampwidth(2)
         writer.setframerate(8000)
         writer.writeframes(b"\0\0" * int(8000 * seconds))
+    return buffer.getvalue()
+
+
+def tone_wav(seconds: float, *, amplitude: float, frequency: float = 440.0) -> bytes:
+    """A sine tone at a known level: peak 20·log10(amplitude) dBFS, RMS 3 dB lower (e.g. 0.5: −6.0 and −9.0)."""
+    rate: Final = 48_000
+    frames: Final = int(rate * seconds)
+    samples: Final = (np.sin(2.0 * np.pi * frequency * np.arange(frames) / rate) * amplitude * 32767.0).astype("<i2")
+    buffer: Final = io.BytesIO()
+    with wave.open(buffer, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(rate)
+        writer.writeframes(samples.tobytes())
     return buffer.getvalue()
 
 

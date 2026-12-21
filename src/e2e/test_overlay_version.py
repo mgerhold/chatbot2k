@@ -81,7 +81,11 @@ def test_a_restart_without_changes_doesnt_reload(page: Page, e2e_state: E2EAppSt
     assert page.evaluate("window.overlayVersion.isReloadPending()") is False
 
 
-def test_a_page_that_cant_be_updated_reloads_only_once(page: Page, e2e_state: E2EAppState) -> None:
+def test_a_page_that_cant_be_updated_reloads_only_once(
+    page: Page, e2e_state: E2EAppState, expected_console_errors: list[str]
+) -> None:
+    # Chromium doesn't count a page served by `page.route` as local, and blocks its level meter socket to 127.0.0.1.
+    expected_console_errors.append("ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS")
     _open_overlay(page, e2e_state)
     # From now on, the overlay page stays the old one (e.g. a cache that ignores `no-cache`).
     old_page: Final = page.request.get("/overlay").text()

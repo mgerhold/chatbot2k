@@ -14,6 +14,7 @@ from chatbot2k.broadcasters.broadcaster import Broadcaster
 from chatbot2k.config import Config
 from chatbot2k.database.engine import Database
 from chatbot2k.dictionary import Dictionary
+from chatbot2k.meters import MeterRelay
 from chatbot2k.mixer import SoundKind
 from chatbot2k.translations_manager import TranslationsManager
 from chatbot2k.types.commands import Command
@@ -146,6 +147,11 @@ class AppState(ABC):
     @abstractmethod
     def twitch_event_changes(self) -> ChangeSignal:
         """Notified whenever a Twitch event is recorded in the event log or deleted from it (for the live list)."""
+
+    @property
+    @abstractmethod
+    def meter_relay(self) -> MeterRelay:
+        """The level meters of the mixer, from the overlay to the admin pages (#385)."""
 
     @property
     @abstractmethod

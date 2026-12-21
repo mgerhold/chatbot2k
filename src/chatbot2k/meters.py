@@ -1,0 +1,115 @@
+"""Level meters of the mixer (#385), measured in the overlay and shown in the web interface.
+
+The overlay measures peak and RMS after each kind gain and after the master gain (an AudioWorklet,
+`static/overlay/meter-worklet.js`) and sends them about 20 times a second over a WebSocket (`/overlay/meters`). This
+module relays them to the admin pages (server-sent events, `/admin/mixer/meters`). It keeps only the newest frame
+and stores nothing.
+
+Several overlays can be connected (e.g. OBS and a browser tab). The meters show one of them: the one that connected
+to `/overlay/meters` first, and the next one when it disconnects.
+
+The WebSocket needs a proxy that passes `Upgrade` and `Connection` (nginx: `proxy_http_version 1.1;`,
+`proxy_set_header Upgrade $http_upgrade;`, `proxy_set_header Connection "upgrade";`).
+"""
+
+import time
+from collections.abc import Callable
+from typing import Annotated
+from typing import Final
+from typing import Optional
+from typing import final
+from uuid import UUID
+from uuid import uuid4
+
+from pydantic import BaseModel
+from pydantic import ConfigDict
+from pydantic import Field
+
+from chatbot2k.mixer import MixerChannel
+from chatbot2k.utils.changes import ChangeSignal
+
+# A frame older than this counts as "the overlay doesn't send meters" (e.g. it can't, without a secure context).
+METERING_TIMEOUT_SECONDS: Final = 1.0
+
+# Levels in dBFS; anything below the meters' scale is as good as silence. (None: silence.)
+type Level = Optional[Annotated[float, Field(ge=-200.0, le=24.0)]]
+
+
+@final
+class MeterReading(BaseModel):
+    """The level at one measuring point: peak and RMS in dBFS (None: silence)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    peak: Level = None
+    rms: Level = None
+
+
+@final
+class MeterFrame(BaseModel):
+    """What the overlay sends: the levels after each kind gain and after the master gain ("master")."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    channels: dict[MixerChannel, MeterReading] = Field(max_length=len(MixerChannel))
+
+
+@final
+class MeterSnapshot(BaseModel):
+    """What the web interface gets."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # How many overlays are connected (to `/overlay/events`; the meters show the first one that sends levels).
+    overlays: int
+    # Whether an overlay sent levels recently. With an overlay but no levels, it can't measure: no secure context
+    # (AudioWorklet needs https or localhost), or the WebSocket doesn't get through a proxy.
+    is_metering: bool
+    channels: Optional[dict[MixerChannel, MeterReading]] = None
+
+
+@final
+class MeterRelay:
+    """Takes the frames of the overlays and keeps the newest one of the overlay the meters show."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock: Final = clock
+        # In the order they connected; the first one is the source.
+        self._sources: Final[list[UUID]] = []
+        self._frame: Optional[MeterFrame] = None
+        self._frame_at = 0.0
+        # Notified on every frame and whenever an overlay connects or disconnects.
+        self.changes: Final = ChangeSignal()
+
+    def connect(self) -> UUID:
+        source: Final = uuid4()
+        self._sources.append(source)
+        self.changes.notify()
+        return source
+
+    def disconnect(self, source: UUID) -> None:
+        if source not in self._sources:
+            return
+        was_active: Final = self._sources[0] == source
+        self._sources.remove(source)
+        if was_active:
+            # The next overlay's levels come with its next frame.
+            self._frame = None
+        self.changes.notify()
+
+    def publish(self, source: UUID, frame: MeterFrame) -> None:
+        """Stores the frame if it comes from the overlay the meters show; frames of the others are ignored."""
+        if not self._sources or self._sources[0] != source:
+            return
+        self._frame = frame
+        self._frame_at = self._clock()
+        self.changes.notify()
+
+    def snapshot(self, *, overlays: int) -> MeterSnapshot:
+        """`overlays`: how many overlays are connected, also those that send no levels."""
+        is_metering: Final = self._frame is not None and self._clock() - self._frame_at <= METERING_TIMEOUT_SECONDS
+        return MeterSnapshot(
+            overlays=overlays,
+            is_metering=is_metering,
+            channels=self._frame.channels if is_metering and self._frame is not None else None,
+        )

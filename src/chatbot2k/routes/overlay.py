@@ -8,6 +8,8 @@ from uuid import uuid4
 from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
+from fastapi import WebSocket
+from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.responses import StreamingResponse
@@ -17,6 +19,7 @@ from chatbot2k.app_state import AppState
 from chatbot2k.constants import TTS_AUDIO_ROUTE_PREFIX
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_templates
+from chatbot2k.meters import MeterFrame
 from chatbot2k.mixer import MixerEvent
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.overlay_version import OverlayReconnectEvent
@@ -90,6 +93,42 @@ async def overlay_events(
         "X-Accel-Buffering": "no",  # If behind nginx, prevents buffering.
     }
     return StreamingResponse(_generate(), media_type="text/event-stream", headers=headers)
+
+
+# A frame is about 400 bytes; anything much larger isn't one.
+_MAX_METER_MESSAGE_LENGTH: Final = 4096
+# How often the meter socket checks for a shutdown while the overlay sends nothing.
+_METER_SHUTDOWN_CHECK_INTERVAL: Final = 1.0
+
+
+@router.websocket("/overlay/meters")
+async def overlay_meters(
+    websocket: WebSocket,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> None:
+    """The overlay's level meters (#385), about 20 frames a second (see `chatbot2k.meters`). Invalid frames are
+    ignored. Like `/overlay/events`, public: levels aren't sensitive, and the overlay has no login."""
+    await websocket.accept()
+    relay: Final = app_state.meter_relay
+    source: Final = relay.connect()
+    try:
+        while not app_state.is_shutting_down.is_set():
+            try:
+                message = await asyncio.wait_for(websocket.receive(), timeout=_METER_SHUTDOWN_CHECK_INTERVAL)
+            except TimeoutError:
+                continue
+            if message["type"] == "websocket.disconnect":
+                break
+            text = message.get("text")
+            if not isinstance(text, str) or len(text) > _MAX_METER_MESSAGE_LENGTH:
+                continue
+            try:
+                frame = MeterFrame.model_validate_json(text)
+            except ValidationError:
+                continue
+            relay.publish(source, frame)
+    finally:
+        relay.disconnect(source)
 
 
 @router.get(TTS_AUDIO_ROUTE_PREFIX + "/{audio_id}.wav", name="tts_audio")
