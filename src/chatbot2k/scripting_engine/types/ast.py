@@ -28,7 +28,8 @@ logger: Final = logging.getLogger(__name__)
 # The version of the language that the parser writes into every AST (`Script.language_version`). It goes up whenever the
 # AST changes; saved scripts with an older version are compiled again from their source code at startup (see
 # `chatbot2k.script_versions`). The source code is the truth, the saved AST only a cache.
-CURRENT_LANGUAGE_VERSION: Final = 1
+# 1: before language v2. 2: call statements, bare and namespaced calls of built-in functions (#329).
+CURRENT_LANGUAGE_VERSION: Final = 2
 
 
 @final

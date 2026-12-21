@@ -37,8 +37,8 @@ MAX_NAME_LENGTH: Final = 50
 _NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 # A starting point for new event scripts.
-NEW_EVENT_SCRIPT_SOURCE: Final = """LET who = 'event_user'();
-PRINT 'chat_send'('Thank you, ' + who + '!');"""
+NEW_EVENT_SCRIPT_SOURCE: Final = """LET who = event_user();
+chat.send('Thank you, ' + who + '!');"""
 
 
 @final

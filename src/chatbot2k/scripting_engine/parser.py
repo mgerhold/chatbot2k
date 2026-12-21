@@ -16,6 +16,10 @@ from chatbot2k.scripting_engine.types.ast import Parameter
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.ast import ScriptPermission
 from chatbot2k.scripting_engine.types.ast import Store
+from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_NAMESPACES
+from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
+from chatbot2k.scripting_engine.types.builtin_signatures import NAMESPACED_BUILTINS
+from chatbot2k.scripting_engine.types.builtins import BUILTIN_FUNCTIONS
 from chatbot2k.scripting_engine.types.data_types import BoolType
 from chatbot2k.scripting_engine.types.data_types import DataType
 from chatbot2k.scripting_engine.types.data_types import ListType
@@ -24,6 +28,7 @@ from chatbot2k.scripting_engine.types.data_types import StringType
 from chatbot2k.scripting_engine.types.expressions import BinaryOperationExpression
 from chatbot2k.scripting_engine.types.expressions import BinaryOperator
 from chatbot2k.scripting_engine.types.expressions import BoolLiteralExpression
+from chatbot2k.scripting_engine.types.expressions import BuiltinCallExpression
 from chatbot2k.scripting_engine.types.expressions import CallOperationExpression
 from chatbot2k.scripting_engine.types.expressions import Expression
 from chatbot2k.scripting_engine.types.expressions import FoldExpression
@@ -43,6 +48,7 @@ from chatbot2k.scripting_engine.types.expressions import UnaryOperationExpressio
 from chatbot2k.scripting_engine.types.expressions import UnaryOperator
 from chatbot2k.scripting_engine.types.expressions import VariableIdentifierExpression
 from chatbot2k.scripting_engine.types.statements import AssignmentStatement
+from chatbot2k.scripting_engine.types.statements import CallStatement
 from chatbot2k.scripting_engine.types.statements import PrintStatement
 from chatbot2k.scripting_engine.types.statements import Statement
 from chatbot2k.scripting_engine.types.statements import VariableDefinitionStatement
@@ -58,6 +64,59 @@ class ExpectedTokenError(ParserError):
         super().__init__(
             f"Expected {message} at line {start_position.line}, column {start_position.column}, got '{token.type}'."
         )
+
+
+def _position(token: Token) -> str:
+    start_position: Final = token.source_location.range.start
+    return f"line {start_position.line}, column {start_position.column}"
+
+
+@final
+class NotACallStatementError(ParserError):
+    def __init__(self, token: Token) -> None:
+        super().__init__(f"Only calls can be statements (at {_position(token)}). Did you forget 'PRINT' or '='?")
+
+
+@final
+class NotAssignableError(ParserError):
+    def __init__(self, token: Token) -> None:
+        super().__init__(f"Only variables, parameters and stores can be assigned to (at {_position(token)}).")
+
+
+@final
+class NoValueError(ParserError):
+    def __init__(self, call: BuiltinCallExpression) -> None:
+        super().__init__(
+            f"'{call.written_name}' doesn't return a value, so it can only be called as a statement, "
+            + f"e.g. {call.written_name}(...);"
+        )
+
+
+@final
+class UnknownFunctionError(ParserError):
+    def __init__(self, name: str, token: Token) -> None:
+        super().__init__(f"Unknown function '{name}' at {_position(token)}.")
+
+
+@final
+class UnknownNamespaceError(ParserError):
+    def __init__(self, name: str, token: Token) -> None:
+        super().__init__(f"Unknown namespace '{name}' at {_position(token)}.")
+
+
+@final
+class QuotedCallOnlyError(ParserError):
+    def __init__(self, name: str, token: Token) -> None:
+        super().__init__(
+            f"'{name}' can only be called with its quoted name (at {_position(token)}), e.g. '{name}'(...)."
+        )
+
+
+@final
+class BuiltinArgumentTypeError(ParserError):
+    def __init__(self, name: str, parameters: str, argument_types: list[DataType], token: Token) -> None:
+        arguments: Final = ", ".join(str(argument_type) for argument_type in argument_types)
+        super().__init__(f"'{name}' takes {parameters}, but got ({arguments}) at {_position(token)}.")
 
 
 @final
@@ -411,14 +470,30 @@ class Parser:
         match self._current().type:
             case TokenType.PRINT:
                 statement = self._print_statement(environment)
-            case TokenType.IDENTIFIER:
+            case TokenType.IDENTIFIER if self._peek().type == TokenType.EQUALS:
                 statement = self._assignment(environment)
             case TokenType.LET:
                 statement = self._variable_definition(environment)
+            case token_type if Parser._PARSER_TABLE[token_type].prefix_parser is not None:
+                statement = self._call_statement(environment)
             case _:
                 raise ExpectedTokenError(self._current(), "statement")
         self._expect(TokenType.SEMICOLON, "';' after statement")
         return statement.model_copy(update={"line": line})
+
+    def _call_statement(
+        self,
+        context: _ParseContext,
+    ) -> Statement:
+        """A call whose result is discarded (#329), e.g. `chat_send('hi');`. Anything else, e.g. `1 + 2;`, is an
+        error: it would do nothing, so probably 'PRINT' or '=' is missing."""
+        start: Final = self._current()
+        expression: Final = self._expression(context, Precedence.UNKNOWN, allows_no_value=True)
+        if self._current().type == TokenType.EQUALS:
+            raise NotAssignableError(start)
+        if not isinstance(expression, CallOperationExpression | BuiltinCallExpression):
+            raise NotACallStatementError(start)
+        return CallStatement(call=expression)
 
     def _print_statement(
         self,
@@ -572,7 +647,10 @@ class Parser:
         self,
         context: _ParseContext,
         precedence: Precedence,
+        *,
+        allows_no_value: bool = False,
     ) -> Expression:
+        """An expression. Only a call statement (`allows_no_value`) may be a call of a function without a result."""
         table_entry = Parser._PARSER_TABLE[self._current().type]
         prefix_parser: Final = table_entry.prefix_parser
         if prefix_parser is None:
@@ -582,8 +660,16 @@ class Parser:
         while True:
             table_entry = Parser._PARSER_TABLE[self._current().type]
             if table_entry.infix_precedence <= precedence or table_entry.infix_parser is None:
+                if not allows_no_value:
+                    Parser._ensure_value(left_operand)
                 return left_operand
+            Parser._ensure_value(left_operand)
             left_operand = table_entry.infix_parser(self, left_operand, context)
+
+    @staticmethod
+    def _ensure_value(expression: Expression) -> None:
+        if isinstance(expression, BuiltinCallExpression) and expression.returns_nothing:
+            raise NoValueError(expression)
 
     def _identifier(
         self,
@@ -591,6 +677,9 @@ class Parser:
     ) -> Expression:
         identifier_token: Final = self._expect(TokenType.IDENTIFIER, "identifier")  # This is a double-check.
         identifier_name: Final = identifier_token.source_location.lexeme
+        if self._current().type == TokenType.DOT:
+            # Variables have no fields (yet), so a name before '.' is a namespace, e.g. `chat.send(...)`.
+            return self._namespaced_call(identifier_token, context)
         store: Final = next(
             (store for store in context.stores if store.name == identifier_name),
             None,
@@ -615,7 +704,74 @@ class Parser:
                 variable_name=variable_definition.variable_name,
                 data_type=variable_definition.data_type,
             )
+        if self._current().type == TokenType.LEFT_PARENTHESIS:
+            # A bare call of a built-in function, e.g. `length(names)`. A variable of the same name hides it: calling
+            # a string variable calls the function or script it names, as in v1.
+            return self._builtin_call(identifier_name, identifier_name, identifier_token, context)
         raise UnknownVariableError(identifier_name)
+
+    def _namespaced_call(
+        self,
+        namespace_token: Token,
+        context: _ParseContext,
+    ) -> Expression:
+        """A call of a built-in function in a namespace, e.g. `chat.send('hi')`."""
+        namespace: Final = namespace_token.source_location.lexeme
+        self._expect(TokenType.DOT, "'.'")  # This is a double-check.
+        member: Final = self._expect(TokenType.IDENTIFIER, f"a function name after '{namespace}.'")
+        written_name: Final = f"{namespace}.{member.source_location.lexeme}"
+        if namespace not in BUILTIN_NAMESPACES:
+            raise UnknownNamespaceError(namespace, namespace_token)
+        function_name: Final = NAMESPACED_BUILTINS.get(written_name)
+        if function_name is None:
+            raise UnknownFunctionError(written_name, namespace_token)
+        if self._current().type != TokenType.LEFT_PARENTHESIS:
+            raise ExpectedTokenError(self._current(), f"'(' after '{written_name}'")
+        return self._builtin_call(written_name, function_name, namespace_token, context)
+
+    def _builtin_call(
+        self,
+        written_name: str,
+        function_name: str,
+        name_token: Token,
+        context: _ParseContext,
+    ) -> Expression:
+        """A typed call of a built-in function (`BuiltinCallExpression`); the current token is the '('."""
+        signature: Final = BUILTIN_SIGNATURES.get(function_name)
+        if signature is None:
+            if function_name in BUILTIN_FUNCTIONS:
+                raise QuotedCallOnlyError(function_name, name_token)
+            raise UnknownFunctionError(written_name, name_token)
+        self._expect(TokenType.LEFT_PARENTHESIS, f"'(' after '{written_name}'")
+        arguments: Final = self._arguments(context)
+        argument_types: Final[list[DataType]] = []
+        for argument in arguments:
+            if isinstance(argument, ListOfEmptyListsLiteralExpression):
+                raise EmptyListLiteralWithoutTypeAnnotationError()
+            argument_types.append(argument.get_data_type())
+        if not signature.accepts(argument_types):
+            raise BuiltinArgumentTypeError(written_name, signature.parameters, argument_types, name_token)
+        return BuiltinCallExpression(
+            function_name=function_name,
+            written_name=written_name,
+            arguments=arguments,
+            result_type=signature.result,
+        )
+
+    def _arguments(
+        self,
+        context: _ParseContext,
+    ) -> list[Expression]:
+        """The arguments of a call, after the '(' up to and including the ')'."""
+        arguments: Final[list[Expression]] = []
+        while True:
+            if self._match(TokenType.RIGHT_PARENTHESIS) is not None:
+                break
+            arguments.append(self._expression(context, Precedence.UNKNOWN))
+            if self._match(TokenType.COMMA) is None:
+                self._expect(TokenType.RIGHT_PARENTHESIS, "')' after function call arguments")
+                break
+        return arguments
 
     def _number_literal(
         self,
@@ -675,6 +831,10 @@ class Parser:
 
     def _current(self) -> Token:
         return self._tokens[-1] if self._is_at_end() else self._tokens[self._current_index]
+
+    def _peek(self) -> Token:
+        """The token after the current one."""
+        return self._tokens[min(self._current_index + 1, len(self._tokens) - 1)]
 
     def _advance(self) -> Token:
         result: Final = self._current()
@@ -741,14 +901,7 @@ class Parser:
         context: _ParseContext,
     ) -> Expression:
         self._expect(TokenType.LEFT_PARENTHESIS, "'(' in function call")  # This is a double-check.
-        arguments: Final[list[Expression]] = []
-        while True:
-            if self._match(TokenType.RIGHT_PARENTHESIS) is not None:
-                break
-            arguments.append(self._expression(context, Precedence.UNKNOWN))
-            if self._match(TokenType.COMMA) is None:
-                self._expect(TokenType.RIGHT_PARENTHESIS, "')' after function call arguments")
-                break
+        arguments: Final = self._arguments(context)
         operand_type: Final = left_operand.get_data_type()
         if not isinstance(operand_type, StringType):
             raise TypeNotCallableError(operand_type)
@@ -1147,6 +1300,7 @@ class Parser:
         TokenType.RIGHT_PARENTHESIS: _TableEntry.unused(),
         TokenType.LEFT_SQUARE_BRACKET: _TableEntry(_list_literal, _subscript_operator, Precedence.CALL),
         TokenType.RIGHT_SQUARE_BRACKET: _TableEntry.unused(),
+        TokenType.DOT: _TableEntry.unused(),
         TokenType.PERMISSION: _TableEntry.unused(),
         TokenType.STORE: _TableEntry.unused(),
         TokenType.PARAMS: _TableEntry.unused(),

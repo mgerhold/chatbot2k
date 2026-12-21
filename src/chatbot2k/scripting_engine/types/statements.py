@@ -39,6 +39,7 @@ class StatementKind(StrEnum):
     PRINT = "print"
     ASSIGNMENT = "assignment"
     VARIABLE_DEFINITION = "variable_definition"
+    CALL = "call"
 
 
 @final
@@ -138,6 +139,22 @@ class VariableDefinitionStatement(BaseStatement):
         return None
 
 
+@final
+class CallStatement(BaseStatement):
+    """A call as a statement (#329), e.g. `chat_send('hi');`: the result, if any, is discarded."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal[StatementKind.CALL] = StatementKind.CALL
+    # A `CallOperationExpression` or a `BuiltinCallExpression`.
+    call: Expression
+
+    @override
+    async def execute(self, context: ExecutionContext) -> Optional[str]:
+        await self.call.evaluate(context)
+        return None
+
+
 def is_not_empty[T](values: list[T]) -> list[T]:
     if not values:
         raise ValueError("List must not be empty")
@@ -145,6 +162,6 @@ def is_not_empty[T](values: list[T]) -> list[T]:
 
 
 type Statement = Annotated[
-    PrintStatement | AssignmentStatement | VariableDefinitionStatement,
+    PrintStatement | AssignmentStatement | VariableDefinitionStatement | CallStatement,
     Discriminator("kind"),
 ]

@@ -412,6 +412,20 @@ LET x = 10;
 x = x * 2;             // Updates local variable
 ```
 
+#### Call Statements
+
+A call can stand alone as a statement; its result is discarded. This is how scripts use functions with an effect:
+
+```
+chat_send('Hello!');          // a built-in function, called bare
+chat.send('Hello!');          // the same, by its namespaced name
+'chat_send'('Hello!');        // the same, quoted (the form from before)
+'!greet'('Alice');            // another script
+```
+
+Only calls can be statements: `1 + 2;` or `x == 3;` are errors ("did you forget PRINT or `=`?"), and so is `'a'() + 'b'();`
+(the outermost operation must be the call).
+
 #### PRINT Statement
 
 Output to chat:
@@ -617,62 +631,89 @@ PRINT fold empty as 100, acc, n with acc + n;  // 100
 
 ### Built-in Functions
 
-Call functions using `'function_name'(args...)`. All function names must be string literals.
+There are three ways to call a built-in function:
+
+| Form | Example | Result |
+|---|---|---|
+| bare | `length(names)`, `chat_send('hi')` | typed: `length` returns a `number`, `contains` a `bool`, ... |
+| namespaced | `chat.send('hi')`, `redeem.cost()` | typed, the same as the bare form |
+| quoted | `'length'(names)`, `'chat_send'('hi')` | always a `string` (the form from before; still works) |
+
+The bare and namespaced forms are checked when the script is saved: the number and the types of the arguments must
+fit, and functions without a result (`chat.send`, `redeem.fulfill`, `redeem.refund`) can only be called as a
+[statement](#call-statements). The quoted form returns the result as text and checks the arguments when the script
+runs, as before. A variable with the name of a function hides the bare function (calling a variable calls the
+function or script whose name it holds, e.g. `LET f = '!greet'; f('Bob')`); the namespaced name still works.
+
+The functions that use the world outside the script also have a namespaced name; their flat names stay valid:
+
+| Namespaced | Flat name |
+|---|---|
+| `chat.send` | `chat_send` |
+| `tts.say` | `tts_say` |
+| `text.check`, `text.clean`, `text.language` | `text_check`, `text_clean`, `text_language` |
+| `text.review` | `moderator_review` |
+| `redeem.user`, `redeem.user_login`, `redeem.input`, `redeem.input_raw`, `redeem.reward` | `redeem_user`, ... |
+| `redeem.cost` (a `number`) | `redeem_cost` |
+| `redeem.fulfill`, `redeem.refund` | `redeem_fulfill`, `redeem_refund` |
+
+The quoted form only knows the flat names (`'chat.send'(...)` would call a script of that name).
 
 #### Type & Inspection
 
-- **`'type'(value)`** – Returns type as string (`'string'`, `'number'`, `'bool'`, `'list<type>'`)
-- **`'length'(value)`** – Returns length of string or list
+- **`type(value)`** – Returns the type as a string (`'string'`, `'number'`, `'bool'`, `'list<type>'`)
+- **`length(value)`** – Returns the length of a string or list (a `number`)
 
 #### String Functions
 
-- **`'upper'(str)`** – Convert to uppercase
-- **`'lower'(str)`** – Convert to lowercase  
-- **`'trim'(str)`** – Remove leading/trailing whitespace
-- **`'replace'(str, old, new)`** – Replace all occurrences
-- **`'substring'(str, start)`**, **`'substring'(str, start, end)`** – The part of the string from index `start`
+- **`upper(str)`** – Convert to uppercase
+- **`lower(str)`** – Convert to lowercase  
+- **`trim(str)`** – Remove leading/trailing whitespace
+- **`replace(str, old, new)`** – Replace all occurrences
+- **`substring(str, start)`**, **`substring(str, start, end)`** – The part of the string from index `start`
   (inclusive) to index `end` (exclusive), or to the end of the string without `end`. Indices start at 0 and must be
   whole numbers; indices outside of the string are clamped to it, and if `end` is before `start`, the result is `''`
-- **`'contains'(haystack, needle)`** – Check if string/list contains value
-- **`'starts_with'(str, prefix)`** – Check if string starts with prefix
-- **`'ends_with'(str, suffix)`** – Check if string ends with suffix
+- **`contains(haystack, needle)`** – Check if string/list contains value (a `bool`)
+- **`starts_with(str, prefix)`** – Check if string starts with prefix (a `bool`)
+- **`ends_with(str, suffix)`** – Check if string ends with suffix (a `bool`)
 
 #### Math Functions
 
-- **`'abs'(num)`** – Absolute value
-- **`'min'(num1, num2, ...)`** – Minimum value (accepts list or varargs)
-- **`'max'(num1, num2, ...)`** – Maximum value (accepts list or varargs)
-- **`'round'(num)`** – Round to nearest integer
-- **`'floor'(num)`** – Round down
-- **`'ceil'(num)`** – Round up
-- **`'sqrt'(num)`** – Square root
-- **`'pow'(base, exponent)`** – Exponentiation
+- **`abs(num)`** – Absolute value
+- **`min(num1, num2, ...)`** – Minimum value (accepts list or varargs)
+- **`max(num1, num2, ...)`** – Maximum value (accepts list or varargs)
+- **`round(num)`** – Round to nearest integer
+- **`floor(num)`** – Round down
+- **`ceil(num)`** – Round up
+- **`sqrt(num)`** – Square root
+- **`pow(base, exponent)`** – Exponentiation
 
 #### Utility Functions
 
-- **`'random'(min, max)`** – Random float between min and max
-- **`'timestamp'()`** – Current Unix timestamp (seconds since epoch)
-- **`'date'(format)`** – Current UTC date/time (Python `strftime` format)
-- **`'trigger'()`** – The kind of trigger that started the run: `'command'`, `'reward'`, or `'event:'` and the
+- **`random(min, max)`** – Random float between min and max
+- **`timestamp()`** – Current Unix timestamp (seconds since epoch)
+- **`date(format)`** – Current UTC date/time (Python `strftime` format)
+- **`trigger()`** – The kind of trigger that started the run: `'command'`, `'reward'`, or `'event:'` and the
   event's kind for event scripts (e.g. `'event:follow'`)
 
 **Examples:**
 
 ```
-PRINT 'type'([1, 2, 3]);              // list<number>
-PRINT 'length'('hello');              // 5
-PRINT 'upper'('hello');               // HELLO
-PRINT 'replace'('hi hi', 'hi', 'bye'); // bye bye
-PRINT 'substring'('hello', 1, 3);     // el
-PRINT 'substring'('hello', 2);        // llo
-PRINT 'min'(5, 3, 8);                 // 3
-PRINT 'sqrt'(16);                     // 4
-PRINT 'date'('%Y-%m-%d');             // 2026-01-02
+PRINT type([1, 2, 3]);                // list<number>
+PRINT length('hello') + 1;            // 6
+PRINT 'length'('hello') + '1';        // 51 (the quoted form returns text)
+PRINT upper('hello');                 // HELLO
+PRINT replace('hi hi', 'hi', 'bye');  // bye bye
+PRINT substring('hello', 1, 3);       // el
+PRINT substring('hello', 2);          // llo
+PRINT min(5, 3, 8);                   // 3
+PRINT sqrt(16);                       // 4
+PRINT date('%Y-%m-%d');               // 2026-01-02
 ```
 
 #### Chat Functions
 
-- **`'chat_send'(text)`** – Sends a chat message right away (before the script's output). Returns `''`. A script
+- **`chat.send(text)`** – Sends a chat message right away (before the script's output). Returns nothing (`''` when quoted). A script
   can send at most 5 messages this way.
 
 #### Overlay Functions
@@ -710,10 +751,10 @@ show and play for real.
 
 #### Text Functions
 
-- **`'text_check'(text)`** – Checks the text against the terms of the text moderation (see below). Returns
+- **`text.check(text)`** – Checks the text against the terms of the text moderation (see below). Returns
   `'allowed'`, `'blocked'` or `'uncertain'` (it may contain a blocked term, and a moderator should decide).
-- **`'text_clean'(text)`** – Removes links and noise (long runs of digits or symbols), like before reading a text out
-- **`'text_language'(text)`** – Guesses the language of the text: `'en'` or `'de'`, the languages TTS reads
+- **`text.clean(text)`** – Removes links and noise (long runs of digits or symbols), like before reading a text out
+- **`text.language(text)`** – Guesses the language of the text: `'en'` or `'de'`, the languages TTS reads
 
 #### Reward Script Functions
 
@@ -753,22 +794,22 @@ These functions are only available in reward scripts (scripts whose triggers are
 another trigger that calls one of them fails. `'tts_say'` is also available in
 [event scripts](#event-script-functions).
 
-- **`'redeem_user'()`**, **`'redeem_user_login'()`** – Display name and login of the viewer
-- **`'redeem_input'()`** – The text the viewer entered (empty if the reward takes no input), cleaned up as the
+- **`redeem.user()`**, **`redeem.user_login()`** – Display name and login of the viewer
+- **`redeem.input()`** – The text the viewer entered (empty if the reward takes no input), cleaned up as the
   reward's settings say (e.g. without links)
-- **`'redeem_input_raw'()`** – The text exactly as the viewer entered it
-- **`'redeem_reward'()`**, **`'redeem_cost'()`** – Title and cost of the reward
-- **`'tts_say'(text)`**, **`'tts_say'(text, language)`** – Reads the text out on the overlay and waits until it
+- **`redeem.input_raw()`** – The text exactly as the viewer entered it
+- **`redeem.reward()`**, **`redeem.cost()`** – Title and cost of the reward (the cost is a `number`)
+- **`tts.say(text)`**, **`tts.say(text, language)`** – Reads the text out on the overlay and waits until it
   has been played. The language (`'en'` or `'de'`) is detected if left out. Returns `'played'`, `'failed'`,
   `'rejected'` (e.g. empty or too long text, or too many texts waiting), `'skipped'` (a moderator skipped it on the
   TTS queue page, or TTS is off), or, without reading anything out,
   `'blocked'` or `'uncertain'` if the text contains or may contain a blocked term. Texts a moderator allowed count as
   allowed, also as part of a longer text.
-- **`'moderator_review'(text)`** – Asks a moderator whether the text may be used (in chat, like above) and waits for
+- **`text.review(text)`** – Asks a moderator whether the text may be used (in chat, like above) and waits for
   the decision: `'allowed'`, `'refused'`, `'timeout'` (after 10 minutes) or `'withdrawn'` (TTS was turned off
   meanwhile). Only the reward script itself may call it.
-- **`'redeem_fulfill'()`** – Marks the redemption as fulfilled. Returns `''`.
-- **`'redeem_refund'(reason)`** – Refunds the channel points. Returns `''`.
+- **`redeem.fulfill()`** – Marks the redemption as fulfilled. Returns nothing (`''` when quoted).
+- **`redeem.refund(reason)`** – Refunds the channel points. Returns nothing (`''` when quoted).
 
 A reward script must call `'redeem_fulfill'()` or `'redeem_refund'(reason)` **exactly once on every path**. This is
 checked when the script is saved, so these calls can't be inside `for`, `fold` or `sort`, and must be written with
@@ -837,14 +878,14 @@ would only confuse the stream. Events that were recorded before never run script
 
 These functions are only available in event scripts (scripts whose triggers are all Twitch events):
 
-- **`'event_type'()`** – The kind of event: `'follow'`, `'subscribe'`, `'resub_message'`, `'gift_subs'`, `'cheer'`,
+- **`event_type()`** – The kind of event: `'follow'`, `'subscribe'`, `'resub_message'`, `'gift_subs'`, `'cheer'`,
   `'raid'`, `'hype_train_begin'`, `'hype_train_progress'`, `'hype_train_end'`, `'stream_online'` or
   `'stream_offline'`
-- **`'event_user'()`**, **`'event_user_login'()`** – Display name and login of the viewer who caused the event (the
+- **`event_user()`**, **`event_user_login()`** – Display name and login of the viewer who caused the event (the
   raiding broadcaster for raids); empty for anonymous gifts and cheers, hype trains and online/offline
-- **`'event_field'(name)`** – A field of the event (below). Every event has every field; fields that don't apply to its
-  kind are empty: `''`, `0` or `false`. Like every function, it returns text: numbers as whole numbers (turn them into
-  numbers with `$`, e.g. `$'event_field'('months') >= 12`) and `true`/`false`. An unknown name fails (when saving, if
+- **`event_field(name)`** – A field of the event (below). Every event has every field; fields that don't apply to its
+  kind are empty: `''`, `0` or `false`. It returns text, also when called bare: numbers as whole numbers (turn them into
+  numbers with `$`, e.g. `$event_field('months') >= 12`) and `true`/`false`. An unknown name fails (when saving, if
   it's written as a literal).
 
 | Field | Kinds | Meaning |
@@ -878,13 +919,13 @@ blocked terms of the **Text Moderation** page and returns `'blocked'` or `'uncer
 scripts can't ask a moderator (`'moderator_review'`), so a text that may contain a blocked term isn't read out.
 
 ```
-LET who = 'event_user'();
-LET kind = 'event_type'();
-LET thanks = kind == 'cheer' ? 'Thanks for the ' + 'event_field'('bits') + ' bits, ' + who + '!'
+LET who = event_user();
+LET kind = event_type();
+LET thanks = kind == 'cheer' ? 'Thanks for the ' + event_field('bits') + ' bits, ' + who + '!'
     : 'Thanks for the resub, ' + who + '!';
-PRINT 'chat_send'(thanks);
-LET message = 'event_field'('message');
-LET result = message == '' ? 'nothing' : 'tts_say'(who + ' says: ' + message);
+chat.send(thanks);
+LET message = event_field('message');
+LET result = message == '' ? 'nothing' : tts.say(who + ' says: ' + message);
 ```
 
 ### Limits
