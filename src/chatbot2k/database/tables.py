@@ -495,26 +495,28 @@ class ModeratorActivity(SQLModel, table=True):
 
 @final
 class MixerChannelSetting(SQLModel, table=True):
-    """The volume and mute switch of a channel of the audio mixer (see `chatbot2k.mixer`). A channel without a row plays
-    at full volume and isn't muted."""
+    """A channel strip of the audio mixer: input gain, fader, mute and solo (see `chatbot2k.mixer` for the ranges). A
+    channel without a row has the defaults (0 dB, not muted or soloed)."""
 
     # A `MixerChannel` value, e.g. "master" or "tts". Later also channels per layer of the Stage (#346).
     channel: str = Field(primary_key=True)
-    # 0.0–1.0.
+    input_gain_db: float = 0.0
+    # The fader, as linear gain: 0.0 (off) up to `chatbot2k.mixer.MAX_VOLUME` (+6 dB).
     volume: float
     is_muted: bool
+    is_soloed: bool = False
 
 
 @final
 class LimiterSetting(SQLModel, table=True):
     """The limiter of a channel of the audio mixer (#386, see `chatbot2k.mixer.LimiterSettings` for the ranges). A
-    channel without a row has the default settings (off)."""
+    channel without a row has the default settings (bypassed)."""
 
     # A `MixerChannel` value, e.g. "master" or "tts".
     channel: str = Field(primary_key=True)
-    is_enabled: bool
+    is_bypassed: bool
     ceiling_db: float
-    input_gain_db: float
+    output_gain_db: float
     release_ms: float
     lookahead_ms: float
 

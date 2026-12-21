@@ -1722,16 +1722,24 @@ class Database:
             s.merge(setting)
             s.commit()
 
-    def store_mixer_channel_setting(self, *, channel: str, volume: float, is_muted: bool) -> None:
-        """Saves the volume (0.0–1.0) and the mute switch of a channel of the audio mixer."""
-        if not 0.0 <= volume <= 1.0:
-            raise ValueError("Volume must be between 0.0 and 1.0")
+    def store_mixer_channel_setting(
+        self,
+        *,
+        channel: str,
+        volume: float,
+        is_muted: bool,
+        input_gain_db: float = 0.0,
+        is_soloed: bool = False,
+    ) -> None:
+        """Saves a channel strip of the audio mixer (the ranges are checked by `chatbot2k.mixer`)."""
         with self._session() as s:
-            object_ = s.get(MixerChannelSetting, channel)
-            if object_ is None:
-                object_ = MixerChannelSetting(channel=channel, volume=volume, is_muted=is_muted)
-            else:
-                object_.volume = volume
-                object_.is_muted = is_muted
-            s.add(object_)
+            s.merge(
+                MixerChannelSetting(
+                    channel=channel,
+                    input_gain_db=input_gain_db,
+                    volume=volume,
+                    is_muted=is_muted,
+                    is_soloed=is_soloed,
+                )
+            )
             s.commit()

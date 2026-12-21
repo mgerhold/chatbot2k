@@ -44,27 +44,28 @@
         }
       }
 
-      // ---- Audio mixer (#318, #384) ----
-      // Every sound plays through one Web Audio graph:
-      //   media element -> clip gain -> kind gain (soundboard, entrance_sound, tts) -> master gain -> speakers
-      // so the effective volume is master × kind × clip. The admin overview changes the kind and master gains live
-      // (`mixer` events, also sent when the overlay connects), with short ramps instead of steps. The test tone of the
-      // mixer plays through the same gains. The Stage (#346) will insert a gain per layer between the kind gain and the
-      // master gain (see `channelInput`), and the limiters will be nodes in this graph (#386).
+      // ---- Audio mixer (#318, #384, #392) ----
+      // Every sound plays through one Web Audio graph of channel strips, like on a mixing desk:
+      //   media element -> clip gain -> channel strip of its kind (soundboard, entrance_sound, tts) -> master strip
+      //   -> speakers
+      // A channel strip is: input gain -> effect slots (the limiter) -> fader (volume, mute, solo) -> level meter.
+      // The master strip has no input gain. The admin pages change the strips live (`mixer` events, also sent when the
+      // overlay connects), with short ramps instead of steps. The test tone of the mixer plays through the same strips.
+      // The Stage (#346) will insert a gain per layer before the channel strip (see `channelInput`).
       //
-      // Level meters (#385) sit after each kind gain and after the master gain (see "Level meters" below).
+      // Solo: while any channel is soloed, the others are silent (the master never is). Mute wins over solo.
       //
       // This works in OBS with "Control audio via OBS" (checked with tools/obs-audio-test, see #345). When the mixer
       // seemed to have no effect there, OBS was showing an old overlay page (#382 makes the overlay reload itself).
       //
       // OBS browser sources may always play audio. Normal browsers start the audio context suspended until the page
       // was clicked; media that starts while it's suspended plays without the graph instead, with the mixer's volume
-      // set on the element (`HTMLMediaElement.volume`, updated live), so it isn't silent.
-      const DEFAULT_CHANNEL = { volume: 1.0, is_muted: false };
-      const mixerState = { master: DEFAULT_CHANNEL, kinds: {}, limiters: {} };
+      // set on the element (`HTMLMediaElement.volume`, updated live, at most full volume), so it isn't silent.
+      const DEFAULT_CHANNEL = { input_gain_db: 0.0, volume: 1.0, is_muted: false, is_soloed: false, effects: [] };
+      const mixerState = { channels: {} };
       let audioContext = null;
-      let masterGain = null;
-      const kindGains = new Map(); // kind -> GainNode
+      // channel ("master" or a kind) -> { name, input: GainNode, fader: GainNode, limiter, meter, to }
+      const strips = new Map();
       // The media playing through the graph now (for the read-only view below).
       const routedMedia = new Set(); // { el, kind, clipGain }
       // The media playing without the graph (audio context not running): their volume is updated when the mixer
@@ -75,12 +76,24 @@
         return Math.max(0.0, Math.min(1.0, value));
       }
 
-      function channelGain(channel) {
-        return channel.is_muted ? 0.0 : clamp01(channel.volume);
+      function channelState(channel) {
+        return { ...DEFAULT_CHANNEL, ...(mixerState.channels[channel] || {}) };
       }
 
-      function kindChannel(kind) {
-        return mixerState.kinds[kind] || DEFAULT_CHANNEL;
+      function isAnySoloed() {
+        return Object.entries(mixerState.channels).some(([channel, state]) => channel !== "master" && state.is_soloed);
+      }
+
+      // The gain of a channel's fader, with its mute and the solos.
+      function faderGain(channel) {
+        const state = channelState(channel);
+        if (state.is_muted) return 0.0;
+        if (channel !== "master" && isAnySoloed() && !state.is_soloed) return 0.0;
+        return Math.max(0.0, state.volume);
+      }
+
+      function inputGain(channel) {
+        return channel === "master" ? 1.0 : 10 ** ((channelState(channel).input_gain_db || 0) / 20);
       }
 
       function getAudioContext() {
@@ -92,24 +105,40 @@
         } catch {
           return null;
         }
-        masterGain = audioContext.createGain();
-        masterGain.gain.value = channelGain(mixerState.master);
-        masterGain.connect(audioContext.destination);
+        createStrip("master", audioContext.destination);
         setUpMeters();
         return audioContext;
       }
 
-      // Where a sound of this kind enters the mixer. (With layers: the layer's gain node, which feeds the kind gain.)
-      function channelInput(kind) {
-        let gain = kindGains.get(kind);
-        if (!gain) {
-          gain = audioContext.createGain();
-          gain.gain.value = channelGain(kindChannel(kind));
-          kindGains.set(kind, gain);
-          if (metersReady) insertChannelEffects(kind, gain, masterGain);
-          else gain.connect(masterGain);
+      function createStrip(channel, to) {
+        const strip = { name: channel, input: audioContext.createGain(), fader: audioContext.createGain(), to };
+        strip.input.gain.value = inputGain(channel);
+        strip.fader.gain.value = faderGain(channel);
+        strips.set(channel, strip);
+        wireStrip(strip);
+        return strip;
+      }
+
+      // Connects input -> (limiter) -> fader -> (meter) -> next; the limiter and the meter once the worklet is loaded.
+      function wireStrip(strip) {
+        strip.input.disconnect();
+        strip.fader.disconnect();
+        if (metersReady && !strip.limiter) addWorkletNodes(strip);
+        if (strip.limiter) {
+          strip.input.connect(strip.limiter);
+          strip.limiter.connect(strip.fader);
+          strip.fader.connect(strip.meter);
+          strip.meter.connect(strip.to);
+        } else {
+          strip.input.connect(strip.fader);
+          strip.fader.connect(strip.to);
         }
-        return gain;
+      }
+
+      // Where a sound of this kind enters the mixer. (With layers: the layer's gain node, which feeds the strip.)
+      function channelInput(kind) {
+        const strip = strips.get(kind) || createStrip(kind, strips.get("master").input);
+        return strip.input;
       }
 
       // Routes a media element through the mixer, or (while the audio context isn't running) sets its volume directly.
@@ -139,9 +168,10 @@
         return () => unroutedMedia.delete(entry);
       }
 
+      // (Without the graph there are no effects, and nothing plays louder than at full volume.)
       function applyMediaVolume(entry) {
         entry.el.volume = clamp01(
-          channelGain(mixerState.master) * channelGain(kindChannel(entry.kind)) * clamp01(entry.clipVolume)
+          faderGain("master") * inputGain(entry.kind) * faderGain(entry.kind) * clamp01(entry.clipVolume)
         );
       }
 
@@ -155,25 +185,29 @@
         gainNode.gain.setTargetAtTime(value, audioContext.currentTime, 0.02);
       }
 
+      function targetOf(gainNode) {
+        return gainTargets.has(gainNode) ? gainTargets.get(gainNode) : gainNode.gain.value;
+      }
+
       function applyMixer(state) {
-        mixerState.master = state.master || DEFAULT_CHANNEL;
-        mixerState.kinds = state.kinds || {};
-        mixerState.limiters = state.limiters || {};
-        for (const [channel, limiter] of limiters) configureLimiter(channel, limiter);
-        if (metersReady) createChannels();
+        mixerState.channels = state.channels || {};
         if (audioContext) {
-          setGain(masterGain, channelGain(mixerState.master));
-          for (const [kind, gain] of kindGains) setGain(gain, channelGain(kindChannel(kind)));
+          if (metersReady) createChannels();
+          for (const [channel, strip] of strips) {
+            setGain(strip.input, inputGain(channel));
+            setGain(strip.fader, faderGain(channel));
+            if (strip.limiter) configureLimiter(channel, strip.limiter);
+          }
         }
         for (const entry of unroutedMedia) applyMediaVolume(entry);
       }
 
-      // A short tone through the channel ("Test" button in the mixer). "master" plays straight into the master gain.
+      // A short tone through the channel ("Test" button in the mixer). "master" plays straight into the master strip.
       function playTestTone(channel) {
         const ctx = getAudioContext();
         if (!ctx) return;
         const play = () => {
-          const target = channel === "master" ? masterGain : channelInput(channel);
+          const target = channel === "master" ? strips.get("master").input : channelInput(channel);
           const oscillator = ctx.createOscillator();
           const envelope = ctx.createGain();
           const start = ctx.currentTime + 0.01;
@@ -197,24 +231,22 @@
       }
 
       // ---- Limiters (#386) and level meters (#385) ----
-      // AudioWorklets (static/overlay/mixer-worklet.js) after each kind gain and after the master gain:
-      //   kind gain -> limiter -> meter -> master gain -> limiter -> meter -> speakers
-      // A limiter that is off passes the sound unchanged (and without its lookahead delay). The meters measure
-      // post-fader and post-limiter, so a muted channel shows nothing. About 20 times a second the overlay sends the
-      // levels (dBFS) of all of them, and the meters of the limiters that are on, over a WebSocket to `/overlay/meters`;
-      // the mixer card on the admin overview shows them. The master meter's reports set the pace (timers are slowed
-      // down in background tabs; the audio isn't).
+      // AudioWorklets (static/overlay/mixer-worklet.js) in every channel strip: the limiter in its effect slot, the
+      // meter after the fader. A bypassed limiter passes the sound unchanged (and without its lookahead delay). The
+      // meters measure post-fader, so a muted channel shows nothing. About 20 times a second the overlay sends the
+      // levels (dBFS) of all of them, and the meters of the limiters that aren't bypassed, over a WebSocket to
+      // `/overlay/meters`; the mixer shows them. The master meter's reports set the pace (timers are slowed down in
+      // background tabs; the audio isn't).
       // AudioWorklet needs a secure context (https or localhost): elsewhere (e.g. an OBS "Local file" page) there are
-      // no limiters and no meters, and the console says why (the mixer card says the limiters are inactive).
+      // no limiters and no meters, and the console says why.
       const METER_WORKLET_URL = {{ asset_url("overlay/mixer-worklet.js") | tojson }};
       // A meter that reported nothing for this long (e.g. the audio context stopped) counts as silent.
       const METER_STALE_AFTER = 150; // ms
       let metersReady = false;
       let metersOffReason = null;
       const meterReadings = new Map(); // channel ("master" or a kind) -> { peak, rms, at, peakSinceSend }
-      const limiters = new Map(); // channel -> AudioWorkletNode
       // channel -> { input, output, gainReduction, gainReductionMax, at } (linear; peaks and the most gain reduction
-      // since the last frame); no entry while the limiter is off.
+      // since the last frame); no entry while the limiter is bypassed.
       const limiterReadings = new Map();
       let meterSocket = null;
 
@@ -228,14 +260,9 @@
         }
         audioContext.audioWorklet.addModule(METER_WORKLET_URL).then(
           () => {
-            // Put the meters into the graph that exists by now (the kind gains made so far, and the master gain).
-            masterGain.disconnect();
-            insertChannelEffects("master", masterGain, audioContext.destination);
-            for (const [kind, gain] of kindGains) {
-              gain.disconnect();
-              insertChannelEffects(kind, gain, masterGain);
-            }
             metersReady = true;
+            // Put the limiters and meters into the strips that exist by now.
+            for (const strip of strips.values()) wireStrip(strip);
             createChannels();
             connectMeterSocket();
           },
@@ -247,8 +274,8 @@
         );
       }
 
-      // Connects `from` -> limiter -> meter -> `to`.
-      function insertChannelEffects(channel, from, to) {
+      function addWorkletNodes(strip) {
+        const channel = strip.name;
         const limiter = new AudioWorkletNode(audioContext, "limiter", {
           processorOptions: { settings: limiterSettings(channel) },
         });
@@ -267,7 +294,7 @@
             at: performance.now(),
           });
         };
-        limiters.set(channel, limiter);
+        strip.limiter = limiter;
 
         const meter = new AudioWorkletNode(audioContext, "level-meter");
         meter.port.onmessage = (event) => {
@@ -277,18 +304,16 @@
           meterReadings.set(channel, { peak, rms, at: performance.now(), peakSinceSend });
           if (channel === "master") sendMeters();
         };
-        from.connect(limiter);
-        limiter.connect(meter);
-        meter.connect(to);
+        strip.meter = meter;
       }
 
       // The settings of a channel's limiter, as the worklet takes them.
       function limiterSettings(channel) {
-        const settings = mixerState.limiters[channel] || {};
+        const settings = (channelState(channel).effects || []).find((effect) => effect.type === "limiter") || {};
         return {
-          enabled: settings.is_enabled === true,
+          enabled: settings.is_bypassed === false,
           ceilingDb: settings.ceiling_db,
-          inputGainDb: settings.input_gain_db,
+          outputGainDb: settings.output_gain_db,
           releaseMs: settings.release_ms,
           lookaheadMs: settings.lookahead_ms,
         };
@@ -303,10 +328,12 @@
         return Math.max(-200, Math.min(0, Math.round(200 * Math.log10(Math.max(gain, 1e-10))) / 10));
       }
 
-      // Every channel the mixer knows gets its gain, limiter and meter now, not only when its first sound plays: so its
-      // limiter runs, and the meters show it, from the start.
+      // Every channel the mixer knows gets its strip now, not only when its first sound plays: so its limiter runs,
+      // and the meters show it, from the start.
       function createChannels() {
-        for (const kind of Object.keys(mixerState.kinds)) channelInput(kind);
+        for (const channel of Object.keys(mixerState.channels)) {
+          if (channel !== "master") channelInput(channel);
+        }
       }
 
       // dBFS, rounded to 0.1 dB; null for silence.
@@ -372,10 +399,9 @@
       window.overlayMixer = {
         state: () => JSON.parse(JSON.stringify(mixerState)),
         contextState: () => (audioContext ? audioContext.state : null),
-        gain: (channel) => {
-          const node = channel === "master" ? masterGain : kindGains.get(channel);
-          return node ? (gainTargets.has(node) ? gainTargets.get(node) : node.gain.value) : null;
-        },
+        // The gain of a channel's fader (with mute and solo), and of its input gain.
+        gain: (channel) => (strips.has(channel) ? targetOf(strips.get(channel).fader) : null),
+        inputGain: (channel) => (strips.has(channel) ? targetOf(strips.get(channel).input) : null),
         // The media playing through the graph now, as `{ kind, clipGain }`.
         routedMedia: () => [...routedMedia].map((entry) => ({ kind: entry.kind, clipGain: entry.clipGain.gain.value })),
         // The media playing without the graph (audio context not running), as `{ kind, volume }`.
@@ -386,7 +412,7 @@
           offReason: metersOffReason,
           connected: !!meterSocket && meterSocket.readyState === WebSocket.OPEN,
         }),
-        // The channels whose limiter is on and running.
+        // The channels whose limiter isn't bypassed and runs.
         activeLimiters: () => [...limiterReadings.keys()],
       };
 

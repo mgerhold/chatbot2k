@@ -107,9 +107,9 @@ function initMeterCard(card) {
             limiter.heldMax = max;
             limiter.heldAt = now;
         }
-        // On, but the overlay, which does send levels, doesn't run it (for more than a moment: a limiter just switched
+        // Not bypassed, but the overlay, which does send levels, doesn't run it (for more than a moment: a limiter just switched
         // on reports shortly). An overlay that sends no levels at all may still run it: the status line covers that.
-        const isEnabled = limiter.section.querySelector("[data-limiter-enabled]")?.checked;
+        const isEnabled = limiter.section.dataset.enabled === "true";
         const isInactive = Boolean(isEnabled) && snapshot.is_metering && !reading;
         limiter.inactiveSince = isInactive ? (limiter.inactiveSince ?? now) : null;
         const note = limiter.section.querySelector("[data-limiter-inactive]");

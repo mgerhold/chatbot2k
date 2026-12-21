@@ -62,8 +62,8 @@
     heading shows it instead of "Volume", and the buttons say whose volume they change (several controls on one
     page). With `save_while_dragging`, the volume is saved continuously while the slider is dragged (the mixer: it
     changes what plays on the overlay right away), instead of once the slider rests. -#}
-{% macro volume_control(volume, save_url=None, label="clip", name=None, save_while_dragging=False) -%}
-{%- set fader = volume_fader(volume) -%}
+{% macro volume_control(volume, save_url=None, label="clip", name=None, save_while_dragging=False, max_db=0) -%}
+{%- set fader = volume_fader(volume, max_db) -%}
 {%- set id = "volume-" ~ (label | replace("!", "") | replace(" ", "-")) -%}
 <div class="volume-control" data-volume-control{% if save_url %} data-save-url="{{ save_url }}"{% endif %}
      {%- if save_while_dragging %} data-save-while-dragging{% endif %}>

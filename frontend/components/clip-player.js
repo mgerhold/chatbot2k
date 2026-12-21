@@ -349,13 +349,14 @@ async function saveVolume(control, volume) {
 }
 
 // The volume faders work in dB (see `chatbot2k.utils.volume_fader`, which does the same conversion): a position is a
-// level from MIN_DB to 0 dB, or OFF_POSITION (one step below MIN_DB) for silent. Volumes are saved as linear gain.
+// level from MIN_DB to the slider's max (0 dB, or +6 dB for the mixer), or OFF_POSITION (one step below MIN_DB) for
+// silent. Volumes are saved as linear gain.
 const MIN_DB = -60;
 const STEP_DB = 0.5;
 const OFF_POSITION = MIN_DB - 1;
 
-function faderPosition(value) {
-    const position = Math.round(Math.min(0, Math.max(OFF_POSITION, value)) / STEP_DB) * STEP_DB;
+function faderPosition(value, maxDb) {
+    const position = Math.round(Math.min(maxDb, Math.max(OFF_POSITION, value)) / STEP_DB) * STEP_DB;
     return position < MIN_DB ? OFF_POSITION : position;
 }
 
@@ -364,16 +365,17 @@ function faderGain(position) {
 }
 
 function faderLabel(position) {
-    return position < MIN_DB ? "Off" : `${position.toFixed(1)} dB`.replace("-", "−");
+    return position < MIN_DB ? "Off" : `${position > 0 ? "+" : ""}${position.toFixed(1)} dB`.replace("-", "−");
 }
 
 function setVolume(control, value, { save = true } = {}) {
-    const position = faderPosition(value);
+    const input = control.querySelector("[data-volume-input]");
+    const maxDb = Number(input.max || 0);
+    const position = faderPosition(value, maxDb);
     const gain = faderGain(position);
     const label = faderLabel(position);
-    const input = control.querySelector("[data-volume-input]");
     input.value = String(position);
-    input.style.setProperty("--range-fill", `${((position - OFF_POSITION) / -OFF_POSITION) * 100}%`);
+    input.style.setProperty("--range-fill", `${((position - OFF_POSITION) / (maxDb - OFF_POSITION)) * 100}%`);
     input.setAttribute("aria-valuetext", label);
     control.querySelector("[data-volume-value]").textContent = label;
 

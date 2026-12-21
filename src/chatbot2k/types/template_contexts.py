@@ -291,8 +291,11 @@ class MixerChannelControl(BaseModel):
     # A `MixerChannel` value, e.g. "tts".
     channel: str
     label: str
+    input_gain_db: float
+    # The fader, as linear gain.
     volume: float
     is_muted: bool
+    is_soloed: bool
     limiter: LimiterSettings
 
 

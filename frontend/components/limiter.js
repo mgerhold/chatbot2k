@@ -1,4 +1,4 @@
-// The limiters of the audio mixer (#386, admin overview): an on/off switch and sliders per channel. Every change is
+// The limiters of the audio mixer (#386, admin overview): a bypass switch and sliders per channel. Every change is
 // saved at once and reaches the overlay live; while a slider moves, the newest value is saved one request after the
 // other (like the volume faders, see clip-player.js), so the last one saved is always where the slider stopped.
 // The meters of the limiters are drawn by mixer-meters.js.
@@ -80,7 +80,7 @@ function renderState(section, enabled) {
     const state = section.querySelector("[data-limiter-state]");
     if (state) {
         state.dataset.state = enabled ? "on" : "off";
-        state.textContent = enabled ? "On" : "Off";
+        state.textContent = enabled ? "On" : "Bypassed";
     }
 }
 
@@ -89,10 +89,10 @@ function initLimiter(section) {
         return;
     }
     section.dataset.limiterReady = "";
-    const toggle = section.querySelector("[data-limiter-enabled]");
-    toggle?.addEventListener("change", () => {
-        renderState(section, toggle.checked);
-        save(section, { is_enabled: toggle.checked });
+    const bypass = section.querySelector("[data-limiter-bypass]");
+    bypass?.addEventListener("change", () => {
+        renderState(section, !bypass.checked);
+        save(section, { is_bypassed: bypass.checked });
     });
     for (const slider of section.querySelectorAll("[data-setting-slider]")) {
         slider.querySelector("[data-setting-input]").addEventListener("input", () => {

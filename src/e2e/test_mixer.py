@@ -185,10 +185,10 @@ def test_the_overlay_follows_the_mixer_live(page: Page, e2e_state: E2EAppState) 
     overlay = page.context.new_page()
     _open_overlay(overlay, e2e_state)
     # The overlay starts with the saved settings.
-    overlay.wait_for_function("window.overlayMixer.state().kinds.tts?.volume === 0.5")
+    overlay.wait_for_function("window.overlayMixer.state().channels.tts?.volume === 0.5")
     _wait_for_gain(overlay, "master", 1.0)
 
-    # Media play through the Web Audio graph: clip gain → kind gain → master gain (#384).
+    # Media play through the Web Audio graph: clip gain → channel strip → master strip (#384, #392).
     _play_long_tts(e2e_state, volume=0.8)
     _wait_for_routed_media(overlay, [("tts", 0.8)])
     _wait_for_gain(overlay, "tts", 0.5)
@@ -203,7 +203,19 @@ def test_the_overlay_follows_the_mixer_live(page: Page, e2e_state: E2EAppState) 
     page.get_by_role("switch", name="Mute TTS").click()
     _wait_for_gain(overlay, "tts", 0.0)
 
-    # The test tone of the master is synthesized, and plays through the master gain.
+    # Input gain and solo (#392; set through the API: the overview has no controls for them yet).
+    page.request.post("/admin/mixer/tts", data={"input_gain_db": 6.0, "is_muted": False})
+    overlay.wait_for_function("Math.abs(window.overlayMixer.inputGain('tts') - 10 ** (6 / 20)) < 0.01", polling=100)
+    _wait_for_gain(overlay, "tts", 0.1)
+    page.request.post("/admin/mixer/soundboard", data={"is_soloed": True})
+    # Another channel is soloed: TTS is silent, the master isn't.
+    _wait_for_gain(overlay, "tts", 0.0)
+    _wait_for_gain(overlay, "soundboard", 1.0)
+    _wait_for_gain(overlay, "master", fader_gain(-6.0))
+    page.request.post("/admin/mixer/tts", data={"is_soloed": True})
+    _wait_for_gain(overlay, "tts", 0.1)
+
+    # The test tone of the master is synthesized, and plays through the master strip.
     page.get_by_role("button", name="Test Master").click()
     expect(page.get_by_role("status").filter(has_text="Played a test tone for Master")).to_be_visible()
     overlay.wait_for_function("window.__tones === 1", polling=100)
