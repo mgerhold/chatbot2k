@@ -16,6 +16,7 @@ import pytest
 from sqlmodel import SQLModel
 from twitchAPI.type import AuthScope
 
+from chatbot2k.channel_connection import REQUESTED_SCOPES
 from chatbot2k.channel_connection import ChannelConnectionManager
 from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.channel_connection import ChannelNotConnectedError
@@ -354,7 +355,15 @@ async def test_a_connection_without_an_optional_scope_keeps_working(
     await manager.validate()
 
     assert manager.status().state == ChannelConnectionState.CONNECTED
-    assert manager.missing_optional_scopes() == ("moderation:read", "moderator:read:blocked_terms")
+    assert manager.missing_optional_scopes() == (
+        "moderation:read",
+        "moderator:read:blocked_terms",
+        "moderator:read:followers",
+        "channel:read:subscriptions",
+        "bits:read",
+        "channel:read:hype_train",
+        "channel:manage:raids",
+    )
     assert not manager.has_scope(AuthScope.MODERATION_READ)
     twitch: Final = await manager.get_twitch()
     try:
@@ -370,7 +379,7 @@ async def test_a_connection_without_an_optional_scope_keeps_working(
 @pytest.mark.asyncio
 async def test_connecting_grants_the_optional_scope(manager: ChannelConnectionManager, oauth: FakeTwitchOAuth) -> None:
     oauth.codes["good-code"] = TokenInfo(
-        user_id="42", login="streamer", scopes=frozenset({*_SCOPES, "moderation:read", "moderator:read:blocked_terms"})
+        user_id="42", login="streamer", scopes=frozenset(scope.value for scope in REQUESTED_SCOPES)
     )
 
     await manager.connect("good-code")
@@ -395,4 +404,9 @@ def test_the_bot_asks_for_the_optional_scopes() -> None:
         "channel:manage:redemptions",
         "moderation:read",
         "moderator:read:blocked_terms",
+        "moderator:read:followers",
+        "channel:read:subscriptions",
+        "bits:read",
+        "channel:read:hype_train",
+        "channel:manage:raids",
     }

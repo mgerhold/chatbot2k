@@ -58,6 +58,7 @@ from chatbot2k.scripting_engine.types.value import Value
 from chatbot2k.translations_manager import TranslationsManager
 from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.player import TtsPlayer
+from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
 from chatbot2k.types.commands import Command
 from chatbot2k.utils.changes import ChangeSignal
 from test.mock_store import MockStore
@@ -165,6 +166,11 @@ class _MockAppState(AppState):
     @property
     @override
     def channel_connection(self) -> ChannelConnectionManager:
+        raise NotImplementedError
+
+    @property
+    @override
+    def twitch_events(self) -> TwitchEventDispatcher:
         raise NotImplementedError
 
     @property
