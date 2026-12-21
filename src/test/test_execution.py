@@ -845,6 +845,51 @@ async def _create_callable_script(script_name: str, source: str) -> CallableScri
                 "'replace' requires a string as the third argument for the replacement substring, got 'number' instead",
             ),
         ),
+        # String functions - substring
+        ("PRINT 'substring'('hello world', 0, 5);", _Success("hello")),
+        ("PRINT 'substring'('hello world', 6, 11);", _Success("world")),
+        ("PRINT 'substring'('hello', 1, 3);", _Success("el")),
+        ("PRINT 'substring'('hello', 2, 2);", _Success("")),
+        ("PRINT 'substring'('hello', 2);", _Success("llo")),
+        ("PRINT 'substring'('hello', 0);", _Success("hello")),
+        ("PRINT 'substring'('', 0);", _Success("")),
+        ("PRINT 'substring'('hello', 3, 100);", _Success("lo")),
+        ("PRINT 'substring'('hello', 10);", _Success("")),
+        ("PRINT 'substring'('hello', 10, 20);", _Success("")),
+        ("PRINT 'substring'('hello', -3, 2);", _Success("he")),
+        ("PRINT 'substring'('hello', -3);", _Success("hello")),
+        ("PRINT 'substring'('hello', 0, -1);", _Success("")),
+        ("PRINT 'substring'('hello', 4, 1);", _Success("")),
+        ("PRINT 'substring'('hello', 2.0, 4.0);", _Success("ll")),
+        ("PRINT 'substring'('Grüße, 世界!', 2, 5);", _Success("üße")),
+        ("PRINT 'substring'('Grüße, 世界!', 7);", _Success("世界!")),
+        ("PRINT 'substring'('a😀b', 1, 2);", _Success("😀")),
+        ("PRINT 'type'('substring'('hello', 1));", _Success("string")),
+        (
+            "PRINT 'substring'(42, 0);",
+            _Error(ExecutionError, "'substring' requires a string as the first argument, got 'number'"),
+        ),
+        (
+            "PRINT 'substring'('hello', '1');",
+            _Error(ExecutionError, "'substring' requires a number as the start index, got 'string'"),
+        ),
+        (
+            "PRINT 'substring'('hello', 1, true);",
+            _Error(ExecutionError, "'substring' requires a number as the end index, got 'bool'"),
+        ),
+        (
+            "PRINT 'substring'('hello', 1.5);",
+            _Error(ExecutionError, "'substring' requires a whole number as the start index, got 1.5"),
+        ),
+        (
+            "PRINT 'substring'('hello', 1, 2.5);",
+            _Error(ExecutionError, "'substring' requires a whole number as the end index, got 2.5"),
+        ),
+        ("PRINT 'substring'('hello');", _Error(ExecutionError, "Expected at least 2 argument\\(s\\), got 1")),
+        (
+            "PRINT 'substring'('hello', 1, 2, 3);",
+            _Error(ExecutionError, "Expected at most 3 argument\\(s\\), got 4"),
+        ),
         # String functions - contains
         ("PRINT 'contains'('hello world', 'world');", _Success("true")),
         ("PRINT 'contains'('hello world', 'foo');", _Success("false")),
@@ -1413,3 +1458,5 @@ def test_builtin_function_arity() -> None:
     assert min_function.arity == _Variadic.with_min_num_arguments(1)
     max_function: Final = BUILTIN_FUNCTIONS["max"]
     assert max_function.arity == _Variadic.with_min_num_arguments(1)
+    substring_function: Final = BUILTIN_FUNCTIONS["substring"]
+    assert substring_function.arity == _Variadic.with_num_arguments_between(2, 3)

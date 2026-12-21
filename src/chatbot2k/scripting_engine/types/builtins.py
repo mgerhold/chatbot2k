@@ -51,14 +51,20 @@ def _format_number(value: float) -> str:
 
 @final
 class _Variadic(NamedTuple):
-    """Object to mark a function as variadic (accepting any number of arguments)."""
+    """Object to mark a function as variadic (accepting a varying number of arguments)."""
 
     min_num_arguments: Optional[int]
+    max_num_arguments: Optional[int] = None
 
     @classmethod
     def with_min_num_arguments(cls, min_num_arguments: int) -> Self:
         """Create a Variadic instance with a minimum number of arguments."""
         return cls(min_num_arguments=min_num_arguments)
+
+    @classmethod
+    def with_num_arguments_between(cls, min_num_arguments: int, max_num_arguments: int) -> Self:
+        """Create a Variadic instance with a minimum and a maximum number of arguments (both inclusive)."""
+        return cls(min_num_arguments=min_num_arguments, max_num_arguments=max_num_arguments)
 
 
 class BuiltinFunction(ABC):
@@ -97,6 +103,12 @@ class BuiltinFunction(ABC):
                 if variadic.min_num_arguments is not None and len(args) < variadic.min_num_arguments:
                     msg = (
                         f"Expected at least {variadic.min_num_arguments} argument(s), "
+                        + f"got {len(args)} for built-in function {self.name}."
+                    )
+                    raise ExecutionError(msg)
+                if variadic.max_num_arguments is not None and len(args) > variadic.max_num_arguments:
+                    msg = (
+                        f"Expected at most {variadic.max_num_arguments} argument(s), "
                         + f"got {len(args)} for built-in function {self.name}."
                     )
                     raise ExecutionError(msg)
@@ -269,6 +281,51 @@ class _ReplaceFunction(BuiltinFunction):
             raise ExecutionError(msg)
 
         return text_value.value.replace(old_value.value, new_value.value)
+
+
+@final
+class _SubstringFunction(BuiltinFunction):
+    """
+    Builtin function that returns a part of a string argument: `'substring'(text, start)` or
+    `'substring'(text, start, end)`. The indices are 0-based like string subscripts, `start` is inclusive, `end` is
+    exclusive (without it, the part goes up to the end of the text). Indices outside of the text are clamped to it
+    (there is no negative indexing), and if `end` is before `start`, the result is empty.
+    """
+
+    @property
+    @override
+    def name(self) -> str:
+        return "substring"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return _Variadic.with_num_arguments_between(2, 3)
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        if len(args) not in (2, 3):
+            raise AssertionError
+        text_value: Final = await args[0].evaluate(context)
+        if not isinstance(text_value, StringValue):
+            msg: Final = f"'substring' requires a string as the first argument, got '{text_value.get_data_type()}'"
+            raise ExecutionError(msg)
+        text: Final = text_value.value
+        start: Final = await self._evaluate_index(args[1], "start", len(text), context)
+        end: Final = len(text) if len(args) == 2 else await self._evaluate_index(args[2], "end", len(text), context)
+        return text[start:end] if start <= end else ""
+
+    @staticmethod
+    async def _evaluate_index(argument: "Expression", what: str, length: int, context: "ExecutionContext") -> int:
+        """Evaluate an index argument, check that it is a whole number and clamp it to `0..length`."""
+        value: Final = await argument.evaluate(context)
+        if not isinstance(value, NumberValue):
+            msg = f"'substring' requires a number as the {what} index, got '{value.get_data_type()}'"
+            raise ExecutionError(msg)
+        if not value.value.is_integer():
+            msg = f"'substring' requires a whole number as the {what} index, got {value.value}"
+            raise ExecutionError(msg)
+        return max(0, min(int(value.value), length))
 
 
 @final
@@ -1036,6 +1093,7 @@ _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _LowerFunction(),
     _TrimFunction(),
     _ReplaceFunction(),
+    _SubstringFunction(),
     _ContainsFunction(),
     _StartsWithFunction(),
     _EndsWithFunction(),
