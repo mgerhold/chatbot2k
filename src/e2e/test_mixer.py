@@ -110,10 +110,14 @@ def test_the_overlay_follows_the_mixer_live(page: Page, e2e_state: E2EAppState) 
     _wait_for_gain(overlay, "master", 1.0)
 
     page.goto("/admin/")
-    page.get_by_role("button", name="Test TTS").click()
-    expect(page.get_by_role("status").filter(has_text="Played a test sound for TTS")).to_be_visible()
+    page.get_by_role("button", name="Test Master").click()
+    expect(page.get_by_role("status").filter(has_text="Played a test tone for Master")).to_be_visible()
     overlay.wait_for_function("window.__tones === 1", polling=100)
+    # The TTS test reads out a test sentence (synthesized, not a tone) through the TTS channel.
+    page.get_by_role("button", name="Test TTS").click()
+    expect(page.get_by_role("status").filter(has_text="(TTS)")).to_be_visible()
     _wait_for_gain(overlay, "tts", 0.5)
+    assert overlay.evaluate("window.__tones") == 1
 
     # Changes reach the overlay right away (also while a sound plays through the channel).
     page.get_by_role("slider", name="TTS").fill("20")
