@@ -34,6 +34,7 @@ from chatbot2k.mixer import MixerEvent
 from chatbot2k.mixer import MixerState
 from chatbot2k.mixer import MixerTestEvent
 from chatbot2k.mixer import SoundKind
+from chatbot2k.mixer import channel_icon
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.mixer import update_mixer_channel
 from chatbot2k.models.overlay_event import OverlayEvent
@@ -625,3 +626,12 @@ def test_the_mixer_page_shows_a_strip_per_channel(app_state: _AppState) -> None:
     assert 'aria-label="Solo Master"' not in response.text
     assert 'aria-label="Solo TTS"' in response.text
     assert 'popovertarget="strip-tts-limiter"' in response.text
+    # Each strip shows its channel's icon on the nameplate.
+    icons: Final = re.findall(r'strip-icon"[^>]*><use href="/static/icons\.svg#([\w-]+)"', response.text)
+    assert icons == ["pads", "entrance", "speaking-head", "sliders"]
+
+
+def test_every_mixer_channel_has_an_icon_in_the_sprite() -> None:
+    sprite: Final = (Path(__file__).parents[2] / "static" / "icons.svg").read_text()
+    for channel in MixerChannel:
+        assert f'<symbol id="{channel_icon(channel)}"' in sprite
