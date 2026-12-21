@@ -20,3 +20,4 @@ storage/
 data/
 node_modules/
 test-results/
+tools/pixi-obs-test/dist/

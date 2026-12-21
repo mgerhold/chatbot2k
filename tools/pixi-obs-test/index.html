@@ -1,0 +1,90 @@
+<!doctype html>
+<!--
+  PixiJS spike page for the OBS browser source (#403, Stage concept #345). See README.md.
+  Build: npm run pixi-obs-test (builds into dist/ and serves this folder at http://localhost:8767/).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PixiJS OBS test (#403)</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; color: #f4f0ff; }
+  body[data-bg="checker"] { background: repeating-conic-gradient(#3a3450 0% 25%, #2a2440 0% 50%) 0 0 / 40px 40px; }
+  body[data-bg="dark"] { background: #101018; }
+  body[data-bg="green"] { background: #00b140; }
+  #stage-host { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #stage-host canvas { display: block; }
+
+  #ui { position: fixed; top: 0; left: 0; right: 0; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px;
+        background: rgba(16, 12, 28, 0.85); font-size: 15px; z-index: 10; }
+  #ui .group { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding-right: 10px;
+               border-right: 1px solid #3a3155; }
+  #ui .group:last-child { border-right: 0; }
+  #ui button { font: inherit; padding: 3px 10px; border-radius: 6px; border: 1px solid #b98cff; background: #2b2440;
+               color: inherit; cursor: pointer; }
+  #ui button.active { background: #b98cff; color: #120c22; }
+  #stats { position: fixed; right: 8px; bottom: 8px; margin: 0; padding: 10px 14px; border-radius: 10px;
+           background: rgba(10, 8, 20, 0.85); font: 15px/1.45 ui-monospace, "IBM Plex Mono", monospace; white-space: pre;
+           z-index: 10; pointer-events: none; }
+  #stats.has-errors { border: 2px solid #eb5757; }
+  body.hide-ui #ui, body.hide-ui #results { display: none; }
+  body.hide-stats #stats { display: none; }
+  #flash { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); padding: 10px 18px; border-radius: 8px;
+           background: #b98cff; color: #120c22; font-weight: 600; z-index: 20; }
+  #results { position: fixed; left: 8px; bottom: 8px; width: min(900px, 60vw); height: 50vh; display: flex;
+             flex-direction: column; gap: 6px; padding: 10px; border-radius: 10px; background: rgba(10, 8, 20, 0.92); z-index: 15; }
+  #results[hidden], #flash[hidden], #unavailable[hidden] { display: none; }
+  #results textarea { flex: 1; font: 13px ui-monospace, monospace; background: #120c22; color: inherit; border: 1px solid #3a3155; }
+  #unavailable { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+                 gap: 16px; background: rgba(60, 10, 20, 0.9); font-size: 28px; z-index: 30; text-align: center; padding: 40px; }
+  #unavailable h1 { margin: 0; font-size: 56px; }
+  #unavailable pre { font-size: 18px; text-align: left; white-space: pre-wrap; max-width: 1400px; }
+
+  /* Preview mode: the same renderer scaled down into a box on a normal page (Stage page preview, #346). */
+  #preview-chrome { display: none; }
+  body.preview { background: #15121f; }
+  body.preview #preview-chrome { display: block; position: fixed; top: 70px; left: 40px; right: 40px; }
+  body.preview #preview-chrome h2 { margin: 0 0 6px; font-size: 22px; }
+  body.preview #preview-chrome p { margin: 0; color: #c8bfe0; max-width: 60ch; }
+  body.preview #stage-host { inset: auto; top: 170px; left: 40px; width: 640px; height: 360px; border: 2px solid #b98cff;
+                             border-radius: 8px; overflow: hidden; background: repeating-conic-gradient(#3a3450 0% 25%, #2a2440 0% 50%) 0 0 / 20px 20px; }
+</style>
+</head>
+<body>
+<div id="preview-chrome">
+  <h2>Stage preview</h2>
+  <p>The same renderer and scene, scaled into a 640×360 box on a normal page, as the Stage page (#346) would show it.</p>
+</div>
+<div id="stage-host"></div>
+
+<div id="ui">
+  <div class="group" id="scenes"></div>
+  <div class="group" id="scene-controls"></div>
+  <div class="group">
+    <button type="button" data-action="record" title="R">Record 10 s</button>
+    <button type="button" data-action="auto" title="A">Run all</button>
+    <button type="button" data-action="copy" title="C">Copy results</button>
+    <button type="button" data-action="results" title="J">Results</button>
+    <button type="button" data-action="background" title="B">Background</button>
+    <button type="button" data-action="preview" title="P">Preview</button>
+    <button type="button" data-action="hide" title="H">Hide bar</button>
+  </div>
+</div>
+<pre id="stats"></pre>
+<div id="flash" hidden></div>
+<div id="results" hidden>
+  <strong>Results (paste into #403)</strong>
+  <textarea id="results-text" readonly spellcheck="false"></textarea>
+  <button type="button" data-action="copy">Copy results</button>
+</div>
+<div id="unavailable" hidden>
+  <h1>Rendering unavailable</h1>
+  <div>The Stage can't draw in this browser source: neither WebGL, WebGPU nor the Canvas renderer started.</div>
+  <pre id="unavailable-detail"></pre>
+</div>
+
+<script src="dist/pixi-obs-test.js"></script>
+</body>
+</html>
