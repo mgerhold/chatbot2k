@@ -315,7 +315,7 @@ async def test_command_scripts_must_not_use_reward_only_functions() -> None:
     result: Final = await CommandManagementCommand._try_serialize_script(  # type: ignore[reportPrivateUsage]
         cast(AppState, _MockAppState()), "!speak", "PRINT 'tts_say'('hi');"
     )
-    assert result == "Script check failed: 'tts_say' can only be used in reward scripts."
+    assert result == "Script check failed: 'tts_say' can only be used in event scripts and reward scripts."
 
 
 @pytest.mark.asyncio

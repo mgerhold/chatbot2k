@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
 from chatbot2k.database.engine import Database
+from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
@@ -481,6 +482,38 @@ def test_the_outcome_is_shown(database: Database) -> None:
     response: Final = _client(database).get("/admin/event-log")
 
     assert "skipped (late)" in response.text
+
+
+def test_the_runs_of_the_event_scripts_are_shown(database: Database) -> None:
+    _record(database, _follow())
+    database.set_twitch_event_outcome("follow-1", "failed")
+    for name, output, error, line, finished in (
+        ("thanks", "Thanks, Cool_Viewer!", None, None, True),
+        ("broken", None, "Events have no field 'nope'.", 3, True),
+        ("slow", None, None, None, False),
+    ):
+        database.add_event_script_run(
+            TwitchEventScriptRun(
+                message_id="follow-1",
+                script_name=name,
+                started_at=_NOW,
+                finished_at=_NOW if finished else None,
+                output=output,
+                error=error,
+                error_line=line,
+            )
+        )
+
+    response: Final = _client(database).get("/admin/event-log")
+
+    (outcome,) = find_all_by_test_id(response.text, "event-outcome")
+    assert outcome["data-outcome"] == "failed"
+    assert "A script failed" in response.text
+    assert len(find_all_by_test_id(response.text, "event-script-run")) == 3
+    assert "Output: Thanks, Cool_Viewer!" in response.text
+    assert "failed in line 3" in response.text
+    assert "Events have no field &#39;nope&#39;." in response.text
+    assert "is running…" in response.text
 
 
 def test_the_retention_is_explained(database: Database) -> None:

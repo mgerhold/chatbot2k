@@ -16,9 +16,11 @@ from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import TwitchUserVariants
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import TwitchEventRecord
+from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.personal_data import NOT_PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import BroadcasterEntry
+from chatbot2k.personal_data import EventScriptRunData
 from chatbot2k.personal_data import RedemptionData
 from chatbot2k.personal_data import TwitchEventData
 from chatbot2k.personal_data import collect_personal_data
@@ -126,6 +128,15 @@ def _add_everything(database: Database, clips: Path, user: UserInfo) -> None:
             raw_payload=json.dumps({"user_id": user.id, "bits": 100}),
         )
     )
+    database.add_event_script_run(
+        TwitchEventScriptRun(
+            message_id=f"cheer-{user.id}",
+            script_name="cheer-alert",
+            started_at=datetime(2026, 12, 20, 13, 0, 1, tzinfo=UTC),
+            finished_at=datetime(2026, 12, 20, 13, 0, 2, tzinfo=UTC),
+            output=f"Thanks, {user.login}!",
+        )
+    )
 
 
 def test_every_column_with_user_data_is_handled() -> None:
@@ -205,6 +216,14 @@ def test_collects_everything_and_only_the_users_data(database: Database, clips: 
             message="Cheer100 from viewer",
             raw_payload=json.dumps({"user_id": "7", "bits": 100}),
             outcome=None,
+            script_runs=[
+                EventScriptRunData(
+                    script="cheer-alert",
+                    started_at=datetime(2026, 12, 20, 13, 0, 1, tzinfo=UTC),
+                    output="Thanks, viewer!",
+                    error=None,
+                )
+            ],
         )
     ]
     assert data.broadcaster_entries == list(BroadcasterEntry)

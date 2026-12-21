@@ -26,6 +26,9 @@ from chatbot2k.scripting_engine.environment import RedemptionContext
 from chatbot2k.scripting_engine.environment import RedemptionDecision
 from chatbot2k.scripting_engine.environment import RedemptionDecisionKind
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
+from chatbot2k.scripting_engine.event_data import EVENT_FIELDS
+from chatbot2k.scripting_engine.event_data import EventContext
+from chatbot2k.scripting_engine.event_data import format_field
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.data_types import ListType
 from chatbot2k.scripting_engine.types.data_types import NumberType
@@ -745,8 +748,8 @@ class _TimestampFunction(BuiltinFunction):
 
 @final
 class _TriggerFunction(BuiltinFunction):
-    """Which kind of trigger started the run: 'command' or 'reward' (later e.g. 'event:follow'). Scripts called by
-    other scripts get the trigger of the script that started the run."""
+    """Which kind of trigger started the run: 'command', 'reward' or 'event:<kind>' (e.g. 'event:follow'). Scripts
+    called by other scripts get the trigger of the script that started the run."""
 
     @property
     @override
@@ -852,6 +855,13 @@ def _redemption_context(function_name: str, context: "ExecutionContext") -> Rede
     return redemption
 
 
+def _event_context(function_name: str, context: "ExecutionContext") -> EventContext:
+    event: Final = context.environment.event
+    if event is None:
+        raise ExecutionError(f"'{function_name}' is only available in event scripts.")
+    return event
+
+
 @final
 class _ChatSendFunction(BuiltinFunction):
     """Sends a chat message right away (the script's output is sent when the script has finished)."""
@@ -879,7 +889,8 @@ class _TtsSayFunction(BuiltinFunction):
     Reads a text out on the overlay and waits until it has been played. Returns 'played', 'failed',
     'rejected' (e.g. too long or too many texts waiting) or 'skipped' (it was skipped, or TTS
     is off). The language ('en' or 'de') is optional;
-    without it, it is detected. Only available in reward scripts, so that TTS is gated by channel points.
+    without it, it is detected. Only available in reward and event scripts, so that viewers can only start TTS with
+    channel points, subs, bits and the like, not with a chat command.
 
     The text is checked against the blocked terms first, whatever the script did before: if it contains
     one, nothing is read out and 'blocked' (or 'uncertain', if a moderator could allow it) is returned.
@@ -897,7 +908,8 @@ class _TtsSayFunction(BuiltinFunction):
 
     @override
     async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
-        _redemption_context(self.name, context)
+        if context.environment.redemption is None and context.environment.event is None:
+            raise ExecutionError(f"'{self.name}' is only available in reward scripts and event scripts.")
         match args:
             case (text_argument,):
                 language_argument = None
@@ -1052,6 +1064,60 @@ class _RedemptionInfoFunction(BuiltinFunction):
 
 
 @final
+class _EventInfoFunction(BuiltinFunction):
+    """`'event_type'()`, `'event_user'()` and `'event_user_login'()`: a field of the event the event script runs for,
+    without having to name it."""
+
+    def __init__(self, name: str, field: str) -> None:
+        self._name: Final = name
+        self._field: Final = field
+
+    @property
+    @override
+    def name(self) -> str:
+        return self._name
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 0
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        return format_field(_event_context(self.name, context).fields[self._field])
+
+
+@final
+class _EventFieldFunction(BuiltinFunction):
+    """
+    `'event_field'(name)`: a field of the event the event script runs for (see `EVENT_FIELDS`), e.g.
+    `'event_field'('months')`. Fields that don't apply to the event's kind return their empty value ('', 0 or false).
+    """
+
+    @property
+    @override
+    def name(self) -> str:
+        return "event_field"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 1
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        event: Final = _event_context(self.name, context)
+        field: Final = await _evaluate_string(self.name, args[0], context)
+        if field not in EVENT_FIELDS:
+            raise ExecutionError(unknown_event_field_message(field))
+        return format_field(event.fields[field])
+
+
+def unknown_event_field_message(field: str) -> str:
+    return f"Events have no field '{field}'. The fields are: {', '.join(EVENT_FIELDS)}."
+
+
+@final
 class _RedemptionDecisionFunction(BuiltinFunction):
     """`redeem_fulfill()` and `redeem_refund(reason)`: a reward script calls exactly one of them, exactly once."""
 
@@ -1124,12 +1190,15 @@ _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _RedemptionInfoFunction("redeem_cost", lambda redemption: str(redemption.cost)),
     _RedemptionDecisionFunction(RedemptionDecisionKind.FULFILL),
     _RedemptionDecisionFunction(RedemptionDecisionKind.REFUND),
+    _EventInfoFunction("event_type", "kind"),
+    _EventInfoFunction("event_user", "user"),
+    _EventInfoFunction("event_user_login", "user_login"),
+    _EventFieldFunction(),
 ]
 
 # Functions that only reward scripts may call (see `FUNCTION_TRIGGER_KINDS`).
 REWARD_SCRIPT_ONLY_FUNCTIONS: Final = frozenset(
     {
-        "tts_say",
         "redeem_user",
         "redeem_user_login",
         "redeem_input",
@@ -1141,10 +1210,15 @@ REWARD_SCRIPT_ONLY_FUNCTIONS: Final = frozenset(
         "moderator_review",
     }
 )
+# Functions that only event scripts may call (see `FUNCTION_TRIGGER_KINDS`).
+EVENT_SCRIPT_ONLY_FUNCTIONS: Final = frozenset({"event_type", "event_user", "event_user_login", "event_field"})
 # The functions that only scripts with certain triggers may call, with those kinds of triggers. The static checks allow
 # such a function only if every trigger of the script allows it. Every other function may be called by all scripts.
 FUNCTION_TRIGGER_KINDS: Final[dict[str, frozenset[TriggerKind]]] = {
-    name: frozenset({TriggerKind.REWARD}) for name in REWARD_SCRIPT_ONLY_FUNCTIONS
+    **{name: frozenset({TriggerKind.REWARD}) for name in REWARD_SCRIPT_ONLY_FUNCTIONS},
+    **{name: frozenset({TriggerKind.EVENT}) for name in EVENT_SCRIPT_ONLY_FUNCTIONS},
+    # Viewers start TTS with channel points, or with subs, bits and the like, but not with a chat command.
+    "tts_say": frozenset({TriggerKind.REWARD, TriggerKind.EVENT}),
 }
 # A reward script must call exactly one of these, exactly once, on every path.
 REDEMPTION_DECISION_FUNCTIONS: Final = frozenset({"redeem_fulfill", "redeem_refund"})

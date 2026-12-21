@@ -1,4 +1,5 @@
-"""Runs scripts with time limits and the concurrency cap, and reward scripts for a redemption."""
+"""Runs scripts with time limits and the concurrency cap, reward scripts for a redemption, and event scripts for a
+Twitch event."""
 
 import asyncio
 import time
@@ -21,10 +22,12 @@ from chatbot2k.scripting_engine.environment import Redemption
 from chatbot2k.scripting_engine.environment import RedemptionContext
 from chatbot2k.scripting_engine.environment import RedemptionDecision
 from chatbot2k.scripting_engine.environment import ScriptRunLimiter
+from chatbot2k.scripting_engine.event_data import EventContext
 from chatbot2k.scripting_engine.stores import BasicPersistentStore
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
+from chatbot2k.twitch_events.models import TwitchEvent
 
 # Waiting for effects (e.g. a long TTS queue) may take this long in total per script run.
 DEFAULT_MAX_WAITING_SECONDS: Final = 15 * 60
@@ -163,3 +166,57 @@ async def run_reward_script(
     except Exception as error:
         return RewardScriptResult(output=None, decision=context.decision, error=str(error), error_line=trace.line)
     return RewardScriptResult(output=output, decision=context.decision, error=None)
+
+
+@final
+@dataclass(frozen=True)
+class EventScriptResult:
+    output: Optional[str]
+    # The error message if the script failed or timed out.
+    error: Optional[str]
+    # The line of the event script that ran when it failed or timed out, if known.
+    error_line: Optional[int] = None
+
+
+def event_trigger(event: TwitchEvent) -> str:
+    """What `'trigger'()` returns in a script that runs for the event, e.g. "event:follow"."""
+    return f"{TriggerKind.EVENT.value}:{event.kind.value}"
+
+
+async def run_event_script(
+    script: Script,
+    *,
+    event: TwitchEvent,
+    effects: Effects,
+    persistent_store: BasicPersistentStore,
+    call_script: ScriptCaller,
+    app_state: AppState,
+    timeout_seconds: float,
+    max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
+    max_steps: int = DEFAULT_MAX_STEPS,
+) -> EventScriptResult:
+    """Runs an event script for a Twitch event. Errors are returned in the result, not raised."""
+    trace: Final = ExecutionTrace(script.name)
+    environment: Final = ExecutionEnvironment(
+        persistent_store=persistent_store,
+        effects=effects,
+        budget=ExecutionBudget(max_steps=max_steps),
+        event=EventContext(event),
+        trace=trace,
+        trigger=event_trigger(event),
+    )
+    try:
+        output: Final = await run_script(
+            script,
+            arguments=[],
+            environment=environment,
+            call_script=call_script,
+            app_state=app_state,
+            timeout_seconds=timeout_seconds,
+            max_waiting_seconds=max_waiting_seconds,
+        )
+    except ScriptTimeoutError as error:
+        return EventScriptResult(output=None, error=f"Timed out: {error}", error_line=trace.line)
+    except Exception as error:
+        return EventScriptResult(output=None, error=str(error), error_line=trace.line)
+    return EventScriptResult(output=output, error=None)

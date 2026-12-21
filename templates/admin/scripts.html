@@ -6,17 +6,21 @@
 {% from "components/overlays.html" import record_editor %}
 
 {#- The Scripts page (#337): every script with its triggers, filtered by the kind of trigger (`trigger_filter`, none:
-    all). Each kind has its section: chat commands, and rewards (with their sync state on Twitch, the TTS controls and
-    the recent redemptions). New kinds of triggers get a tab and a section here. -#}
+    all). Each kind has its section: chat commands, Twitch events (#340), and rewards (with their sync state on Twitch,
+    the TTS controls and the recent redemptions). New kinds of triggers get a tab and a section here. -#}
 
 {% block title %}{{ bot_name }} — Scripts{% endblock %}
 
 {% block dashboard_content %}
 {%- set shows_commands = trigger_filter is none or trigger_filter == "command" -%}
 {%- set shows_rewards = trigger_filter is none or trigger_filter == "reward" -%}
+{%- set shows_events = trigger_filter is none or trigger_filter == "event" -%}
 {%- set add_command_attrs = {"hx-get": request.app.url_path_for("new_command_script_editor"), "hx-target": "#record-editor-panel",
                              "hx-swap": "innerHTML", "data-dialog-open": "record-editor", "aria-haspopup": "dialog",
                              "data-testid": "add-command-script"} -%}
+{%- set add_event_attrs = {"hx-get": request.app.url_path_for("new_event_script_editor"), "hx-target": "#record-editor-panel",
+                           "hx-swap": "innerHTML", "data-dialog-open": "record-editor", "aria-haspopup": "dialog",
+                           "data-testid": "add-event-script"} -%}
 {%- set add_attrs = {"hx-get": request.app.url_path_for("new_reward_script_editor"), "hx-target": "#record-editor-panel",
                      "hx-swap": "innerHTML", "data-dialog-open": "record-editor", "aria-haspopup": "dialog"} -%}
 <div class="flex flex-col gap-6">
@@ -25,11 +29,14 @@
             <p class="eyebrow">Broadcaster / Automation</p>
             <h1 class="text-h1 lg:text-display">Scripts</h1>
             <p class="text-fg-secondary">Scripts written in the bot's scripting language, and what starts them: a chat
-                command or a channel point reward.</p>
+                command, a Twitch event or a channel point reward.</p>
         </div>
         <div class="flex flex-wrap gap-2">
             {%- if shows_commands %}
             {{ button("Add command", variant=("primary" if trigger_filter == "command" else "secondary"), icon="plus", attrs=add_command_attrs) }}
+            {%- endif %}
+            {%- if shows_events %}
+            {{ button("Add event script", variant=("primary" if trigger_filter == "event" else "secondary"), icon="plus", attrs=add_event_attrs) }}
             {%- endif %}
             {%- if shows_rewards %}
             {{ button("Add reward", variant="primary", icon="plus", disabled=not is_channel_connected, attrs=add_attrs) }}
@@ -61,6 +68,25 @@
         <div data-library-empty{% if command_scripts %} hidden{% endif %}>
             {{ empty_state("No command scripts yet", "Add a chat command that runs a script, e.g. a counter.",
                            icon_name="code", action_label="Add command", action_attrs=add_command_attrs) }}
+        </div>
+    </section>
+    {%- endif %}
+
+    {%- if shows_events %}
+    <section class="flex flex-col gap-4" aria-labelledby="event-scripts-heading" data-library data-noun="event script">
+        <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-h2" id="event-scripts-heading">Twitch events</h2>
+            <span class="pill" data-library-count>{{ event_scripts | length }} event script{{ "" if event_scripts | length == 1 else "s" }}</span>
+        </div>
+        <p class="text-small text-fg-secondary">These scripts run when something happens on your channel: a follow, a
+            sub, a cheer, a raid, a hype train, or the stream going live. Every script for an event runs; the
+            <a class="link" href="{{ request.app.url_path_for('admin_event_log') }}">Event Log</a> shows what they did.</p>
+
+        {% include "admin/partials/event_script_list.html" %}
+
+        <div data-library-empty{% if event_scripts %} hidden{% endif %}>
+            {{ empty_state("No event scripts yet", "Add a script that thanks viewers for a follow, a sub or a cheer.",
+                           icon_name="code", action_label="Add event script", action_attrs=add_event_attrs) }}
         </div>
     </section>
     {%- endif %}

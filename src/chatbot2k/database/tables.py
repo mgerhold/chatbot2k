@@ -177,10 +177,11 @@ class ScriptTrigger(SQLModel, table=True):
             index=True,
         )
     )
-    # A `TriggerKind` value: "command" or "reward".
+    # A `TriggerKind` value: "command", "reward" or "event".
     kind: str
     # What the trigger reacts to. Chat commands: the command, without "!" (a name or a regular expression, e.g.
-    # "hello|hi"). Rewards: `None` (their settings are in `RewardTrigger`).
+    # "hello|hi"). Rewards: `None` (their settings are in `RewardTrigger`). Twitch events: the event's kind (a
+    # `TwitchEventKind` value, e.g. "follow").
     argument: Optional[str] = None
 
     script: Script = Relationship(back_populates="triggers")
@@ -551,8 +552,35 @@ class TwitchEventRecord(SQLModel, table=True):
     # The notification's `event` object as Twitch sent it (JSON), without the hype train contributors (see
     # `chatbot2k.event_log.stored_payload`).
     raw_payload: str
-    # What the event scripts did with the event (#340), e.g. "skipped (late)". `None` until they handled it.
+    # What the event scripts did with the event (#340): an `EventScriptsOutcome` value, e.g. "skipped (late)". `None`
+    # if no script reacts to the event. The runs themselves are `TwitchEventScriptRun`s.
     outcome: Optional[str] = None
+
+
+@final
+class TwitchEventScriptRun(SQLModel, table=True):
+    """A run of an event script for a Twitch event (#340), and how it ended. Deleted with its event."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    message_id: str = Field(
+        sa_column=Column(
+            "message_id",
+            String,
+            ForeignKey("twitcheventrecord.message_id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    # The script's name (`Script.name`). Not a foreign key: the run stays in the log when the script is deleted.
+    script_name: str
+    started_at: datetime
+    # `None` while the script runs.
+    finished_at: Optional[datetime] = None
+    # What the script printed (`None` if nothing, or if it failed).
+    output: Optional[str] = None
+    # Why it failed or timed out, and the line of the script that ran then (if known).
+    error: Optional[str] = None
+    error_line: Optional[int] = None
 
 
 @final

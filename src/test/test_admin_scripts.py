@@ -267,3 +267,140 @@ def test_a_test_run_reports_problems(client: TestClient) -> None:
 
     assert "The script failed" in response.text
     assert "expects 1 arguments" in response.text
+
+
+# --- Scripts with Twitch event triggers (#340) ---
+
+_ALERT: Final = "STORE count = 0; count = count + 1; PRINT 'chat_send'('Thanks, ' + 'event_user'() + '!');"
+
+
+def _add_event_script(
+    client: TestClient, name: str = "alert", kinds: tuple[str, ...] = ("follow", "cheer"), source_code: str = _ALERT
+) -> None:
+    response: Final = client.post(
+        "/admin/scripts/event/add",
+        data={"name": name, "event_kinds": list(kinds), "source_code": source_code},
+        headers=_HTMX,
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_adding_an_event_script_adds_a_trigger_per_kind_of_event(client: TestClient, app_state: _AppState) -> None:
+    editor: Final = client.get("/admin/scripts/event/new", headers=_HTMX)
+    assert editor.status_code == 200
+    assert "&#39;event_user&#39;()" in editor.text
+
+    _add_event_script(client)
+
+    (event_script,) = app_state.database.get_event_scripts()
+    assert event_script.script.name == "alert"
+    assert event_script.event_kinds == ["cheer", "follow"]
+    # Its code is never shown on the public Commands page, and it isn't a command.
+    assert not event_script.script.is_code_public
+    assert app_state.command_handlers == []
+    page: Final = client.get("/admin/scripts?trigger=event").text
+    (card,) = find_all_by_test_id(page, "event-script")
+    assert card["data-search"] == "alert follows cheers"
+    assert find_all_by_test_id(page, "command-script") == []
+    assert find_all_by_test_id(client.get("/admin/scripts?trigger=command").text, "event-script") == []
+    assert len(find_all_by_test_id(client.get("/admin/scripts").text, "event-script")) == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "kinds", "source_code", "message"),
+    [
+        ("", ("follow",), _ALERT, "Enter a name."),
+        ("Sub Alert", ("follow",), _ALERT, "Use lowercase letters"),
+        ("alert", (), _ALERT, "Choose at least one event."),
+        ("alert", ("nonsense",), _ALERT, "Choose at least one event."),
+        ("alert", ("follow",), "PRINT 'redeem_user'();", "can only be used in reward scripts"),
+        ("alert", ("follow",), "PRINT 'event_field'('month');", "Events have no field"),
+        ("alert", ("follow",), "PARAMS who; PRINT who;", "can&#39;t have PARAMS"),
+    ],
+)
+def test_problems_with_an_event_script_come_back_in_the_editor(
+    client: TestClient, name: str, kinds: tuple[str, ...], source_code: str, message: str
+) -> None:
+    response: Final = client.post(
+        "/admin/scripts/event/add",
+        data={"name": name, "event_kinds": list(kinds), "source_code": source_code},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 422
+    assert message in response.text
+
+
+def test_an_event_script_name_can_only_be_used_once(client: TestClient) -> None:
+    _add_command(client)
+
+    response: Final = client.post(
+        "/admin/scripts/event/add",
+        data={"name": "counter", "event_kinds": ["follow"], "source_code": _ALERT},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 422
+    assert "A script with this name already exists." in response.text
+
+
+def test_chat_command_scripts_cannot_use_the_event_functions(client: TestClient) -> None:
+    response: Final = client.post(
+        "/admin/scripts/command/add",
+        data={"command": "who", "source_code": "PRINT 'event_user'();"},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 422
+    assert "can only be used in event scripts" in response.text
+
+
+def test_editing_an_event_script_changes_its_events_and_keeps_the_stored_values(
+    client: TestClient, app_state: _AppState
+) -> None:
+    _add_event_script(client)
+    store: Final = DatabasePersistentStore(app_state.database)
+    store.store_values({StoreKey("alert", "count"): NumberValue(value=41)})
+    trigger_ids: Final = {trigger.argument: trigger.id for trigger in app_state.database.get_script_triggers("alert")}
+
+    editor: Final = client.get("/admin/scripts/event/edit?name=alert", headers=_HTMX)
+    assert editor.status_code == 200
+    assert "Edit alert" in editor.text
+    response: Final = client.post(
+        "/admin/scripts/event/update",
+        data={"name": "alert", "event_kinds": ["follow", "raid"], "source_code": _ALERT + " PRINT count;"},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 200, response.text
+    (event_script,) = app_state.database.get_event_scripts()
+    assert event_script.event_kinds == ["follow", "raid"]
+    assert event_script.script.source_code.endswith("PRINT count;")
+    # The trigger that stayed keeps its ID.
+    assert {trigger.argument: trigger.id for trigger in app_state.database.get_script_triggers("alert")}[
+        "follow"
+    ] == trigger_ids["follow"]
+    assert store.read_values({StoreKey("alert", "count")}) == {StoreKey("alert", "count"): NumberValue(value=41)}
+
+
+def test_an_event_script_needs_an_event_when_it_is_saved(client: TestClient, app_state: _AppState) -> None:
+    _add_event_script(client)
+
+    response: Final = client.post(
+        "/admin/scripts/event/update", data={"name": "alert", "source_code": _ALERT}, headers=_HTMX
+    )
+
+    assert response.status_code == 422
+    assert "Choose at least one event." in response.text
+    assert app_state.database.get_event_scripts()[0].event_kinds == ["cheer", "follow"]
+
+
+def test_deleting_an_event_script_removes_it(client: TestClient, app_state: _AppState) -> None:
+    _add_event_script(client)
+
+    response: Final = client.post("/admin/scripts/event/delete", data={"name": "alert"}, headers=_HTMX)
+
+    assert response.status_code == 200
+    assert app_state.database.get_scripts() == []
+    assert client.get("/admin/scripts/event/edit?name=alert", headers=_HTMX).status_code == 404
+    assert client.post("/admin/scripts/event/delete", data={"name": "alert"}, headers=_HTMX).status_code == 404
