@@ -44,24 +44,30 @@
         }
       }
 
-      // ---- Audio mixer (#318) ----
-      // The effective volume of a clip or of TTS audio is master × kind (soundboard, entrance_sound, tts) × clip. It is
-      // set on the media element itself (`HTMLMediaElement.volume`), and updated live while the media plays whenever
-      // the admin overview changes the mixer (`mixer` events, also sent when the overlay connects).
+      // ---- Audio mixer (#318, #384) ----
+      // Every sound plays through one Web Audio graph:
+      //   media element -> clip gain -> kind gain (soundboard, entrance_sound, tts) -> master gain -> speakers
+      // so the effective volume is master × kind × clip. The admin overview changes the kind and master gains live
+      // (`mixer` events, also sent when the overlay connects), with short ramps instead of steps. The test tone of the
+      // mixer plays through the same gains. The Stage (#346) will insert a gain per layer between the kind gain and the
+      // master gain (see `channelInput`), and meters and limiters will be nodes in this graph (#385, #386).
       //
-      // Media elements are deliberately not routed through the Web Audio API: with "Control audio via OBS", OBS takes
-      // the audio of media elements directly, so gain nodes after them have no effect there, while the element's
-      // volume does. The Stage (#346) will multiply a layer's volume in as well.
+      // This works in OBS with "Control audio via OBS" (checked with tools/obs-audio-test, see #345). When the mixer
+      // seemed to have no effect there, OBS was showing an old overlay page (#382 makes the overlay reload itself).
       //
-      // Only the test tone of the mixer ("Test" button) is synthesized with the Web Audio API; it plays through a gain
-      // per kind and the master gain, which follow the mixer the same way.
+      // OBS browser sources may always play audio. Normal browsers start the audio context suspended until the page
+      // was clicked; media that starts while it's suspended plays without the graph instead, with the mixer's volume
+      // set on the element (`HTMLMediaElement.volume`, updated live), so it isn't silent.
       const DEFAULT_CHANNEL = { volume: 1.0, is_muted: false };
       const mixerState = { master: DEFAULT_CHANNEL, kinds: {} };
       let audioContext = null;
       let masterGain = null;
-      const kindGains = new Map(); // kind -> GainNode (test tone only)
-      // The media playing now: their volume is updated when the mixer changes.
-      const mixedMedia = new Set(); // { el, kind, clipVolume }
+      const kindGains = new Map(); // kind -> GainNode
+      // The media playing through the graph now (for the read-only view below).
+      const routedMedia = new Set(); // { el, kind, clipGain }
+      // The media playing without the graph (audio context not running): their volume is updated when the mixer
+      // changes.
+      const unroutedMedia = new Set(); // { el, kind, clipVolume }
 
       function clamp01(value) {
         return Math.max(0.0, Math.min(1.0, value));
@@ -90,7 +96,7 @@
         return audioContext;
       }
 
-      // Where the test tone of this kind enters the mixer.
+      // Where a sound of this kind enters the mixer. (With layers: the layer's gain node, which feeds the kind gain.)
       function channelInput(kind) {
         let gain = kindGains.get(kind);
         if (!gain) {
@@ -102,12 +108,31 @@
         return gain;
       }
 
-      // Sets the media element's volume from the mixer, and keeps it up to date until the returned function is called.
+      // Routes a media element through the mixer, or (while the audio context isn't running) sets its volume directly.
+      // Returns a function that disconnects it again.
       function connectToMixer(el, kind, clipVolume) {
+        const ctx = getAudioContext();
+        if (ctx && ctx.state === "running") {
+          try {
+            // Reroutes the element's output into the graph (it no longer plays on its own).
+            const source = ctx.createMediaElementSource(el);
+            const clipGain = ctx.createGain();
+            clipGain.gain.value = clamp01(clipVolume);
+            source.connect(clipGain);
+            clipGain.connect(channelInput(kind));
+            el.volume = 1.0;
+            const entry = { el, kind, clipGain };
+            routedMedia.add(entry);
+            return () => {
+              routedMedia.delete(entry);
+              try { source.disconnect(); clipGain.disconnect(); } catch {}
+            };
+          } catch {}
+        }
         const entry = { el, kind, clipVolume };
-        mixedMedia.add(entry);
+        unroutedMedia.add(entry);
         applyMediaVolume(entry);
-        return () => mixedMedia.delete(entry);
+        return () => unroutedMedia.delete(entry);
       }
 
       function applyMediaVolume(entry) {
@@ -133,7 +158,7 @@
           setGain(masterGain, channelGain(mixerState.master));
           for (const [kind, gain] of kindGains) setGain(gain, channelGain(kindChannel(kind)));
         }
-        for (const entry of mixedMedia) applyMediaVolume(entry);
+        for (const entry of unroutedMedia) applyMediaVolume(entry);
       }
 
       // A short tone through the channel ("Test" button in the mixer). "master" plays straight into the master gain.
@@ -172,8 +197,10 @@
           const node = channel === "master" ? masterGain : kindGains.get(channel);
           return node ? (gainTargets.has(node) ? gainTargets.get(node) : node.gain.value) : null;
         },
-        // The volumes of the media playing now, as `{ kind, volume }`.
-        mediaVolumes: () => [...mixedMedia].map((entry) => ({ kind: entry.kind, volume: entry.el.volume })),
+        // The media playing through the graph now, as `{ kind, clipGain }`.
+        routedMedia: () => [...routedMedia].map((entry) => ({ kind: entry.kind, clipGain: entry.clipGain.gain.value })),
+        // The media playing without the graph (audio context not running), as `{ kind, volume }`.
+        mediaVolumes: () => [...unroutedMedia].map((entry) => ({ kind: entry.kind, volume: entry.el.volume })),
       };
 
       function resumeAudio() {

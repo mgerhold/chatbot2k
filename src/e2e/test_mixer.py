@@ -167,32 +167,47 @@ def _play_long_tts(state: E2EAppState, volume: float) -> None:
     state.send_to_overlays(TtsEvent(tts_audio_url=f"/overlay/tts/{audio_id}.wav", volume=volume))
 
 
+def _wait_for_routed_media(page: Page, expected: list[tuple[str, float]]) -> None:
+    """Waits until the media playing through the overlay's Web Audio graph have these kinds and clip gains."""
+    page.wait_for_function(
+        """(expected) => {
+          const actual = window.overlayMixer.routedMedia();
+          return actual.length === expected.length && actual.every(
+            (media, i) => media.kind === expected[i][0] && Math.abs(media.clipGain - expected[i][1]) < 0.001
+          );
+        }""",
+        arg=expected,
+        polling=100,
+    )
+
+
 def test_the_overlay_follows_the_mixer_live(page: Page, e2e_state: E2EAppState) -> None:
     e2e_state.database.store_mixer_channel_setting(channel="tts", volume=0.5, is_muted=False)
     overlay = page.context.new_page()
     _open_overlay(overlay, e2e_state)
     # The overlay starts with the saved settings.
     overlay.wait_for_function("window.overlayMixer.state().kinds.tts?.volume === 0.5")
+    _wait_for_gain(overlay, "master", 1.0)
 
-    # Media get master × kind × clip as their own volume (with "Control audio via OBS", OBS takes their audio
-    # directly, so only that volume counts there).
+    # Media play through the Web Audio graph: clip gain → kind gain → master gain (#384).
     _play_long_tts(e2e_state, volume=0.8)
-    _wait_for_media_volumes(overlay, [("tts", 0.4)])
+    _wait_for_routed_media(overlay, [("tts", 0.8)])
+    _wait_for_gain(overlay, "tts", 0.5)
+    assert overlay.evaluate("window.overlayMixer.mediaVolumes()") == []
 
-    # Changes reach the media while they play.
+    # Changes reach the gains while the media play.
     page.goto("/admin/")
     page.get_by_role("slider", name="TTS").fill("-20")
-    _wait_for_media_volumes(overlay, [("tts", 0.8 * 0.1)])
+    _wait_for_gain(overlay, "tts", 0.1)
     page.get_by_role("slider", name="Master").fill("-6")
-    _wait_for_media_volumes(overlay, [("tts", 0.8 * 0.1 * fader_gain(-6.0))])
+    _wait_for_gain(overlay, "master", fader_gain(-6.0))
     page.get_by_role("switch", name="Mute TTS").click()
-    _wait_for_media_volumes(overlay, [("tts", 0.0)])
+    _wait_for_gain(overlay, "tts", 0.0)
 
     # The test tone of the master is synthesized, and plays through the master gain.
     page.get_by_role("button", name="Test Master").click()
     expect(page.get_by_role("status").filter(has_text="Played a test tone for Master")).to_be_visible()
     overlay.wait_for_function("window.__tones === 1", polling=100)
-    _wait_for_gain(overlay, "master", fader_gain(-6.0))
 
 
 def test_the_tts_test_button_reads_out_a_sentence(page: Page, e2e_state: E2EAppState) -> None:
@@ -203,7 +218,7 @@ def test_the_tts_test_button_reads_out_a_sentence(page: Page, e2e_state: E2EAppS
     page.get_by_role("button", name="Test TTS").click()
 
     expect(page.get_by_role("status").filter(has_text="(TTS)")).to_be_visible()
-    _wait_for_media_volumes(overlay, [("tts", 1.0)])
+    _wait_for_routed_media(overlay, [("tts", 1.0)])
     assert overlay.evaluate("window.__tones") == 0
 
 
@@ -217,7 +232,9 @@ def test_entrance_sounds_play_through_their_own_channel(page: Page, e2e_state: E
         SoundboardEvent(clip_url="/static/soundboard/hello.wav", volume=0.5, sound_kind=SoundKind.ENTRANCE_SOUND)
     )
 
-    _wait_for_media_volumes(page, [("entrance_sound", 0.15)])
+    _wait_for_routed_media(page, [("entrance_sound", 0.5)])
+    _wait_for_gain(page, "entrance_sound", 0.3)
+    assert page.evaluate("window.overlayMixer.gain('soundboard')") is None
 
 
 def test_without_a_running_audio_context_the_media_still_follow_the_mixer(page: Page, e2e_state: E2EAppState) -> None:
