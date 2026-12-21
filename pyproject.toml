@@ -28,6 +28,7 @@ dependencies = [
     "twitchapi>=4.5.0",
     "urlextract>=1.9.0",
     "uvicorn>=0.52.1",
+    "websockets>=15",
     "yappi>=1.7.6",
 ]
 

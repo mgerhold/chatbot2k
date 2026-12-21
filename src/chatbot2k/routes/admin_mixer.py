@@ -5,10 +5,13 @@ sentence synthesized by the TTS engine. The master channel, and a channel with n
 synthesis), play a short test tone instead.
 
 Included in the admin router, so only the broadcaster can use it. Every change is saved and reaches the connected
-overlays at once (see `chatbot2k.mixer`).
+overlays at once (see `chatbot2k.mixer`). The level meters (#385) come from the overlay (see `chatbot2k.meters`).
 """
 
+import asyncio
 import random
+import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Annotated
 from typing import Final
@@ -18,7 +21,9 @@ from fastapi import APIRouter
 from fastapi import Depends
 from pydantic import BaseModel
 from pydantic import Field
+from starlette.requests import Request
 from starlette.responses import Response
+from starlette.responses import StreamingResponse
 
 from chatbot2k.app_state import AppState
 from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
@@ -39,6 +44,7 @@ from chatbot2k.types.template_contexts import MixerChannelControl
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
 from chatbot2k.utils.htmx import trigger_toast
+from chatbot2k.utils.sse import sse_encode
 
 router: Final = APIRouter(prefix="/mixer")
 
@@ -193,4 +199,46 @@ async def test_mixer_channel(
     return trigger_toast(
         response,
         Toast(kind=ToastKind.WARNING if is_silent else ToastKind.INFO, message=message),
+    )
+
+
+# At most this many snapshots a second per page: the overlay sends about 20 frames a second.
+_METER_MIN_INTERVAL_SECONDS: Final = 0.05
+# Without frames, a snapshot this often anyway, so the page notices an overlay that stopped sending levels.
+_METER_IDLE_INTERVAL_SECONDS: Final = 0.5
+
+
+@router.get("/meters", name="mixer_meters")
+async def mixer_meters(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> StreamingResponse:
+    """Server-sent events with the newest levels (a `MeterSnapshot`), for the meters of the mixer card. A slow page
+    misses frames instead of getting a backlog: each snapshot is made when it's sent."""
+    relay: Final = app_state.meter_relay
+
+    def _snapshot() -> bytes:
+        return sse_encode(relay.snapshot(overlays=len(app_state.overlay_event_queues))).encode("utf-8")
+
+    async def _generate() -> AsyncIterator[bytes]:
+        try:
+            version = relay.changes.version
+            sent_at = time.monotonic()
+            yield _snapshot()
+            while not app_state.is_shutting_down.is_set() and not await request.is_disconnected():
+                await relay.changes.wait(since=version, timeout_seconds=_METER_IDLE_INTERVAL_SECONDS)
+                remaining = _METER_MIN_INTERVAL_SECONDS - (time.monotonic() - sent_at)
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+                version = relay.changes.version
+                sent_at = time.monotonic()
+                yield _snapshot()
+        except asyncio.CancelledError:
+            # The browser went away.
+            pass
+
+    return StreamingResponse(
+        _generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

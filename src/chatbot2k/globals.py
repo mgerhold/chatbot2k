@@ -24,6 +24,7 @@ from chatbot2k.config import Config
 from chatbot2k.database.engine import Database
 from chatbot2k.dictionary import Dictionary
 from chatbot2k.entrance_sounds import EntranceSoundHandler
+from chatbot2k.meters import MeterRelay
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.moderation.reviews import ReviewBoard
@@ -60,6 +61,7 @@ class Globals(AppState):
         self._review_board: Final = ReviewBoard()
         self._redemption_changes: Final = ChangeSignal()
         self._twitch_event_changes: Final = ChangeSignal()
+        self._meter_relay: Final = MeterRelay()
         self._twitch_events: Final = TwitchEventDispatcher()
         self._tts_audio_store: Final = TtsAudioStore()
         self._tts_player: Final = TtsPlayer(
@@ -147,6 +149,11 @@ class Globals(AppState):
     @override
     def twitch_event_changes(self) -> ChangeSignal:
         return self._twitch_event_changes
+
+    @property
+    @override
+    def meter_relay(self) -> MeterRelay:
+        return self._meter_relay
 
     @property
     @override

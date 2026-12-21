@@ -42,6 +42,7 @@ from chatbot2k.dependencies import get_authenticated_viewer
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_moderator_user
+from chatbot2k.meters import MeterRelay
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.models.tts_event import TtsOverlayEvent
@@ -229,6 +230,8 @@ class E2EAppState:
         self.redemption_changes = ChangeSignal()
         # Notified when a Twitch event is recorded (the live list of the Event Log page).
         self.twitch_event_changes = ChangeSignal()
+        # The level meters of the mixer, from the overlays to the admin pages.
+        self.meter_relay = MeterRelay()
 
     def reset(self, database: Database) -> None:
         self.database = database
@@ -252,6 +255,7 @@ class E2EAppState:
         self.redemption_changes = ChangeSignal()
         self.twitch_event_changes = ChangeSignal()
         self.overlay_version = None
+        self.meter_relay = MeterRelay()
 
     def reconnect_overlays(self) -> None:
         """Ends the event streams of the connected overlays, as a restart of the server would; they reconnect."""

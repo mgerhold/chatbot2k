@@ -50,7 +50,9 @@
       // so the effective volume is master × kind × clip. The admin overview changes the kind and master gains live
       // (`mixer` events, also sent when the overlay connects), with short ramps instead of steps. The test tone of the
       // mixer plays through the same gains. The Stage (#346) will insert a gain per layer between the kind gain and the
-      // master gain (see `channelInput`), and meters and limiters will be nodes in this graph (#385, #386).
+      // master gain (see `channelInput`), and the limiters will be nodes in this graph (#386).
+      //
+      // Level meters (#385) sit after each kind gain and after the master gain (see "Level meters" below).
       //
       // This works in OBS with "Control audio via OBS" (checked with tools/obs-audio-test, see #345). When the mixer
       // seemed to have no effect there, OBS was showing an old overlay page (#382 makes the overlay reload itself).
@@ -93,6 +95,7 @@
         masterGain = audioContext.createGain();
         masterGain.gain.value = channelGain(mixerState.master);
         masterGain.connect(audioContext.destination);
+        setUpMeters();
         return audioContext;
       }
 
@@ -102,8 +105,9 @@
         if (!gain) {
           gain = audioContext.createGain();
           gain.gain.value = channelGain(kindChannel(kind));
-          gain.connect(masterGain);
           kindGains.set(kind, gain);
+          if (metersReady) insertMeter(kind, gain, masterGain);
+          else gain.connect(masterGain);
         }
         return gain;
       }
@@ -189,6 +193,110 @@
         else ctx.resume().then(play, () => {});
       }
 
+      // ---- Level meters (#385) ----
+      // A pass-through AudioWorklet (static/overlay/meter-worklet.js) after each kind gain and after the master gain:
+      //   kind gain -> meter -> master gain -> meter -> speakers
+      // They measure post-fader, so a muted channel shows nothing. About 20 times a second the overlay sends the levels
+      // (dBFS) of all of them over a WebSocket to `/overlay/meters`; the mixer card on the admin overview shows them.
+      // The master meter's reports set the pace (timers are slowed down in background tabs; the audio isn't).
+      // AudioWorklet needs a secure context (https or localhost): elsewhere (e.g. an OBS "Local file" page) there are
+      // no meters, and the console says why.
+      const METER_WORKLET_URL = {{ asset_url("overlay/meter-worklet.js") | tojson }};
+      // A meter that reported nothing for this long (e.g. the audio context stopped) counts as silent.
+      const METER_STALE_AFTER = 150; // ms
+      let metersReady = false;
+      let metersOffReason = null;
+      const meterReadings = new Map(); // channel ("master" or a kind) -> { peak, rms, at, peakSinceSend }
+      let meterSocket = null;
+
+      function setUpMeters() {
+        if (!audioContext.audioWorklet || typeof AudioWorkletNode === "undefined") {
+          metersOffReason = window.isSecureContext
+            ? "this browser has no AudioWorklet"
+            : "AudioWorklet needs a secure context (https or localhost)";
+          console.log(`Level meters off: ${metersOffReason}.`);
+          return;
+        }
+        audioContext.audioWorklet.addModule(METER_WORKLET_URL).then(
+          () => {
+            // Put the meters into the graph that exists by now (the kind gains made so far, and the master gain).
+            masterGain.disconnect();
+            insertMeter("master", masterGain, audioContext.destination);
+            for (const [kind, gain] of kindGains) {
+              gain.disconnect();
+              insertMeter(kind, gain, masterGain);
+            }
+            metersReady = true;
+            connectMeterSocket();
+          },
+          (error) => {
+            metersOffReason = `the meter worklet didn't load (${error})`;
+            console.log(`Level meters off: ${metersOffReason}.`);
+            // The graph is unchanged: everything still plays, just without meters.
+          }
+        );
+      }
+
+      // Connects `from` -> meter -> `to`.
+      function insertMeter(channel, from, to) {
+        const meter = new AudioWorkletNode(audioContext, "level-meter");
+        meter.port.onmessage = (event) => {
+          const { peak, rms } = event.data;
+          const previous = meterReadings.get(channel);
+          const peakSinceSend = previous ? Math.max(previous.peakSinceSend, peak) : peak;
+          meterReadings.set(channel, { peak, rms, at: performance.now(), peakSinceSend });
+          if (channel === "master") sendMeters();
+        };
+        from.connect(meter);
+        meter.connect(to);
+      }
+
+      // dBFS, rounded to 0.1 dB; null for silence.
+      function toDecibels(linear) {
+        if (!(linear > 1e-10)) return null;
+        return Math.min(24, Math.round(200 * Math.log10(linear)) / 10);
+      }
+
+      function meterFrame() {
+        const now = performance.now();
+        const channels = {};
+        for (const [channel, reading] of meterReadings) {
+          const isFresh = now - reading.at <= METER_STALE_AFTER;
+          channels[channel] = isFresh
+            ? { peak: toDecibels(reading.peakSinceSend), rms: toDecibels(reading.rms) }
+            : { peak: null, rms: null };
+          reading.peakSinceSend = 0;
+        }
+        return { channels };
+      }
+
+      function connectMeterSocket() {
+        const url = new URL("overlay/meters", window.location.href);
+        url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+        let socket;
+        try {
+          socket = new WebSocket(url);
+        } catch (error) {
+          console.log(`Level meters: no connection (${error}), trying again...`);
+          setTimeout(connectMeterSocket, RECONNECT_DELAY);
+          return;
+        }
+        meterSocket = socket;
+        socket.onclose = () => {
+          if (meterSocket === socket) meterSocket = null;
+          console.log("Level meters: connection closed, trying again...");
+          setTimeout(connectMeterSocket, RECONNECT_DELAY);
+        };
+      }
+
+      function sendMeters() {
+        // (A suspended audio context, e.g. in a browser tab that wasn't clicked, measures and sends nothing.)
+        if (!metersReady || !meterSocket || meterSocket.readyState !== WebSocket.OPEN) return;
+        // Don't pile up frames on a slow connection: the next one is newer anyway.
+        if (meterSocket.bufferedAmount > 4096) return;
+        meterSocket.send(JSON.stringify(meterFrame()));
+      }
+
       // Read-only view of the mixer, for the end-to-end tests and for debugging (e.g. in OBS's browser source console).
       window.overlayMixer = {
         state: () => JSON.parse(JSON.stringify(mixerState)),
@@ -201,6 +309,12 @@
         routedMedia: () => [...routedMedia].map((entry) => ({ kind: entry.kind, clipGain: entry.clipGain.gain.value })),
         // The media playing without the graph (audio context not running), as `{ kind, volume }`.
         mediaVolumes: () => [...unroutedMedia].map((entry) => ({ kind: entry.kind, volume: entry.el.volume })),
+        // Whether the level meters run (and why not), and whether they're connected to the server.
+        meters: () => ({
+          ready: metersReady,
+          offReason: metersOffReason,
+          connected: !!meterSocket && meterSocket.readyState === WebSocket.OPEN,
+        }),
       };
 
       function resumeAudio() {

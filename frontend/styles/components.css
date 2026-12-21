@@ -1491,6 +1491,52 @@
         color: var(--cb-fg-muted);
     }
 
+    /* Level meter of a mixer channel (#385; mixer-meters.js sets --meter-rms and --meter-peak, 0 to 100 %).
+       Scale −60 to 0 dBFS: green, yellow from −12 dBFS (80 %), red from −3 dBFS (95 %). */
+    .level-meter {
+        --meter-rms: 0%;
+        --meter-peak: 0%;
+        position: relative;
+        height: 6px;
+        border-radius: 3px;
+        background: var(--cb-divider);
+        overflow: hidden;
+    }
+
+    .level-meter-rms {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+            to right,
+            var(--cb-success) 0 80%,
+            var(--cb-warning) 80% 95%,
+            var(--cb-danger) 95% 100%
+        );
+        clip-path: inset(0 calc(100% - var(--meter-rms)) 0 0);
+    }
+
+    .level-meter-peak {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: calc(var(--meter-peak) - 2px);
+        width: 2px;
+        background: var(--cb-success);
+    }
+
+    .level-meter[data-zone="off"] .level-meter-peak,
+    .level-meter:not([data-zone]) .level-meter-peak {
+        display: none;
+    }
+
+    .level-meter[data-zone="yellow"] .level-meter-peak {
+        background: var(--cb-warning);
+    }
+
+    .level-meter[data-zone="red"] .level-meter-peak {
+        background: var(--cb-danger);
+    }
+
     /* Admin soundboard library: a table from 1024 px; below, every row is two lines (command and uploader, then
        player, date and chevron) and opens the edit sheet when tapped. */
     .clip-table-wrapper {
