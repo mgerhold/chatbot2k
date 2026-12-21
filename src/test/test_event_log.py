@@ -9,6 +9,7 @@ from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
 from typing import Final
+from typing import Optional
 
 import pytest
 from fastapi import FastAPI
@@ -24,7 +25,9 @@ from chatbot2k.event_log import EVENT_RETENTION_DAYS
 from chatbot2k.event_log import EventLog
 from chatbot2k.event_log import describe
 from chatbot2k.event_log import record_of_event
+from chatbot2k.event_scripts import ReplayError
 from chatbot2k.routes import admin
+from chatbot2k.routes import admin_event_log
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
@@ -397,9 +400,10 @@ class _AppState:
     def __init__(self, database: Database) -> None:
         self.database = database
         self.twitch_event_changes = ChangeSignal()
+        self.event_script_handler = None
 
 
-def _client(database: Database) -> TestClient:
+def _client(database: Database, handler: Optional[object] = None) -> TestClient:
     app = FastAPI()
     app.include_router(admin.router)
     app.include_router(moderation.router)
@@ -407,6 +411,7 @@ def _client(database: Database) -> TestClient:
     app.include_router(commands_routes.router)
     app.dependency_overrides[get_app_state] = lambda: _AppState(database)
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER_USER
+    app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: handler
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",
@@ -526,3 +531,103 @@ def test_the_overview_counts_the_events(database: Database) -> None:
     _record(database, _follow("follow-1"), _cheer("cheer-1", 1))
 
     assert database.count_twitch_events() == 2
+
+
+# Replays (#343).
+
+_HTMX: Final = {"HX-Request": "true"}
+
+
+class _Handler:
+    """Stands in for the event script handler: records the replays."""
+
+    def __init__(self, *, started: bool = True, error: Optional[str] = None) -> None:
+        self.replayed: list[str] = []
+        self._started = started
+        self._error = error
+
+    def replay(self, message_id: str) -> bool:
+        if self._error is not None:
+            raise ReplayError(self._error)
+        self.replayed.append(message_id)
+        return self._started
+
+
+def _add_script(database: Database, name: str, kind: str) -> None:
+    database.add_event_script(name=name, source_code="PRINT 'x';", script_json="{}", stores=[], event_kinds=[kind])
+
+
+def test_every_event_can_be_replayed(database: Database) -> None:
+    _record(database, _follow("follow-1"), _cheer("cheer-1", 1))
+
+    response: Final = _client(database).get("/admin/event-log")
+
+    buttons: Final = find_all_by_test_id(response.text, "replay-event")
+    assert [button["hx-get"] for button in buttons] == [
+        "/admin/event-log/replay?message_id=cheer-1",
+        "/admin/event-log/replay?message_id=follow-1",
+    ]
+    assert 'id="replay-dialog"' in response.text
+
+
+def test_the_replay_dialog_names_the_scripts_that_run(database: Database) -> None:
+    _record(database, _follow("follow-1"))
+    _add_script(database, "follow-alert", "follow")
+    _add_script(database, "cheer-alert", "cheer")
+
+    response: Final = _client(database).get("/admin/event-log/replay?message_id=follow-1", headers=_HTMX)
+
+    assert response.status_code == 200
+    assert "Replay this event?" in response.text
+    assert "Cool_Viewer followed" in response.text
+    assert "follow-alert" in response.text
+    assert "cheer-alert" not in response.text
+    assert "real effects" in response.text
+    (confirm,) = find_all_by_test_id(response.text, "confirm-replay")
+    assert "disabled" not in confirm
+
+
+def test_the_replay_dialog_says_when_no_script_reacts(database: Database) -> None:
+    _record(database, _follow("follow-1"))
+
+    response: Final = _client(database).get("/admin/event-log/replay?message_id=follow-1", headers=_HTMX)
+
+    assert "No event script reacts to this kind of event" in response.text
+    (confirm,) = find_all_by_test_id(response.text, "confirm-replay")
+    assert "disabled" in confirm
+    assert _client(database).get("/admin/event-log/replay?message_id=gone", headers=_HTMX).status_code == 404
+
+
+def test_replaying_runs_the_scripts_and_closes_the_dialog(database: Database) -> None:
+    handler: Final = _Handler()
+
+    response: Final = _client(database, handler).post(
+        "/admin/event-log/replay", data={"message_id": "follow-1"}, headers=_HTMX
+    )
+
+    assert response.status_code == 200
+    assert handler.replayed == ["follow-1"]
+    assert "closeDialogs" in response.headers["HX-Trigger"]
+    assert "Replaying the event" in response.headers["HX-Trigger"]
+
+
+def test_a_replay_without_scripts_says_so(database: Database) -> None:
+    response: Final = _client(database, _Handler(started=False)).post(
+        "/admin/event-log/replay", data={"message_id": "follow-1"}, headers=_HTMX
+    )
+
+    assert "No event script reacts" in response.headers["HX-Trigger"]
+
+
+def test_a_replay_that_cannot_run_shows_why(database: Database) -> None:
+    refused: Final = _client(database, _Handler(error="The event's scripts are still running.")).post(
+        "/admin/event-log/replay", data={"message_id": "follow-1"}, headers=_HTMX
+    )
+    assert refused.status_code == 409
+    assert "still running" in refused.headers["HX-Trigger"]
+
+    without_bot: Final = _client(database).post(
+        "/admin/event-log/replay", data={"message_id": "follow-1"}, headers=_HTMX
+    )
+    assert without_bot.status_code == 503
+    assert "The bot isn" in without_bot.headers["HX-Trigger"]

@@ -189,6 +189,8 @@ async def run_main_loop(app_state: AppState) -> None:
         app_state, event_log=event_log, send_chat_message=twitch_chat.send_message
     )
     event_script_handler.subscribe(app_state.twitch_events)
+    # For the admin pages: replays from the Event Log and test runs on stream (#343).
+    app_state.event_script_handler = event_script_handler
 
     async def _on_redemption(event: ChannelPointsCustomRewardRedemptionAddEvent) -> None:
         redemption, redeemed_at = redemption_of_event(event)

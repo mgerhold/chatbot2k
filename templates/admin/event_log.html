@@ -1,6 +1,7 @@
 {% extends "admin/base.html" %}
 {% from "components/icons.html" import icon %}
 {% from "components/buttons.html" import button %}
+{% from "components/overlays.html" import record_editor %}
 
 {#- The Event Log page (#339): the latest Twitch events of the channel, filtered by kind, updated live. -#}
 
@@ -15,6 +16,8 @@
             trains, and when the stream went live or offline. Events are kept for {{ retention_days }} days; anonymous
             daily statistics (how many there were, without names) are kept for good. Viewers can see and delete their
             events on their privacy page.</p>
+        <p class="text-fg-secondary">Replay an event to run its scripts again, e.g. for an alert that was missed: chat
+            messages and texts read out happen for real.</p>
     </header>
 
     <section class="flex flex-col gap-4" aria-labelledby="events-heading">
@@ -47,4 +50,7 @@
         </div>
     </section>
 </div>
+{#- The confirmation of a replay (#343), loaded by the event's Replay button. Outside the list, so that a live reload
+    doesn't close it. -#}
+{{ record_editor(id="replay-dialog") }}
 {% endblock %}

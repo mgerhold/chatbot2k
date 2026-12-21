@@ -24,8 +24,11 @@ from chatbot2k.twitch_events.models import SubscribeEvent
 from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.twitch_events.models import TwitchUser
+from chatbot2k.twitch_events.parsing import SUBSCRIPTION_OF_KIND
 from chatbot2k.twitch_events.parsing import InvalidEventError
+from chatbot2k.twitch_events.parsing import is_supported
 from chatbot2k.twitch_events.parsing import parse_notification
+from chatbot2k.twitch_events.parsing import parse_stored_event
 from chatbot2k.twitch_events.subscriptions import CHANNEL_EVENT_SUBSCRIPTIONS
 from chatbot2k.twitch_events.subscriptions import wanted_channel_event_subscriptions
 
@@ -324,6 +327,72 @@ def test_a_missing_field_is_an_error() -> None:
 def test_an_unknown_tier_is_an_error() -> None:
     with pytest.raises(InvalidEventError, match="tier"):
         _parse("channel.subscribe", "1", {**_VIEWER_FIELDS, **_BROADCASTER_FIELDS, "tier": "4000", "is_gift": False})
+
+
+def test_every_kind_has_a_supported_subscription() -> None:
+    assert set(SUBSCRIPTION_OF_KIND) == set(TwitchEventKind)
+    assert all(is_supported(*subscription) for subscription in SUBSCRIPTION_OF_KIND.values())
+
+
+@pytest.mark.parametrize(
+    ("subscription_type", "version", "payload"),
+    [
+        ("channel.follow", "2", {**_VIEWER_FIELDS, **_BROADCASTER_FIELDS, "followed_at": "2020-07-15T18:16:11Z"}),
+        (
+            "channel.subscription.message",
+            "1",
+            {
+                **_VIEWER_FIELDS,
+                **_BROADCASTER_FIELDS,
+                "tier": "3000",
+                "message": {"text": "Grüße!", "emotes": None},
+                "cumulative_months": 15,
+                "streak_months": None,
+                "duration_months": 1,
+            },
+        ),
+        (
+            "channel.cheer",
+            "1",
+            {**_ANONYMOUS_FIELDS, **_BROADCASTER_FIELDS, "is_anonymous": True, "message": "Cheer100", "bits": 100},
+        ),
+        ("stream.offline", "1", dict(_BROADCASTER_FIELDS)),
+    ],
+)
+def test_a_stored_event_is_parsed_again(subscription_type: str, version: str, payload: Mapping[str, object]) -> None:
+    event: Final = _parse(subscription_type, version, payload, message_id="stored-1")
+
+    parsed: Final = parse_stored_event(
+        kind=event.kind.value, message_id="stored-1", timestamp=_SENT_AT, raw_payload=event.raw_payload
+    )
+
+    assert parsed == event
+
+
+def test_a_stored_hype_train_comes_back_without_its_contributors() -> None:
+    payload: Final = {
+        **_HYPE_TRAIN_FIELDS,
+        "progress": 40,
+        "goal": 100,
+        "expires_at": "2020-07-15T17:21:03.17106713Z",
+    }
+    stored: Final = json.dumps({key: value for key, value in payload.items() if key != "top_contributions"})
+
+    parsed: Final = parse_stored_event(
+        kind="hype_train_progress", message_id="train-1", timestamp=_SENT_AT, raw_payload=stored
+    )
+
+    assert isinstance(parsed, HypeTrainProgressEvent)
+    assert (parsed.level, parsed.progress, parsed.top_contributions) == (2, 40, ())
+
+
+@pytest.mark.parametrize(
+    ("kind", "raw_payload"),
+    [("unknown", "{}"), ("follow", "not json"), ("follow", "[]"), ("follow", "{}")],
+)
+def test_a_broken_stored_event_is_an_error(kind: str, raw_payload: str) -> None:
+    with pytest.raises(InvalidEventError):
+        parse_stored_event(kind=kind, message_id="broken", timestamp=_SENT_AT, raw_payload=raw_payload)
 
 
 def _offline(message_id: str) -> StreamOfflineEvent:

@@ -1,0 +1,37 @@
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import alert %}
+{% from "components/badges.html" import pill %}
+{#- Content of the replay dialog of the Event Log page (#replay-dialog-panel, #343): asks before an event's scripts run
+    again, since they have real effects. Expects `message_id`, `description`, `kind_label` and `script_names` (the
+    scripts that react to the event's kind now). -#}
+{%- set action = request.app.url_path_for("admin_event_log_replay") -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title break-words" id="replay-dialog-title">Replay this event?</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="event-replay-dialog">
+    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-swap="none"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4">
+        <input type="hidden" name="message_id" value="{{ message_id }}">
+        <p class="font-medium break-words">{{ description }}</p>
+        {%- if script_names %}
+        <p class="text-fg-secondary">These scripts run again, as they are now, with real effects: chat messages are
+            sent and texts are read out on stream.</p>
+        <ul class="flex flex-wrap gap-2" aria-label="Scripts that run">
+            {%- for name in script_names %}<li class="font-mono">{{ pill(name) }}</li>{% endfor %}
+        </ul>
+        <p class="text-small text-fg-secondary">The runs show up with the event, below the earlier ones.</p>
+        {%- else %}
+        {%- call alert("No event script reacts to this kind of event", tone="info") %}
+        <p>Add one for “{{ kind_label }}” on the <a class="link" href="{{ request.app.url_path_for('admin_scripts') }}?trigger=event">Scripts</a>
+            page to replay this event.</p>
+        {%- endcall %}
+        {%- endif %}
+        <div class="dialog-actions">
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {{ button("Replay", variant="primary", type="submit", icon="play", disabled=not script_names,
+                      attrs={"data-testid": "confirm-replay"}) }}
+        </div>
+    </form>
+</div>

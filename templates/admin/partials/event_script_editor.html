@@ -1,9 +1,9 @@
 {% from "components/buttons.html" import button %}
-{% from "components/forms.html" import text_field, textarea_field, checkbox_group %}
+{% from "components/forms.html" import text_field, textarea_field, checkbox_group, select_field, radio_group %}
 {% from "components/overlays.html" import confirm_dialog %}
 {#- Content of the event script sheet (#record-editor-panel, #340): adding (`script_name` is none) or editing. Saving
     closes the sheet and updates the list; problems come back here with inline errors (422). The name can only be set
-    when adding: the script's stores are keyed by it. -#}
+    when adding: the script's stores are keyed by it. The test runs the script for a fake event (#343). -#}
 {%- set editing = script_name is not none -%}
 {%- set action = request.app.url_path_for("update_event_script") if editing
                  else request.app.url_path_for("add_event_script") -%}
@@ -38,7 +38,29 @@
 
         <p class="text-small text-fg-secondary">Events that arrive more than 30 seconds late (e.g. after the bot
             restarted) don't run scripts. The <a class="link" href="{{ request.app.url_path_for('admin_event_log') }}">Event
-            Log</a> shows what the scripts did with each event.</p>
+            Log</a> shows what the scripts did with each event, and can replay an event.</p>
+
+        <fieldset class="flex flex-col gap-4" data-testid="event-script-test">
+            <legend class="mb-2 text-h3">Test</legend>
+            <p class="text-small text-fg-secondary">Run the script above, saved or not, for a fake event. Stored values
+                stay as they are, and the fake event isn't added to the Event Log.</p>
+            <div class="sm:max-w-xs">
+                {{ select_field("test_kind", "Event", event_kinds, selected=test_kind, id="event-test-kind",
+                                attrs={"hx-get": request.app.url_path_for("event_script_test_fields"),
+                                       "hx-trigger": "change", "hx-target": "#event-script-test-fields",
+                                       "hx-swap": "outerHTML", "hx-disabled-elt": "this"}) }}
+            </div>
+            {% include "admin/partials/event_script_test_fields.html" %}
+            {{ radio_group("test_mode", "Where", test_modes, selected="preview",
+                           help="On stream, chat messages are sent and texts are read out for real, e.g. to check an alert in OBS.") }}
+            <div>
+                {{ button("Run test", icon="play",
+                          attrs={"hx-post": request.app.url_path_for("test_event_script"),
+                                 "hx-target": "#event-script-test-result", "hx-swap": "innerHTML",
+                                 "hx-disabled-elt": "this", "data-testid": "event-script-test-button"}) }}
+            </div>
+            <div id="event-script-test-result" aria-live="polite"></div>
+        </fieldset>
 
         <div class="dialog-actions">
             {%- if editing %}

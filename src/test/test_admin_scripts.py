@@ -1,6 +1,7 @@
 """Tests for the admin page "Scripts" (/admin/scripts, #337): the filter by trigger, and adding, editing, testing and
-deleting scripts with a chat command trigger."""
+deleting scripts with a chat command trigger or Twitch event triggers (#340), with tests for fake events (#343)."""
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,13 +24,18 @@ from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.routes import admin
+from chatbot2k.routes import admin_event_log
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
+from chatbot2k.scripting_engine.effects import ChatMessageEffect
+from chatbot2k.scripting_engine.effects import PreviewEffects
+from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.value import NumberValue
+from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
@@ -55,6 +61,8 @@ class _AppState:
         self.review_board = ReviewBoard()
         self.tts_player = RecordingPlayer().player
         self.command_handlers: list[CommandHandler] = []
+        self.config = SimpleNamespace(twitch_channel="streamer")
+        self.event_script_handler = None
 
     def reload_command_handlers(self) -> None:
         self.command_handlers = load_commands(self)  # type: ignore[arg-type]
@@ -404,3 +412,106 @@ def test_deleting_an_event_script_removes_it(client: TestClient, app_state: _App
     assert app_state.database.get_scripts() == []
     assert client.get("/admin/scripts/event/edit?name=alert", headers=_HTMX).status_code == 404
     assert client.post("/admin/scripts/event/delete", data={"name": "alert"}, headers=_HTMX).status_code == 404
+
+
+# --- Tests with fake events (#343) ---
+
+
+class _LiveHandler:
+    """Stands in for the event script handler: its "real" effects are recorded."""
+
+    def __init__(self) -> None:
+        self.effects: list[tuple[str, str, PreviewEffects]] = []
+
+    def live_effects(self, event: TwitchEvent, script_name: str) -> Effects:
+        effects: Final = PreviewEffects()
+        self.effects.append((event.kind.value, script_name, effects))
+        return effects
+
+
+def _test(client: TestClient, **fields: str | list[str]) -> str:
+    response: Final = client.post(
+        "/admin/scripts/event/test",
+        data={"name": "alert", "event_kinds": ["cheer"], "source_code": _ALERT, "test_kind": "cheer"} | fields,
+        headers=_HTMX,
+    )
+    assert response.status_code == 200, response.text
+    return response.text
+
+
+def test_the_editor_offers_the_fields_of_the_first_chosen_kind(client: TestClient) -> None:
+    _add_event_script(client, kinds=("raid", "cheer"))
+
+    editor: Final = client.get("/admin/scripts/event/edit?name=alert", headers=_HTMX)
+
+    assert editor.status_code == 200
+    assert '<option value="cheer" selected>' in editor.text
+    assert re.search(r'name="test_bits"\s+value="100"', editor.text)
+    assert 'name="test_viewers"' not in editor.text
+
+
+def test_choosing_another_kind_loads_its_fields(client: TestClient) -> None:
+    response: Final = client.get("/admin/scripts/event/test-fields?test_kind=resub_message", headers=_HTMX)
+
+    assert response.status_code == 200
+    for name in ("test_user", "test_tier", "test_months", "test_streak_months", "test_duration_months", "test_message"):
+        assert f'name="{name}"' in response.text
+    assert 'name="test_bits"' not in response.text
+    offline: Final = client.get("/admin/scripts/event/test-fields?test_kind=stream_offline", headers=_HTMX)
+    assert "no fields to fill in" in offline.text
+
+
+def test_a_preview_shows_what_would_happen_and_keeps_the_stored_values(
+    client: TestClient, app_state: _AppState
+) -> None:
+    _add_event_script(client, kinds=("cheer",))
+    store: Final = DatabasePersistentStore(app_state.database)
+    store.store_values({StoreKey("alert", "count"): NumberValue(value=41)})
+
+    text: Final = _test(client, test_user="Alice", test_bits="250", test_message="Hi", test_mode="preview")
+
+    entries: Final = find_all_by_test_id(text, "fake-redeem-entry")
+    assert [entry["data-kind"] for entry in entries] == ["event", "chat_message", "store_changes", "finished"]
+    assert "Alice cheered 250 bits" in text
+    assert "Thanks, Alice!" in text
+    assert "41 → 42" in text
+    assert store.read_values({StoreKey("alert", "count")}) == {StoreKey("alert", "count"): NumberValue(value=41)}
+
+
+def test_a_new_script_can_be_tested_before_it_is_saved(client: TestClient, app_state: _AppState) -> None:
+    text: Final = _test(client, name="new-alert", source_code="PRINT 'event_type'();", test_kind="raid")
+
+    assert "TestRaider raided with 25 viewers" in text
+    assert "raid" in text
+    assert app_state.database.get_scripts() == []
+
+
+def test_a_test_reports_problems_with_the_script_and_the_fields(client: TestClient) -> None:
+    text: Final = _test(client, source_code="PRINT 'redeem_input'();", test_bits="lots")
+
+    assert "The test can&#39;t run" in text
+    assert "Script:" in text
+    assert "Bits: enter a whole number." in text
+
+
+def test_on_stream_the_effects_happen_for_real(client: TestClient) -> None:
+    handler: Final = _LiveHandler()
+    client.app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: handler  # type: ignore[attr-defined]
+    _add_event_script(client, kinds=("cheer",))
+
+    text: Final = _test(client, test_user="Alice", test_mode="on_stream")
+
+    assert "What happened" in text, text
+    ((kind, script_name, effects),) = handler.effects
+    assert (kind, script_name) == ("cheer", "alert")
+    assert effects.recorded == [ChatMessageEffect(text="Thanks, Alice!")]
+    assert "The script sent a chat message" in text
+    assert "What happened" in text
+
+
+def test_on_stream_needs_the_running_bot(client: TestClient) -> None:
+    client.app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: None  # type: ignore[attr-defined]
+
+    text: Final = _test(client, test_mode="on_stream")
+
+    assert "The bot isn&#39;t running" in text

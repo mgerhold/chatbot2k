@@ -37,11 +37,20 @@ from chatbot2k.event_script_editing import MAX_NAME_LENGTH
 from chatbot2k.event_script_editing import NEW_EVENT_SCRIPT_SOURCE
 from chatbot2k.event_script_editing import EventScriptError
 from chatbot2k.event_script_editing import EventScriptForm
+from chatbot2k.event_script_editing import default_test_kind
 from chatbot2k.event_script_editing import event_kind_choices
 from chatbot2k.event_script_editing import event_kinds_of
+from chatbot2k.event_scripts import EventScriptHandler
+from chatbot2k.fake_events import FAKE_EVENT_FIELDS
+from chatbot2k.fake_events import MAX_FAKE_MESSAGE_LENGTH
+from chatbot2k.fake_events import MAX_FAKE_USER_LENGTH
+from chatbot2k.fake_events import FakeEventMode
+from chatbot2k.fake_events import fake_event_defaults
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.reward_scripts import RewardScriptService
+from chatbot2k.routes.admin_event_log import BOT_NOT_RUNNING
+from chatbot2k.routes.admin_event_log import get_event_script_handler
 from chatbot2k.routes.admin_reward_scripts import get_reward_script_service
 from chatbot2k.routes.admin_reward_scripts import is_channel_connected
 from chatbot2k.routes.admin_reward_scripts import redemption_cards
@@ -379,9 +388,37 @@ def _event_editor_response(
             "errors": errors or {},
             "event_kinds": event_kind_choices(),
             "max_name_length": MAX_NAME_LENGTH,
+            "test_modes": _TEST_MODES,
+            **_test_fields_context(default_test_kind(form.event_kinds)),
         },
         status_code=422 if errors else 200,
     )
+
+
+# The choices of where a test runs (#343).
+_TEST_MODES: Final = [
+    (FakeEventMode.PREVIEW.value, "Preview: nothing happens on stream or in the chat"),
+    (FakeEventMode.ON_STREAM.value, "On stream: for real"),
+]
+# The prefix of the fake event's fields in the editor's form (`test_months`), next to the script's own fields.
+_TEST_FIELD_PREFIX: Final = "test_"
+
+
+def _test_kind(text: str) -> TwitchEventKind:
+    try:
+        return TwitchEventKind(text)
+    except ValueError:
+        return TwitchEventKind.FOLLOW
+
+
+def _test_fields_context(kind: TwitchEventKind) -> dict[str, object]:
+    return {
+        "test_kind": kind.value,
+        "fields": FAKE_EVENT_FIELDS[kind],
+        "values": fake_event_defaults(kind),
+        "max_user_length": MAX_FAKE_USER_LENGTH,
+        "max_message_length": MAX_FAKE_MESSAGE_LENGTH,
+    }
 
 
 def _event_list_response(request: Request, templates: Jinja2Templates, app_state: AppState, toast: Toast) -> Response:
@@ -488,3 +525,68 @@ async def delete_event_script(
     return _event_list_response(
         request, templates, app_state, Toast(kind=ToastKind.SUCCESS, message=f"{name} deleted.")
     )
+
+
+@router.get("/scripts/event/test-fields", name="event_script_test_fields")
+async def event_script_test_fields(
+    request: Request,
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    test_kind: str = "",
+) -> Response:
+    """The fields of a fake event of the kind, with their defaults (when another kind is chosen in the test)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/event_script_test_fields.html",
+        context=_test_fields_context(_test_kind(test_kind)),
+    )
+
+
+@router.post("/scripts/event/test", name="test_event_script")
+async def test_event_script(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    handler: Annotated[Optional[EventScriptHandler], Depends(get_event_script_handler)],
+    name: _Text = "",
+    event_kinds: _Choices = [],  # noqa: B006 (FastAPI copies the default)
+    source_code: _Text = "",
+    test_kind: _Text = "",
+    test_mode: _Text = "",
+) -> Response:
+    """Runs the editor's script (saved or not) for a fake event (#343): as a preview, or on stream with real effects.
+    Shows what happened."""
+    on_stream: Final = test_mode == FakeEventMode.ON_STREAM
+
+    def result(*, timeline: Optional[list[object]] = None, errors: Optional[list[str]] = None) -> Response:
+        return templates.TemplateResponse(
+            request=request,
+            name="admin/partials/fake_redeem_result.html",
+            context={
+                "timeline": timeline or [],
+                "errors": errors or [],
+                "error_title": "The test can't run",
+                "timeline_label": "What happened" if on_stream else "What would happen",
+            },
+        )
+
+    # The editor sends the name when adding too: a saved script starts from its stored values.
+    script_name: Final = name if name and event_kinds_of(app_state, name) is not None else None
+    if on_stream and handler is None:
+        return result(errors=[BOT_NOT_RUNNING])
+    submitted: Final = await request.form()
+    values: Final = {
+        key.removeprefix(_TEST_FIELD_PREFIX): value
+        for key, value in submitted.multi_items()
+        if key.startswith(_TEST_FIELD_PREFIX) and key not in {"test_kind", "test_mode"} and isinstance(value, str)
+    }
+    outcome: Final = await event_script_editing.run_test(
+        app_state,
+        script_name=script_name,
+        form=_event_form(name, event_kinds, source_code),
+        kind=_test_kind(test_kind),
+        values=values,
+        live_effects=handler.live_effects if on_stream and handler is not None else None,
+    )
+    if outcome and isinstance(outcome[0], str):
+        return result(errors=[str(message) for message in outcome])
+    return result(timeline=list(outcome))

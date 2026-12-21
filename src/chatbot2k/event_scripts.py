@@ -10,7 +10,8 @@ stream. An event is late if Twitch sent it more than `LATE_TOLERANCE` ago, which
 Twitch delivers an event again if it isn't sure that it arrived, also after the bot restarted: deliveries of an event
 that was recorded before never run scripts (most of them don't even reach the dispatcher, see
 `MonitoredStreamsManager`), and a delivery of an event the bot missed carries Twitch's time of the event, so it is late.
-Late events are recorded as "skipped (late)"; they can be run again by hand (#343) with `EventScriptHandler.start`.
+Late events are recorded as "skipped (late)"; they can be run again by hand (#343) with `EventScriptHandler.replay`
+(the Replay button of the Event Log), which records the new runs with the event like the first ones.
 """
 
 import asyncio
@@ -49,6 +50,8 @@ from chatbot2k.twitch_events.cheermotes import fetch_channel_cheermote_prefixes
 from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import TwitchEvent
+from chatbot2k.twitch_events.parsing import InvalidEventError
+from chatbot2k.twitch_events.parsing import parse_stored_event
 from chatbot2k.utils.changes import ChangeSignal
 
 logger: Final = logging.getLogger(__name__)
@@ -71,6 +74,11 @@ class EventScriptsOutcome(StrEnum):
     RAN = "ran"
     # At least one script failed or timed out.
     FAILED = "failed"
+
+
+@final
+class ReplayError(Exception):
+    """The event can't be replayed (the message says why, for the broadcaster)."""
 
 
 @final
@@ -141,6 +149,31 @@ class EventScriptHandler:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return True
+
+    def replay(self, message_id: str) -> bool:
+        """Runs the scripts of a recorded event again, with real effects (#343): the scripts that react to its kind
+        now, whether it was late or not. Returns whether any script reacts to it. Raises `ReplayError`."""
+        record: Final = self._database.get_twitch_event(message_id)
+        if record is None:
+            raise ReplayError("The event isn't in the Event Log anymore.")
+        if record.outcome == EventScriptsOutcome.RUNNING:
+            raise ReplayError("The event's scripts are still running. Wait until they have finished.")
+        try:
+            event: Final = parse_stored_event(
+                kind=record.kind,
+                message_id=record.message_id,
+                timestamp=record.occurred_at.replace(tzinfo=record.occurred_at.tzinfo or UTC),
+                raw_payload=record.raw_payload,
+            )
+        except InvalidEventError as e:
+            raise ReplayError(f"The event can't be read again: {e}") from e
+        logger.info(f"Replaying the Twitch event {message_id} ({record.kind}).")
+        return self.start(event)
+
+    def live_effects(self, event: TwitchEvent, script_name: str) -> Effects:
+        """The real effects (chat messages, TTS) of a run of the script for the event, as the handler's runs get them
+        (e.g. for a test run on stream, `chatbot2k.fake_events`)."""
+        return self._make_effects(event, script_name)
 
     async def wait_until_idle(self) -> None:
         """Waits until the started scripts have finished (for tests)."""

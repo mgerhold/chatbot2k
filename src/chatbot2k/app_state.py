@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from chatbot2k.channel_connection import ChannelConnectionManager
     from chatbot2k.command_handlers.command_handler import CommandHandler
     from chatbot2k.entrance_sounds import EntranceSoundHandler
+    from chatbot2k.event_scripts import EventScriptHandler
     from chatbot2k.models.overlay_event import OverlayEvent
     from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
     from chatbot2k.moderation.reviews import ReviewBoard
@@ -162,6 +163,16 @@ class AppState(ABC):
     @abstractmethod
     def channel_connection(self) -> ChannelConnectionManager:
         """The broadcaster's Twitch channel, connected to the bot's app (for channel point rewards)."""
+
+    @property
+    @abstractmethod
+    def event_script_handler(self) -> Optional[EventScriptHandler]:
+        """Runs the event scripts (e.g. to replay an event, #343). `None` until the bot's main loop has set it (see
+        `chatbot2k.core`)."""
+
+    @event_script_handler.setter
+    @abstractmethod
+    def event_script_handler(self, value: Optional[EventScriptHandler]) -> None: ...
 
     @property
     @abstractmethod

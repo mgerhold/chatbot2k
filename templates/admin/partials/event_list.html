@@ -1,7 +1,9 @@
 {% from "components/badges.html" import pill %}
 {% from "components/feedback.html" import empty_state %}
+{% from "components/buttons.html" import button %}
 {#- The latest Twitch events on the Event Log page, with what the event scripts did with them (#340). Expects `events`
-    and `kind_filter` (none: all kinds). Replaced as a whole by the kind filter and by the live reloads. -#}
+    and `kind_filter` (none: all kinds). Replaced as a whole by the kind filter and by the live reloads. Replay (#343)
+    loads its confirmation into the dialog outside the list (#replay-dialog), which the live reloads leave alone. -#}
 {%- set outcomes = {"skipped (late)": ("Skipped (late)", "warning"), "running": ("Scripts running", None),
                     "ran": ("Scripts ran", "success"), "failed": ("A script failed", "danger")} -%}
 <div id="event-list">
@@ -18,6 +20,11 @@
             <span data-testid="event-outcome" data-outcome="{{ event.outcome }}">{{ pill(label, tone=tone) }}</span>
             {%- endif %}
             <time class="ml-auto text-small text-fg-secondary" datetime="{{ event.occurred_at_iso }}">{{ event.occurred_at }}</time>
+            {{ button("Replay", variant="ghost", icon="play",
+                      attrs={"hx-get": request.app.url_path_for("admin_event_log_replay_dialog") ~ "?message_id=" ~ (event.message_id | urlencode),
+                             "hx-target": "#replay-dialog-panel", "hx-swap": "innerHTML", "data-dialog-open": "replay-dialog",
+                             "aria-haspopup": "dialog", "aria-label": "Replay: " ~ event.description,
+                             "data-testid": "replay-event"}) }}
         </div>
         {%- if event.message %}
         <p class="break-words text-fg-secondary">“{{ event.message }}”</p>

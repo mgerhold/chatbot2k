@@ -22,6 +22,7 @@ from chatbot2k.config import Config
 from chatbot2k.database.engine import Database
 from chatbot2k.dictionary import Dictionary
 from chatbot2k.entrance_sounds import EntranceSoundHandler
+from chatbot2k.event_scripts import EventScriptHandler
 from chatbot2k.meters import MeterRelay
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
@@ -192,6 +193,16 @@ class _MockAppState(AppState):
     @property
     @override
     def soundboard_state_event_queues(self) -> dict[UUID, asyncio.Queue[SoundboardStateEvent]]:
+        raise NotImplementedError
+
+    @property
+    @override
+    def event_script_handler(self) -> Optional[EventScriptHandler]:
+        return None
+
+    @event_script_handler.setter
+    @override
+    def event_script_handler(self, value: Optional[EventScriptHandler]) -> None:
         raise NotImplementedError
 
     @property

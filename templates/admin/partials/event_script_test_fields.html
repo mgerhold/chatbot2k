@@ -1,0 +1,27 @@
+{% from "components/forms.html" import text_field, textarea_field, checkbox, select_field %}
+{#- The fields of a fake event in the event script editor's test (#343): only those of the chosen kind
+    (`chatbot2k.fake_events.FAKE_EVENT_FIELDS`), with their defaults. Replaced when another kind is chosen. Expects
+    `fields`, `values` (name → value as the form sends it) and `max_user_length`/`max_message_length`. -#}
+<div id="event-script-test-fields" class="grid gap-4 sm:grid-cols-2" data-testid="event-script-test-fields">
+    {%- for field in fields %}
+    {%- set name = "test_" ~ field.name -%}
+    {%- set id = "event-test-" ~ field.name | replace("_", "-") -%}
+    {%- set value = values.get(field.name, field.default) -%}
+    {%- if field.input == "text" %}
+    {{ text_field(name, field.label, value=value, id=id, help=field.help,
+                  attrs={"maxlength": max_user_length, "autocomplete": "off"}) }}
+    {%- elif field.input == "textarea" %}
+    {{ textarea_field(name, field.label, value=value, id=id, rows=2, help=field.help, optional=True,
+                      class="sm:col-span-2", attrs={"maxlength": max_message_length, "autocomplete": "off"}) }}
+    {%- elif field.input == "number" %}
+    {{ text_field(name, field.label, value=value, id=id, type="number", help=field.help, optional=field.optional,
+                  attrs={"min": field.minimum, "step": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
+    {%- elif field.input == "checkbox" %}
+    {{ checkbox(name, field.label, checked=value == "on", id=id, help=field.help) }}
+    {%- elif field.input == "choice" %}
+    {{ select_field(name, field.label, field.choices, selected=value, id=id, help=field.help) }}
+    {%- endif %}
+    {%- else %}
+    <p class="text-small text-fg-secondary sm:col-span-2">This kind of event has no fields to fill in.</p>
+    {%- endfor %}
+</div>

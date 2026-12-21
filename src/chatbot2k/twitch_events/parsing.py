@@ -28,6 +28,7 @@ from chatbot2k.twitch_events.models import StreamOfflineEvent
 from chatbot2k.twitch_events.models import StreamOnlineEvent
 from chatbot2k.twitch_events.models import SubscribeEvent
 from chatbot2k.twitch_events.models import TwitchEvent
+from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.twitch_events.models import TwitchUser
 
 
@@ -326,6 +327,23 @@ _PARSERS: Final[Mapping[tuple[str, str], Callable[[_Common], TwitchEvent]]] = {
 }
 
 
+# The subscription type and version each kind of event comes from (to parse a stored payload again, see
+# `parse_stored_event`).
+SUBSCRIPTION_OF_KIND: Final[Mapping[TwitchEventKind, tuple[str, str]]] = {
+    TwitchEventKind.FOLLOW: ("channel.follow", "2"),
+    TwitchEventKind.SUBSCRIBE: ("channel.subscribe", "1"),
+    TwitchEventKind.RESUB_MESSAGE: ("channel.subscription.message", "1"),
+    TwitchEventKind.GIFT_SUBS: ("channel.subscription.gift", "1"),
+    TwitchEventKind.CHEER: ("channel.cheer", "1"),
+    TwitchEventKind.RAID: ("channel.raid", "1"),
+    TwitchEventKind.HYPE_TRAIN_BEGIN: ("channel.hype_train.begin", "2"),
+    TwitchEventKind.HYPE_TRAIN_PROGRESS: ("channel.hype_train.progress", "2"),
+    TwitchEventKind.HYPE_TRAIN_END: ("channel.hype_train.end", "2"),
+    TwitchEventKind.STREAM_ONLINE: ("stream.online", "1"),
+    TwitchEventKind.STREAM_OFFLINE: ("stream.offline", "1"),
+}
+
+
 def is_supported(subscription_type: str, subscription_version: str) -> bool:
     return (subscription_type, subscription_version) in _PARSERS
 
@@ -349,4 +367,26 @@ def parse_notification(
             payload=_Payload(event),
             raw_payload=json.dumps(event, ensure_ascii=False, default=str),
         )
+    )
+
+
+def parse_stored_event(*, kind: str, message_id: str, timestamp: datetime, raw_payload: str) -> TwitchEvent:
+    """The event again from its record in the event log (`TwitchEventRecord`), e.g. to replay it (#343). Hype trains
+    come back without their contributors, which aren't stored. Raises `InvalidEventError`."""
+    try:
+        subscription: Final = SUBSCRIPTION_OF_KIND[TwitchEventKind(kind)]
+    except ValueError as e:
+        raise InvalidEventError(f"Unknown kind of event “{kind}”.") from e
+    try:
+        payload: Final[object] = json.loads(raw_payload)
+    except ValueError as e:
+        raise InvalidEventError("The stored payload isn't JSON.") from e
+    if not isinstance(payload, Mapping):
+        raise InvalidEventError("The stored payload isn't an object.")
+    return parse_notification(
+        subscription_type=subscription[0],
+        subscription_version=subscription[1],
+        message_id=message_id,
+        timestamp=timestamp,
+        event=cast(Mapping[str, object], payload),
     )

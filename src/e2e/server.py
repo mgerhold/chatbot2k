@@ -42,6 +42,9 @@ from chatbot2k.dependencies import get_authenticated_viewer
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_moderator_user
+from chatbot2k.event_log import EventLog
+from chatbot2k.event_scripts import EventScriptHandler
+from chatbot2k.event_scripts import create_event_script_handler
 from chatbot2k.meters import MeterRelay
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
@@ -238,6 +241,23 @@ class E2EAppState:
         self.twitch_event_changes = ChangeSignal()
         # The level meters of the mixer, from the overlays to the admin pages.
         self.meter_relay = MeterRelay()
+        # Runs the event scripts for replays and test runs on stream (#343); `None`: the bot isn't running. Tests set
+        # one with `use_event_script_handler`.
+        self.event_script_handler: Optional[EventScriptHandler] = None
+        # The chat messages the event scripts sent "for real".
+        self.sent_chat_messages: list[str] = []
+
+    def use_event_script_handler(self) -> None:
+        """Lets replays and test runs on stream run, with chat messages recorded in `sent_chat_messages`."""
+
+        async def send_chat_message(text: str) -> None:
+            self.sent_chat_messages.append(text)
+
+        self.event_script_handler = create_event_script_handler(
+            self,  # type: ignore[arg-type]
+            event_log=EventLog(database=self.database, changes=self.twitch_event_changes),
+            send_chat_message=send_chat_message,
+        )
 
     def reset(self, database: Database) -> None:
         self.database = database
@@ -263,6 +283,8 @@ class E2EAppState:
         self.twitch_event_changes = ChangeSignal()
         self.overlay_version = None
         self.meter_relay = MeterRelay()
+        self.event_script_handler = None
+        self.sent_chat_messages = []
 
     def reconnect_overlays(self) -> None:
         """Ends the event streams of the connected overlays, as a restart of the server would; they reconnect."""

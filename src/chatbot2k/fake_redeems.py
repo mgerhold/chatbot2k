@@ -86,12 +86,18 @@ class EntryKind(StrEnum):
     REDEEMED = "redeemed"
     # A test run of a chat command script (see `chatbot2k.command_scripts`): the command as sent.
     COMMAND = "command"
+    # A fake Twitch event for an event script (see `chatbot2k.fake_events`): what happened.
+    EVENT = "event"
     TEXT_CHECK = "text_check"
     HELD = "held"
     CHAT_MESSAGE = "chat_message"
     TTS = "tts"
     MODERATOR_REVIEW = "moderator_review"
     STORE_CHANGES = "store_changes"
+    # What an event script printed (event scripts don't send it to the chat).
+    OUTPUT = "output"
+    # An event script ran without an error.
+    FINISHED = "finished"
     ERROR = "error"
     FULFILLED = "fulfilled"
     REFUNDED = "refunded"
