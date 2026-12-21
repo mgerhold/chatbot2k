@@ -1,5 +1,5 @@
-"""End-to-end tests for the admin page "Event Log" (#339): the latest Twitch events, filtered by kind, and new events
-appearing without reloading the page."""
+"""End-to-end tests for the admin page "Event Log" (#339): the latest Twitch events, filtered by kind, new events
+appearing without reloading the page, and replays (#343)."""
 
 import asyncio
 from collections.abc import Callable
@@ -13,10 +13,15 @@ from playwright.sync_api import expect
 
 from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.event_log import record_of_event
+from chatbot2k.scripting_engine.compiler import CompileError
+from chatbot2k.scripting_engine.compiler import compile_script
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import FollowEvent
 from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.twitch_events.models import TwitchUser
+from chatbot2k.twitch_events.parsing import parse_notification
+from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from e2e.helpers import assert_accessible
 from e2e.server import E2EAppState
 
@@ -138,3 +143,67 @@ def test_the_event_scripts_outcome_is_shown(page: Page, e2e_state: E2EAppState) 
     expect(runs.first).to_contain_text("Output: Thanks, Viewer!")
     expect(runs.last).to_contain_text("broken failed in line 2")
     assert_accessible(page)
+
+
+_REPLAY_ALERT: Final = "PRINT 'chat_send'('Welcome, ' + 'event_user'() + '!');\nPRINT 'done';"
+
+
+@pytest.mark.usefixtures("data")
+def test_a_late_event_is_replayed_after_confirming(page: Page, e2e_state: E2EAppState) -> None:
+    e2e_state.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
+    assert e2e_state.server_loop is not None
+    compiled = asyncio.run_coroutine_threadsafe(
+        compile_script("welcome", _REPLAY_ALERT, TriggerKind.EVENT, e2e_state),  # type: ignore[arg-type]
+        e2e_state.server_loop,
+    ).result(timeout=5)
+    assert not isinstance(compiled, CompileError)
+    e2e_state.database.add_event_script(
+        name="welcome",
+        source_code=_REPLAY_ALERT,
+        script_json=compiled.script_json,
+        stores=compiled.stores,
+        event_kinds=["follow"],
+    )
+    follow = parse_notification(
+        subscription_type="channel.follow",
+        subscription_version="2",
+        message_id="follow-late",
+        timestamp=_AT,
+        event={
+            "user_id": _VIEWER.user_id,
+            "user_login": _VIEWER.login,
+            "user_name": _VIEWER.display_name,
+            "broadcaster_user_id": _BROADCASTER.user_id,
+            "broadcaster_user_login": _BROADCASTER.login,
+            "broadcaster_user_name": _BROADCASTER.display_name,
+            "followed_at": _AT.isoformat(),
+        },
+    )
+
+    def record_late() -> None:
+        e2e_state.database.add_twitch_event(record_of_event(follow))
+        e2e_state.database.set_twitch_event_outcome("follow-late", "skipped (late)")
+        e2e_state.twitch_event_changes.notify()
+
+    _in_server(e2e_state, record_late)
+    e2e_state.use_event_script_handler()
+    page.goto("/admin/event-log")
+    event = page.get_by_test_id("event")
+    expect(event.get_by_test_id("event-outcome")).to_have_text("Skipped (late)")
+
+    # Cancelling runs nothing.
+    event.get_by_role("button", name="Replay: Viewer followed").click()
+    dialog = page.get_by_role("dialog", name="Replay this event?")
+    expect(dialog).to_contain_text("welcome")
+    expect(dialog).to_contain_text("real effects")
+    assert_accessible(page)
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog).to_be_hidden()
+    assert e2e_state.sent_chat_messages == []
+
+    event.get_by_role("button", name="Replay: Viewer followed").click()
+    dialog.get_by_role("button", name="Replay").click()
+    expect(page.get_by_role("status").filter(has_text="Replaying the event")).to_be_visible()
+    expect(event.get_by_test_id("event-outcome")).to_have_text("Scripts ran")
+    expect(event.get_by_test_id("event-script-run")).to_contain_text("Output: done")
+    assert e2e_state.sent_chat_messages == ["Welcome, Viewer!"]

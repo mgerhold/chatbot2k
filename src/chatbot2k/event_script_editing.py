@@ -1,23 +1,34 @@
-"""Scripts with Twitch event triggers, as the Scripts page adds, edits and deletes them (#340). They run when an event
-of one of their kinds comes in (see `chatbot2k.event_scripts`).
+"""Scripts with Twitch event triggers, as the Scripts page adds, edits, tests and deletes them (#340). They run when an
+event of one of their kinds comes in (see `chatbot2k.event_scripts`). The editor tests them with fake events (#343, see
+`chatbot2k.fake_events`).
 
 The broadcaster names an event script when adding it. The name can't be changed afterwards: the script's stores are
 keyed by it, and other scripts call it by it (`'!sub-alert'()`).
 """
 
 import re
+from collections.abc import Callable
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 from typing import Optional
 from typing import final
 
 from chatbot2k.app_state import AppState
+from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.database.tables import Script
 from chatbot2k.event_log import KIND_LABELS
+from chatbot2k.fake_events import FakeEventBusyError
+from chatbot2k.fake_events import FakeEventError
+from chatbot2k.fake_events import make_fake_event
+from chatbot2k.fake_events import run_fake_event
+from chatbot2k.fake_redeems import TimelineEntry
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import carry_over_store_values
 from chatbot2k.scripting_engine.compiler import compile_script
+from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.twitch_events.models import TwitchEventKind
 
 # The longest name the editor accepts.
@@ -57,6 +68,11 @@ class EventScriptError(Exception):
 def event_kind_choices() -> list[tuple[str, str]]:
     """The kinds of events a script can react to: (value, label), as the editor lists them."""
     return [(kind.value, label) for kind, label in KIND_LABELS.items()]
+
+
+def default_test_kind(event_kinds: tuple[str, ...]) -> TwitchEventKind:
+    """The kind of fake event the test starts with: the first chosen kind (in the editor's order), or follows."""
+    return next((kind for kind in KIND_LABELS if kind.value in event_kinds), TwitchEventKind.FOLLOW)
 
 
 def event_kinds_of(app_state: AppState, script_name: str) -> Optional[list[str]]:
@@ -151,3 +167,45 @@ def delete(app_state: AppState, script_name: str) -> None:
     `KeyError`."""
     if not app_state.database.remove_triggers(script_name, TriggerKind.EVENT):
         raise KeyError(script_name)
+
+
+async def run_test(
+    app_state: AppState,
+    *,
+    script_name: Optional[str],
+    form: EventScriptForm,
+    kind: TwitchEventKind,
+    values: Mapping[str, str],
+    live_effects: Optional[Callable[[TwitchEvent, str], Effects]] = None,
+) -> list[TimelineEntry] | list[str]:
+    """Runs the editor's script (saved or not) for a fake event of the kind with the entered fields (`values`, see
+    `FAKE_EVENT_FIELDS`), and returns what happened, or the problems that keep it from running. With `live_effects`
+    (the effects of a run of the named script for the event), it runs on stream; otherwise it is a preview. Stored
+    values don't change either way."""
+    name: Final = script_name or form.name.strip() or "new"
+    compiled: Final = await compile_script(name, form.source_code, _trigger_kinds(app_state, script_name), app_state)
+    errors: Final[list[str]] = []
+    if isinstance(compiled, CompileError):
+        errors.extend(f"Script: {message}" for message in compiled.messages)
+    event: Optional[TwitchEvent] = None
+    try:
+        event = make_fake_event(kind, values, broadcaster_login=app_state.config.twitch_channel)
+    except FakeEventError as e:
+        errors.extend(e.errors)
+    if errors or isinstance(compiled, CompileError) or event is None:
+        return errors
+    stores: Final[list[ScriptStoreData]] = (
+        compiled.stores
+        if script_name is None
+        else carry_over_store_values(app_state.database.get_script_stores(script_name), compiled)
+    )
+    try:
+        return await run_fake_event(
+            app_state,
+            compiled=compiled,
+            stores=stores,
+            event=event,
+            live_effects=None if live_effects is None else live_effects(event, name),
+        )
+    except FakeEventBusyError as e:
+        return [str(e)]

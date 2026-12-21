@@ -1,5 +1,6 @@
 """Admin page "Event Log" (#339): the latest Twitch events of the channel (follows, subs, cheers, raids, ...), filtered
-by kind, updated live, with what the event scripts did with them (#340).
+by kind, updated live, with what the event scripts did with them (#340). Each event can be replayed (#343): its scripts
+run again, with real effects, after the broadcaster confirmed it.
 
 Included in the admin router, so only the broadcaster can open it. The events are recorded by `chatbot2k.event_log`.
 """
@@ -12,7 +13,10 @@ from typing import Optional
 from babel.dates import format_datetime
 from fastapi import APIRouter
 from fastapi import Depends
+from fastapi import Form
+from fastapi import HTTPException
 from starlette.requests import Request
+from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.responses import StreamingResponse
 from starlette.templating import Jinja2Templates
@@ -26,17 +30,33 @@ from chatbot2k.event_log import EVENT_RETENTION_DAYS
 from chatbot2k.event_log import KIND_LABELS
 from chatbot2k.event_log import describe
 from chatbot2k.event_log import kind_label
+from chatbot2k.event_scripts import EventScriptHandler
+from chatbot2k.event_scripts import ReplayError
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminEventLogContext
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import EventScriptRunCard
 from chatbot2k.types.template_contexts import TwitchEventCard
+from chatbot2k.utils.htmx import HX_RESWAP_HEADER
+from chatbot2k.utils.htmx import Toast
+from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import close_dialogs
+from chatbot2k.utils.htmx import htmx_error_response
+from chatbot2k.utils.htmx import is_htmx_request
+from chatbot2k.utils.htmx import trigger_toast
 from chatbot2k.utils.server_sent_events import change_events
 
 router: Final = APIRouter(prefix="/event-log")
 
 # How many of the latest events the page shows.
 RECENT_EVENTS: Final = 50
+# Why replays (and test runs on stream) aren't possible without the bot's main loop.
+BOT_NOT_RUNNING: Final = "The bot isn't running, so the event scripts can't run. Try again in a moment."
+
+
+def get_event_script_handler(app_state: Annotated[AppState, Depends(get_app_state)]) -> Optional[EventScriptHandler]:
+    """The handler that runs the event scripts (`None` until the bot's main loop has started)."""
+    return app_state.event_script_handler
 
 
 def _kind_filter(kind: str) -> Optional[str]:
@@ -124,3 +144,59 @@ async def admin_event_log_changes(
 ) -> StreamingResponse:
     """Server-sent events: "changed" whenever an event is recorded or deleted."""
     return change_events(request, app_state, [app_state.twitch_event_changes])
+
+
+@router.get("/replay", name="admin_event_log_replay_dialog")
+async def admin_event_log_replay_dialog(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    message_id: str,
+) -> Response:
+    """The content of the confirmation dialog for replaying an event: what happened, and which scripts would run."""
+    record: Final = app_state.database.get_twitch_event(message_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="The event isn't in the Event Log anymore.")
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/event_replay_dialog.html",
+        context={
+            "message_id": record.message_id,
+            "description": describe(record),
+            "kind_label": kind_label(record.kind),
+            "script_names": [
+                event_script.script.name for event_script in app_state.database.get_event_scripts(record.kind)
+            ],
+        },
+    )
+
+
+@router.post("/replay", name="admin_event_log_replay")
+async def admin_event_log_replay(
+    request: Request,
+    handler: Annotated[Optional[EventScriptHandler], Depends(get_event_script_handler)],
+    message_id: Annotated[str, Form()] = "",
+) -> Response:
+    """Runs the event's scripts again, with real effects (#343). The runs show up in the list like the first ones."""
+    if handler is None:
+        return _replay_failed(request, BOT_NOT_RUNNING, status_code=503)
+    try:
+        started: Final = handler.replay(message_id)
+    except ReplayError as e:
+        return _replay_failed(request, str(e), status_code=409)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_event_log"), status_code=303)
+    response: Final = Response(status_code=200, headers={HX_RESWAP_HEADER: "none"})
+    close_dialogs(response)
+    return trigger_toast(
+        response,
+        Toast(kind=ToastKind.SUCCESS, message="Replaying the event: its scripts are running.")
+        if started
+        else Toast(kind=ToastKind.INFO, message="No event script reacts to this kind of event."),
+    )
+
+
+def _replay_failed(request: Request, message: str, *, status_code: int) -> Response:
+    if not is_htmx_request(request):
+        raise HTTPException(status_code=status_code, detail=message)
+    return htmx_error_response(message, status_code=status_code)

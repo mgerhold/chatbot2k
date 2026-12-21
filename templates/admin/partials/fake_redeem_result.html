@@ -1,9 +1,10 @@
 {% from "components/feedback.html" import alert %}
 {% from "components/icons.html" import icon %}
 {% from "components/media.html" import clip_player %}
-{#- The result of a fake redeem in the reward script editor (#302), or of a test run in the chat command script editor:
-    what would happen, in order, or why the test couldn't run (`errors`; `error_title`). -#}
-{%- set icons = {"redeemed": "gift", "command": "code", "text_check": "shield", "held": "clock", "chat_message": "inbox", "tts": "volume",
+{#- The result of a fake redeem in the reward script editor (#302), of a test run in the chat command script editor, or
+    of a fake event in the event script editor (#343): what would happen (or happened, on stream), in order, or why the
+    test couldn't run (`errors`; `error_title`). -#}
+{%- set icons = {"redeemed": "gift", "command": "code", "event": "bell", "output": "code", "finished": "check", "text_check": "shield", "held": "clock", "chat_message": "inbox", "tts": "volume",
                  "moderator_review": "user", "store_changes": "code", "error": "alert", "fulfilled": "check",
                  "refunded": "x"} -%}
 {%- set tones = {"neutral": "text-fg-secondary", "success": "text-success", "warning": "text-warning",
@@ -16,7 +17,7 @@
     </ul>
     {%- endcall %}
     {%- else %}
-    <ol class="flex flex-col gap-3" aria-label="What would happen">
+    <ol class="flex flex-col gap-3" aria-label="{{ timeline_label if timeline_label is defined else 'What would happen' }}">
         {%- for entry in timeline %}
         <li class="flex gap-3" data-testid="fake-redeem-entry" data-kind="{{ entry.kind }}">
             <span class="mt-0.5 shrink-0 {{ tones[entry.tone] }}">{{ icon(icons[entry.kind], size="sm") }}</span>

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING
 from typing import Final
+from typing import Optional
 from typing import final
 from typing import override
 from uuid import UUID
@@ -40,11 +42,15 @@ from chatbot2k.types.commands import Command
 from chatbot2k.types.commands import ReloadBroadcastersCommand
 from chatbot2k.utils.changes import ChangeSignal
 
+if TYPE_CHECKING:
+    from chatbot2k.event_scripts import EventScriptHandler
+
 
 @final
 class Globals(AppState):
     def __init__(self) -> None:
         self._is_soundboard_enabled = True
+        self._event_script_handler: Optional[EventScriptHandler] = None
         self._config: Final = Config()
         self._database: Final = Database(self.config.database_file, echo=False)
         self._monitored_channels_changed: Final = asyncio.Event()
@@ -159,6 +165,16 @@ class Globals(AppState):
     @override
     def twitch_events(self) -> TwitchEventDispatcher:
         return self._twitch_events
+
+    @property
+    @override
+    def event_script_handler(self) -> Optional[EventScriptHandler]:
+        return self._event_script_handler
+
+    @event_script_handler.setter
+    @override
+    def event_script_handler(self, value: Optional[EventScriptHandler]) -> None:
+        self._event_script_handler = value
 
     @property
     @override

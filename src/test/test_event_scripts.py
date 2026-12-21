@@ -25,6 +25,7 @@ from chatbot2k.event_scripts import INTERRUPTED_ERROR
 from chatbot2k.event_scripts import LATE_TOLERANCE
 from chatbot2k.event_scripts import EventScriptHandler
 from chatbot2k.event_scripts import EventScriptsOutcome
+from chatbot2k.event_scripts import ReplayError
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.moderation.checks import TermMatch
 from chatbot2k.moderation.text_moderation import add_term
@@ -65,6 +66,7 @@ from chatbot2k.twitch_events.models import SubscribeEvent
 from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.twitch_events.models import TwitchUser
+from chatbot2k.twitch_events.parsing import parse_notification
 from chatbot2k.utils.changes import ChangeSignal
 from test.mock_store import MockStore
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
@@ -671,3 +673,88 @@ async def test_a_cheer_message_loses_the_default_cheermotes_if_getting_the_prefi
 
     assert setup.chat("cheer-1", "cheer-alert") == ["[hi myprefix10]|Cheer100 Kappa5 hi myprefix10"]
     assert setup.outcome("cheer-1") == EventScriptsOutcome.RAN
+
+
+# --- Replays from the Event Log (#343) ---
+
+
+def _parsed_follow(message_id: str = "follow-1", *, at: datetime = _NOW) -> TwitchEvent:
+    """A follow with Twitch's payload, as the event log stores it (replays parse it again)."""
+    return parse_notification(
+        subscription_type="channel.follow",
+        subscription_version="2",
+        message_id=message_id,
+        timestamp=at,
+        event={
+            "user_id": _VIEWER.user_id,
+            "user_login": _VIEWER.login,
+            "user_name": _VIEWER.display_name,
+            "broadcaster_user_id": _BROADCASTER.user_id,
+            "broadcaster_user_login": _BROADCASTER.login,
+            "broadcaster_user_name": _BROADCASTER.display_name,
+            "followed_at": at.isoformat(),
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_late_event_can_be_replayed(setup: _Setup) -> None:
+    await setup.add(
+        "alert", "PRINT 'chat_send'('Welcome, ' + 'event_user'() + '!'); PRINT 'done';", TwitchEventKind.FOLLOW
+    )
+    setup.now = _LATER
+    await setup.handler.handle(_parsed_follow())
+    assert setup.outcome("follow-1") == EventScriptsOutcome.SKIPPED_LATE
+
+    assert setup.handler.replay("follow-1")
+    await setup.handler.wait_until_idle()
+
+    assert setup.chat("follow-1", "alert") == ["Welcome, Cool_Viewer!"]
+    assert setup.outcome("follow-1") == EventScriptsOutcome.RAN
+    assert [(run.script_name, run.output) for run in setup.runs("follow-1")] == [("alert", "done")]
+
+
+@pytest.mark.asyncio
+async def test_a_replay_adds_runs_with_the_scripts_as_they_are_now(setup: _Setup) -> None:
+    await setup.add("alert", "PRINT 'first';", TwitchEventKind.FOLLOW)
+    await setup.handler.handle(_parsed_follow())
+    await setup.handler.wait_until_idle()
+    await setup.add("counter", "PRINT 'second';", TwitchEventKind.FOLLOW)
+
+    assert setup.handler.replay("follow-1")
+    await setup.handler.wait_until_idle()
+
+    assert sorted((run.script_name, run.output) for run in setup.runs("follow-1")) == [
+        ("alert", "first"),
+        ("alert", "first"),
+        ("counter", "second"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_replay_without_scripts_runs_nothing(setup: _Setup) -> None:
+    await setup.handler.handle(_parsed_follow())
+
+    assert not setup.handler.replay("follow-1")
+    assert setup.outcome("follow-1") is None
+
+
+@pytest.mark.asyncio
+async def test_events_that_are_missing_running_or_unreadable_are_not_replayed(setup: _Setup) -> None:
+    await setup.add("alert", "PRINT 'x';", TwitchEventKind.FOLLOW)
+    with pytest.raises(ReplayError, match="isn't in the Event Log"):
+        setup.handler.replay("unknown")
+
+    setup.release.clear()
+    await setup.add("waits", "PRINT 'other'();", TwitchEventKind.FOLLOW)
+    await setup.handler.handle(_parsed_follow())
+    with pytest.raises(ReplayError, match="still running"):
+        setup.handler.replay("follow-1")
+    setup.release.set()
+    await setup.handler.wait_until_idle()
+
+    # Stored without Twitch's payload.
+    await setup.handler.handle(_follow("follow-2"))
+    await setup.handler.wait_until_idle()
+    with pytest.raises(ReplayError, match="can't be read again"):
+        setup.handler.replay("follow-2")
