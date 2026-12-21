@@ -66,5 +66,12 @@ clean with the AudioWorklet.
   `ScriptProcessorNode`. That runs on the page's main thread and drops out in OBS (audible artifacts in tests 6–8). The
   test's description line says which one runs and why. The real overlay is served over https, so it would use the
   worklet.
+- **Crackles heard while testing are OBS's audio monitoring, not the page.** Results on 2026-12-21 (OBS 33.0.3):
+  - Recordings were clean, including the start of each sound, while the monitored sound crackled now and then, and
+    especially at the first sound after a pause, whatever the route.
+  - Part of it was a sample rate mismatch: the monitoring device ran at 44.1 kHz, OBS at 48 kHz.
+  - The startup crackle remained at 48 kHz, so it's OBS re-syncing its monitoring buffer.
+  - The "Keep the audio output running" switch (digital silence or −120 dBFS noise) didn't change it.
+  - To judge audio quality, listen to a recording, not to the monitoring.
 - `captureStream()` delivers the element's audio before its own volume. Test 2 shows −6 dBFS on the page's input meter
   even though the element plays at 0.25. Meters fed from it have to multiply in the volume themselves.
