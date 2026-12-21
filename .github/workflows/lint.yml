@@ -62,6 +62,9 @@ jobs:
       - name: Build frontend assets
         run: npm run build
 
+      - name: Build the PixiJS spike page (tools/pixi-obs-test, not committed)
+        run: npm run build:pixi-obs-test
+
       - name: Check committed assets are up to date
         run: |
           if [ -n "$(git status --porcelain -- static)" ]; then
