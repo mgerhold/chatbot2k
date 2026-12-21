@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1"/>
     <meta name="color-scheme" content="dark"/>
     <meta name="overlay-version" content="{{ overlay_version }}"/>
+    <!-- The URL contains the overlay's secret key (#345): never send it along to other sites. -->
+    <meta name="referrer" content="no-referrer"/>
     <title>Overlay</title>
     <style>
         html, body { margin:0; height:100%; background:transparent; }
@@ -19,12 +21,43 @@
           object-fit: contain;      /* keep entire frame visible with letterboxing */
         }
         .hidden { display:none; }
+        /* The renderer's canvas (frontend/overlay/), centred and letterboxed to 16:9. */
+        #stage {
+          position: fixed;
+          inset: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          pointer-events: none;
+        }
+        /* The Stage page's preview: a checkerboard shows what's transparent. */
+        body.preview {
+          background: repeating-conic-gradient(#2a2631 0% 25%, #1d1a22 0% 50%) 50% / 32px 32px;
+        }
     </style>
 </head>
 <body>
+<div id="stage"></div>
+<script src="{{ asset_url('js/overlay.bundle.js') }}"></script>
 
 <script>
     (() => {
+      // ---- Key and mode (#345, #346) ----
+      // The page's URL carries the overlay's secret key (`?key=...`); every request to the server sends it along.
+      // `?preview=1` is the Stage page's preview: it renders, but plays no sound and doesn't count as an overlay.
+      const PARAMS = new URLSearchParams(location.search);
+      const OVERLAY_KEY = PARAMS.get("key") || "";
+      const IS_PREVIEW = ["1", "true"].includes(PARAMS.get("preview"));
+      if (IS_PREVIEW) document.body.classList.add("preview");
+
+      function overlayUrl(path, extra = {}) {
+        const url = new URL(path, location.href);
+        url.search = "";
+        url.searchParams.set("key", OVERLAY_KEY);
+        for (const [name, value] of Object.entries(extra)) url.searchParams.set(name, value);
+        return url;
+      }
+
       const AUDIO_EXT = /\.(mp3|wav|ogg|flac|aac|m4a)(\?|$)/i;
       const VIDEO_EXT = /\.(mp4|webm|mov|mkv|m4v)(\?|$)/i;
 
@@ -51,7 +84,9 @@
       // A channel strip is: input gain -> effect slots (the limiter) -> fader (volume, mute, solo) -> level meter.
       // The master strip has no input gain. The admin pages change the strips live (`mixer` events, also sent when the
       // overlay connects), with short ramps instead of steps. The test tone of the mixer plays through the same strips.
-      // The Stage (#346) will insert a gain per layer before the channel strip (see `channelInput`).
+      // Layers (#346): a sound on a layer goes through the layer's gain first (its volume; off while it's muted or hidden):
+      //   media element -> clip gain -> layer gain -> channel strip -> master strip. One gain node per layer and kind
+      //   (`channelInput`). Which layer a sound plays on depends on its kind (the `stage_layers` message's routes).
       //
       // Solo: while any channel is soloed, the others are silent (the master never is). Mute wins over solo.
       //
@@ -74,6 +109,23 @@
 
       function clamp01(value) {
         return Math.max(0.0, Math.min(1.0, value));
+      }
+
+      // The layers (`stage_layers`): id -> layer, and kind -> layer id.
+      const layerState = { layers: new Map(), routes: {} };
+      // "<layer id>:<kind>" -> { node: GainNode, layerId }
+      const layerInputs = new Map();
+
+      function layerGain(layerId) {
+        if (layerId == null) return 1.0;
+        const layer = layerState.layers.get(layerId);
+        if (!layer) return 1.0; // A deleted layer: its sounds play on no layer.
+        return layer.is_muted || !layer.is_visible ? 0.0 : clamp01(layer.volume);
+      }
+
+      function routeOf(kind) {
+        const layerId = layerState.routes[kind];
+        return layerId == null ? null : layerId;
       }
 
       function channelState(channel) {
@@ -135,15 +187,26 @@
         }
       }
 
-      // Where a sound of this kind enters the mixer. (With layers: the layer's gain node, which feeds the strip.)
-      function channelInput(kind) {
+      // Where a sound of this kind enters the mixer: the channel strip, or on a layer the layer's gain node, which feeds
+      // the strip.
+      function channelInput(kind, layerId = null) {
         const strip = strips.get(kind) || createStrip(kind, strips.get("master").input);
-        return strip.input;
+        if (layerId == null) return strip.input;
+        const id = `${layerId}:${kind}`;
+        let input = layerInputs.get(id);
+        if (!input) {
+          input = { node: audioContext.createGain(), layerId };
+          input.node.gain.value = layerGain(layerId);
+          input.node.connect(strip.input);
+          layerInputs.set(id, input);
+        }
+        return input.node;
       }
 
       // Routes a media element through the mixer, or (while the audio context isn't running) sets its volume directly.
-      // Returns a function that disconnects it again.
-      function connectToMixer(el, kind, clipVolume) {
+      // `layerId`: the layer it plays on (by default the one its kind is routed to). Returns a function that
+      // disconnects it again.
+      function connectToMixer(el, kind, clipVolume, layerId = routeOf(kind)) {
         const ctx = getAudioContext();
         if (ctx && ctx.state === "running") {
           try {
@@ -152,9 +215,9 @@
             const clipGain = ctx.createGain();
             clipGain.gain.value = clamp01(clipVolume);
             source.connect(clipGain);
-            clipGain.connect(channelInput(kind));
+            clipGain.connect(channelInput(kind, layerId));
             el.volume = 1.0;
-            const entry = { el, kind, clipGain };
+            const entry = { el, kind, clipGain, layerId };
             routedMedia.add(entry);
             return () => {
               routedMedia.delete(entry);
@@ -162,7 +225,7 @@
             };
           } catch {}
         }
-        const entry = { el, kind, clipVolume };
+        const entry = { el, kind, clipVolume, layerId };
         unroutedMedia.add(entry);
         applyMediaVolume(entry);
         return () => unroutedMedia.delete(entry);
@@ -171,7 +234,8 @@
       // (Without the graph there are no effects, and nothing plays louder than at full volume.)
       function applyMediaVolume(entry) {
         entry.el.volume = clamp01(
-          faderGain("master") * inputGain(entry.kind) * faderGain(entry.kind) * clamp01(entry.clipVolume)
+          faderGain("master") * inputGain(entry.kind) * faderGain(entry.kind) * layerGain(entry.layerId) *
+            clamp01(entry.clipVolume)
         );
       }
 
@@ -202,8 +266,19 @@
         for (const entry of unroutedMedia) applyMediaVolume(entry);
       }
 
+      // The layers changed (or the overlay connected): new gains for the sounds on them, live.
+      function applyLayerAudio(state) {
+        layerState.layers = new Map((state.layers || []).map((layer) => [layer.id, layer]));
+        layerState.routes = state.sound_routes || {};
+        if (audioContext) {
+          for (const input of layerInputs.values()) setGain(input.node, layerGain(input.layerId));
+        }
+        for (const entry of unroutedMedia) applyMediaVolume(entry);
+      }
+
       // A short tone through the channel ("Test" button in the mixer). "master" plays straight into the master strip.
       function playTestTone(channel) {
+        if (IS_PREVIEW) return;
         const ctx = getAudioContext();
         if (!ctx) return;
         const play = () => {
@@ -369,7 +444,7 @@
       }
 
       function connectMeterSocket() {
-        const url = new URL("overlay/meters", window.location.href);
+        const url = overlayUrl("overlay/meters");
         url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
         let socket;
         try {
@@ -402,8 +477,12 @@
         // The gain of a channel's fader (with mute and solo), and of its input gain.
         gain: (channel) => (strips.has(channel) ? targetOf(strips.get(channel).fader) : null),
         inputGain: (channel) => (strips.has(channel) ? targetOf(strips.get(channel).input) : null),
-        // The media playing through the graph now, as `{ kind, clipGain }`.
-        routedMedia: () => [...routedMedia].map((entry) => ({ kind: entry.kind, clipGain: entry.clipGain.gain.value })),
+        // The media playing through the graph now, as `{ kind, clipGain, layerId }`.
+        routedMedia: () =>
+          [...routedMedia].map((entry) => ({ kind: entry.kind, clipGain: entry.clipGain.gain.value, layerId: entry.layerId })),
+        // The gain of a layer's node for a kind of sound (null if no sound of that kind played on it yet).
+        layerGain: (layerId, kind) =>
+          layerInputs.has(`${layerId}:${kind}`) ? targetOf(layerInputs.get(`${layerId}:${kind}`).node) : null,
         // The media playing without the graph (audio context not running), as `{ kind, volume }`.
         mediaVolumes: () => [...unroutedMedia].map((entry) => ({ kind: entry.kind, volume: entry.el.volume })),
         // Whether the level meters run (and why not), and whether they're connected to the server.
@@ -436,6 +515,7 @@
       }
 
       function playClip(url, volume, kind) {
+        if (IS_PREVIEW) return;
         const key = canonicalKey(url);
         const existing = playing.get(key);
 
@@ -502,6 +582,7 @@
       let stopCurrentTts = null;
 
       function enqueueTts(url, volume) {
+        if (IS_PREVIEW) return;
         ttsQueue.push({ url, volume });
         if (!ttsPlaying) playNextTts();
       }
@@ -585,6 +666,47 @@
       // Read-only, for the end-to-end tests and for debugging.
       window.overlayVersion = { page: PAGE_VERSION, isReloadPending: () => reloadPending };
 
+      // ---- Renderer (#346, #347: frontend/overlay/, PixiJS) ----
+      // Messages for the renderer wait until it has started (`stageReady`), in the order they came. If no renderer
+      // starts, the overlay tells the server ("rendering unavailable" on the Stage page); sounds still play.
+      let clientId = null;
+      let stage = null;
+      const stageReady = (
+        window.StageRenderer
+          ? window.StageRenderer.start({ host: document.getElementById("stage"), preview: IS_PREVIEW })
+          : Promise.resolve({ renderer: null, error: "The renderer's script didn't load." })
+      )
+        .catch((error) => ({ renderer: null, error: String((error && error.message) || error) }))
+        .then((started) => {
+          stage = started;
+          if (!started.renderer) console.warn(`Overlay: rendering unavailable (${started.error}).`);
+          reportStatus();
+          return started;
+        });
+
+      function withStage(apply) {
+        stageReady.then((started) => {
+          if (started.renderer) apply(started);
+        }).catch((error) => console.warn("Overlay:", error));
+      }
+
+      // Tells the server what this overlay renders with (once per connection, when both are known).
+      function reportStatus() {
+        if (!clientId || !stage) return;
+        fetch(overlayUrl("overlay/status"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ client: clientId, renderer: stage.renderer || "unavailable", error: stage.error }),
+        }).catch(() => {});
+      }
+
+      // Read-only, for the end-to-end tests and for debugging.
+      window.overlayStage = {
+        isPreview: IS_PREVIEW,
+        status: () => ({ renderer: stage ? stage.renderer : null, error: stage ? stage.error : null, clientId }),
+        layers: () => (stage && stage.layers ? stage.layers.state : null),
+      };
+
       // ---- SSE hookup with auto-reconnect ----
       let eventSource = null;
       const RECONNECT_DELAY = 5000; // 5 seconds
@@ -595,7 +717,7 @@
           eventSource = null;
         }
 
-        eventSource = new EventSource('overlay/events');
+        eventSource = new EventSource(overlayUrl("overlay/events", IS_PREVIEW ? { preview: "true" } : {}));
         
         eventSource.onopen = () => {
           console.log('SSE connected');
@@ -606,6 +728,12 @@
             const data = JSON.parse(ev.data);
             if (data && typeof data.overlay_version === "string") {
               reloadForVersion(data.overlay_version);
+            } else if (data && typeof data.overlay_client === "string") {
+              clientId = data.overlay_client;
+              reportStatus();
+            } else if (data && data.stage_layers && typeof data.stage_layers === "object") {
+              applyLayerAudio(data.stage_layers);
+              withStage((started) => started.applyLayers(data.stage_layers));
             } else if (data && data.mixer && typeof data.mixer === "object") {
               applyMixer(data.mixer);
             } else if (data && typeof data.mixer_test === "string") {
@@ -631,9 +759,11 @@
       }
 
       connect();
-      // In OBS the audio context runs right away; in a normal browser only after the page was clicked.
-      resumeAudio();
-      for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, resumeAudio);
+      if (!IS_PREVIEW) {
+        // In OBS the audio context runs right away; in a normal browser only after the page was clicked.
+        resumeAudio();
+        for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, resumeAudio);
+      }
     })();
 </script>
 </body>

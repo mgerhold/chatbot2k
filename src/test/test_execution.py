@@ -57,6 +57,7 @@ from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.scripting_engine.types.value import NumberValue
 from chatbot2k.scripting_engine.types.value import StringValue
 from chatbot2k.scripting_engine.types.value import Value
+from chatbot2k.stage.hub import StageHub
 from chatbot2k.translations_manager import TranslationsManager
 from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.player import TtsPlayer
@@ -102,6 +103,7 @@ class _MockAppState(AppState):
         self._database = database
         self._tts_player: Final = tts_player
         self._review_board: Final = ReviewBoard()
+        self._stage: Final = StageHub()
 
     @property
     @override
@@ -136,6 +138,11 @@ class _MockAppState(AppState):
     @override
     def meter_relay(self) -> MeterRelay:
         raise NotImplementedError
+
+    @property
+    @override
+    def stage(self) -> StageHub:
+        return self._stage
 
     @property
     @override

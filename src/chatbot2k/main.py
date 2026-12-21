@@ -46,8 +46,11 @@ from chatbot2k.types.template_contexts import ErrorContext
 from chatbot2k.utils.htmx import HX_REDIRECT_HEADER
 from chatbot2k.utils.htmx import htmx_error_response
 from chatbot2k.utils.htmx import is_htmx_request
+from chatbot2k.utils.log_redaction import install_log_redaction
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+# The overlay's URLs contain its secret key: keep it out of the request logs.
+install_log_redaction()
 
 
 logger: Final = logging.getLogger(__name__)

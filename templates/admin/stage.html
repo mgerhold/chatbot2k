@@ -1,0 +1,49 @@
+{% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+
+{#- The Stage page (#346): the overlay URL (with its secret key) and the OBS setup, the connected overlays, a live
+    preview, and the layers with their sound routes. The mixer, and later the assets, alerts and widgets, belong here
+    too (see "More for the overlay"). -#}
+
+{% block title %}{{ bot_name }} — Stage{% endblock %}
+
+{% block dashboard_content %}
+<div class="flex flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Broadcaster / Live</p>
+        <h1 class="text-h1 lg:text-display">Stage</h1>
+        <p class="text-fg-secondary">Everything the overlay shows and plays. One browser source in OBS shows every
+            layer; show, hide and order the layers here (scripts can do it, too).</p>
+    </header>
+
+    {#- Reloaded whenever an overlay connects, disconnects or reports its renderer (frontend/components/live-reload.js). -#}
+    <div id="stage-status" data-testid="stage-status-live" data-live-reload
+         data-events-url="{{ request.app.url_path_for('admin_stage_status_changes') }}"
+         hx-get="{{ request.app.url_path_for('admin_stage_status') }}" hx-trigger="live-reload" hx-swap="innerHTML">
+        {% include "admin/partials/stage_status.html" %}
+    </div>
+
+    <div id="stage-overlay-url">
+        {% include "admin/partials/stage_overlay_url.html" %}
+    </div>
+
+    <div id="stage-layers">
+        {% include "admin/partials/stage_layers.html" %}
+    </div>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="stage-more-heading">
+        <h2 class="text-h3" id="stage-more-heading">More for the overlay</h2>
+        <ul class="flex flex-col gap-2 text-fg-secondary">
+            <li class="flex items-center gap-2">{{ icon("sliders", size="sm") }}
+                <span><a class="link" href="{{ request.app.url_path_for('admin_mixer') }}">Audio Mixer</a>: the volume of
+                    each kind of sound, and of the master. A layer's volume applies before its sound's channel.</span></li>
+            <li class="flex items-center gap-2">{{ icon("upload", size="sm") }}
+                <span>Assets: images, GIFs, videos and sounds of your own (planned).</span></li>
+            <li class="flex items-center gap-2">{{ icon("bell", size="sm") }}
+                <span>Alerts: edit alert templates and preview them with test events (planned).</span></li>
+            <li class="flex items-center gap-2">{{ icon("layers", size="sm") }}
+                <span>Widgets: counters and goals on a layer (planned).</span></li>
+        </ul>
+    </section>
+</div>
+{% endblock %}

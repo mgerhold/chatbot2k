@@ -8,6 +8,7 @@ from greenery import Pattern  # type: ignore[reportMissingTypeStubs]
 from sqlalchemy import Column
 from sqlalchemy import Float
 from sqlalchemy import ForeignKey
+from sqlalchemy import Integer
 from sqlalchemy import String
 from sqlalchemy import text
 from sqlmodel import Field
@@ -595,3 +596,32 @@ class TwitchEventDailyStatistic(SQLModel, table=True):
     bits: int = 0
     gift_subs: int = 0
     raid_viewers: int = 0
+
+
+@final
+class StageLayer(SQLModel, table=True):
+    """A layer of the Stage (#346): a plane of the overlay that shows elements (alerts, widgets) and plays sounds. The
+    layers are drawn in the order of `position` (0 at the bottom). See `chatbot2k.stage.layers`."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = Field(unique=True)
+    position: int
+    is_visible: bool = True
+    # The layer's gain for its sounds, as linear gain (0.0 is off, 1.0 is 0 dB). It applies before the sound's mixer
+    # channel: clip x layer -> channel strip -> master.
+    volume: float = 1.0
+    is_muted: bool = False
+
+
+@final
+class StageSoundRoute(SQLModel, table=True):
+    """Which layer a kind of sound (and, for alerts, the elements) goes to (#346). A kind without a row plays on no
+    layer: straight into its mixer channel, always audible (elements: above every layer, always visible)."""
+
+    # A `SoundKind` value, e.g. "tts".
+    sound_kind: str = Field(primary_key=True)
+    layer_id: int = Field(
+        sa_column=Column(
+            "layer_id", Integer, ForeignKey("stagelayer.id", ondelete="CASCADE"), nullable=False, index=True
+        )
+    )
