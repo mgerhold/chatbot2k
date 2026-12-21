@@ -79,7 +79,7 @@
     {{ button("Increase " ~ name ~ " volume" if name else "Increase volume", variant="secondary", icon="plus",
               icon_only=True, attrs={"data-volume-step": "1"}) }}
     <p class="volume-control-status" data-volume-status role="status" aria-live="polite" hidden>
-        {{ icon("check", size="sm") }}<span data-volume-status-text></span>
+        {{ icon("alert", size="sm") }}<span data-volume-status-text></span>
     </p>
 </div>
 {%- endmacro %}

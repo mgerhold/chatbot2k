@@ -82,7 +82,6 @@ def test_mixer_card_saves_volume_and_mute(page: Page, e2e_state: E2EAppState) ->
     expect(tts_slider).to_have_value("0")
     expect(tts).to_contain_text("0.0 dB")
     tts_slider.fill("-6")
-    expect(tts.get_by_role("status")).to_contain_text("Saved")
     expect(tts).to_contain_text("−6.0 dB")
     _wait_for_saved(e2e_state, MixerChannel.TTS, MixerChannelState(volume=fader_gain(-6.0)))
 

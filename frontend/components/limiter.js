@@ -75,6 +75,8 @@ function renderSlider(slider) {
 }
 
 function renderState(section, enabled) {
+    // (Shows or hides the limiter's meters in the summary.)
+    section.dataset.enabled = String(enabled);
     const state = section.querySelector("[data-limiter-state]");
     if (state) {
         state.dataset.state = enabled ? "on" : "off";

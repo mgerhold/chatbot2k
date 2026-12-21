@@ -304,15 +304,19 @@ function saveContinuously(control, volume) {
     })();
 }
 
+// Only a failed save is shown: the slider itself shows the new volume, and the saves while dragging would make a
+// "Saving…"/"Saved" line flicker (and shift the layout).
 function setVolumeStatus(control, state, text) {
     const status = control.querySelector("[data-volume-status]");
     if (!status) {
         return;
     }
+    if (state !== "error") {
+        status.hidden = true;
+        return;
+    }
     status.dataset.state = state;
     status.querySelector("[data-volume-status-text]").textContent = text;
-    status.querySelector("use")?.setAttribute("href", `/static/icons.svg#${state === "saved" ? "check" : state === "error" ? "alert" : "spin"}`);
-    status.querySelector(".icon")?.classList.toggle("icon-spin", state === "saving");
     status.hidden = false;
 }
 
