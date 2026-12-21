@@ -1,10 +1,10 @@
 """The audio mixer (#318): a volume (0–100 %) and a mute switch per kind of sound that plays on the overlay, plus a
 master channel.
 
-The overlay mixes the sound itself (see `templates/overlay.html`): the effective volume of a sound is master × kind ×
-clip (only soundboard clips have a volume of their own), and it sets that as the volume of the media element. It doesn't
-use Web Audio gain nodes for media, because with "Control audio via OBS", OBS takes the audio of media elements
-directly and skips them. The Stage (#346) will multiply in a volume per layer as well.
+The overlay mixes the sound itself (Web Audio API, see `templates/overlay.html`): every sound plays through the gain
+of its kind, which feeds the master gain. The effective volume of a sound is master × kind × clip (only soundboard
+clips have a volume of their own). The Stage (#346) will add a gain per layer between the kind and the master. This
+works in OBS with "Control audio via OBS" (#345); an overlay that seems to ignore the mixer is an old page (#382).
 
 The settings are saved in the database. Every change is sent to the connected overlays at once (`MixerEvent`), so it
 also changes sounds that are playing; an overlay that (re)connects gets the current state first.
