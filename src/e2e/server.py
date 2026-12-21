@@ -140,10 +140,17 @@ def _channel_connection(database: Database, oauth: E2ETwitchOAuth) -> ChannelCon
 
 @final
 class _SilentTtsEngine(TtsEngine):
-    """A short silence for every text, so that the browser has real audio to play."""
+    """A short silence for every text, so that the browser has real audio to play. A test can hold the synthesis
+    back (`is_released.clear()`) to see what the pages show while it takes long, like the real engine does."""
+
+    def __init__(self) -> None:
+        self.is_released: Final = threading.Event()
+        self.is_released.set()
 
     @override
     async def synthesize(self, text: str, language: TtsLanguage) -> SynthesizedAudio:
+        while not self.is_released.is_set():
+            await asyncio.sleep(0.02)
         sample_rate: Final = 16_000
         duration_seconds: Final = 0.5
         return SynthesizedAudio(
@@ -159,13 +166,11 @@ class _EnglishDetector(LanguageDetector):
         return TtsLanguage.ENGLISH
 
 
-def _tts_player(audio_store: TtsAudioStore) -> TtsPlayer:
+def _tts_player(engine: TtsEngine, audio_store: TtsAudioStore) -> TtsPlayer:
     async def publish(event: TtsOverlayEvent) -> None:
         pass
 
-    return TtsPlayer(
-        engine=_SilentTtsEngine(), language_detector=_EnglishDetector(), audio_store=audio_store, publish=publish
-    )
+    return TtsPlayer(engine=engine, language_detector=_EnglishDetector(), audio_store=audio_store, publish=publish)
 
 
 @final
@@ -221,7 +226,8 @@ class E2EAppState:
         self.overlay_version: Optional[str] = None
         self.tts_audio_store = TtsAudioStore()
         # Synthesizes silence instead of speech (e.g. for fake redeems); nothing reads its queue out.
-        self.tts_player = _tts_player(self.tts_audio_store)
+        self.tts_engine = _SilentTtsEngine()
+        self.tts_player = _tts_player(self.tts_engine, self.tts_audio_store)
         # The server's event loop, for handing events to the overlay from the test thread.
         self.server_loop: Optional[asyncio.AbstractEventLoop] = None
         # Redemptions waiting for a moderator (the review page).
@@ -250,7 +256,8 @@ class E2EAppState:
         self.command_queue = asyncio.Queue()
         self.discord_text_channels = ["general", "stream-alerts"]
         self.tts_audio_store = TtsAudioStore()
-        self.tts_player = _tts_player(self.tts_audio_store)
+        self.tts_engine = _SilentTtsEngine()
+        self.tts_player = _tts_player(self.tts_engine, self.tts_audio_store)
         self.review_board = ReviewBoard()
         self.redemption_changes = ChangeSignal()
         self.twitch_event_changes = ChangeSignal()

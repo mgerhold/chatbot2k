@@ -125,6 +125,13 @@
         }
     }
 
+    /* Reduced motion: the spinner stands still (a partial ring still reads as "working"). */
+    @media (prefers-reduced-motion: reduce) {
+        .icon-spin {
+            animation: none;
+        }
+    }
+
     /* ------------------------------------------------------------------ Buttons */
 
     .btn {
@@ -2126,6 +2133,20 @@
     .strip-key:focus-visible {
         outline: 2px solid var(--cb-focus);
         outline-offset: 2px;
+    }
+
+    /* Test button: a spinner instead of the play icon while the server prepares the test sound. */
+    .strip-key-test .strip-key-spinner,
+    .strip-key-test[aria-busy="true"] .strip-key-icon {
+        display: none;
+    }
+
+    .strip-key-test[aria-busy="true"] .strip-key-spinner {
+        display: block;
+    }
+
+    .strip-key-test[aria-busy="true"] {
+        cursor: progress;
     }
 
     .strip-key-mute[aria-pressed="true"] {
