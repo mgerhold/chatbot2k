@@ -15,6 +15,13 @@ from e2e.helpers import assert_accessible
 from e2e.helpers import tone_wav
 from e2e.server import E2EAppState
 
+_NO_LEVELS: Final = " ".join(
+    [
+        "The overlay sends no levels, so the meters (and whether the limiters run) can't be shown. It needs https",
+        "(or localhost) and a connection that allows WebSockets, and in a normal browser a click on the page.",
+    ]
+)
+
 # (dB) The overlay measures the browser's playback, resampled and in blocks.
 _TOLERANCE: Final = 1.5
 
@@ -84,9 +91,7 @@ def test_an_overlay_that_sends_no_levels_is_reported(page: Page, e2e_state: E2EA
 
     page.goto("/admin/")
 
-    expect(page.get_by_test_id("meter-status")).to_have_text(
-        "The overlay sends no levels. It needs https (or localhost), and in a normal browser a click on the page."
-    )
+    expect(page.get_by_test_id("meter-status")).to_have_text(_NO_LEVELS)
 
 
 def test_a_limiter_switched_on_keeps_a_loud_channel_below_its_ceiling(page: Page, e2e_state: E2EAppState) -> None:
@@ -133,13 +138,45 @@ def test_a_limiter_switched_on_keeps_a_loud_channel_below_its_ceiling(page: Page
     assert tts_limiter.ceiling_db == -12.0
 
 
-def test_a_limiter_the_overlay_cant_run_is_reported(page: Page, e2e_state: E2EAppState) -> None:
-    e2e_state.database.store_limiter_setting(
-        LimiterSetting(
-            channel="master", is_enabled=True, ceiling_db=-1.0, input_gain_db=0.0, release_ms=100.0, lookahead_ms=5.0
-        )
-    )
-    # Not clicked: the audio context stays suspended, so the overlay runs no limiters (as without a secure context).
+_LIMITER_ON: Final = LimiterSetting(
+    channel="master", is_enabled=True, ceiling_db=-1.0, input_gain_db=0.0, release_ms=100.0, lookahead_ms=5.0
+)
+
+# Makes the overlay page an old one, without limiters: the worklet's "limiter" processor does nothing and reports
+# nothing (as an overlay that hasn't reloaded since the limiters were deployed).
+_WITHOUT_LIMITERS: Final = """
+const OriginalNode = window.AudioWorkletNode;
+window.AudioWorkletNode = class extends OriginalNode {
+  constructor(context, name, options) {
+    super(context, name === "limiter" ? "level-meter" : name, options);
+    if (name === "limiter") {
+      const port = this.port;
+      Object.defineProperty(this, "port", { value: { postMessage() {}, set onmessage(handler) {} } });
+      port.onmessage = () => {};
+    }
+  }
+};
+"""
+
+
+def test_a_limiter_the_overlay_doesnt_run_is_reported(page: Page, e2e_state: E2EAppState) -> None:
+    e2e_state.database.store_limiter_setting(_LIMITER_ON)
+    overlay = page.context.new_page()
+    overlay.add_init_script(_WITHOUT_LIMITERS)
+    _open_overlay(overlay, e2e_state)
+    page.bring_to_front()
+
+    page.goto("/admin/")
+    limiter = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="master"]'))
+    limiter.get_by_text("Limiter", exact=True).click()
+
+    expect(limiter.get_by_test_id("limiter-inactive")).to_be_visible()
+
+
+def test_without_levels_the_limiters_arent_called_inactive(page: Page, e2e_state: E2EAppState) -> None:
+    # The overlay may run the limiter without being able to send levels (e.g. a proxy that blocks WebSockets): the
+    # status line says that the card can't know.
+    e2e_state.database.store_limiter_setting(_LIMITER_ON)
     overlay = page.context.new_page()
     _open_overlay(overlay, e2e_state, click=False)
     page.bring_to_front()
@@ -148,4 +185,6 @@ def test_a_limiter_the_overlay_cant_run_is_reported(page: Page, e2e_state: E2EAp
     limiter = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="master"]'))
     limiter.get_by_text("Limiter", exact=True).click()
 
-    expect(limiter.get_by_test_id("limiter-inactive")).to_be_visible()
+    expect(page.get_by_test_id("meter-status")).to_contain_text("whether the limiters run")
+    page.wait_for_timeout(1500)
+    expect(limiter.get_by_test_id("limiter-inactive")).to_be_hidden()

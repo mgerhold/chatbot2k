@@ -41,8 +41,7 @@
         {{ switch("is_enabled", "Limiter on", checked=limiter.is_enabled, id=id ~ "-enabled",
                   attrs={"data-limiter-enabled": "", "aria-label": "Limiter for " ~ channel.label}) }}
         <p class="text-small text-warning" data-limiter-inactive data-testid="limiter-inactive" role="status" hidden>
-            Limiter inactive: the overlay can't run it (it needs https or localhost, and in a normal browser a click on
-            the page).</p>
+            Limiter inactive: the overlay doesn't run it. Reload the overlay page (e.g. in OBS).</p>
         <p class="text-small text-danger" data-limiter-error role="alert" hidden></p>
         {{ setting_slider("ceiling_db", "Ceiling", limiter.ceiling_db, -30, 0, 0.5, "dBFS", id ~ "-ceiling") }}
         {{ setting_slider("input_gain_db", "Input gain", limiter.input_gain_db, 0, 12, 0.5, "dB", id ~ "-input-gain") }}

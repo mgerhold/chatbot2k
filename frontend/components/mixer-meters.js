@@ -19,7 +19,10 @@ function statusText(snapshot) {
         return "No overlay connected: meters need the overlay running (OBS).";
     }
     if (!snapshot.is_metering) {
-        return "The overlay sends no levels. It needs https (or localhost), and in a normal browser a click on the page.";
+        return (
+            "The overlay sends no levels, so the meters (and whether the limiters run) can't be shown. It needs https " +
+            "(or localhost) and a connection that allows WebSockets, and in a normal browser a click on the page."
+        );
     }
     if (snapshot.overlays > 1) {
         return `${snapshot.overlays} overlays connected; the meters show one of them.`;
@@ -104,9 +107,10 @@ function initMeterCard(card) {
             limiter.heldMax = max;
             limiter.heldAt = now;
         }
-        // On, but not running on the overlay (for more than a moment: a limiter just switched on reports shortly).
+        // On, but the overlay, which does send levels, doesn't run it (for more than a moment: a limiter just switched
+        // on reports shortly). An overlay that sends no levels at all may still run it: the status line covers that.
         const isEnabled = limiter.section.querySelector("[data-limiter-enabled]")?.checked;
-        const isInactive = Boolean(isEnabled) && snapshot.overlays > 0 && !reading;
+        const isInactive = Boolean(isEnabled) && snapshot.is_metering && !reading;
         limiter.inactiveSince = isInactive ? (limiter.inactiveSince ?? now) : null;
         const note = limiter.section.querySelector("[data-limiter-inactive]");
         const showNote = limiter.inactiveSince !== null && now - limiter.inactiveSince > INACTIVE_AFTER_MS;
