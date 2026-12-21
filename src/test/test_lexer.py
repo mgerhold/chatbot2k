@@ -18,7 +18,7 @@ def test_tokenize_can_analyze_all_token_types() -> None:
     source: Final = (
         r";=+-*%/()STORE PRINT some_identifier_123 'my string 🐍\'quoted\'\ntext on second line' 3.14 "
         + "LET PARAMS,$!:?true false== != < <= > >= ..= ..< and or not#[]string number bool list for as yeet "
-        + "fold with if split join sort PERMISSION ."
+        + "fold with if split join sort PERMISSION . { } IF ELSE WHILE BREAK CONTINUE"
     )
     tokens: Final = _tokenize_source(source)
 
@@ -233,9 +233,37 @@ def test_tokenize_can_analyze_all_token_types() -> None:
     assert tokens[51].source_location == SourceLocation(source, offset=229, length=1)
     assert tokens[51].source_location.lexeme == "."
 
-    assert tokens[52].type == TokenType.END_OF_INPUT
-    assert tokens[52].source_location == SourceLocation(source, offset=230, length=1)
-    assert tokens[52].source_location.lexeme == ""
+    assert tokens[52].type == TokenType.LEFT_CURLY_BRACKET
+    assert tokens[52].source_location == SourceLocation(source, offset=231, length=1)
+    assert tokens[52].source_location.lexeme == "{"
+
+    assert tokens[53].type == TokenType.RIGHT_CURLY_BRACKET
+    assert tokens[53].source_location == SourceLocation(source, offset=233, length=1)
+    assert tokens[53].source_location.lexeme == "}"
+
+    assert tokens[54].type == TokenType.IF_BLOCK
+    assert tokens[54].source_location == SourceLocation(source, offset=235, length=2)
+    assert tokens[54].source_location.lexeme == "IF"
+
+    assert tokens[55].type == TokenType.ELSE
+    assert tokens[55].source_location == SourceLocation(source, offset=238, length=4)
+    assert tokens[55].source_location.lexeme == "ELSE"
+
+    assert tokens[56].type == TokenType.WHILE
+    assert tokens[56].source_location == SourceLocation(source, offset=243, length=5)
+    assert tokens[56].source_location.lexeme == "WHILE"
+
+    assert tokens[57].type == TokenType.BREAK
+    assert tokens[57].source_location == SourceLocation(source, offset=249, length=5)
+    assert tokens[57].source_location.lexeme == "BREAK"
+
+    assert tokens[58].type == TokenType.CONTINUE
+    assert tokens[58].source_location == SourceLocation(source, offset=255, length=8)
+    assert tokens[58].source_location.lexeme == "CONTINUE"
+
+    assert tokens[59].type == TokenType.END_OF_INPUT
+    assert tokens[59].source_location == SourceLocation(source, offset=263, length=1)
+    assert tokens[59].source_location.lexeme == ""
 
 
 def test_invalid_escape_sequence_raises() -> None:

@@ -1,6 +1,7 @@
 """Static checks of scripts, run before a script is saved."""
 
 from collections.abc import Iterable
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Final
 from typing import Optional
@@ -34,10 +35,14 @@ from chatbot2k.scripting_engine.types.expressions import TernaryOperationExpress
 from chatbot2k.scripting_engine.types.expressions import UnaryOperationExpression
 from chatbot2k.scripting_engine.types.expressions import VariableIdentifierExpression
 from chatbot2k.scripting_engine.types.statements import AssignmentStatement
+from chatbot2k.scripting_engine.types.statements import BreakStatement
 from chatbot2k.scripting_engine.types.statements import CallStatement
+from chatbot2k.scripting_engine.types.statements import ContinueStatement
+from chatbot2k.scripting_engine.types.statements import IfStatement
 from chatbot2k.scripting_engine.types.statements import PrintStatement
 from chatbot2k.scripting_engine.types.statements import Statement
 from chatbot2k.scripting_engine.types.statements import VariableDefinitionStatement
+from chatbot2k.scripting_engine.types.statements import WhileStatement
 
 # The former name of `TriggerKind`, from when a script had exactly one kind.
 ScriptKind = TriggerKind
@@ -92,8 +97,7 @@ def check_script(script: Script, triggers: TriggerKind | Iterable[TriggerKind]) 
             f"The initial value of store '{store.name}' must not call '{name}'." for name in sorted(store_calls)
         )
     unknown_fields: Final = set[str]()
-    for statement in script.statements:
-        expression = _statement_expression(statement)
+    for expression in _expressions(script.statements):
         restricted_calls.update(_called_functions(expression) & FUNCTION_TRIGGER_KINDS.keys())
         unknown_fields.update(_literal_event_fields(expression) - EVENT_FIELDS.keys())
 
@@ -129,19 +133,21 @@ def reads_text_out(script: Script) -> bool:
     """Whether the script calls 'tts_say' (by its literal name), i.e. whether its reward is a TTS reward, which is
     paused while TTS is off. A call with a computed name isn't seen here, but reads nothing out while TTS is off
     either: 'tts_say' then returns 'skipped'."""
-    return any("tts_say" in _called_functions(_statement_expression(statement)) for statement in script.statements)
+    return any("tts_say" in _called_functions(expression) for expression in _expressions(script.statements))
+
+
+@final
+class _DecisionInLoopError(Exception):
+    """A decision that could run any number of times. The message names the kind of loop."""
 
 
 def _check_decisions(script: Script) -> list[str]:
-    count = _NONE
-    for statement in script.statements:
-        expression = _statement_expression(statement)
-        if _contains_decision_in_loop(expression):
-            return [
-                f"{_DECISION_FUNCTIONS_TEXT} must not be called inside 'for', 'fold' or 'sort', "
-                + "since a reward script must decide exactly once."
-            ]
-        count = count.then(_count_decisions(expression))
+    try:
+        count: Final = _count_block_decisions(script.statements)
+    except _DecisionInLoopError as e:
+        return [
+            f"{_DECISION_FUNCTIONS_TEXT} must not be called inside {e}, since a reward script must decide exactly once."
+        ]
     if count.maximum == 0:
         return [f"A reward script must call {_DECISION_FUNCTIONS_TEXT}."]
     problems: Final[list[str]] = []
@@ -158,7 +164,46 @@ def _check_decisions(script: Script) -> list[str]:
     return problems
 
 
-def _statement_expression(statement: Statement) -> Expression:
+def _count_block_decisions(statements: Iterable[Statement]) -> _DecisionCount:
+    """How often the statements decide, one after the other. Raises `_DecisionInLoopError`."""
+    count = _NONE
+    for statement in statements:
+        count = count.then(_count_statement_decisions(statement))
+    return count
+
+
+def _count_statement_decisions(statement: Statement) -> _DecisionCount:
+    match statement:
+        case IfStatement(condition=condition, then_body=then_body, else_body=else_body):
+            # Without `ELSE`, the other path decides nothing. An `ELSE IF` is an `IF` inside the `ELSE`.
+            otherwise: Final = _NONE if else_body is None else _count_block_decisions(else_body)
+            return _count_expression_decisions(condition).then(_count_block_decisions(then_body).either(otherwise))
+        case WhileStatement(condition=condition, body=body):
+            if any(
+                _called_functions(expression) & REDEMPTION_DECISION_FUNCTIONS
+                for expression in [
+                    condition,
+                    *_expressions(body),
+                ]
+            ):
+                raise _DecisionInLoopError("'WHILE'")
+            return _NONE
+        case BreakStatement() | ContinueStatement():
+            # Only inside `WHILE`, which must not decide anyway.
+            return _NONE
+        case PrintStatement() | AssignmentStatement() | VariableDefinitionStatement() | CallStatement():
+            return _count_expression_decisions(_statement_expression(statement))
+
+
+def _count_expression_decisions(expression: Expression) -> _DecisionCount:
+    if _contains_decision_in_loop(expression):
+        raise _DecisionInLoopError("'for', 'fold' or 'sort'")
+    return _count_decisions(expression)
+
+
+def _statement_expression(
+    statement: PrintStatement | AssignmentStatement | VariableDefinitionStatement | CallStatement,
+) -> Expression:
     match statement:
         case PrintStatement(argument=expression):
             return expression
@@ -168,6 +213,23 @@ def _statement_expression(statement: Statement) -> Expression:
             return expression
         case CallStatement(call=expression):
             return expression
+
+
+def _expressions(statements: Iterable[Statement]) -> Iterator[Expression]:
+    """The expressions of the statements, also those inside blocks (conditions included)."""
+    for statement in statements:
+        match statement:
+            case IfStatement(condition=condition, then_body=then_body, else_body=else_body):
+                yield condition
+                yield from _expressions(then_body)
+                yield from _expressions(else_body or [])
+            case WhileStatement(condition=condition, body=body):
+                yield condition
+                yield from _expressions(body)
+            case BreakStatement() | ContinueStatement():
+                pass
+            case PrintStatement() | AssignmentStatement() | VariableDefinitionStatement() | CallStatement():
+                yield _statement_expression(statement)
 
 
 def _children(expression: Expression) -> list[Expression]:
