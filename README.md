@@ -132,6 +132,13 @@ uv run pytest src/e2e
 Add `--headed --slowmo 300` to watch them, or `--tracing retain-on-failure` to get a trace of failed tests in
 `test-results/` (open it with `uv run playwright show-trace <trace.zip>`).
 
+To see how the scripting engine copes with many concurrent scripts (event loop lag), run the benchmark in
+[`tools/script-bench/`](tools/script-bench/README.md):
+
+```bash
+uv run python tools/script-bench/bench.py
+```
+
 ### Database Migrations
 
 The project uses Alembic for database migrations:
@@ -654,6 +661,26 @@ the text being read out or remove a waiting one: its `'tts_say'` returns `'skipp
 above refunds). The buttons act on exactly the text they belong to, so the stream delay doesn't matter: if the text has
 ended meanwhile, nothing is skipped. That's also why there is no chat command for skipping. The page has the TTS switch
 as well.
+
+### Limits
+
+Many scripts can run at the same time without slowing down the rest of the bot (chat, TTS, overlay):
+
+- **Time limit** (General Settings, default 30 s): the time a script runs by itself. Waiting for effects (e.g. for
+  `'tts_say'` to be played, or for a moderator) has its own limit of 15 minutes.
+- **Steps** (General Settings, default 200,000): a script run, together with the scripts it calls and the code it runs
+  with `!`, may take this many steps. A step is a statement, an iteration of a list comprehension or `fold`, a
+  comparison of `sort` with a custom comparison, an element of a list that a range, `+` on lists or the default `sort`
+  creates, and the statements of called scripts. A script that takes more steps (e.g. a very large list) stops with an
+  error. Unlike the time limit, the number of steps doesn't depend on how busy the bot is.
+- **Call depth:** scripts may call each other (or run code with `!`) at most 32 levels deep, so that an endless
+  recursion stops with a clear error.
+- **Taking turns:** every 20 steps a running script lets the rest of the bot run, so a long loop doesn't block it.
+- **Running at the same time:** at most 3 script runs compute at the same time; further runs wait for their turn
+  (first come, first served). A script that waits for an effect (e.g. for its TTS) doesn't count, since waiting costs
+  nothing. Waiting for a turn counts as waiting, not against the time limit.
+
+These values were tuned with the benchmark in [`tools/script-bench/`](tools/script-bench/README.md).
 
 ---
 

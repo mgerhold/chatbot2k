@@ -1,4 +1,3 @@
-import asyncio
 import logging
 from typing import Annotated
 from typing import Final
@@ -64,7 +63,8 @@ class Script(BaseModel):
     ) -> Optional[str]:
         """
         Runs the script. Prefer `chatbot2k.scripting_engine.runner.run_script()`, which also enforces
-        the time limits.
+        the time limits and the concurrency cap. The steps, the call depth and the waiting time count against
+        `environment.budget`.
         """
         arity: Final = len(self.parameters)
         if len(arguments) != arity:
@@ -86,12 +86,14 @@ class Script(BaseModel):
             environment=environment,
         )
         trace: Final = environment.trace
-        for statement in self.statements:
-            if trace is not None:
-                trace.record(self.name, statement.line)
-            await asyncio.sleep(0.0)
-            if (result := await statement.execute(execution_context)) is not None:
-                output = result if output is None else f"{output}{result}"
+        budget: Final = environment.budget
+        with budget.call():
+            for statement in self.statements:
+                if trace is not None:
+                    trace.record(self.name, statement.line)
+                await budget.step()
+                if (result := await statement.execute(execution_context)) is not None:
+                    output = result if output is None else f"{output}{result}"
         environment.persistent_store.store_values(execution_context.stores)
         return output
 

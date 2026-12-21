@@ -406,6 +406,21 @@ class UnaryOperationExpression(BaseExpression):
                 raise ExecutionError(msg)
 
 
+async def _range_list(numbers: range, context: ExecutionContext) -> ListValue:
+    """The list of a range operator. Each element counts as a step, so that a huge range ends with an error (step
+    budget) before it is created, and creating a large one doesn't block the bot."""
+    budget: Final = context.environment.budget
+    if budget.steps + len(numbers) > budget.max_steps:
+        await budget.step(len(numbers))  # Raises.
+    elements: Final[list[Value]] = []
+    chunk_size: Final = budget.yield_interval
+    for chunk_start in range(0, len(numbers), chunk_size):
+        chunk = numbers[chunk_start : chunk_start + chunk_size]
+        await budget.step(len(chunk))
+        elements.extend(NumberValue(value=float(i)) for i in chunk)
+    return ListValue(elements=elements, element_type=NumberType())
+
+
 @final
 class BinaryOperationExpression(BaseExpression):
     model_config = ConfigDict(frozen=True)
@@ -584,11 +599,10 @@ class BinaryOperationExpression(BaseExpression):
                 end_int = int(r)
 
                 if start_int <= end_int:
-                    elements = [NumberValue(value=float(i)) for i in range(start_int, end_int + 1)]
+                    numbers = range(start_int, end_int + 1)
                 else:
-                    elements = [NumberValue(value=float(i)) for i in range(start_int, end_int - 1, -1)]
-
-                return ListValue(elements=cast(list[Value], elements), element_type=NumberType())
+                    numbers = range(start_int, end_int - 1, -1)
+                return await _range_list(numbers, context)
             case NumberValue(value=l), BinaryOperator.RANGE_EXCLUSIVE, NumberValue(value=r):
                 if not l.is_integer():
                     msg = f"Range operator ..< requires integer operands, got non-integer start value {l}"
@@ -601,11 +615,10 @@ class BinaryOperationExpression(BaseExpression):
                 end_int = int(r)
 
                 if start_int <= end_int:
-                    elements = [NumberValue(value=float(i)) for i in range(start_int, end_int)]
+                    numbers = range(start_int, end_int)
                 else:
-                    elements = [NumberValue(value=float(i)) for i in range(start_int, end_int, -1)]
-
-                return ListValue(elements=cast(list[Value], elements), element_type=NumberType())
+                    numbers = range(start_int, end_int, -1)
+                return await _range_list(numbers, context)
             case (
                 ListValue(elements=l, element_type=l_type),
                 BinaryOperator.ADD,
@@ -614,6 +627,7 @@ class BinaryOperationExpression(BaseExpression):
                 if l_type != r_type:
                     msg = "Cannot concatenate lists of different element types: " + f"'{l_type}' and '{r_type}'"
                     raise ExecutionError(msg)
+                await context.environment.budget.step(len(l) + len(r))
                 return ListValue(elements=l + r, element_type=l_type)
             case _:
                 msg = (
@@ -823,12 +837,14 @@ class ListComprehensionExpression(BaseExpression):
         match iterable_value:
             case StringValue(value=s):
                 for char in s:
+                    await context.environment.budget.step()
                     context.variables[self.element_variable_name] = StringValue(value=char)
                     if self.condition is None or await self.condition.evaluate(context) == BoolValue(value=True):
                         element_value = await self.expression.evaluate(context)
                         elements.append(element_value)
             case ListValue(elements=iterable_elements):
                 for item in iterable_elements:
+                    await context.environment.budget.step()
                     context.variables[self.element_variable_name] = item
                     if self.condition is None or await self.condition.evaluate(context) == BoolValue(value=True):
                         element_value = await self.expression.evaluate(context)
@@ -896,6 +912,7 @@ class FoldExpression(BaseExpression):
             raise ExecutionError(msg)
         accumulator = start_value
         for char in string:
+            await context.environment.budget.step()
             context.variables[self.accumulator_variable_name] = accumulator
             context.variables[self.element_variable_name] = StringValue(value=char)
             accumulator = await self.expression.evaluate(context)
@@ -923,6 +940,7 @@ class FoldExpression(BaseExpression):
             raise ExecutionError(msg)
         accumulator = start_value
         for item in elements:
+            await context.environment.budget.step()
             context.variables[self.accumulator_variable_name] = accumulator
             context.variables[self.element_variable_name] = item
             accumulator = await self.expression.evaluate(context)
@@ -1063,50 +1081,25 @@ class SortExpression(BaseExpression):
 
         # If no comparison expression, use default numeric comparison for list<number>
         if self.comparison_expression is None:
-            # Default sort for numbers (ascending)
-            def numeric_compare(lhs: Value, rhs: Value) -> int:
-                if not isinstance(lhs, NumberValue) or not isinstance(rhs, NumberValue):
+            # Default sort for numbers (ascending). Python's sort is stable, like the merge sort below.
+            numbers: Final[list[NumberValue]] = []
+            for element in list_value.elements:
+                if not isinstance(element, NumberValue):
                     msg = "Default sort requires numeric values"
                     raise ExecutionError(msg)
-                if lhs.value < rhs.value:
-                    return -1
-                if lhs.value > rhs.value:
-                    return 1
-                return 0
-
-            # Use merge sort with numeric comparison
-            def sync_merge_sort(elements: list[Value]) -> list[Value]:
-                if len(elements) <= 1:
-                    return elements
-
-                mid = len(elements) // 2
-                left = sync_merge_sort(elements[:mid])
-                right = sync_merge_sort(elements[mid:])
-
-                result: list[Value] = []
-                i = 0
-                j = 0
-
-                while i < len(left) and j < len(right):
-                    if numeric_compare(left[i], right[j]) <= 0:
-                        result.append(left[i])
-                        i += 1
-                    else:
-                        result.append(right[j])
-                        j += 1
-
-                result.extend(left[i:])
-                result.extend(right[j:])
-                return result
-
-            sorted_elements = sync_merge_sort(list_value.elements)
-            return ListValue(elements=sorted_elements, element_type=list_value.element_type)
+                numbers.append(element)
+            await context.environment.budget.step(len(numbers))
+            return ListValue(
+                elements=cast(list[Value], sorted(numbers, key=lambda number: number.value)),
+                element_type=list_value.element_type,
+            )
 
         # Custom comparison expression provided
         async def compare(lhs: Value, rhs: Value) -> int:
             if self.lhs_variable_name is None or self.rhs_variable_name is None or self.comparison_expression is None:
                 msg = "Variable names and comparison expression required for custom comparison"
                 raise ExecutionError(msg)
+            await context.environment.budget.step()
             context.variables[self.lhs_variable_name] = lhs
             context.variables[self.rhs_variable_name] = rhs
             result: Final = await self.comparison_expression.evaluate(context)
