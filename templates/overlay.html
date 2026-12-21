@@ -4,6 +4,7 @@
     <meta charset="utf-8"/>
     <meta name="viewport" content="width=device-width, initial-scale=1"/>
     <meta name="color-scheme" content="dark"/>
+    <meta name="overlay-version" content="{{ overlay_version }}"/>
     <title>Overlay</title>
     <style>
         html, body { margin:0; height:100%; background:transparent; }
@@ -302,6 +303,48 @@
         ttsPlaying = false;
       }
 
+      // ---- Reloading for a new version (#382) ----
+      // OBS keeps this page until it is refreshed by hand, so after a deploy it would keep running old code. The event
+      // stream sends the server's overlay version first; if it differs from the version this page was rendered with,
+      // the page reloads itself: once nothing plays (at most a few seconds later), and at most once per version (if
+      // the reloaded page still has the old version, e.g. from a cache, it keeps running instead of reloading again).
+      const PAGE_VERSION = document.querySelector('meta[name="overlay-version"]')?.content || "";
+      const RELOADED_FOR_KEY = "overlay-reloaded-for-version";
+      const MAX_RELOAD_WAIT_MS = 5000;
+      let reloadPending = false;
+
+      function isPlaying() {
+        for (const el of playing.values()) {
+          if (!el.paused && !el.ended && !el._disposed) return true;
+        }
+        return ttsPlaying;
+      }
+
+      function reloadForVersion(serverVersion) {
+        if (!serverVersion || serverVersion === PAGE_VERSION || reloadPending) return;
+        let reloadedFor = null;
+        try { reloadedFor = sessionStorage.getItem(RELOADED_FOR_KEY); } catch {}
+        if (reloadedFor === serverVersion) {
+          console.warn(`Overlay: the server has version ${serverVersion}, but this page is still ${PAGE_VERSION} after reloading; not reloading again.`);
+          return;
+        }
+        reloadPending = true;
+        console.log(`Overlay: the server has version ${serverVersion} (this page: ${PAGE_VERSION}); reloading.`);
+        const deadline = Date.now() + MAX_RELOAD_WAIT_MS;
+        const reloadWhenIdle = () => {
+          if (isPlaying() && Date.now() < deadline) {
+            setTimeout(reloadWhenIdle, 250);
+            return;
+          }
+          try { sessionStorage.setItem(RELOADED_FOR_KEY, serverVersion); } catch {}
+          location.reload();
+        };
+        reloadWhenIdle();
+      }
+
+      // Read-only, for the end-to-end tests and for debugging.
+      window.overlayVersion = { page: PAGE_VERSION, isReloadPending: () => reloadPending };
+
       // ---- SSE hookup with auto-reconnect ----
       let eventSource = null;
       const RECONNECT_DELAY = 5000; // 5 seconds
@@ -321,7 +364,9 @@
         eventSource.onmessage = (ev) => {
           try {
             const data = JSON.parse(ev.data);
-            if (data && data.mixer && typeof data.mixer === "object") {
+            if (data && typeof data.overlay_version === "string") {
+              reloadForVersion(data.overlay_version);
+            } else if (data && data.mixer && typeof data.mixer === "object") {
               applyMixer(data.mixer);
             } else if (data && typeof data.mixer_test === "string") {
               playTestTone(data.mixer_test);

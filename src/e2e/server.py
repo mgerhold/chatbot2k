@@ -46,6 +46,9 @@ from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.models.tts_event import TtsOverlayEvent
 from chatbot2k.moderation.reviews import ReviewBoard
+from chatbot2k.overlay_version import OverlayReconnectEvent
+from chatbot2k.overlay_version import get_overlay_version
+from chatbot2k.overlay_version import overlay_version
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import admin_text_moderation
@@ -213,6 +216,8 @@ class E2EAppState:
         self.translations_manager: Final = SimpleNamespace(get_translation=str)
         # The connected overlays and the TTS audio they can fetch.
         self.overlay_event_queues: Final[dict[UUID, asyncio.Queue[OverlayEvent]]] = {}
+        # The overlay version the server claims to serve (None: the real one), to simulate a deploy (#382).
+        self.overlay_version: Optional[str] = None
         self.tts_audio_store = TtsAudioStore()
         # Synthesizes silence instead of speech (e.g. for fake redeems); nothing reads its queue out.
         self.tts_player = _tts_player(self.tts_audio_store)
@@ -246,13 +251,23 @@ class E2EAppState:
         self.review_board = ReviewBoard()
         self.redemption_changes = ChangeSignal()
         self.twitch_event_changes = ChangeSignal()
+        self.overlay_version = None
+
+    def reconnect_overlays(self) -> None:
+        """Ends the event streams of the connected overlays, as a restart of the server would; they reconnect."""
+        self.send_to_overlays(OverlayReconnectEvent())
 
     def send_to_overlays(self, event: OverlayEvent) -> None:
         """Sends an event to every connected overlay. Called from the test thread, not the server's."""
         if self.server_loop is None:
             raise AssertionError("The server isn't running.")
-        for queue in self.overlay_event_queues.values():
-            self.server_loop.call_soon_threadsafe(queue.put_nowait, event)
+
+        def _send() -> None:
+            # On the server's thread, where overlays connect and disconnect: the dict can't change meanwhile.
+            for queue in self.overlay_event_queues.values():
+                queue.put_nowait(event)
+
+        self.server_loop.call_soon_threadsafe(_send)
 
     async def publish_overlay_event(self, event: OverlayEvent) -> None:
         """Sends an event to every connected overlay (from the server's own thread, like `AppState`)."""
@@ -309,6 +324,7 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.mount("/static/soundboard", StaticFiles(directory=clips_directory), name="clips")
     app.mount("/static", StaticFiles(directory=static_directory), name="static")
     app.dependency_overrides[get_app_state] = lambda: app_state
+    app.dependency_overrides[get_overlay_version] = lambda: app_state.overlay_version or overlay_version()
     app.dependency_overrides[get_broadcaster_user] = lambda: _broadcaster(app_state)
     app.dependency_overrides[get_moderator_user] = lambda: _moderator(app_state)
     app.dependency_overrides[get_authenticated_user] = lambda: _twitch_account(app_state)

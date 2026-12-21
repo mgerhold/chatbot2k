@@ -34,6 +34,8 @@ from chatbot2k.mixer import update_mixer_channel
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.models.tts_event import TtsEvent
+from chatbot2k.overlay_version import OverlayVersionEvent
+from chatbot2k.overlay_version import overlay_version
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
@@ -238,7 +240,7 @@ def test_soundboard_clips_and_entrance_sounds_play_through_their_own_channels() 
     ]
 
 
-def test_an_overlay_that_connects_gets_the_current_mixer_state_first(app_state: _AppState) -> None:
+def test_an_overlay_that_connects_gets_the_version_and_then_the_current_mixer_state(app_state: _AppState) -> None:
     app_state.database.store_mixer_channel_setting(channel="soundboard", volume=0.6, is_muted=False)
     # The stream ends after the first event (as when the bot shuts down), so the test can read it completely.
     app_state.is_shutting_down.set()
@@ -246,7 +248,9 @@ def test_an_overlay_that_connects_gets_the_current_mixer_state_first(app_state: 
     response: Final = _make_client(app_state).get("/overlay/events")
 
     assert response.status_code == 200
-    assert response.text == sse_encode(MixerEvent(mixer=load_mixer_state(app_state.database)))
+    assert response.text == sse_encode(OverlayVersionEvent(overlay_version=overlay_version())) + sse_encode(
+        MixerEvent(mixer=load_mixer_state(app_state.database))
+    )
     assert app_state.overlay_event_queues == {}
 
 

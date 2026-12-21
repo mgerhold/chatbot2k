@@ -19,6 +19,9 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_templates
 from chatbot2k.mixer import MixerEvent
 from chatbot2k.mixer import load_mixer_state
+from chatbot2k.overlay_version import OverlayReconnectEvent
+from chatbot2k.overlay_version import OverlayVersionEvent
+from chatbot2k.overlay_version import get_overlay_version
 from chatbot2k.utils.sse import sse_encode
 
 router: Final = APIRouter()
@@ -28,11 +31,16 @@ router: Final = APIRouter()
 async def overlay(
     request: Request,
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    version: Annotated[str, Depends(get_overlay_version)],
 ) -> Response:
-    return templates.TemplateResponse(
+    response: Final = templates.TemplateResponse(
         request=request,
         name="overlay.html",
+        context={"overlay_version": version},
     )
+    # When the overlay reloads itself for a new version (#382), it must get the new page, not a cached one.
+    response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 _SSE_KEEP_ALIVE_INTERVAL = 1.0
@@ -42,14 +50,17 @@ _SSE_KEEP_ALIVE_INTERVAL = 1.0
 async def overlay_events(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    version: Annotated[str, Depends(get_overlay_version)],
 ) -> StreamingResponse:
     async def _generate() -> AsyncIterator[bytes]:
         uuid: Final = uuid4()
         logging.info(f"Client connected to `/overlay/events` with UUID {uuid}")
         app_state.overlay_event_queues[uuid] = asyncio.Queue()
         try:
-            # The overlay keeps no state: it starts with the current mixer settings (also after a reconnect). Changes
-            # made from here on are already queued.
+            # First the version of the overlay page, so an overlay running old code reloads itself (#382). Then the
+            # current mixer settings: the overlay keeps no state (also after a reconnect). Changes made from here on
+            # are already queued.
+            yield sse_encode(OverlayVersionEvent(overlay_version=version)).encode("utf-8")
             yield sse_encode(MixerEvent(mixer=load_mixer_state(app_state.database))).encode("utf-8")
             while True:
                 if app_state.is_shutting_down.is_set() or await request.is_disconnected():
@@ -63,6 +74,9 @@ async def overlay_events(
                     # No new events--we send a comment message as keep-alive and continue waiting.
                     yield b": keep-alive\r\n\r\n"
                     continue
+                if isinstance(event, OverlayReconnectEvent):
+                    # The overlay reconnects on its own.
+                    break
                 yield sse_encode(event).encode("utf-8")
         except asyncio.CancelledError:
             # Client went away, stop sending events.
