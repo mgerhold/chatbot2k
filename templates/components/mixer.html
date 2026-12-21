@@ -14,13 +14,16 @@
 {%- endmacro %}
 
 {#- A slider for a setting with a unit, e.g. "−1.0 dBFS" (frontend/components/limiter.js saves it while dragging).
+    The read-out is a button: clicking it lets you type the value (frontend/components/value-entry.js).
     `field`: the name in the saved JSON. `digits`: decimals shown. -#}
 {% macro setting_slider(field, label, value, min, max, step, unit, id, digits=1) -%}
 {%- set text = (("%." ~ digits ~ "f") | format(value) | replace("-", "−")) ~ " " ~ unit -%}
 <div class="setting-slider" data-setting-slider data-field="{{ field }}" data-unit="{{ unit }}" data-digits="{{ digits }}">
     <div class="setting-slider-header">
         <label for="{{ id }}">{{ label }}</label>
-        <span class="setting-slider-value" data-setting-value aria-hidden="true">{{ text }}</span>
+        <button type="button" class="value-entry setting-slider-value" data-setting-value data-value-entry
+                data-value-entry-for="{{ id }}" data-value-entry-unit="{{ unit }}"
+                data-value-entry-label="{{ label }} in {{ unit }}" aria-label="Edit {{ label | lower }}">{{ text }}</button>
     </div>
     <input type="range" class="range" id="{{ id }}" min="{{ min }}" max="{{ max }}" step="{{ step }}"
            value="{{ value }}" aria-valuetext="{{ text }}" data-setting-input
@@ -79,7 +82,10 @@
                        id="{{ id }}-gain" aria-label="{{ channel.label }} input gain"
                        aria-valuetext="{{ channel.input_gain_label }}" data-strip-gain>
             </span>
-            <span class="strip-value" data-strip-gain-value aria-hidden="true">{{ channel.input_gain_label }}</span>
+            <button type="button" class="value-entry strip-value strip-gain-value" data-strip-gain-value
+                    data-value-entry data-value-entry-for="{{ id }}-gain" data-value-entry-unit="dB"
+                    data-value-entry-label="{{ channel.label }} input gain in dB"
+                    aria-label="Edit {{ channel.label }} input gain">{{ channel.input_gain_label }}</button>
         </div>
         {%- endif %}
     </div>
@@ -129,7 +135,9 @@
                style="--range-fill: {{ channel.fader_position }}%" data-strip-fader>
         {{ level_meter({"data-level-meter": ch, "data-testid": "level-meter"}, vertical=True) }}
     </div>
-    <output class="strip-value strip-fader-value" for="{{ id }}-fader" data-strip-fader-value>{{ channel.fader_label }}</output>
+    <button type="button" class="value-entry strip-value strip-fader-value" data-strip-fader-value data-value-entry
+            data-value-entry-for="{{ id }}-fader" data-value-entry-label="{{ channel.label }} volume in dB"
+            aria-label="Edit {{ channel.label }} volume">{{ channel.fader_label }}</button>
     <div class="strip-keys">
         <button type="button" class="strip-key strip-key-mute" data-strip-mute
                 aria-pressed="{{ 'true' if channel.is_muted else 'false' }}" aria-label="Mute {{ channel.label }}">M</button>

@@ -1,9 +1,11 @@
 // The limiters of the audio mixer (#386; admin overview and mixer page): a bypass switch and sliders per channel.
 // Every change is saved at once and reaches the overlay live; while a slider moves, the newest value is saved one
 // request after the other (save-queue.js), so the last one saved is always where the slider stopped.
-// The meters of the limiters are drawn by mixer-meters.js.
+// The meters of the limiters are drawn by mixer-meters.js. A slider's read-out lets you type the value
+// (value-entry.js).
 import { saveMerged } from "./save-queue.js";
 import { showToast } from "./toast.js";
+import { initValueEntry } from "./value-entry.js";
 
 function showError(section, text) {
     const error = section.querySelector("[data-limiter-error]");
@@ -73,6 +75,7 @@ function initLimiter(section) {
         slider.querySelector("[data-setting-input]").addEventListener("input", () => {
             save(section, { [slider.dataset.field]: renderSlider(slider) });
         });
+        initValueEntry(slider.querySelector("[data-setting-value]"));
     }
 }
 
