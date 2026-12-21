@@ -1,9 +1,15 @@
 """The audio mixer (#318) on the admin overview: a volume, a mute switch and a test button per channel.
 
+The test buttons play something real where they can: a random soundboard clip, a random entrance sound, or a test
+sentence synthesized by the TTS engine. The master channel, and a channel with nothing to play (or a failed
+synthesis), play a short test tone instead.
+
 Included in the admin router, so only the broadcaster can use it. Every change is saved and reaches the connected
 overlays at once (see `chatbot2k.mixer`).
 """
 
+import random
+from dataclasses import dataclass
 from typing import Annotated
 from typing import Final
 from typing import final
@@ -15,19 +21,35 @@ from pydantic import Field
 from starlette.responses import Response
 
 from chatbot2k.app_state import AppState
+from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.mixer import MixerChannel
 from chatbot2k.mixer import MixerTestEvent
+from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import channel_label
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.mixer import update_mixer_channel
+from chatbot2k.models.overlay_event import OverlayEvent
+from chatbot2k.models.soundboard_event import SoundboardEvent
+from chatbot2k.models.tts_event import TtsEvent
+from chatbot2k.tts.player import TtsError
+from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.template_contexts import MixerChannelControl
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
 from chatbot2k.utils.htmx import trigger_toast
 
 router: Final = APIRouter(prefix="/mixer")
+
+# What the TTS test button reads out (one of them, at random).
+TTS_TEST_SENTENCES: Final[tuple[tuple[str, TtsLanguage], ...]] = (
+    ("This is a test of the text-to-speech channel.", TtsLanguage.ENGLISH),
+    ("Testing, testing, one, two, three.", TtsLanguage.ENGLISH),
+    ("Can you hear me? This is the TTS test.", TtsLanguage.ENGLISH),
+    ("Das ist ein Test der Sprachausgabe.", TtsLanguage.GERMAN),
+    ("Eins, zwei, drei, ist dieses Ding an?", TtsLanguage.GERMAN),
+)
 
 
 def mixer_channel_controls(database: Database) -> list[MixerChannelControl]:
@@ -76,13 +98,78 @@ async def set_mixer_channel_muted(
     return Response(status_code=200)
 
 
+@final
+@dataclass(frozen=True)
+class _TestSound:
+    events: list[OverlayEvent]
+    # Completes "Played … on the overlay."
+    description: str
+    # Why the test tone plays instead of something real (`None` if it doesn't).
+    fallback_reason: str | None = None
+
+
+def _clip_url(filename: str) -> str:
+    return f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{filename}"
+
+
+def _test_tone(channel: MixerChannel, label: str, fallback_reason: str | None = None) -> _TestSound:
+    return _TestSound(
+        events=[MixerTestEvent(mixer_test=channel)],
+        description=f"a test tone for {label}",
+        fallback_reason=fallback_reason,
+    )
+
+
+async def _test_sound(channel: MixerChannel, app_state: AppState) -> _TestSound:
+    """What the test button of the channel plays: something real where possible, else the test tone."""
+    label: Final = channel_label(channel)
+    match channel:
+        case MixerChannel.SOUNDBOARD:
+            clips: Final = app_state.database.get_soundboard_commands()
+            if not clips:
+                return _test_tone(channel, label, "There are no soundboard clips yet.")
+            clip: Final = random.choice(clips)  # noqa: S311 # Not security-sensitive.
+            return _TestSound(
+                events=[SoundboardEvent(clip_url=_clip_url(clip.filename), volume=clip.volume)],
+                description=f"the soundboard clip !{clip.name}",
+            )
+        case MixerChannel.ENTRANCE_SOUND:
+            entrance_sounds: Final = app_state.database.get_all_entry_sounds()
+            if not entrance_sounds:
+                return _test_tone(channel, label, "There are no entrance sounds yet.")
+            entrance_sound: Final = random.choice(entrance_sounds)  # noqa: S311 # Not security-sensitive.
+            return _TestSound(
+                events=[
+                    SoundboardEvent(
+                        clip_url=_clip_url(entrance_sound.filename), volume=1.0, sound_kind=SoundKind.ENTRANCE_SOUND
+                    )
+                ],
+                description="a random entrance sound",
+            )
+        case MixerChannel.TTS:
+            text, language = random.choice(TTS_TEST_SENTENCES)  # noqa: S311 # Not security-sensitive.
+            try:
+                # Synthesized like a preview, so it doesn't go through (or show up in) the TTS queue. The overlay
+                # still plays it after the TTS audio it is playing.
+                preview: Final = await app_state.tts_player.preview(text, language=language)
+            except TtsError:
+                return _test_tone(channel, label, "The TTS engine couldn't synthesize the test sentence.")
+            if preview.failed or not preview.chunks:
+                return _test_tone(channel, label, "The TTS engine couldn't synthesize the test sentence.")
+            return _TestSound(
+                events=[TtsEvent(tts_audio_url=chunk.audio_url, volume=1.0) for chunk in preview.chunks],
+                description=f'"{text}" (TTS)',
+            )
+        case MixerChannel.MASTER:
+            return _test_tone(channel, label)
+
+
 @router.post("/{channel}/test", name="test_mixer_channel")
 async def test_mixer_channel(
     channel: MixerChannel,
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> Response:
-    """Plays a short test sound through the channel on the overlay (htmx; the answer only carries a toast)."""
-    label: Final = channel_label(channel)
+    """Plays something through the channel on the overlay (htmx; the answer only carries a toast)."""
     response: Final = Response(status_code=200)
     if not app_state.overlay_event_queues:
         return trigger_toast(
@@ -93,14 +180,17 @@ async def test_mixer_channel(
                 message="Add /overlay as a browser source in OBS (or open it in a browser) to hear the test sound.",
             ),
         )
-    await app_state.publish_overlay_event(MixerTestEvent(mixer_test=channel))
+    test_sound: Final = await _test_sound(channel, app_state)
+    for event in test_sound.events:
+        await app_state.publish_overlay_event(event)
     state: Final = load_mixer_state(app_state.database)
     is_silent: Final = state.channel(channel).is_muted or (channel != MixerChannel.MASTER and state.master.is_muted)
+    message: Final = (
+        (f"{test_sound.fallback_reason} " if test_sound.fallback_reason is not None else "")
+        + f"Played {test_sound.description} on the overlay."
+        + (" It's muted, so you won't hear it." if is_silent else "")
+    )
     return trigger_toast(
         response,
-        Toast(
-            kind=ToastKind.WARNING if is_silent else ToastKind.INFO,
-            message=f"Played a test sound for {label} on the overlay."
-            + (" It's muted, so you won't hear it." if is_silent else ""),
-        ),
+        Toast(kind=ToastKind.WARNING if is_silent else ToastKind.INFO, message=message),
     )

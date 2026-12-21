@@ -3,12 +3,15 @@
 import asyncio
 import json
 from collections.abc import Iterator
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
+from typing import override
 from unittest.mock import MagicMock
 from uuid import UUID
 from uuid import uuid4
 
+import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -30,11 +33,20 @@ from chatbot2k.mixer import load_mixer_state
 from chatbot2k.mixer import update_mixer_channel
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_event import SoundboardEvent
+from chatbot2k.models.tts_event import TtsEvent
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
+from chatbot2k.routes.admin_mixer import TTS_TEST_SENTENCES
+from chatbot2k.tts.audio_store import TtsAudioStore
+from chatbot2k.tts.engine import TtsEngine
+from chatbot2k.tts.engine import encode_wav
+from chatbot2k.tts.language_detection import LanguageDetector
+from chatbot2k.tts.player import TtsPlayer
+from chatbot2k.tts.types import SynthesizedAudio
+from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.sse import sse_encode
@@ -44,12 +56,38 @@ _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer"
 _HTMX: Final = {"HX-Request": "true"}
 
 
+class _TtsEngine(TtsEngine):
+    def __init__(self) -> None:
+        self.synthesized: list[tuple[str, TtsLanguage]] = []
+        self.fails = False
+
+    @override
+    async def synthesize(self, text: str, language: TtsLanguage) -> SynthesizedAudio:
+        if self.fails:
+            raise RuntimeError("The engine is broken.")
+        self.synthesized.append((text, language))
+        return SynthesizedAudio(wav=encode_wav(np.zeros(160, dtype=np.float32), 16_000), duration_seconds=0.01)
+
+
+class _EnglishDetector(LanguageDetector):
+    @override
+    def detect(self, text: str) -> TtsLanguage:
+        return TtsLanguage.ENGLISH
+
+
 class _AppState:
     def __init__(self, database: Database) -> None:
         self.database = database
         self.is_soundboard_enabled = True
         self.overlay_event_queues: dict[UUID, asyncio.Queue[OverlayEvent]] = {}
         self.is_shutting_down = asyncio.Event()
+        self.tts_engine = _TtsEngine()
+        self.tts_player = TtsPlayer(
+            engine=self.tts_engine,
+            language_detector=_EnglishDetector(),
+            audio_store=TtsAudioStore(),
+            publish=self.publish_overlay_event,
+        )
         # For the rest of the admin overview.
         self.entrance_sound_handler = MagicMock()
         self.automatic_shoutout_handler = MagicMock()
@@ -257,16 +295,91 @@ def test_invalid_changes_are_refused(app_state: _AppState, path: str, body: dict
     assert queue.empty()
 
 
-def test_the_test_button_plays_a_tone_on_the_overlay(app_state: _AppState) -> None:
+def _add_clip(app_state: _AppState, name: str) -> None:
+    app_state.database.add_soundboard_command(
+        name=name,
+        filename=f"{name}.mp3",
+        uploader_twitch_id=None,
+        uploader_twitch_login=None,
+        uploader_twitch_display_name=None,
+    )
+
+
+def _toast(headers: Mapping[str, str]) -> dict[str, str]:
+    return json.loads(headers["HX-Trigger"])["toast"]
+
+
+def test_the_soundboard_test_button_plays_a_random_clip(app_state: _AppState) -> None:
+    _add_clip(app_state, "boing")
+    queue: Final = app_state.connect_overlay()
+
+    response: Final = _make_client(app_state).post("/admin/mixer/soundboard/test", headers=_HTMX)
+
+    assert response.status_code == 200
+    assert _drain(queue) == [SoundboardEvent(clip_url="/static/soundboard/boing.mp3", volume=1.0)]
+    toast: Final = _toast(response.headers)
+    assert toast["kind"] == "info"
+    assert "!boing" in toast["message"]
+
+
+def test_the_entrance_sound_test_button_plays_a_random_entrance_sound(app_state: _AppState) -> None:
+    app_state.database.add_entrance_sound(twitch_user_id="42", filename="hello.mp3")
     queue: Final = app_state.connect_overlay()
 
     response: Final = _make_client(app_state).post("/admin/mixer/entrance_sound/test", headers=_HTMX)
 
-    assert response.status_code == 200
-    assert _drain(queue) == [MixerTestEvent(mixer_test=MixerChannel.ENTRANCE_SOUND)]
-    toast: Final = json.loads(response.headers["HX-Trigger"])["toast"]
+    assert _drain(queue) == [
+        SoundboardEvent(clip_url="/static/soundboard/hello.mp3", volume=1.0, sound_kind=SoundKind.ENTRANCE_SOUND)
+    ]
+    assert "entrance sound" in _toast(response.headers)["message"]
+
+
+def test_the_tts_test_button_reads_out_a_test_sentence(app_state: _AppState) -> None:
+    queue: Final = app_state.connect_overlay()
+
+    response: Final = _make_client(app_state).post("/admin/mixer/tts/test", headers=_HTMX)
+
+    events: Final = _drain(queue)
+    assert len(events) >= 1
+    assert all(isinstance(event, TtsEvent) for event in events)
+    (text, language), *_ = app_state.tts_engine.synthesized
+    assert (text, language) in TTS_TEST_SENTENCES
+    assert text in _toast(response.headers)["message"]
+    # It doesn't go through the TTS queue.
+    assert app_state.tts_player.queue_state().recent == []
+
+
+@pytest.mark.parametrize(
+    ("channel", "reason"),
+    [
+        (MixerChannel.SOUNDBOARD, "no soundboard clips"),
+        (MixerChannel.ENTRANCE_SOUND, "no entrance sounds"),
+        (MixerChannel.TTS, "couldn't synthesize"),
+    ],
+)
+def test_the_test_button_plays_a_tone_if_there_is_nothing_to_play(
+    app_state: _AppState, channel: MixerChannel, reason: str
+) -> None:
+    app_state.tts_engine.fails = True
+    queue: Final = app_state.connect_overlay()
+
+    response: Final = _make_client(app_state).post(f"/admin/mixer/{channel.value}/test", headers=_HTMX)
+
+    assert _drain(queue) == [MixerTestEvent(mixer_test=channel)]
+    toast: Final = _toast(response.headers)
     assert toast["kind"] == "info"
-    assert "Entrance sounds" in toast["message"]
+    assert reason in toast["message"]
+    assert "test tone" in toast["message"]
+
+
+def test_the_master_test_button_plays_a_tone(app_state: _AppState) -> None:
+    _add_clip(app_state, "boing")
+    queue: Final = app_state.connect_overlay()
+
+    response: Final = _make_client(app_state).post("/admin/mixer/master/test", headers=_HTMX)
+
+    assert _drain(queue) == [MixerTestEvent(mixer_test=MixerChannel.MASTER)]
+    assert "Master" in _toast(response.headers)["message"]
 
 
 def test_the_test_button_says_when_the_channel_is_muted(app_state: _AppState) -> None:
