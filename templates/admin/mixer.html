@@ -4,19 +4,19 @@
 {#- The mixer page (#392): a channel strip per kind of sound on the overlay, like on a mixing desk, with the master on
     the right. On narrow screens the strips scroll sideways and the master stays in view. -#}
 
-{% block title %}{{ bot_name }} — Mixer{% endblock %}
+{% block title %}{{ bot_name }} — Audio Mixer{% endblock %}
 
 {% block dashboard_content %}
 <div class="flex flex-col gap-6">
     <header class="flex flex-col gap-2">
         <p class="eyebrow">Broadcaster / Live</p>
-        <h1 class="text-h1 lg:text-display">Mixer</h1>
+        <h1 class="text-h1 lg:text-display">Audio Mixer</h1>
         <p class="text-fg-secondary">How the sounds on the overlay are mixed. Each channel runs from top to bottom: input
             gain, effects, fader, then mute and solo. Every channel feeds the master. Changes apply right away, also to
             sounds that are playing.</p>
     </header>
 
-    <section class="card desk" aria-label="Mixer" data-testid="mixer" data-mixer-meters
+    <section class="card desk" aria-label="Audio Mixer" data-testid="mixer" data-mixer-meters
              data-url="{{ request.app.url_path_for('mixer_meters') }}">
         <p class="text-small text-fg-secondary desk-status" data-meter-status data-testid="meter-status" role="status"
            hidden></p>

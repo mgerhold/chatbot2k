@@ -78,7 +78,7 @@ def test_the_overview_links_to_the_mixer_and_says_whats_muted(page: Page, e2e_st
 
     summary = page.get_by_test_id("mixer-summary")
     expect(summary).to_contain_text("Muted: TTS")
-    summary.get_by_role("link", name="Open the mixer").click()
+    summary.get_by_role("link", name="Open the Audio Mixer").click()
     expect(page).to_have_url("/admin/mixer")
     expect(page.get_by_role("button", name="Mute TTS")).to_have_attribute("aria-pressed", "true")
 
@@ -108,7 +108,8 @@ def test_the_mixer_page_saves_the_faders_and_mute(page: Page, e2e_state: E2EAppS
 
     master_mute = mixer.get_by_role("button", name="Mute Master")
     master_mute.click()
-    expect(mixer.locator('[data-strip-channel="master"]')).to_contain_text("Muted")
+    expect(master_mute).to_have_attribute("aria-pressed", "true")
+    expect(mixer.locator('[data-strip-channel="master"]')).to_have_attribute("data-muted", "true")
     _wait_for_saved(e2e_state, MixerChannel.MASTER, MixerChannelState(is_muted=True))
     # The other channels didn't change.
     assert _channel_state(e2e_state, MixerChannel.ENTRANCE_SOUND) == MixerChannelState()
