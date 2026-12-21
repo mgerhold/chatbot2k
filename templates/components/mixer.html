@@ -1,12 +1,13 @@
-{#- Parts of the audio mixer card (admin overview): level meters (#385) and limiters (#386). -#}
+{#- Parts of the audio mixer: level meters (#385), limiters (#386), and the channel strips of the mixer page (#392). -#}
+{% from "components/buttons.html" import button %}
 {% from "components/forms.html" import switch %}
 {% from "components/icons.html" import icon %}
 
 {#- A level meter: RMS as the bar, peak as the line (filled in by frontend/components/mixer-meters.js). Hidden from
     screen readers: it changes 20 times a second. -#}
-{% macro level_meter(attrs={}) -%}
+{% macro level_meter(attrs={}, vertical=False) -%}
 {#- (Spans: a meter can be part of a <summary>, which takes phrasing content only.) -#}
-<span class="level-meter" aria-hidden="true" {{ attrs | xmlattr }}>
+<span class="level-meter{% if vertical %} level-meter-vertical{% endif %}" aria-hidden="true" {{ attrs | xmlattr }}>
     <span class="level-meter-rms"></span>
     <span class="level-meter-peak"></span>
 </span>
@@ -68,4 +69,124 @@
             (a few ms). Bypassed, the sound passes unchanged.</p>
     </div>
 </details>
+{%- endmacro %}
+
+{#- The limiter's settings (bypass switch, meters, sliders), in the popover of its effect slot on the mixer page. -#}
+{% macro limiter_settings(channel, id) -%}
+{%- set limiter = channel.limiter -%}
+{{ switch("is_bypassed", "Bypass", checked=limiter.is_bypassed, id=id ~ "-bypass",
+          attrs={"data-limiter-bypass": "", "aria-label": "Bypass the limiter of " ~ channel.label}) }}
+<p class="text-small text-warning" data-limiter-inactive data-testid="limiter-inactive" role="status" hidden>
+    Limiter inactive: the overlay doesn't run it. Reload the overlay page (e.g. in OBS).</p>
+<p class="text-small text-danger" data-limiter-error role="alert" hidden></p>
+<div class="limiter-meters effect-meters" aria-hidden="true">
+    <span>In</span>
+    {{ level_meter({"data-limiter-meter": "input", "data-testid": "limiter-input"}) }}
+    <span>Reduction</span>
+    <span class="reduction-meter" data-limiter-meter="reduction" data-testid="limiter-reduction">
+        <span class="reduction-meter-bar"></span>
+        <span class="reduction-meter-max"></span>
+    </span>
+    <span>Out</span>
+    {{ level_meter({"data-limiter-meter": "output", "data-testid": "limiter-output"}) }}
+</div>
+{{ setting_slider("ceiling_db", "Ceiling", limiter.ceiling_db, -30, 0, 0.5, "dBFS", id ~ "-ceiling") }}
+{{ setting_slider("output_gain_db", "Output gain", limiter.output_gain_db, 0, 12, 0.5, "dB", id ~ "-output-gain") }}
+{{ setting_slider("release_ms", "Release", limiter.release_ms, 10, 1000, 10, "ms", id ~ "-release", digits=0) }}
+{{ setting_slider("lookahead_ms", "Lookahead", limiter.lookahead_ms, 1, 10, 0.5, "ms", id ~ "-lookahead") }}
+<p class="text-small text-fg-secondary">Keeps the {{ channel.label if channel.channel != "master" else "overall" }}
+    output below the ceiling; the output gain makes it louder afterwards. Lookahead delays the sound a little (a few
+    ms). Bypassed, the sound passes unchanged.</p>
+{%- endmacro %}
+
+{#- A channel strip of the mixer page (#392), top to bottom in signal order: input gain (not on the master), effect
+    slots, fader with its scale and meter, mute / solo (not on the master) / test, and the name. Saved and sent to
+    the overlay at once by frontend/components/mixer-desk.js (the limiter by limiter.js). -#}
+{% macro channel_strip(channel, fader_scale) -%}
+{%- set ch = channel.channel -%}
+{%- set id = "strip-" ~ ch -%}
+{%- set is_master = ch == "master" -%}
+<section class="strip{% if is_master %} strip-master{% endif %}" data-strip data-strip-channel="{{ ch }}"
+         data-testid="mixer-strip" data-url="{{ request.app.url_path_for('set_mixer_channel', channel=ch) }}"
+         data-muted="{{ 'true' if channel.is_muted else 'false' }}"
+         data-soloed="{{ 'true' if channel.is_soloed else 'false' }}" aria-labelledby="{{ id }}-name">
+    <div class="strip-section">
+        <span class="strip-label">Gain</span>
+        {%- if is_master %}
+        <p class="strip-gain-none">Sum of all channels</p>
+        {%- else %}
+        <div class="strip-gain">
+            {%- set t = (channel.input_gain_db + 24) / 48 %}
+            <span class="gain-knob" style="--knob: {{ t }}">
+                <input type="range" min="-24" max="24" step="0.5" value="{{ channel.input_gain_db }}"
+                       id="{{ id }}-gain" aria-label="{{ channel.label }} input gain"
+                       aria-valuetext="{{ channel.input_gain_label }}" data-strip-gain>
+            </span>
+            <span class="strip-value" data-strip-gain-value aria-hidden="true">{{ channel.input_gain_label }}</span>
+        </div>
+        {%- endif %}
+    </div>
+    <div class="strip-section">
+        <span class="strip-label">Effects</span>
+        {%- set limiter = channel.limiter %}
+        <div class="effect-slot" data-limiter data-limiter-channel="{{ ch }}" data-testid="limiter"
+             data-url="{{ request.app.url_path_for('set_mixer_channel_limiter', channel=ch) }}"
+             data-enabled="{{ 'false' if limiter.is_bypassed else 'true' }}">
+            <button type="button" class="effect-slot-power" data-limiter-power
+                    aria-pressed="{{ 'false' if limiter.is_bypassed else 'true' }}"
+                    aria-label="Limiter of {{ channel.label }} on"><span class="effect-led"></span></button>
+            <button type="button" class="effect-slot-open" popovertarget="{{ id }}-limiter"
+                    aria-label="Limiter settings, {{ channel.label }}">
+                <span class="effect-slot-title"><span>Limiter</span>{{ icon("chevron", size="sm") }}</span>
+                <span class="effect-slot-state" data-limiter-state data-state="{{ 'off' if limiter.is_bypassed else 'on' }}">
+                    {{- "Bypassed" if limiter.is_bypassed else "On" -}}
+                </span>
+                <span class="effect-slot-reduction" aria-hidden="true">
+                    <span class="reduction-meter" data-limiter-meter="reduction">
+                        <span class="reduction-meter-bar"></span>
+                        <span class="reduction-meter-max"></span>
+                    </span>
+                    <span class="tabular-nums" data-limiter-reduction-text>0.0</span>
+                </span>
+            </button>
+            <div class="effect-popover" popover id="{{ id }}-limiter" role="dialog"
+                 aria-labelledby="{{ id }}-limiter-title">
+                <div class="effect-popover-handle" aria-hidden="true"></div>
+                <div class="effect-popover-header">
+                    <h2 class="text-h3" id="{{ id }}-limiter-title">Limiter · {{ channel.label }}</h2>
+                    {{ button("Close", variant="ghost", icon="x", icon_only=True,
+                              attrs={"popovertarget": id ~ "-limiter", "popovertargetaction": "hide"}) }}
+                </div>
+                <div class="effect-popover-body">{{ limiter_settings(channel, id ~ "-limiter") }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="strip-fader">
+        <span class="strip-scale" aria-hidden="true">
+            {%- for label, position, is_zero in fader_scale %}
+            <span{% if is_zero %} class="strip-scale-zero"{% endif %} style="--tick: {{ position / 100 }}">{{ label }}</span>
+            {%- endfor %}
+        </span>
+        <input type="range" class="desk-fader" min="0" max="100" step="0.5" value="{{ channel.fader_position }}"
+               id="{{ id }}-fader" aria-label="{{ channel.label }} volume" aria-valuetext="{{ channel.fader_label }}"
+               style="--range-fill: {{ channel.fader_position }}%" data-strip-fader>
+        {{ level_meter({"data-level-meter": ch, "data-testid": "level-meter"}, vertical=True) }}
+    </div>
+    <output class="strip-value strip-fader-value" for="{{ id }}-fader" data-strip-fader-value>{{ channel.fader_label }}</output>
+    <div class="strip-keys">
+        <button type="button" class="strip-key strip-key-mute" data-strip-mute
+                aria-pressed="{{ 'true' if channel.is_muted else 'false' }}" aria-label="Mute {{ channel.label }}">M</button>
+        {%- if not is_master %}
+        <button type="button" class="strip-key strip-key-solo" data-strip-solo
+                aria-pressed="{{ 'true' if channel.is_soloed else 'false' }}" aria-label="Solo {{ channel.label }}">S</button>
+        {%- endif %}
+        <button type="button" class="strip-key" aria-label="Test {{ channel.label }}" hx-swap="none"
+                hx-post="{{ request.app.url_path_for('test_mixer_channel', channel=ch) }}">{{ icon("play", size="sm") }}</button>
+    </div>
+    <div class="strip-nameplate">
+        <span class="strip-name" id="{{ id }}-name">{{ channel.label }}</span>
+        <span class="strip-badge strip-badge-muted">Muted</span>
+        <span class="strip-badge strip-badge-solo">Solo</span>
+    </div>
+</section>
 {%- endmacro %}

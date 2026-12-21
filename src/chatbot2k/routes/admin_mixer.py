@@ -1,4 +1,5 @@
-"""The audio mixer (#318) on the admin overview: a volume, a mute switch and a test button per channel.
+"""The audio mixer (#318, #392): its page (channel strips like on a mixing desk), the routes that change it, the test
+buttons and the level meters. (The admin overview has a smaller mixer card as well.)
 
 The test buttons play something real where they can: a random soundboard clip, a random entrance sound, or a test
 sentence synthesized by the TTS engine. The master channel, and a channel with nothing to play (or a failed
@@ -27,11 +28,14 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.responses import StreamingResponse
+from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
 from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_templates
 from chatbot2k.mixer import MixerChannel
 from chatbot2k.mixer import MixerTestEvent
 from chatbot2k.mixer import SoundKind
@@ -44,7 +48,14 @@ from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.models.tts_event import TtsEvent
 from chatbot2k.tts.player import TtsError
 from chatbot2k.tts.types import TtsLanguage
+from chatbot2k.types.template_contexts import AdminDashboardActivePage
+from chatbot2k.types.template_contexts import AdminMixerContext
+from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import MixerChannelControl
+from chatbot2k.utils.desk_fader import SCALE
+from chatbot2k.utils.desk_fader import db_position
+from chatbot2k.utils.desk_fader import format_db
+from chatbot2k.utils.desk_fader import gain_db
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
 from chatbot2k.utils.htmx import trigger_toast
@@ -74,6 +85,9 @@ def mixer_channel_controls(database: Database) -> list[MixerChannelControl]:
             is_muted=state.channel(channel).is_muted,
             is_soloed=state.channel(channel).is_soloed,
             limiter=state.channel(channel).limiter,
+            fader_position=db_position(gain_db(state.channel(channel).volume)),
+            fader_label=format_db(gain_db(state.channel(channel).volume)),
+            input_gain_label=format_db(state.channel(channel).input_gain_db),
         )
         for channel in (MixerChannel.SOUNDBOARD, MixerChannel.ENTRANCE_SOUND, MixerChannel.TTS, MixerChannel.MASTER)
     ]
@@ -83,6 +97,23 @@ def _unprocessable(error: ValidationError | ValueError) -> HTTPException:
     if isinstance(error, ValidationError):
         return HTTPException(status_code=422, detail=error.errors(include_url=False, include_input=False))
     return HTTPException(status_code=422, detail=str(error))
+
+
+@router.get("", name="admin_mixer")
+async def admin_mixer(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """The mixer page (#392): channel strips like on a mixing desk, with the master on the right."""
+    context: Final = AdminMixerContext(
+        **common_context.model_dump(),
+        active_page=AdminDashboardActivePage.MIXER,
+        mixer_channels=mixer_channel_controls(app_state.database),
+        fader_scale=[(tick.label, tick.position, tick.is_zero) for tick in SCALE],
+    )
+    return templates.TemplateResponse(request=request, name="admin/mixer.html", context=context.model_dump())
 
 
 @final

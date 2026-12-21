@@ -17,6 +17,7 @@ import { initLibraryContent } from "./components/library.js";
 import { initLimiterContent } from "./components/limiter.js";
 import { initLiveReloads } from "./components/live-reload.js";
 import { initMixerContent } from "./components/mixer.js";
+import { initMixerDeskContent } from "./components/mixer-desk.js";
 import { initMixerMetersContent } from "./components/mixer-meters.js";
 import { setNotificationCounts } from "./components/notification-counts.js";
 import { initNotificationsContent } from "./components/notifications.js";
@@ -97,6 +98,7 @@ htmx.onLoad((root) => {
     initLibraryContent(root);
     initSoundboardSwitchContent(root);
     initMixerContent(root);
+    initMixerDeskContent(root);
     initMixerMetersContent(root);
     initLimiterContent(root);
     initSoundboardLiveStatusContent(root);

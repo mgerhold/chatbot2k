@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from collections.abc import Iterator
 from collections.abc import Mapping
 from pathlib import Path
@@ -585,3 +586,35 @@ def test_the_overview_shows_a_limiter_per_channel(app_state: _AppState) -> None:
     assert "−3.0 dBFS" in response.text
     assert "2.0 dB" in response.text
     assert "200 ms" in response.text
+
+
+# --- Mixer page (#392) ----------------------------------------------------------------------------------------------
+
+
+def test_the_mixer_page_shows_a_strip_per_channel(app_state: _AppState) -> None:
+    app_state.database.store_mixer_channel_setting(
+        channel="tts", volume=0.5, is_muted=True, input_gain_db=6.0, is_soloed=True
+    )
+
+    response: Final = _make_client(app_state).get("/admin/mixer")
+
+    assert response.status_code == 200
+    strips: Final = find_all_by_test_id(response.text, "mixer-strip")
+    assert [strip["data-strip-channel"] for strip in strips] == ["soundboard", "entrance_sound", "tts", "master"]
+    tts: Final = strips[2]
+    assert tts["data-url"] == "/admin/mixer/tts"
+    assert tts["data-muted"] == "true"
+    assert tts["data-soloed"] == "true"
+    # 0.5 is −6.0 dB: 70 % of the fader's travel.
+    fader: Final = re.search(r'<input[^>]*id="strip-tts-fader"[^>]*>', response.text)
+    assert fader is not None
+    assert 'value="70.0"' in fader.group()
+    assert 'aria-valuetext="−6.0 dB"' in fader.group()
+    gain: Final = re.search(r'<input[^>]*id="strip-tts-gain"[^>]*>', response.text)
+    assert gain is not None
+    assert 'aria-valuetext="+6.0 dB"' in gain.group()
+    # The master has no input gain and no solo.
+    assert "Master input gain" not in response.text
+    assert 'aria-label="Solo Master"' not in response.text
+    assert 'aria-label="Solo TTS"' in response.text
+    assert 'popovertarget="strip-tts-limiter"' in response.text
