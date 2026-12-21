@@ -413,6 +413,8 @@ class RewardScriptCard(BaseModel):
     is_tts: bool = False
     # Whether the bot paused the reward because TTS is off.
     is_paused_for_tts: bool = False
+    # Why the script is disabled (`Script.compile_error`): it doesn't compile anymore after a change of the language.
+    compile_error: Optional[str] = None
 
 
 @final
@@ -429,6 +431,8 @@ class CommandScriptCard(BaseModel):
     is_code_public: bool
     # Whether the code is fetched from a URL.
     is_from_url: bool
+    # Why the script is disabled (`Script.compile_error`): it doesn't compile anymore after a change of the language.
+    compile_error: Optional[str] = None
 
 
 @final
@@ -440,6 +444,8 @@ class EventScriptCard(BaseModel):
     script_name: str
     # The kinds of events it reacts to, as the Event Log's filter names them (e.g. "Follows").
     events: list[str]
+    # Why the script is disabled (`Script.compile_error`): it doesn't compile anymore after a change of the language.
+    compile_error: Optional[str] = None
 
 
 @final
@@ -687,6 +693,8 @@ class AdminOverviewContext(AdminContext):
     sections: list[AdminSectionSummary]
     is_soundboard_enabled: bool
     mixer_channels: list[MixerChannelControl]
+    # The scripts disabled because they don't compile anymore (see `chatbot2k.script_versions`): (name, error).
+    disabled_scripts: list[tuple[str, str]] = []
 
 
 @final

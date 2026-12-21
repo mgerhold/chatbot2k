@@ -127,6 +127,10 @@ class Script(SQLModel, table=True):
     # Whether the public Commands page shows the code of the script's chat commands (an editor setting, not part of
     # the script). Scripts added from chat get the default: public for viewer scripts, hidden otherwise.
     is_code_public: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
+    # Why the script is disabled: the error of compiling its source code again at startup after the language changed
+    # (see `chatbot2k.script_versions`). Its triggers don't fire and other scripts can't call it. `None` while it
+    # compiles; saving the script with code that compiles clears it.
+    compile_error: Optional[str] = None
 
     stores: list["ScriptStore"] = Relationship(
         back_populates="script",
@@ -261,6 +265,8 @@ class RewardScript:
     is_paused_for_tts: bool = False
     # The name of the script (`Script.name`). Empty: the name of a new reward script (`reward_script_name`).
     script_name: str = ""
+    # Why the script is disabled (`Script.compile_error`), `None` while it compiles. Not saved from here.
+    compile_error: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not self.script_name:

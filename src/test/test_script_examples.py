@@ -1,0 +1,69 @@
+"""Every script example the project has must compile: the code blocks of the README's section "Scripting Language",
+the starting points of new scripts in the editors, and the scenarios of the script benchmark. Changes of the language
+must keep existing scripts working (language v2, #327); these examples stand in for the scripts in use."""
+
+import importlib.util
+import re
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from chatbot2k.event_script_editing import NEW_EVENT_SCRIPT_SOURCE
+from chatbot2k.routes.admin_reward_scripts import NEW_REWARD_SCRIPT_SOURCE
+from chatbot2k.routes.admin_scripts import NEW_COMMAND_SCRIPT_SOURCE
+from chatbot2k.scripting_engine.compiler import CompileError
+from chatbot2k.scripting_engine.compiler import compile_script
+from chatbot2k.scripting_engine.triggers import TriggerKind
+from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
+
+_ROOT: Final = Path(__file__).resolve().parents[2]
+# Code blocks that show the syntax with placeholders (e.g. `<expression>`), or that aren't scripts.
+_PLACEHOLDER: Final = re.compile(r"(?<!\w)<\w+>")
+_NOT_SCRIPTS: Final = ("!command ", "and ", "split(", "join(", "sort(")
+
+
+def _readme_examples() -> list[str]:
+    readme: Final = (_ROOT / "README.md").read_text(encoding="utf-8")
+    section: Final = readme.split("\n## Scripting Language\n", 1)[1].split("\n## ", 1)[0]
+    blocks: Final = re.findall(r"^```[a-z]*\n(.*?)^```", section, flags=re.DOTALL | re.MULTILINE)
+    return [block for block in blocks if not _PLACEHOLDER.search(block) and not block.lstrip().startswith(_NOT_SCRIPTS)]
+
+
+def _benchmark_scenarios() -> list[str]:
+    spec: Final = importlib.util.spec_from_file_location("script_bench", _ROOT / "tools" / "script-bench" / "bench.py")
+    assert spec is not None and spec.loader is not None
+    module: Final = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return list(module.SCENARIOS.values())
+
+
+def _trigger(source_code: str) -> TriggerKind:
+    """The kind of trigger an example is written for."""
+    if "redeem_" in source_code or "redeem." in source_code:
+        return TriggerKind.REWARD
+    if "event_" in source_code or "event()" in source_code:
+        return TriggerKind.EVENT
+    return TriggerKind.COMMAND
+
+
+_EXAMPLES: Final = [
+    *_readme_examples(),
+    NEW_COMMAND_SCRIPT_SOURCE,
+    NEW_REWARD_SCRIPT_SOURCE,
+    NEW_EVENT_SCRIPT_SOURCE,
+    *_benchmark_scenarios(),
+]
+
+
+def test_the_readme_has_examples_of_every_kind() -> None:
+    kinds: Final = {_trigger(example) for example in _readme_examples()}
+    assert kinds == set(TriggerKind)
+    assert len(_readme_examples()) >= 25
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_code", _EXAMPLES)
+async def test_every_example_compiles(source_code: str) -> None:
+    compiled: Final = await compile_script("example", source_code, _trigger(source_code), _app_state())
+    assert not isinstance(compiled, CompileError), f"{compiled}\n\n{source_code}"

@@ -11,6 +11,7 @@ from typing import final
 from chatbot2k.scripting_engine.precedence import Precedence
 from chatbot2k.scripting_engine.token import Token
 from chatbot2k.scripting_engine.token_types import TokenType
+from chatbot2k.scripting_engine.types.ast import CURRENT_LANGUAGE_VERSION
 from chatbot2k.scripting_engine.types.ast import Parameter
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.ast import ScriptPermission
@@ -312,6 +313,7 @@ class Parser:
         statements: Final = self._statements(stores, parameters)
         return Script(
             name=self._script_name,
+            language_version=CURRENT_LANGUAGE_VERSION,
             permission=permission,
             stores=stores,
             parameters=parameters,

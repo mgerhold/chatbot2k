@@ -3,6 +3,7 @@
 {% from "components/buttons.html" import button %}
 {% from "components/forms.html" import switch %}
 {% from "components/overlays.html" import confirm_dialog %}
+{% from "components/feedback.html" import alert %}
 
 {% block title %}Admin - {{ bot_name }}{% endblock %}
 
@@ -22,6 +23,21 @@
         <h1 class="text-h1 lg:text-display">Overview</h1>
         <p class="text-fg-secondary">Review clips and manage what happens on stream.</p>
     </header>
+
+    {%- if disabled_scripts %}
+    {#- Scripts that don't compile anymore after a change of the language (see `chatbot2k.script_versions`). -#}
+    <div data-testid="overview-disabled-scripts">
+        {% call alert("Disabled scripts", "These scripts don't compile anymore after a change of the scripting language, "
+                      ~ "so their triggers don't fire. Fix them on the Scripts page.", tone="danger") %}
+        <ul class="flex flex-col gap-1">
+            {%- for name, error in disabled_scripts %}
+            <li class="break-words"><span class="font-mono font-medium">{{ name }}</span>: {{ error }}</li>
+            {%- endfor %}
+        </ul>
+        <a class="link" href="{{ request.app.url_path_for('admin_scripts') }}">Open Scripts</a>
+        {% endcall %}
+    </div>
+    {%- endif %}
 
     <section class="flex flex-col gap-3" aria-labelledby="live-controls-heading">
         <h2 class="text-h2" id="live-controls-heading">Live controls</h2>

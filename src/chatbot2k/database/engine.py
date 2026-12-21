@@ -125,8 +125,17 @@ def _reward_script(trigger: ScriptTrigger, reward: RewardTrigger, script: Script
         source_code=script.source_code,
         script_json=script.script_json,
         script_name=script.name,
+        compile_error=script.compile_error,
         **{name: getattr(reward, name) for name in _REWARD_SETTINGS},
     )
+
+
+def _set_script_json(script: Script, script_json: str) -> None:
+    """Saves a script's AST. A new AST comes from compiling the script, so a script disabled because it didn't compile
+    (`Script.compile_error`) is enabled again."""
+    if script.script_json != script_json:
+        script.script_json = script_json
+        script.compile_error = None
 
 
 def _store_rows(script_name: str, stores: Iterable[ScriptStoreData]) -> list[ScriptStore]:
@@ -578,10 +587,33 @@ class Database:
             if script_object is None:
                 raise KeyError(f"Script '{name}' not found")
             script_object.source_code = source_code
-            script_object.script_json = script_json
+            _set_script_json(script_object, script_json)
             script_object.is_code_public = is_code_public
             s.add(script_object)
             self._replace_stores(s, name, stores)
+            s.commit()
+
+    def save_recompiled_script(self, name: str, *, script_json: str, stores: list[ScriptStoreData]) -> None:
+        """Saves the AST of a script compiled again from its source code (after the language changed), and enables it
+        if it was disabled. Its stores are replaced by `stores`. Raises `KeyError`."""
+        with self._session() as s:
+            script_object: Final = s.get(Script, name)
+            if script_object is None:
+                raise KeyError(f"Script '{name}' not found")
+            script_object.script_json = script_json
+            script_object.compile_error = None
+            s.add(script_object)
+            self._replace_stores(s, name, stores)
+            s.commit()
+
+    def disable_script(self, name: str, *, compile_error: str) -> None:
+        """Disables a script whose source code no longer compiles (see `Script.compile_error`). Raises `KeyError`."""
+        with self._session() as s:
+            script_object: Final = s.get(Script, name)
+            if script_object is None:
+                raise KeyError(f"Script '{name}' not found")
+            script_object.compile_error = compile_error
+            s.add(script_object)
             s.commit()
 
     def get_scripts(self) -> list[Script]:
@@ -1409,7 +1441,7 @@ class Database:
             for name in _REWARD_SETTINGS:
                 setattr(reward, name, getattr(reward_script, name))
             script_object.source_code = reward_script.source_code
-            script_object.script_json = reward_script.script_json
+            _set_script_json(script_object, reward_script.script_json)
             s.add(reward)
             s.add(script_object)
             if stores is not None:

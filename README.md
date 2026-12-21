@@ -262,6 +262,13 @@ all of them. Commands above viewer level carry a badge ("Mods", "Broadcaster"). 
 **Show the code publicly** setting (in the editor) is on. It is on by default for viewer scripts and off for the
 others; scripts added with `!command add-script` get the default. Reward scripts never appear there.
 
+**Updates of the language.** The source code of a script is what counts; the bot saves the compiled form alongside.
+When an update of the bot changes the language, it compiles every script again from its source code at startup (stored
+values stay). Existing scripts are meant to keep working, but a script that doesn't compile anymore is **disabled**: its
+triggers don't fire (a disabled reward is refunded), other scripts can't call it, and the admin overview, the Scripts
+page and the script's editor show it with the error. Saving it with code that compiles enables it again. Scripts whose
+code comes from a URL keep their compiled form, since the bot doesn't fetch code at startup.
+
 **⚠️ Note**: Soundboard clips cannot be added/removed via chat commands – they must be managed by the broadcaster through the web dashboard.
 
 ### Script Structure
@@ -332,6 +339,7 @@ STORE <store_name> = <initial_value>;
 STORE counter = 0;
 STORE greeting = 'Hello, world!';
 STORE total = counter + 10;
+PRINT greeting;
 ```
 
 ### PARAMS Declarations
@@ -395,9 +403,9 @@ Update stores, parameters, or variables:
 
 ```
 STORE counter = 0;
-counter = counter + 1;  // Updates database
-
 PARAMS name;
+
+counter = counter + 1;  // Updates database
 name = 'upper'(name);   // Modifies parameter value
 
 LET x = 10;
@@ -600,7 +608,7 @@ PRINT fold words as '', acc, w with acc + w;  // Hello World
 
 // Count
 LET items = ['a', 'b', 'c'];
-PRINT fold items as 0, acc, _ with acc + 1;  // 3
+PRINT fold items as 0, acc, item with acc + 1;  // 3
 
 // Empty list
 LET empty: list<number> = [];

@@ -18,6 +18,7 @@
     <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
           hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
         {%- if editing %}<input type="hidden" name="name" value="{{ script_name }}">{% endif %}
+        {% include "admin/partials/script_compile_error.html" %}
 
         <fieldset class="flex flex-col gap-4" data-testid="script-triggers">
             <legend class="mb-2 text-h3">Trigger</legend>
