@@ -1550,6 +1550,56 @@
         font-variant-numeric: tabular-nums;
     }
 
+    /* A read-out that can be clicked to type the value (value-entry.js): looks like the read-out, with a dotted
+       underline as the hint; the text field that replaces it has the same font and size. */
+    .value-entry {
+        position: relative;
+        padding: 0 2px;
+        border: 0;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        font: inherit;
+        text-decoration: underline dotted color-mix(in oklab, currentColor 50%, transparent);
+        text-underline-offset: 3px;
+        cursor: text;
+    }
+
+    /* (A larger target than the text, without making the line taller.) */
+    .value-entry::before {
+        content: "";
+        position: absolute;
+        inset: -6px -4px;
+    }
+
+    .value-entry:hover {
+        background: var(--cb-raised);
+    }
+
+    .value-entry:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 2px;
+    }
+
+    .value-entry-field {
+        width: 9ch;
+        padding: 0 4px;
+        border: 1px solid var(--cb-accent);
+        border-radius: var(--radius-sm);
+        background: var(--cb-surface);
+        font: inherit;
+        text-align: right;
+    }
+
+    .value-entry-field:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 1px;
+    }
+
+    .value-entry-field[aria-invalid="true"] {
+        border-color: var(--cb-danger);
+        outline-color: var(--cb-danger);
+    }
+
     /* The meters of a limiter (in its settings on the mixer page). */
     .limiter-meters {
         display: grid;
@@ -1706,7 +1756,12 @@
         color: var(--cb-fg);
     }
 
-    /* The gain knob is drawn; a transparent range input on top does the work (pointer, keyboard, screen readers).
+    .strip-gain-value {
+        min-height: 44px;
+    }
+
+    /* The gain knob is drawn; a transparent range input on top does keyboard and screen readers, the knob itself the
+       pointer.
        --knob: 0 (−24 dB) to 1 (+24 dB); 0 dB at 12 o'clock. */
     .gain-knob {
         --knob: 0.5;
@@ -1724,6 +1779,9 @@
                 transparent 0
             ),
             conic-gradient(from -135deg, var(--cb-divider) 0 270deg, transparent 0);
+        cursor: ns-resize;
+        /* (A vertical drag on a phone turns the knob instead of scrolling the page.) */
+        touch-action: none;
     }
 
     .gain-knob::after {
@@ -1746,7 +1804,9 @@
         height: calc(100% + 4px);
         margin: 0;
         opacity: 0;
-        cursor: ew-resize;
+        /* The knob takes the pointer (drag up/down, mixer-desk.js): a click on the input would set the value to
+           the click position. */
+        pointer-events: none;
     }
 
     .gain-knob:has(input:focus-visible) {
@@ -2024,8 +2084,13 @@
 
     .strip-fader-value {
         display: block;
-        margin: 8px 0 10px;
+        margin: 8px auto 10px;
         text-align: center;
+    }
+
+    /* (The fader's read-out: a larger target, within the margins around it.) */
+    .strip-fader-value.value-entry::before {
+        inset: -8px -10px;
     }
 
     .strip-keys {

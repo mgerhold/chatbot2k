@@ -5,8 +5,13 @@
 //
 // The fader has a taper like a mixing desk (position 0–100 → dB; see `chatbot2k.utils.desk_fader`, which does the
 // same conversion: keep the two in step). Double-clicking the fader or the gain knob sets it back to 0 dB.
+//
+// The gain knob turns by dragging up (more) and down (less), relative to where it was: a click alone changes nothing,
+// so the gain can't jump. Its range input stays underneath for the keyboard and screen readers, but doesn't take the
+// pointer (CSS). Clicking the read-out of the gain or the fader lets you type the value (value-entry.js).
 import { saveMerged } from "./save-queue.js";
 import { showToast } from "./toast.js";
+import { initValueEntry, parseValue, snapValue } from "./value-entry.js";
 
 // (position, dB) points; linear in dB between them. Below the first point the fader is off.
 const TAPER = [
@@ -21,6 +26,11 @@ const TAPER = [
 ];
 const ZERO_DB_POSITION = 82;
 
+// Vertical pointer travel for the gain knob's whole range (−24 to +24 dB): 0.24 dB per pixel. With Shift held, four
+// times finer.
+const GAIN_DRAG_PX = 200;
+const GAIN_FINE_FACTOR = 4;
+
 // The level of a fader position (null: off).
 export function positionDb(position) {
     if (position < TAPER[0][0]) {
@@ -34,6 +44,47 @@ export function positionDb(position) {
         }
     }
     return TAPER[TAPER.length - 1][1];
+}
+
+// The fader position that shows a level (null or below −60 dB: off), rounded to the fader's steps (0.5); the
+// inverse of `positionDb`, like `db_position` in chatbot2k.utils.desk_fader.
+export function dbPosition(db) {
+    if (db === null || db < TAPER[0][1]) {
+        return 0;
+    }
+    for (let i = 1; i < TAPER.length; i++) {
+        const [p1, d1] = TAPER[i];
+        if (db <= d1) {
+            const [p0, d0] = TAPER[i - 1];
+            return Math.round((p0 + ((db - d0) / (d1 - d0)) * (p1 - p0)) * 2) / 2;
+        }
+    }
+    return TAPER[TAPER.length - 1][0];
+}
+
+// Typing the fader's level (value-entry.js): "−6", "+3", "3 dB"; "off", "-inf" or "−∞" (or below −60 dB) is off,
+// above +6 dB is +6. The level goes onto the fader's taper and snaps to its nearest position (steps of 0.5), and the
+// level of that position is what's saved and shown: the same as if the fader had been dragged there, so read-out,
+// aria-valuetext and saved volume always agree (e.g. −3.4 dB becomes −3.5 dB; near 0 dB a step is 1/6 dB, further
+// down up to 1 dB).
+function faderConversion(fader) {
+    return {
+        text: () => {
+            const db = positionDb(Number(fader.value));
+            return db === null ? "off" : String(Math.round(db * 10) / 10);
+        },
+        parse: (text) => {
+            if (/^\s*(off|[-−]\s*(inf|∞))\s*$/i.test(text)) {
+                return dbPosition(null);
+            }
+            const db = parseValue(text, "dB");
+            if (db === null) {
+                return null;
+            }
+            return dbPosition(Math.min(TAPER[TAPER.length - 1][1], Math.round(db * 10) / 10));
+        },
+        hint: "A level in dB up to +6, or off.",
+    };
 }
 
 export function formatDb(db) {
@@ -111,6 +162,52 @@ function initToggle(strip, button, field, dataKey) {
     });
 }
 
+function initGainKnob(strip, input) {
+    const knob = input.parentElement;
+    const min = Number(input.min);
+    const max = Number(input.max);
+    const step = Number(input.step);
+    // The pointer being dragged, its last y, and the gain before rounding (so that slow drags add up instead of
+    // being rounded away pixel by pixel).
+    let drag = null;
+    knob.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 || drag !== null) {
+            return;
+        }
+        // (No text selection while dragging; the browser doesn't focus anything itself then, so focus the slider
+        // for the keyboard.)
+        event.preventDefault();
+        input.focus({ preventScroll: true });
+        knob.setPointerCapture(event.pointerId);
+        drag = { pointerId: event.pointerId, y: event.clientY, raw: Number(input.value) };
+    });
+    knob.addEventListener("pointermove", (event) => {
+        if (drag === null || event.pointerId !== drag.pointerId) {
+            return;
+        }
+        const dbPerPx = (max - min) / GAIN_DRAG_PX / (event.shiftKey ? GAIN_FINE_FACTOR : 1);
+        drag.raw = Math.min(max, Math.max(min, drag.raw + (drag.y - event.clientY) * dbPerPx));
+        drag.y = event.clientY;
+        const value = snapValue(drag.raw, min, max, step);
+        if (value !== Number(input.value)) {
+            input.value = String(value);
+            save(strip, { input_gain_db: renderGain(strip, input) });
+        }
+    });
+    const endDrag = (event) => {
+        if (drag !== null && event.pointerId === drag.pointerId) {
+            drag = null;
+        }
+    };
+    knob.addEventListener("pointerup", endDrag);
+    knob.addEventListener("pointercancel", endDrag);
+    knob.addEventListener("lostpointercapture", endDrag);
+    knob.addEventListener("dblclick", () => {
+        input.value = "0";
+        save(strip, { input_gain_db: renderGain(strip, input) });
+    });
+}
+
 function initStrip(strip) {
     if (strip.dataset.stripReady !== undefined) {
         return;
@@ -118,11 +215,10 @@ function initStrip(strip) {
     strip.dataset.stripReady = "";
     const gain = strip.querySelector("[data-strip-gain]");
     if (gain) {
+        // (Keyboard and typed values.)
         gain.addEventListener("input", () => save(strip, { input_gain_db: renderGain(strip, gain) }));
-        gain.addEventListener("dblclick", () => {
-            gain.value = "0";
-            save(strip, { input_gain_db: renderGain(strip, gain) });
-        });
+        initGainKnob(strip, gain);
+        initValueEntry(strip.querySelector("[data-strip-gain-value]"));
     }
     const fader = strip.querySelector("[data-strip-fader]");
     fader.addEventListener("input", () => save(strip, { volume: renderFader(strip, fader) }));
@@ -130,6 +226,7 @@ function initStrip(strip) {
         fader.value = String(ZERO_DB_POSITION);
         save(strip, { volume: renderFader(strip, fader) });
     });
+    initValueEntry(strip.querySelector("[data-strip-fader-value]"), faderConversion(fader));
     initToggle(strip, strip.querySelector("[data-strip-mute]"), "is_muted", "muted");
     const solo = strip.querySelector("[data-strip-solo]");
     if (solo) {

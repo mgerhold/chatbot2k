@@ -4,6 +4,7 @@ import time
 from collections.abc import Callable
 from typing import Final
 
+from playwright.sync_api import Locator
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
@@ -139,3 +140,223 @@ def test_the_limiter_slot_switches_the_bypass_and_opens_the_settings(page: Page,
 
     page.keyboard.press("Escape")
     expect(settings).to_be_hidden()
+
+
+def _scroll_to_center(target: Locator) -> None:
+    # (On a phone the desk scrolls sideways and the master stays in view on the right, covering the other strips.)
+    target.evaluate("element => element.scrollIntoView({ block: 'center', inline: 'center' })")
+
+
+def _drag(page: Page, target: Locator, dx: float, dy: float) -> None:
+    _scroll_to_center(target)
+    box: Final = target.bounding_box()
+    assert box is not None
+    x: Final = box["x"] + box["width"] / 2
+    y: Final = box["y"] + box["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + dx, y + dy, steps=10)
+    page.mouse.up()
+
+
+def test_the_gain_knob_turns_by_dragging_up_and_down(page: Page, e2e_state: E2EAppState) -> None:
+    page.goto("/admin/mixer")
+    tts = page.locator('[data-strip-channel="tts"]')
+    gain = tts.get_by_role("slider", name="TTS input gain")
+    knob = tts.locator(".gain-knob")
+    read_out = tts.locator("[data-strip-gain-value]")
+
+    # A click doesn't change the gain (with a range input on top it would jump to the click position)...
+    _scroll_to_center(knob)
+    knob.click(position={"x": 8, "y": 22})
+    knob.click(position={"x": 36, "y": 22})
+    expect(gain).to_have_attribute("aria-valuetext", "0.0 dB")
+    # ...but focuses the slider for the keyboard.
+    expect(gain).to_be_focused()
+
+    # 200 px of vertical travel are the whole 48 dB: 50 px up are +12 dB.
+    _drag(page, knob, 0, -50)
+    expect(gain).to_have_attribute("aria-valuetext", "+12.0 dB")
+    expect(read_out).to_have_text("+12.0 dB")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == 12.0)
+
+    # Relative: 25 px down from there are −6 dB.
+    _drag(page, knob, 0, 25)
+    expect(gain).to_have_attribute("aria-valuetext", "+6.0 dB")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == 6.0)
+
+    # Sideways does nothing.
+    _drag(page, knob, 80, 0)
+    _drag(page, knob, -80, 0)
+    expect(gain).to_have_attribute("aria-valuetext", "+6.0 dB")
+
+    # It stops at the ends.
+    _drag(page, knob, 0, 150)
+    expect(gain).to_have_attribute("aria-valuetext", "−24.0 dB")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == -24.0)
+
+    # With Shift, four times finer: 40 px up are +2.4 dB, rounded to the 0.5 dB steps.
+    page.keyboard.down("Shift")
+    _drag(page, knob, 0, -40)
+    page.keyboard.up("Shift")
+    expect(gain).to_have_attribute("aria-valuetext", "−21.5 dB")
+
+    # The keyboard still works, and a double-click goes back to 0 dB.
+    gain.focus()
+    page.keyboard.press("ArrowUp")
+    expect(gain).to_have_attribute("aria-valuetext", "−21.0 dB")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == -21.0)
+    knob.dblclick()
+    expect(gain).to_have_attribute("aria-valuetext", "0.0 dB")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == 0.0)
+
+
+def test_the_input_gain_can_be_typed(page: Page, e2e_state: E2EAppState) -> None:
+    page.goto("/admin/mixer")
+    tts = page.locator('[data-strip-channel="tts"]')
+    gain = tts.get_by_role("slider", name="TTS input gain")
+    edit = tts.get_by_role("button", name="Edit TTS input gain")
+    field = tts.get_by_role("textbox", name="TTS input gain in dB")
+
+    edit.click()
+    expect(field).to_be_focused()
+    expect(field).to_have_value("0")
+    assert_accessible(page)
+    field.fill("−3.5 dB")
+    field.press("Enter")
+    expect(field).to_have_count(0)
+    expect(edit).to_have_text("−3.5 dB")
+    expect(edit).to_be_focused()
+    expect(gain).to_have_attribute("aria-valuetext", "−3.5 dB")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == -3.5)
+
+    # Out of range: clamped. Between two steps: rounded. Leaving the field takes the value, too.
+    edit.click()
+    field.fill("+30")
+    field.press("Enter")
+    expect(edit).to_have_text("+24.0 dB")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == 24.0)
+    edit.click()
+    field.fill("3.3")
+    field.blur()
+    expect(edit).to_have_text("+3.5 dB")
+    expect(gain).to_have_attribute("aria-valuetext", "+3.5 dB")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == 3.5)
+
+    # Not a number: the field stays (marked invalid) until it's corrected or given up with Escape.
+    edit.click()
+    field.fill("loud")
+    field.press("Enter")
+    expect(field).to_have_attribute("aria-invalid", "true")
+    field.press("Escape")
+    expect(field).to_have_count(0)
+    expect(edit).to_have_text("+3.5 dB")
+
+    # Escape keeps the old value.
+    edit.click()
+    field.fill("-10")
+    field.press("Escape")
+    expect(edit).to_have_text("+3.5 dB")
+    expect(gain).to_have_attribute("aria-valuetext", "+3.5 dB")
+    assert load_mixer_state(e2e_state.database).channel(MixerChannel.TTS).input_gain_db == 3.5
+
+
+def test_the_limiter_settings_can_be_typed(page: Page, e2e_state: E2EAppState) -> None:
+    page.goto("/admin/mixer")
+    slot = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="tts"]'))
+    slot.get_by_role("button", name="Limiter settings, TTS").click()
+    settings = page.get_by_role("dialog", name="Limiter · TTS")
+    ceiling = settings.get_by_role("slider", name="Ceiling")
+
+    settings.get_by_role("button", name="Edit ceiling").click()
+    field = settings.get_by_role("textbox", name="Ceiling in dBFS")
+    expect(field).to_be_focused()
+    field.fill("-6.5")
+    field.press("Enter")
+    expect(ceiling).to_have_attribute("aria-valuetext", "−6.5 dBFS")
+    expect(settings.get_by_role("button", name="Edit ceiling")).to_have_text("−6.5 dBFS")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.limiter.ceiling_db == -6.5)
+
+    # Clamped to the slider's range, rounded to its step.
+    settings.get_by_role("button", name="Edit ceiling").click()
+    field.fill("-40")
+    field.press("Enter")
+    expect(ceiling).to_have_attribute("aria-valuetext", "−30.0 dBFS")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.limiter.ceiling_db == -30.0)
+    settings.get_by_role("button", name="Edit release").click()
+    release = settings.get_by_role("textbox", name="Release in ms")
+    release.fill("123 ms")
+    release.press("Enter")
+    expect(settings.get_by_role("slider", name="Release")).to_have_attribute("aria-valuetext", "120 ms")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.limiter.release_ms == 120.0)
+
+    # Invalid text is rejected; Escape ends the typing without closing the settings.
+    settings.get_by_role("button", name="Edit output gain").click()
+    output_gain = settings.get_by_role("textbox", name="Output gain in dB")
+    output_gain.fill("3..5")
+    output_gain.press("Enter")
+    expect(output_gain).to_have_attribute("aria-invalid", "true")
+    output_gain.press("Escape")
+    expect(output_gain).to_have_count(0)
+    expect(settings).to_be_visible()
+    expect(settings.get_by_role("slider", name="Output gain")).to_have_attribute("aria-valuetext", "0.0 dB")
+    assert load_mixer_state(e2e_state.database).channel(MixerChannel.TTS).limiter.output_gain_db == 0.0
+
+
+def test_the_fader_level_can_be_typed(page: Page, e2e_state: E2EAppState) -> None:
+    page.goto("/admin/mixer")
+    tts = page.locator('[data-strip-channel="tts"]')
+    fader = tts.get_by_role("slider", name="TTS volume")
+    edit = tts.get_by_role("button", name="Edit TTS volume")
+    field = tts.get_by_role("textbox", name="TTS volume in dB")
+
+    edit.click()
+    expect(field).to_be_focused()
+    expect(field).to_have_value("0")
+    field.fill("−6 dB")
+    field.press("Enter")
+    expect(edit).to_have_text("−6.0 dB")
+    expect(fader).to_have_attribute("aria-valuetext", "−6.0 dB")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: abs(state.volume - 10 ** (-6 / 20)) < 1e-6)
+
+    # Snapped to the fader's nearest position, and what's shown is what's saved: −3.4 dB is −3.5 dB.
+    edit.click()
+    field.fill("-3.4")
+    field.press("Enter")
+    expect(edit).to_have_text("−3.5 dB")
+    expect(fader).to_have_attribute("aria-valuetext", "−3.5 dB")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: abs(state.volume - 10 ** (-3.5 / 20)) < 1e-6)
+
+    # Above +6 dB: +6 dB.
+    edit.click()
+    field.fill("+10")
+    field.press("Enter")
+    expect(edit).to_have_text("+6.0 dB")
+    _wait_until(e2e_state, MixerChannel.TTS, lambda state: abs(state.volume - 10 ** (6 / 20)) < 1e-6)
+
+    # Off: "off", "-inf" or "−∞", or below −60 dB.
+    for text in ("off", "−∞", "-inf", "-70"):
+        edit.click()
+        field.fill("0")
+        field.press("Enter")
+        expect(edit).to_have_text("0.0 dB")
+        edit.click()
+        field.fill(text)
+        field.press("Enter")
+        expect(edit).to_have_text("Off")
+        expect(fader).to_have_attribute("aria-valuetext", "Off")
+        _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.volume == 0.0)
+
+    # Escape keeps the old level; invalid text is rejected.
+    edit.click()
+    expect(field).to_have_value("off")
+    field.fill("-12")
+    field.press("Escape")
+    expect(edit).to_have_text("Off")
+    edit.click()
+    field.fill("quiet")
+    field.press("Enter")
+    expect(field).to_have_attribute("aria-invalid", "true")
+    field.press("Escape")
+    expect(edit).to_have_text("Off")
+    assert load_mixer_state(e2e_state.database).channel(MixerChannel.TTS).volume == 0.0
