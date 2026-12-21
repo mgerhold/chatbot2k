@@ -1,6 +1,9 @@
 // Level meters of the audio mixer (#385, admin overview). The overlay measures the levels; the server relays them as
 // server-sent events (`MeterSnapshot`, see src/chatbot2k/meters.py) to the card's `data-url`.
 //
+// Also the meters of the limiters (#386): input, gain reduction and output, and a note when a limiter that is on
+// doesn't run on the overlay.
+//
 // Connected only while the card is visible. The bar is the RMS level, the line the peak: it holds for 1.5 s, then
 // falls at 20 dB/s (with reduced motion: it jumps to the current peak instead). Scale: −60 to 0 dBFS, like the faders.
 // The meters are hidden from screen readers; the status line says when there are no levels, and why.
@@ -16,7 +19,10 @@ function statusText(snapshot) {
         return "No overlay connected: meters need the overlay running (OBS).";
     }
     if (!snapshot.is_metering) {
-        return "The overlay sends no levels. It needs https (or localhost), and in a normal browser a click on the page.";
+        return (
+            "The overlay sends no levels, so the meters (and whether the limiters run) can't be shown. It needs https " +
+            "(or localhost) and a connection that allows WebSockets, and in a normal browser a click on the page."
+        );
     }
     if (snapshot.overlays > 1) {
         return `${snapshot.overlays} overlays connected; the meters show one of them.`;
@@ -43,15 +49,43 @@ function zone(db) {
     return db >= -12 ? "yellow" : "green";
 }
 
+// The gain reduction meter: 0 to −24 dB, as 0 to 100 % (from the right).
+const REDUCTION_RANGE_DB = 24;
+// A limiter that is on counts as inactive when the overlay sends no meters for it for this long.
+const INACTIVE_AFTER_MS = 1000;
+
+function reductionPosition(db) {
+    return Math.min(100, Math.max(0, (-db / REDUCTION_RANGE_DB) * 100));
+}
+
 function initMeterCard(card) {
     if (card.dataset.metersReady !== undefined) {
         return;
     }
     card.dataset.metersReady = "";
     const status = card.querySelector("[data-meter-status]");
-    const meters = new Map(); // channel -> { el, rms, peak, heldPeak, heldAt }
+    // Level meters: { el, read(snapshot) -> { peak, rms } or undefined, rms, peak, heldPeak, heldAt }.
+    const meters = [];
+    const addMeter = (el, read) => meters.push({ el, read, rms: null, peak: null, heldPeak: null, heldAt: 0 });
     for (const el of card.querySelectorAll("[data-level-meter]")) {
-        meters.set(el.dataset.levelMeter, { el, rms: null, peak: null, heldPeak: null, heldAt: 0 });
+        addMeter(el, (snapshot) => snapshot.channels?.[el.dataset.levelMeter]);
+    }
+    // Limiters (#386): their input and output meters, the gain reduction meter, and the "inactive" note.
+    const limiters = [];
+    for (const section of card.querySelectorAll("[data-limiter]")) {
+        const channel = section.dataset.limiterChannel;
+        const reading = (snapshot) => snapshot.limiters?.[channel];
+        addMeter(section.querySelector('[data-limiter-meter="input"]'), (snapshot) => reading(snapshot)?.input);
+        addMeter(section.querySelector('[data-limiter-meter="output"]'), (snapshot) => reading(snapshot)?.output);
+        limiters.push({
+            section,
+            channel,
+            reduction: section.querySelector('[data-limiter-meter="reduction"]'),
+            value: 0,
+            heldMax: 0,
+            heldAt: 0,
+            inactiveSince: null,
+        });
     }
     let source = null;
     let frame = null;
@@ -64,12 +98,37 @@ function initMeterCard(card) {
         }
     }
 
+    function onLimiterSnapshot(limiter, snapshot, now) {
+        const reading = snapshot.limiters?.[limiter.channel];
+        limiter.value = reading?.gain_reduction ?? 0;
+        const max = reading?.gain_reduction_max ?? 0;
+        limiter.reduction.dataset.reductionDb = reading ? String(max) : "";
+        if (max <= limiter.heldMax) {
+            limiter.heldMax = max;
+            limiter.heldAt = now;
+        }
+        // On, but the overlay, which does send levels, doesn't run it (for more than a moment: a limiter just switched
+        // on reports shortly). An overlay that sends no levels at all may still run it: the status line covers that.
+        const isEnabled = limiter.section.querySelector("[data-limiter-enabled]")?.checked;
+        const isInactive = Boolean(isEnabled) && snapshot.is_metering && !reading;
+        limiter.inactiveSince = isInactive ? (limiter.inactiveSince ?? now) : null;
+        const note = limiter.section.querySelector("[data-limiter-inactive]");
+        const showNote = limiter.inactiveSince !== null && now - limiter.inactiveSince > INACTIVE_AFTER_MS;
+        if (note && note.hidden === showNote) {
+            note.hidden = !showNote;
+        }
+        limiter.section.dataset.active = String(Boolean(reading));
+    }
+
     function onSnapshot(snapshot) {
         setStatus(statusText(snapshot));
         card.dataset.metering = String(snapshot.is_metering);
         const now = performance.now();
-        for (const [channel, meter] of meters) {
-            const reading = snapshot.channels?.[channel];
+        for (const limiter of limiters) {
+            onLimiterSnapshot(limiter, snapshot, now);
+        }
+        for (const meter of meters) {
+            const reading = meter.read(snapshot);
             meter.rms = reading?.rms ?? null;
             meter.peak = reading?.peak ?? null;
             meter.el.dataset.rmsDb = meter.rms ?? "";
@@ -84,7 +143,17 @@ function initMeterCard(card) {
     function draw(now) {
         const seconds = lastDraw ? (now - lastDraw) / 1000 : 0;
         lastDraw = now;
-        for (const meter of meters.values()) {
+        for (const limiter of limiters) {
+            if (now - limiter.heldAt > PEAK_HOLD_MS) {
+                // The held reduction goes back towards the current one, like a falling peak.
+                limiter.heldMax = reducedMotion.matches
+                    ? limiter.value
+                    : Math.min(0, Math.max(limiter.value, limiter.heldMax + PEAK_FALL_DB_PER_SECOND * seconds));
+            }
+            limiter.reduction.style.setProperty("--reduction", `${reductionPosition(limiter.value)}%`);
+            limiter.reduction.style.setProperty("--reduction-max", `${reductionPosition(limiter.heldMax)}%`);
+        }
+        for (const meter of meters) {
             if (meter.heldPeak !== null && now - meter.heldAt > PEAK_HOLD_MS) {
                 if (reducedMotion.matches) {
                     meter.heldPeak = meter.peak;

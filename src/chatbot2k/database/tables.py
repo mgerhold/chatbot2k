@@ -506,6 +506,20 @@ class MixerChannelSetting(SQLModel, table=True):
 
 
 @final
+class LimiterSetting(SQLModel, table=True):
+    """The limiter of a channel of the audio mixer (#386, see `chatbot2k.mixer.LimiterSettings` for the ranges). A
+    channel without a row has the default settings (off)."""
+
+    # A `MixerChannel` value, e.g. "master" or "tts".
+    channel: str = Field(primary_key=True)
+    is_enabled: bool
+    ceiling_db: float
+    input_gain_db: float
+    release_ms: float
+    lookahead_ms: float
+
+
+@final
 class TwitchEventRecord(SQLModel, table=True):
     """A Twitch event of the broadcaster's channel (#339), as the dispatcher passed it on (see
     `chatbot2k.event_log`). Kept for a while (see `EVENT_RETENTION_DAYS`); the anonymous daily statistics

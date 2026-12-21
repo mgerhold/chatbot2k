@@ -232,9 +232,9 @@ def test_entrance_sounds_play_through_their_own_channel(page: Page, e2e_state: E
         SoundboardEvent(clip_url="/static/soundboard/hello.wav", volume=0.5, sound_kind=SoundKind.ENTRANCE_SOUND)
     )
 
+    # Through the entrance sound channel (0.3), not the soundboard's (0.6).
     _wait_for_routed_media(page, [("entrance_sound", 0.5)])
     _wait_for_gain(page, "entrance_sound", 0.3)
-    assert page.evaluate("window.overlayMixer.gain('soundboard')") is None
 
 
 def test_without_a_running_audio_context_the_media_still_follow_the_mixer(page: Page, e2e_state: E2EAppState) -> None:

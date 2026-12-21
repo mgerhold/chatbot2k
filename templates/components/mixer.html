@@ -1,0 +1,66 @@
+{#- Parts of the audio mixer card (admin overview): level meters (#385) and limiters (#386). -#}
+{% from "components/forms.html" import switch %}
+
+{#- A level meter: RMS as the bar, peak as the line (filled in by frontend/components/mixer-meters.js). Hidden from
+    screen readers: it changes 20 times a second. -#}
+{% macro level_meter(attrs={}) -%}
+<div class="level-meter" aria-hidden="true" {{ attrs | xmlattr }}>
+    <div class="level-meter-rms"></div>
+    <div class="level-meter-peak"></div>
+</div>
+{%- endmacro %}
+
+{#- A slider for a setting with a unit, e.g. "−1.0 dBFS" (frontend/components/limiter.js saves it while dragging).
+    `field`: the name in the saved JSON. `digits`: decimals shown. -#}
+{% macro setting_slider(field, label, value, min, max, step, unit, id, digits=1) -%}
+{%- set text = (("%." ~ digits ~ "f") | format(value) | replace("-", "−")) ~ " " ~ unit -%}
+<div class="setting-slider" data-setting-slider data-field="{{ field }}" data-unit="{{ unit }}" data-digits="{{ digits }}">
+    <div class="setting-slider-header">
+        <label for="{{ id }}">{{ label }}</label>
+        <span class="setting-slider-value" data-setting-value aria-hidden="true">{{ text }}</span>
+    </div>
+    <input type="range" class="range" id="{{ id }}" min="{{ min }}" max="{{ max }}" step="{{ step }}"
+           value="{{ value }}" aria-valuetext="{{ text }}" data-setting-input
+           style="--range-fill: {{ (value - min) / (max - min) * 100 }}%">
+</div>
+{%- endmacro %}
+
+{#- The limiter of a mixer channel: a collapsed section with its switch, settings and meters. -#}
+{% macro limiter_section(channel, save_url) -%}
+{%- set limiter = channel.limiter -%}
+{%- set id = "limiter-" ~ channel.channel -%}
+<details class="limiter" data-limiter data-limiter-channel="{{ channel.channel }}" data-url="{{ save_url }}"
+         data-testid="limiter">
+    <summary class="limiter-summary">
+        <span>Limiter</span>
+        <span class="limiter-state" data-limiter-state data-state="{{ 'on' if limiter.is_enabled else 'off' }}">
+            {{- "On" if limiter.is_enabled else "Off" -}}
+        </span>
+    </summary>
+    <div class="limiter-body">
+        {{ switch("is_enabled", "Limiter on", checked=limiter.is_enabled, id=id ~ "-enabled",
+                  attrs={"data-limiter-enabled": "", "aria-label": "Limiter for " ~ channel.label}) }}
+        <p class="text-small text-warning" data-limiter-inactive data-testid="limiter-inactive" role="status" hidden>
+            Limiter inactive: the overlay doesn't run it. Reload the overlay page (e.g. in OBS).</p>
+        <p class="text-small text-danger" data-limiter-error role="alert" hidden></p>
+        {{ setting_slider("ceiling_db", "Ceiling", limiter.ceiling_db, -30, 0, 0.5, "dBFS", id ~ "-ceiling") }}
+        {{ setting_slider("input_gain_db", "Input gain", limiter.input_gain_db, 0, 12, 0.5, "dB", id ~ "-input-gain") }}
+        {{ setting_slider("release_ms", "Release", limiter.release_ms, 10, 1000, 10, "ms", id ~ "-release", digits=0) }}
+        {{ setting_slider("lookahead_ms", "Lookahead", limiter.lookahead_ms, 1, 10, 0.5, "ms", id ~ "-lookahead") }}
+        <div class="limiter-meters" aria-hidden="true">
+            <span>In</span>
+            {{ level_meter({"data-limiter-meter": "input", "data-testid": "limiter-input"}) }}
+            <span>Reduction</span>
+            <div class="reduction-meter" data-limiter-meter="reduction" data-testid="limiter-reduction">
+                <div class="reduction-meter-bar"></div>
+                <div class="reduction-meter-max"></div>
+            </div>
+            <span>Out</span>
+            {{ level_meter({"data-limiter-meter": "output", "data-testid": "limiter-output"}) }}
+        </div>
+        <p class="text-small text-fg-secondary">Keeps the {{ channel.label if channel.channel != "master" else "overall" }}
+            output below the ceiling. Input gain makes quieter sounds louder up to it. Lookahead delays the sound a
+            little (a few ms).</p>
+    </div>
+</details>
+{%- endmacro %}

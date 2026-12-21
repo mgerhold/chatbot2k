@@ -19,10 +19,12 @@ from sqlmodel import SQLModel
 
 from chatbot2k.channel_connection import ChannelConnectionManager
 from chatbot2k.database.engine import Database
+from chatbot2k.database.tables import LimiterSetting
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.entrance_sounds import EntranceSoundHandler
+from chatbot2k.mixer import LimiterSettings
 from chatbot2k.mixer import MixerChannel
 from chatbot2k.mixer import MixerChannelState
 from chatbot2k.mixer import MixerEvent
@@ -209,6 +211,16 @@ def test_the_mixer_event_is_what_the_overlay_reads() -> None:
                 "soundboard": {"volume": 1.0, "is_muted": False},
                 "entrance_sound": {"volume": 1.0, "is_muted": False},
                 "tts": {"volume": 0.25, "is_muted": True},
+            },
+            "limiters": {
+                channel: {
+                    "is_enabled": False,
+                    "ceiling_db": -1.0,
+                    "input_gain_db": 0.0,
+                    "release_ms": 100.0,
+                    "lookahead_ms": 5.0,
+                }
+                for channel in ("master", "soundboard", "entrance_sound", "tts")
             },
         }
     }
@@ -420,3 +432,77 @@ def test_the_overview_shows_the_mixer(app_state: _AppState) -> None:
     assert 'data-save-url="/admin/mixer/tts/volume"' in response.text
     assert 'hx-post="/admin/mixer/master/test"' in response.text
     assert 'id="mixer-mute-tts" name="is_muted" checked' in response.text
+
+
+# --- Limiters (#386) ------------------------------------------------------------------------------------------------
+
+
+def test_limiters_are_off_until_changed(app_state: _AppState) -> None:
+    assert load_mixer_state(app_state.database).limiters == {channel: LimiterSettings() for channel in MixerChannel}
+
+
+def test_changing_a_limiter_saves_it_and_tells_the_overlays(app_state: _AppState) -> None:
+    queue: Final = app_state.connect_overlay()
+    client: Final = _make_client(app_state)
+
+    response: Final = client.post("/admin/mixer/tts/limiter", json={"is_enabled": True, "ceiling_db": -6.0})
+    assert response.status_code == 200
+    # Only the changed settings change.
+    client.post("/admin/mixer/tts/limiter", json={"release_ms": 250.0})
+
+    expected: Final = LimiterSettings(is_enabled=True, ceiling_db=-6.0, release_ms=250.0)
+    state: Final = load_mixer_state(app_state.database)
+    assert state.limiters[MixerChannel.TTS] == expected
+    assert state.limiters[MixerChannel.MASTER] == LimiterSettings()
+    events: Final = _drain(queue)
+    assert len(events) == 2
+    assert isinstance(events[-1], MixerEvent)
+    assert events[-1].mixer.limiters[MixerChannel.TTS] == expected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"ceiling_db": 0.5},
+        {"ceiling_db": -31.0},
+        {"input_gain_db": -1.0},
+        {"input_gain_db": 12.5},
+        {"release_ms": 5.0},
+        {"release_ms": 1001.0},
+        {"lookahead_ms": 0.5},
+        {"lookahead_ms": 11.0},
+        {"knee_db": 3.0},
+        {"is_enabled": "maybe"},
+    ],
+)
+def test_invalid_limiter_settings_are_refused(app_state: _AppState, body: dict[str, object]) -> None:
+    queue: Final = app_state.connect_overlay()
+
+    response: Final = _make_client(app_state).post("/admin/mixer/tts/limiter", json=body)
+
+    assert response.status_code == 422
+    assert load_mixer_state(app_state.database).limiters[MixerChannel.TTS] == LimiterSettings()
+    assert _drain(queue) == []
+
+
+def test_the_overview_shows_a_limiter_per_channel(app_state: _AppState) -> None:
+    app_state.database.store_limiter_setting(
+        LimiterSetting(
+            channel="master", is_enabled=True, ceiling_db=-3.0, input_gain_db=2.0, release_ms=200.0, lookahead_ms=4.0
+        )
+    )
+
+    response: Final = _make_client(app_state).get("/admin/")
+
+    limiters: Final = find_all_by_test_id(response.text, "limiter")
+    assert [limiter["data-limiter-channel"] for limiter in limiters] == [
+        "soundboard",
+        "entrance_sound",
+        "tts",
+        "master",
+    ]
+    assert 'data-url="/admin/mixer/master/limiter"' in response.text
+    assert 'id="limiter-master-enabled" name="is_enabled" checked' in response.text
+    assert 'id="limiter-tts-enabled" name="is_enabled" checked' not in response.text
+    assert "−3.0 dBFS" in response.text
+    assert "200 ms" in response.text

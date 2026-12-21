@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import computed_field
 
+from chatbot2k.mixer import LimiterSettings
 from chatbot2k.moderation.reviews import REVIEWS_PATH
 from chatbot2k.personal_data import PersonalData
 from chatbot2k.types.user_info import LoginPlatform
@@ -292,6 +293,7 @@ class MixerChannelControl(BaseModel):
     label: str
     volume: float
     is_muted: bool
+    limiter: LimiterSettings
 
 
 @final
