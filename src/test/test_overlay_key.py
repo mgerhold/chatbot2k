@@ -322,10 +322,12 @@ def test_an_overlay_reports_its_renderer(app_state: _AppState) -> None:
     page: Final = client.get("/admin/stage/status")
     assert "Rendering unavailable" in page.text
     assert "no GPU" in page.text
-    # A connection the server doesn't know (any more).
+    # A connection the server doesn't know (any more): ignored.
+    unknown: Final = uuid4()
     assert (
-        client.post(f"/overlay/status?key={key}", json={"client": str(uuid4()), "renderer": "webgl"}).status_code == 404
+        client.post(f"/overlay/status?key={key}", json={"client": str(unknown), "renderer": "webgl"}).status_code == 204
     )
+    assert unknown not in app_state.stage.clients
 
 
 def test_the_stage_page_says_what_the_overlay_renders_with(app_state: _AppState) -> None:

@@ -151,11 +151,11 @@ async def overlay_status(
     report: OverlayStatusReport,
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> Response:
-    """What the overlay renders with (see `chatbot2k.stage.protocol`). 404 if its connection is gone (it reports again
-    after reconnecting)."""
+    """What the overlay renders with (see `chatbot2k.stage.protocol`). A report for a connection that is gone (e.g. it
+    crossed a reconnect) is ignored: the overlay reports again for its new connection. It isn't an error, so the
+    overlay's console stays clean."""
     error: Final = None if report.error is None else report.error[:MAX_RENDERER_ERROR_LENGTH]
-    if not app_state.stage.report_renderer(report.client, report.renderer, error):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not connected.")
+    app_state.stage.report_renderer(report.client, report.renderer, error)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
