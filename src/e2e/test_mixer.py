@@ -114,6 +114,32 @@ def test_mixer_card_saves_volume_and_mute(page: Page, e2e_state: E2EAppState) ->
     expect(page.get_by_role("switch", name="Mute Master")).to_be_checked()
 
 
+def test_the_mixer_saves_while_the_slider_is_dragged(page: Page, e2e_state: E2EAppState) -> None:
+    page.goto("/admin/")
+    slider = page.get_by_role("slider", name="Soundboard")
+    slider.scroll_into_view_if_needed()
+    box = slider.bounding_box()
+    assert box is not None
+    y = box["y"] + box["height"] / 2
+
+    # Grab the thumb at 0 dB (the right end) and drag it to the left without letting go.
+    page.mouse.move(box["x"] + box["width"] - 4, y)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] * 0.6, y, steps=5)
+    deadline = time.monotonic() + 5
+    while _channel_state(e2e_state, MixerChannel.SOUNDBOARD).volume == 1.0:
+        assert time.monotonic() < deadline, "The volume wasn't saved while dragging"
+        time.sleep(0.05)
+    page.mouse.move(box["x"] + box["width"] * 0.2, y, steps=5)
+    page.mouse.up()
+
+    # The last position is what stays saved.
+    expected = fader_gain(float(slider.input_value()))
+    _wait_for_saved(e2e_state, MixerChannel.SOUNDBOARD, MixerChannelState(volume=expected))
+    time.sleep(0.5)
+    assert _is_close(_channel_state(e2e_state, MixerChannel.SOUNDBOARD), MixerChannelState(volume=expected))
+
+
 def test_test_button_without_an_overlay_says_so(page: Page) -> None:
     page.goto("/admin/")
 
