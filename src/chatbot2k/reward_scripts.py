@@ -27,14 +27,14 @@ from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.moderation.input_check import TextChecks
-from chatbot2k.scripting_engine.analysis import ScriptKind
 from chatbot2k.scripting_engine.analysis import reads_text_out
 from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.compiler import CompileError
+from chatbot2k.scripting_engine.compiler import carry_over_store_values
 from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.reward_script_store import reward_script_name
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
-from chatbot2k.scripting_engine.types.ast import Store
 from chatbot2k.tts.state import is_tts_enabled
 
 MAX_TITLE_LENGTH: Final = 45
@@ -280,7 +280,7 @@ class RewardScriptService:
         reward script. Raises `SaveError`."""
         reward_script_id: Final = uuid4().hex
         settings, checks, compiled = await self._validate(
-            reward_script_id, replace(form, is_enabled=False, is_paused=False)
+            reward_script_name(reward_script_id), replace(form, is_enabled=False, is_paused=False)
         )
         try:
             reward: Final = await self._rewards_api.create_reward(settings)
@@ -312,7 +312,7 @@ class RewardScriptService:
         """Updates the reward on Twitch and saves the reward script. Stores keep their values if their type stays the
         same. Raises `SaveError` and `KeyError` (if the reward script doesn't exist)."""
         reward_script: Final = self._get(reward_script_id)
-        settings, checks, compiled = await self._validate(reward_script_id, form)
+        settings, checks, compiled = await self._validate(reward_script.script_name, form)
         if reward_script.twitch_reward_id is None:
             raise SaveError({"twitch": "The reward doesn't exist on Twitch. Recreate it first."})
         # While TTS is off, visible TTS rewards stay paused (and are resumed when it is turned on again).
@@ -394,16 +394,14 @@ class RewardScriptService:
         return reward_script
 
     async def _validate(
-        self, reward_script_id: str, form: RewardScriptForm
+        self, script_name: str, form: RewardScriptForm
     ) -> tuple[RewardSettings, TextChecks, CompiledScript]:
         settings: Final = validate_settings(form)
         errors: Final = {} if isinstance(settings, RewardSettings) else dict(settings)
         checks: Final = validate_text_checks(form)
         if not isinstance(checks, TextChecks):
             errors.update(checks)
-        compiled: Final = await compile_script(
-            reward_script_name(reward_script_id), form.source_code, ScriptKind.REWARD, self._app_state
-        )
+        compiled: Final = await compile_script(script_name, form.source_code, TriggerKind.REWARD, self._app_state)
         if isinstance(compiled, CompileError):
             errors["source"] = "\n".join(compiled.messages)
         if (
@@ -437,14 +435,4 @@ class RewardScriptService:
 def keep_store_values(database: Database, reward_script_id: str, compiled: CompiledScript) -> list[ScriptStoreData]:
     """The stores of the compiled script, with the values the reward script's stores have now if their types didn't
     change (so that saving a script doesn't reset e.g. a counter), and the initial values otherwise."""
-    old_stores: Final = {store.store_name: store for store in database.get_reward_script_stores(reward_script_id)}
-    result: Final[list[ScriptStoreData]] = []
-    for store in compiled.stores:
-        old = old_stores.get(store.store_name)
-        same_type = (
-            old is not None
-            and Store.model_validate_json(old.store_json).data_type
-            == Store.model_validate_json(store.store_json).data_type
-        )
-        result.append(store._replace(value_json=old.value_json) if same_type and old is not None else store)
-    return result
+    return carry_over_store_values(database.get_reward_script_stores(reward_script_id), compiled)

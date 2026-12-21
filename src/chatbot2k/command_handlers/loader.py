@@ -60,15 +60,17 @@ def load_commands(app_state: AppState) -> list[CommandHandler]:
 
     call_script: Final = make_script_caller(app_state)
 
-    for script in app_state.database.get_scripts():
-        if script.command.lower() in (script.name.lower() for script in result):
+    # One handler per chat command trigger (a script can have several).
+    for command_script in app_state.database.get_command_scripts():
+        if command_script.command.lower() in (command.name.lower() for command in result):
             raise AssertionError
-        logging.info(f"Loaded script command: !{script.command}")
+        logging.info(f"Loaded script command: !{command_script.command}")
         result.append(
             ScriptCommandHandler(
                 app_state=app_state,
-                name=script.command,
-                script_json=script.script_json,
+                name=command_script.command,
+                script_name=command_script.script.name,
+                script_json=command_script.script.script_json,
                 call_script=call_script,
             )
         )
@@ -77,7 +79,8 @@ def load_commands(app_state: AppState) -> list[CommandHandler]:
 
 
 def make_script_caller(app_state: AppState) -> ScriptCaller:
-    """How a script calls a command script by name (e.g. `'!other'(arg)`), for command and reward scripts."""
+    """How a script calls another script by its name (e.g. `'!other'(arg)`; scripts added as chat commands are named
+    after their command), for scripts with any trigger. The called script runs with the caller's trigger."""
 
     async def _call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
         script_name = script_name.removeprefix("!").lower()

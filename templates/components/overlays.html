@@ -31,12 +31,16 @@
 
     reason: optional text field, e.g. {"name": "reason", "label": "Rejection reason", "hint": "This message will be
             sent to the uploader.", "max_length": 500, "placeholder": "Tell the viewer why…"}
-    hx_attrs: extra htmx attributes for the form (e.g. {"hx-target": "#clip-12", "hx-swap": "outerHTML"}). -#}
+    hx_attrs: extra htmx attributes for the form (e.g. {"hx-target": "#clip-12", "hx-swap": "outerHTML"}).
+    hidden_fields: names and values sent along (e.g. {"name": "!counter"}). -#}
 {% macro confirm_dialog(id, title, message, action, confirm_label, confirm_variant="danger", cancel_label="Cancel",
-                        reason=None, htmx=True, hx_attrs={}) -%}
+                        reason=None, htmx=True, hx_attrs={}, hidden_fields={}) -%}
 {% call dialog(id, title, reset_on_close=True) %}
 <form method="post" action="{{ action }}" class="flex flex-col gap-4"
       {%- if htmx %} hx-post="{{ action }}"{% endif %}{% if hx_attrs %} {{ hx_attrs | xmlattr }}{% endif %}>
+    {%- for field_name, field_value in hidden_fields.items() %}
+    <input type="hidden" name="{{ field_name }}" value="{{ field_value }}">
+    {%- endfor %}
     {%- if message %}<p class="text-fg-secondary">{{ message }}</p>{% endif %}
     {%- if reason %}
     {{ textarea_field(reason.name, reason.label, id=id ~ "-" ~ reason.name, rows=3, optional=True,

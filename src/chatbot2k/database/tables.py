@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 from typing import final
@@ -12,6 +13,7 @@ from sqlmodel import Field
 from sqlmodel import Relationship
 
 from chatbot2k.database.metadata import SQLModel
+from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.utils.regular_expressions import parse_regular_expression
 
@@ -109,39 +111,44 @@ class Translation(SQLModel, table=True):
 
 @final
 class Script(SQLModel, table=True):
-    """Represents a script command in the database.
+    """A script (#337). Its triggers (`ScriptTrigger`) decide when it runs: a script can have several triggers, and
+    several scripts can have the same trigger.
 
-    The command name serves as the primary key (e.g., '!run-script', '!increase-counter').
-    The script is stored as JSON (dumped Pydantic model) and the source code is preserved.
+    `name` is the script's name in the scripting engine (`Script.name` of the AST in `script_json`): its stores are
+    keyed by it, and other scripts call it by it (e.g. `'!other'()`). Scripts added as chat commands are named after
+    their command, reward scripts after their reward trigger (`reward_script_name`).
     """
 
-    command: str = Field(primary_key=True)
-    source_code: str  # Original source code.
-    script_json: str  # JSON representation of the Script Pydantic model.
+    name: str = Field(primary_key=True)
+    source_code: str  # Original source code (or the URL it was fetched from).
+    script_json: str  # JSON representation of the `Script` Pydantic model.
+    # Whether the public Commands page shows the code of the script's chat commands (an editor setting, not part of
+    # the script). Scripts added from chat get the default: public for viewer scripts, hidden otherwise.
+    is_code_public: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
 
     stores: list["ScriptStore"] = Relationship(
         back_populates="script",
         sa_relationship_kwargs={"cascade": "all, delete-orphan"},
     )
-
-    @property
-    def regular_expression(self) -> Pattern:
-        return parse_regular_expression(self.command)
+    triggers: list["ScriptTrigger"] = Relationship(
+        back_populates="script",
+        sa_relationship_kwargs={"cascade": "all, delete-orphan"},
+    )
 
 
 @final
 class ScriptStore(SQLModel, table=True):
     """Represents a store (persistent variable) for a script.
 
-    Primary key is the combination of `script_command` and `store_name`.
+    Primary key is the combination of `script_name` and `store_name`.
     Contains the store definition (from AST) and the current runtime value.
     """
 
-    script_command: str = Field(
+    script_name: str = Field(
         sa_column=Column(
-            "script_command",
+            "script_name",
             String,
-            ForeignKey("script.command", ondelete="CASCADE"),
+            ForeignKey("script.name", ondelete="CASCADE"),
             primary_key=True,
         )
     )
@@ -150,6 +157,111 @@ class ScriptStore(SQLModel, table=True):
     value_json: str  # JSON representation of the current `Value`.
 
     script: Script = Relationship(back_populates="stores")
+
+
+@final
+class ScriptTrigger(SQLModel, table=True):
+    """What starts a script: a chat command, a channel point reward, ... (`TriggerKind`). New kinds of triggers (e.g.
+    Twitch events or daemons) are rows with their own `kind`, using `argument` for what they react to."""
+
+    # A random hex ID. For a reward trigger, also the ID that redemptions point to (`RewardRedemption.reward_script_id`,
+    # from when rewards and their scripts were one thing, which is why the IDs were kept).
+    id: str = Field(primary_key=True)
+    script_name: str = Field(
+        sa_column=Column(
+            "script_name",
+            String,
+            ForeignKey("script.name", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    # A `TriggerKind` value: "command" or "reward".
+    kind: str
+    # What the trigger reacts to. Chat commands: the command, without "!" (a name or a regular expression, e.g.
+    # "hello|hi"). Rewards: `None` (their settings are in `RewardTrigger`).
+    argument: Optional[str] = None
+
+    script: Script = Relationship(back_populates="triggers")
+
+    @property
+    def regular_expression(self) -> Pattern:
+        """The command of a chat command trigger, as a pattern."""
+        return parse_regular_expression(self.argument or "")
+
+
+@final
+class RewardTrigger(SQLModel, table=True):
+    """The channel point reward of a reward trigger: the broadcaster's reward on Twitch, managed by the bot. The
+    settings are those of the reward on Twitch (`twitch_reward_id`)."""
+
+    trigger_id: str = Field(
+        sa_column=Column(
+            "trigger_id",
+            String,
+            ForeignKey("scripttrigger.id", ondelete="CASCADE"),
+            primary_key=True,
+        )
+    )
+    title: str
+    cost: int
+    prompt: str
+    background_color: str  # "#RRGGBB"
+    is_user_input_required: bool
+    global_cooldown_seconds: Optional[int]
+    max_per_stream: Optional[int]
+    max_per_user_per_stream: Optional[int]
+    is_enabled: bool  # Visible to viewers.
+    is_paused: bool  # Visible, but can't be redeemed.
+    # `None` while the reward doesn't exist on Twitch (e.g. it was deleted there).
+    twitch_reward_id: Optional[str]
+    created_at: datetime
+    # The checks of the viewer's text before the script runs (#303). Longer texts are refunded (`None`: no limit).
+    max_input_length: Optional[int] = None
+    # Whether texts with blocked terms are refunded (and uncertain ones wait for a moderator).
+    check_terms: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
+    # Whether links and noise (long runs of digits or symbols) are removed before the script gets the text.
+    remove_links: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
+    remove_noise: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
+    # Whether the bot paused the reward because TTS was turned off (`!tts off`), so it resumes the reward when TTS is
+    # turned on again. Rewards the broadcaster paused stay paused.
+    is_paused_for_tts: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+
+
+@final
+@dataclass
+class RewardScript:
+    """Not a table: a reward trigger with its reward (`RewardTrigger`) and the script it starts (`Script`), as the
+    reward code works with them. `id` is the trigger's ID. Saved with `Database.add_reward_script()` and
+    `Database.update_reward_script()`."""
+
+    id: str
+    title: str
+    cost: int
+    prompt: str
+    background_color: str  # "#RRGGBB"
+    is_user_input_required: bool
+    global_cooldown_seconds: Optional[int]
+    max_per_stream: Optional[int]
+    max_per_user_per_stream: Optional[int]
+    is_enabled: bool  # Visible to viewers.
+    is_paused: bool  # Visible, but can't be redeemed.
+    source_code: str
+    script_json: str  # JSON representation of the `Script` Pydantic model.
+    # `None` while the reward doesn't exist on Twitch (e.g. it was deleted there).
+    twitch_reward_id: Optional[str]
+    created_at: datetime
+    max_input_length: Optional[int] = None
+    check_terms: bool = True
+    remove_links: bool = True
+    remove_noise: bool = True
+    is_paused_for_tts: bool = False
+    # The name of the script (`Script.name`). Empty: the name of a new reward script (`reward_script_name`).
+    script_name: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.script_name:
+            self.script_name = reward_script_name(self.id)
 
 
 @final
@@ -312,70 +424,14 @@ class TwitchChannelConnection(SQLModel, table=True):
 
 
 @final
-class RewardScript(SQLModel, table=True):
-    """A channel point reward of the broadcaster's channel, managed by the bot, and the script that runs when it is
-    redeemed. The settings are those of the reward on Twitch (`twitch_reward_id`)."""
-
-    id: str = Field(primary_key=True)  # Also the script's name: see `reward_script_name`.
-    title: str
-    cost: int
-    prompt: str
-    background_color: str  # "#RRGGBB"
-    is_user_input_required: bool
-    global_cooldown_seconds: Optional[int]
-    max_per_stream: Optional[int]
-    max_per_user_per_stream: Optional[int]
-    is_enabled: bool  # Visible to viewers.
-    is_paused: bool  # Visible, but can't be redeemed.
-    source_code: str
-    script_json: str  # JSON representation of the `Script` Pydantic model.
-    # `None` while the reward doesn't exist on Twitch (e.g. it was deleted there).
-    twitch_reward_id: Optional[str]
-    created_at: datetime
-    # The checks of the viewer's text before the script runs (#303). Longer texts are refunded (`None`: no limit).
-    max_input_length: Optional[int] = None
-    # Whether texts with blocked terms are refunded (and uncertain ones wait for a moderator).
-    check_terms: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
-    # Whether links and noise (long runs of digits or symbols) are removed before the script gets the text.
-    remove_links: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
-    remove_noise: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
-    # Whether the bot paused the reward because TTS was turned off (`!tts off`), so it resumes the reward when TTS is
-    # turned on again. Rewards the broadcaster paused stay paused.
-    is_paused_for_tts: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
-
-    stores: list["RewardScriptStore"] = Relationship(
-        back_populates="reward_script",
-        sa_relationship_kwargs={"cascade": "all, delete-orphan"},
-    )
-
-
-@final
-class RewardScriptStore(SQLModel, table=True):
-    """A store (persistent variable) of a reward script, like `ScriptStore` for command scripts."""
-
-    reward_script_id: str = Field(
-        sa_column=Column(
-            "reward_script_id",
-            String,
-            ForeignKey("rewardscript.id", ondelete="CASCADE"),
-            primary_key=True,
-        )
-    )
-    store_name: str = Field(primary_key=True)
-    store_json: str
-    value_json: str
-
-    reward_script: RewardScript = Relationship(back_populates="stores")
-
-
-@final
 class RewardRedemption(SQLModel, table=True):
-    """A viewer's redemption of a reward of a reward script, and what the bot did with it. Kept for a while, so the
+    """A viewer's redemption of the reward of a reward trigger, and what the bot did with it. Kept for a while, so the
     broadcaster can see what happened (see `REDEMPTION_RETENTION_DAYS`)."""
 
     id: str = Field(primary_key=True)  # The redemption's ID on Twitch.
     twitch_reward_id: str
-    # `None` if the reward script was deleted since.
+    # The ID of the reward trigger (`ScriptTrigger.id`; before #337, of the reward script, whose ID the trigger kept).
+    # `None` if the reward trigger was deleted since.
     reward_script_id: Optional[str]
     reward_title: str
     cost: int

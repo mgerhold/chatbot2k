@@ -1,0 +1,269 @@
+"""Tests for the admin page "Scripts" (/admin/scripts, #337): the filter by trigger, and adding, editing, testing and
+deleting scripts with a chat command trigger."""
+
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Final
+from urllib.parse import quote
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlmodel import SQLModel
+
+from chatbot2k.channel_connection import ChannelConnectionState
+from chatbot2k.command_handlers.command_handler import CommandHandler
+from chatbot2k.command_handlers.loader import load_commands
+from chatbot2k.database.engine import Database
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_moderator_user
+from chatbot2k.moderation.reviews import ReviewBoard
+from chatbot2k.reward_scripts import RewardScriptService
+from chatbot2k.routes import admin
+from chatbot2k.routes import admin_reward_scripts
+from chatbot2k.routes import commands as commands_routes
+from chatbot2k.routes import moderation
+from chatbot2k.routes import viewer
+from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
+from chatbot2k.scripting_engine.stores import StoreKey
+from chatbot2k.scripting_engine.types.value import NumberValue
+from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
+from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.user_info import UserInfo
+from test.fake_twitch_rewards import FakeTwitchRewardsApi
+from test.html_helpers import find_all_by_test_id
+from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
+from test.tts_fakes import RecordingPlayer
+
+_BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
+_HTMX: Final = {"HX-Request": "true"}
+_COUNTER: Final = "STORE count = 0; count = count + 1; PRINT 'Count: '; PRINT count;"
+
+
+class _ChannelConnection:
+    def status(self) -> SimpleNamespace:
+        return SimpleNamespace(state=ChannelConnectionState.CONNECTED)
+
+
+class _AppState:
+    def __init__(self, database: Database) -> None:
+        self.database = database
+        self.channel_connection = _ChannelConnection()
+        self.review_board = ReviewBoard()
+        self.tts_player = RecordingPlayer().player
+        self.command_handlers: list[CommandHandler] = []
+
+    def reload_command_handlers(self) -> None:
+        self.command_handlers = load_commands(self)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def database(tmp_path: Path) -> Iterator[Database]:
+    database = Database(tmp_path / "test.db")
+    SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
+    yield database
+
+
+@pytest.fixture
+def app_state(database: Database) -> _AppState:
+    return _AppState(database)
+
+
+@pytest.fixture
+def twitch() -> FakeTwitchRewardsApi:
+    return FakeTwitchRewardsApi()
+
+
+@pytest.fixture
+def client(app_state: _AppState, twitch: FakeTwitchRewardsApi) -> TestClient:
+    app = FastAPI()
+    app.include_router(admin.router)
+    app.include_router(viewer.router)
+    app.include_router(commands_routes.router)
+    app.include_router(moderation.router)
+    service: Final = RewardScriptService(database=app_state.database, rewards_api=twitch, app_state=_app_state())
+    app.dependency_overrides[get_app_state] = lambda: app_state
+    app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
+    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
+    app.dependency_overrides[admin_reward_scripts.get_reward_script_service] = lambda: service
+    app.dependency_overrides[admin_reward_scripts.get_rewards_api] = lambda: twitch
+    app.dependency_overrides[get_common_context] = lambda: CommonContext(
+        bot_name="TestBot",
+        author_name="Tester",
+        copyright_year=2026,
+        current_user=_BROADCASTER,
+        profile_image_url=None,
+        is_broadcaster=True,
+        pending_clips_count=0,
+        unread_notifications_count=0,
+        total_notifications_count=0,
+    )
+    return TestClient(app, follow_redirects=False)
+
+
+def _add_command(client: TestClient, command: str = "counter", source_code: str = _COUNTER, **fields: str) -> None:
+    response: Final = client.post(
+        "/admin/scripts/command/add",
+        data={"command": command, "source_code": source_code, "is_code_public": "on"} | fields,
+        headers=_HTMX,
+    )
+    assert response.status_code == 200, response.text
+
+
+def _add_reward(client: TestClient) -> None:
+    response: Final = client.post(
+        "/admin/reward-scripts/add",
+        data={
+            "title": "Hydrate!",
+            "cost": "100",
+            "background_color": "#00c7ac",
+            "source_code": "PRINT 'redeem_fulfill'();",
+        },
+        headers=_HTMX,
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_the_page_lists_every_script_and_filters_by_trigger(client: TestClient) -> None:
+    _add_command(client)
+    _add_reward(client)
+
+    everything: Final = client.get("/admin/scripts").text
+    assert len(find_all_by_test_id(everything, "command-script")) == 1
+    assert len(find_all_by_test_id(everything, "reward-script")) == 1
+    (tabs,) = find_all_by_test_id(everything, "script-filter")
+    assert tabs is not None
+
+    commands: Final = client.get("/admin/scripts?trigger=command").text
+    assert len(find_all_by_test_id(commands, "command-script")) == 1
+    assert find_all_by_test_id(commands, "reward-script") == []
+
+    # The rewards alone, also at their old address.
+    for path in ("/admin/scripts?trigger=reward", "/admin/reward-scripts"):
+        rewards = client.get(path).text
+        assert find_all_by_test_id(rewards, "command-script") == []
+        assert len(find_all_by_test_id(rewards, "reward-script")) == 1
+        assert 'aria-current="page"' in rewards
+
+
+def test_adding_a_command_script_loads_it_as_a_command(client: TestClient, app_state: _AppState) -> None:
+    _add_command(client, "!counter")
+
+    script: Final = app_state.database.get_script("counter")
+    assert script is not None and script.is_code_public
+    assert [handler.name for handler in app_state.command_handlers] == ["counter"]
+
+
+@pytest.mark.parametrize(
+    ("command", "source_code", "message"),
+    [
+        ("", _COUNTER, "Enter a command."),
+        ("two words", _COUNTER, "A command can&#39;t contain spaces."),
+        ("counter", "PRINT 'redeem_fulfill'();", "can only be used in reward scripts"),
+        ("counter", "PRINT", "Expected"),
+    ],
+)
+def test_problems_come_back_in_the_editor(client: TestClient, command: str, source_code: str, message: str) -> None:
+    response: Final = client.post(
+        "/admin/scripts/command/add", data={"command": command, "source_code": source_code}, headers=_HTMX
+    )
+
+    assert response.status_code == 422
+    assert message in response.text
+
+
+def test_a_command_can_only_be_added_once(client: TestClient) -> None:
+    _add_command(client)
+
+    response: Final = client.post(
+        "/admin/scripts/command/add", data={"command": "counter", "source_code": _COUNTER}, headers=_HTMX
+    )
+
+    assert response.status_code == 422
+    assert "A command with this name already exists." in response.text
+
+
+def test_editing_keeps_the_stored_values(client: TestClient, app_state: _AppState) -> None:
+    _add_command(client)
+    store: Final = DatabasePersistentStore(app_state.database)
+    store.store_values({StoreKey("counter", "count"): NumberValue(value=41)})
+
+    editor: Final = client.get("/admin/scripts/command/edit?name=counter", headers=_HTMX)
+    assert editor.status_code == 200
+    assert "Edit !counter" in editor.text
+    response: Final = client.post(
+        "/admin/scripts/command/update",
+        data={"name": "counter", "source_code": "PERMISSION moderator; " + _COUNTER},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 200, response.text
+    script: Final = app_state.database.get_script("counter")
+    assert script is not None and not script.is_code_public
+    assert store.read_values({StoreKey("counter", "count")}) == {StoreKey("counter", "count"): NumberValue(value=41)}
+    page: Final = client.get("/admin/scripts").text
+    assert "Mods" in page and "Code hidden" in page
+
+
+def test_scripts_named_like_patterns_can_be_edited(client: TestClient, app_state: _AppState) -> None:
+    app_state.database.add_script(command=r"anders\+\+", source_code="PRINT 1;", script_json="{}", stores=[])
+
+    page: Final = client.get("/admin/scripts").text
+    assert quote(r"anders\+\+", safe="") in page
+    editor: Final = client.get("/admin/scripts/command/edit", params={"name": r"anders\+\+"}, headers=_HTMX)
+
+    assert editor.status_code == 200
+    assert r"!anders\+\+" in editor.text
+
+
+def test_deleting_removes_the_script_and_the_command(client: TestClient, app_state: _AppState) -> None:
+    _add_command(client)
+
+    response: Final = client.post("/admin/scripts/command/delete", data={"name": "counter"}, headers=_HTMX)
+
+    assert response.status_code == 200
+    assert app_state.database.get_scripts() == []
+    assert app_state.command_handlers == []
+
+
+def test_a_test_run_shows_the_answer_and_keeps_the_stored_values(client: TestClient, app_state: _AppState) -> None:
+    _add_command(client)
+    store: Final = DatabasePersistentStore(app_state.database)
+    store.store_values({StoreKey("counter", "count"): NumberValue(value=41)})
+
+    response: Final = client.post(
+        "/admin/scripts/command/test",
+        data={"name": "counter", "source_code": _COUNTER, "test_arguments": ""},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 200
+    entries: Final = find_all_by_test_id(response.text, "fake-redeem-entry")
+    assert [entry["data-kind"] for entry in entries] == ["command", "store_changes", "chat_message"]
+    assert "Count: 42" in response.text
+    assert store.read_values({StoreKey("counter", "count")}) == {StoreKey("counter", "count"): NumberValue(value=41)}
+
+
+def test_a_test_run_of_a_new_script_passes_the_arguments(client: TestClient) -> None:
+    response: Final = client.post(
+        "/admin/scripts/command/test",
+        data={"command": "hello", "source_code": "PARAMS a, b; PRINT b + a;", "test_arguments": "x 'y z'"},
+        headers=_HTMX,
+    )
+
+    assert "y zx" in response.text
+
+
+def test_a_test_run_reports_problems(client: TestClient) -> None:
+    response: Final = client.post(
+        "/admin/scripts/command/test",
+        data={"command": "hello", "source_code": "PARAMS a; PRINT a;", "test_arguments": ""},
+        headers=_HTMX,
+    )
+
+    assert "The script failed" in response.text
+    assert "expects 1 arguments" in response.text

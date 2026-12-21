@@ -1,4 +1,5 @@
-"""End-to-end tests for the reward scripts (/admin/reward-scripts): channel point rewards that run a script."""
+"""End-to-end tests for the reward scripts (/admin/reward-scripts, the Scripts page filtered to rewards): channel point
+rewards that run a script."""
 
 import re
 from datetime import UTC
@@ -26,7 +27,10 @@ def _connect_channel(page: Page) -> None:
 def test_the_channel_must_be_connected_first(page: Page, data: E2EData) -> None:
     page.goto("/admin/reward-scripts")
 
-    expect(page.get_by_role("heading", name="Reward Scripts", level=1)).to_be_visible()
+    # The Scripts page, filtered to the scripts with a reward trigger (#337).
+    expect(page.get_by_role("heading", name="Scripts", level=1)).to_be_visible()
+    filters = page.get_by_role("navigation", name="Filter by trigger")
+    expect(filters.get_by_role("link", name="Rewards")).to_have_attribute("aria-current", "page")
     expect(page.get_by_text("Connect your Twitch channel first")).to_be_visible()
     expect(page.get_by_role("button", name="Add reward")).to_be_disabled()
     assert_accessible(page)

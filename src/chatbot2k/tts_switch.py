@@ -6,7 +6,7 @@ Twitch, so viewers can't redeem them meanwhile. A TTS reward is a reward whose s
 again resumes the rewards the bot paused; rewards the broadcaster paused stay paused.
 
 Whether TTS is on is stored in the database, so it stays off after the bot restarts. The chat command (`!tts`) and the
-Reward Scripts page both use `TtsSwitch`.
+Scripts page (rewards) both use `TtsSwitch`.
 """
 
 import logging

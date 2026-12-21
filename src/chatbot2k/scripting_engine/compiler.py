@@ -1,13 +1,14 @@
 """Compiling a script for saving: parsing, the static checks and the initial values of its stores."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
+from typing import Protocol
 from typing import final
 
 from chatbot2k.app_state import AppState
 from chatbot2k.database.engine import ScriptStoreData
-from chatbot2k.scripting_engine.analysis import ScriptKind
 from chatbot2k.scripting_engine.analysis import check_script
 from chatbot2k.scripting_engine.environment import ExecutionBudget
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
@@ -16,7 +17,9 @@ from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
 from chatbot2k.scripting_engine.stores import AlwaysEmptyPersistentStore
 from chatbot2k.scripting_engine.stores import StoreKey
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
+from chatbot2k.scripting_engine.types.ast import Store
 from chatbot2k.scripting_engine.types.execution_context import ExecutionContext
 
 
@@ -30,6 +33,35 @@ class CompiledScript:
     @property
     def script_json(self) -> str:
         return self.script.model_dump_json()
+
+
+class SavedStore(Protocol):
+    """A store as saved (e.g. `ScriptStore`)."""
+
+    @property
+    def store_name(self) -> str: ...
+
+    @property
+    def store_json(self) -> str: ...
+
+    @property
+    def value_json(self) -> str: ...
+
+
+def carry_over_store_values(old_stores: Iterable[SavedStore], compiled: CompiledScript) -> list[ScriptStoreData]:
+    """The stores of the compiled script, with the values the script's stores have now if their types didn't change
+    (so that saving a script doesn't reset e.g. a counter), and the initial values otherwise."""
+    old_by_name: Final = {store.store_name: store for store in old_stores}
+    result: Final[list[ScriptStoreData]] = []
+    for store in compiled.stores:
+        old = old_by_name.get(store.store_name)
+        same_type = (
+            old is not None
+            and Store.model_validate_json(old.store_json).data_type
+            == Store.model_validate_json(store.store_json).data_type
+        )
+        result.append(store._replace(value_json=old.value_json) if same_type and old is not None else store)
+    return result
 
 
 @final
@@ -59,15 +91,15 @@ class CompileError:
 
 
 async def compile_script(
-    name: str, source_code: str, kind: ScriptKind, app_state: AppState
+    name: str, source_code: str, triggers: TriggerKind | Iterable[TriggerKind], app_state: AppState
 ) -> CompiledScript | CompileError:
-    """Parses and checks the script, and evaluates the initial values of its stores."""
+    """Parses and checks the script for the kinds of its triggers, and evaluates the initial values of its stores."""
     try:
         script: Final = Parser(name, Lexer(source_code).tokenize()).parse()
     except Exception as e:
         return CompileError(CompileErrorKind.SYNTAX, [str(e)])
 
-    problems: Final = check_script(script, kind)
+    problems: Final = check_script(script, triggers)
     if problems:
         return CompileError(CompileErrorKind.CHECK, problems)
 

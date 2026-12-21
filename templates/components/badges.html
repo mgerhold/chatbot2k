@@ -29,7 +29,7 @@
 
 {#- Permission badge (Figma "Permission badge"): User / Moderator / Administrator. -#}
 {% macro permission_badge(level) -%}
-{%- set tones = {"Moderator": "info", "Administrator": "warning"} -%}
+{%- set tones = {"Moderator": "info", "Administrator": "warning", "Mods": "info", "Broadcaster": "warning"} -%}
 {{ pill(level, tones.get(level)) }}
 {%- endmacro %}
 

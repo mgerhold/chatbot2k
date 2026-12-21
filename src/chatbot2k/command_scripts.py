@@ -1,0 +1,278 @@
+"""Scripts with a chat command trigger, as the Scripts page adds, edits, tests and deletes them (#337). They can also be
+added from chat (`!command add-script`), which compiles them the same way (`compile_command_script`).
+
+A script added here is named after its command, like one added from chat. The command can't be changed afterwards:
+the script's stores are keyed by its name.
+"""
+
+import asyncio
+import re
+from dataclasses import dataclass
+from typing import Final
+from typing import Optional
+from typing import final
+
+import requests
+
+from chatbot2k.app_state import AppState
+from chatbot2k.command_handlers.command_management_command import triggers_overlap
+from chatbot2k.command_handlers.loader import make_script_caller
+from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
+from chatbot2k.database.engine import ScriptStoreData
+from chatbot2k.database.tables import Script
+from chatbot2k.fake_redeems import EntryKind
+from chatbot2k.fake_redeems import StartingStores
+from chatbot2k.fake_redeems import StoreChange
+from chatbot2k.fake_redeems import TimelineEntry
+from chatbot2k.fake_redeems import Tone
+from chatbot2k.fake_redeems import effect_entry
+from chatbot2k.fake_redeems import store_label
+from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.scripting_engine.compiler import CompiledScript
+from chatbot2k.scripting_engine.compiler import CompileError
+from chatbot2k.scripting_engine.compiler import carry_over_store_values
+from chatbot2k.scripting_engine.compiler import compile_script
+from chatbot2k.scripting_engine.effects import PreviewEffects
+from chatbot2k.scripting_engine.effects import PreviewPersistentStore
+from chatbot2k.scripting_engine.environment import ExecutionBudget
+from chatbot2k.scripting_engine.environment import ExecutionEnvironment
+from chatbot2k.scripting_engine.runner import ScriptTimeoutError
+from chatbot2k.scripting_engine.runner import run_script
+from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.scripting_engine.types.ast import ScriptPermission
+from chatbot2k.types.chat_command import split_command_line
+from chatbot2k.utils.regular_expressions import parse_regular_expression
+
+# The longest command name (or pattern) the editor accepts.
+MAX_COMMAND_LENGTH: Final = 100
+# How long a test run may wait for its effects in total.
+_TEST_MAX_WAITING_SECONDS: Final = 30
+_WHITESPACE: Final = re.compile(r"\s")
+
+
+@final
+@dataclass(frozen=True)
+class CommandScriptForm:
+    """The editor's fields, as entered."""
+
+    command: str = ""
+    source_code: str = ""
+    is_code_public: bool = True
+
+    @classmethod
+    def of(cls, script: Script, command: str) -> "CommandScriptForm":
+        return cls(command=command, source_code=script.source_code, is_code_public=script.is_code_public)
+
+
+@final
+class CommandScriptError(Exception):
+    """Saving failed. `errors` maps a field name ("command" or "source") to the message shown next to it."""
+
+    def __init__(self, errors: dict[str, str]) -> None:
+        super().__init__(" ".join(errors.values()))
+        self.errors: Final = errors
+
+
+def default_is_code_public(permission: ScriptPermission) -> bool:
+    """The default of the "show code publicly" setting: public for viewer scripts, hidden otherwise."""
+    return permission == ScriptPermission.VIEWER
+
+
+async def compile_command_script(
+    app_state: AppState,
+    name: str,
+    source_code: str,
+    triggers: frozenset[TriggerKind] = frozenset({TriggerKind.COMMAND}),
+) -> CompiledScript | CompileError:
+    """Compiles the script; if that fails and the source looks like a URL, compiles the code fetched from there
+    (scripts can be kept e.g. on a paste site)."""
+    compiled: Final = await compile_script(name, source_code, triggers, app_state)
+    if not isinstance(compiled, CompileError) or not source_code.strip().startswith(("http://", "https://")):
+        return compiled
+    try:
+        response: Final = await asyncio.to_thread(requests.get, source_code.strip(), timeout=10)
+        response.raise_for_status()
+    except Exception as e:
+        return CompileError(compiled.kind, [f"Failed to fetch script from URL: {e}"])
+    return await compile_script(name, response.text, triggers, app_state)
+
+
+def command_of(app_state: AppState, script_name: str) -> Optional[str]:
+    """The (first) chat command of the script, or `None` if it has none."""
+    return next(
+        (
+            trigger.argument
+            for trigger in app_state.database.get_script_triggers(script_name)
+            if trigger.kind == TriggerKind.COMMAND and trigger.argument is not None
+        ),
+        None,
+    )
+
+
+def _trigger_kinds(app_state: AppState, script_name: str) -> frozenset[TriggerKind]:
+    """The kinds of the script's triggers (a script edited here has a chat command trigger)."""
+    return frozenset(
+        {TriggerKind.COMMAND}
+        | {TriggerKind(trigger.kind) for trigger in app_state.database.get_script_triggers(script_name)}
+    )
+
+
+def _validate_new_command(app_state: AppState, text: str) -> str | dict[str, str]:
+    command: Final = text.strip().removeprefix("!")
+    if not command:
+        return {"command": "Enter a command."}
+    if _WHITESPACE.search(command):
+        return {"command": "A command can't contain spaces."}
+    if len(command) > MAX_COMMAND_LENGTH:
+        return {"command": f"Use at most {MAX_COMMAND_LENGTH} characters."}
+    try:
+        pattern: Final = parse_regular_expression(command)
+    except Exception:
+        return {"command": "This isn't a valid command name or pattern."}
+    if any(triggers_overlap(pattern, handler.regular_expression) for handler in app_state.command_handlers):
+        return {"command": "A command with this name already exists."}
+    if app_state.database.get_script(command) is not None:
+        return {"command": "A script with this name already exists."}
+    return command
+
+
+async def create(app_state: AppState, form: CommandScriptForm) -> str:
+    """Saves a new script with the chat command as its trigger, and loads the commands again. Returns the command.
+    Raises `CommandScriptError`."""
+    command: Final = _validate_new_command(app_state, form.command)
+    errors: Final = {} if isinstance(command, str) else dict(command)
+    compiled: Final = await compile_command_script(
+        app_state, command if isinstance(command, str) else "new", form.source_code
+    )
+    if isinstance(compiled, CompileError):
+        errors["source"] = "\n".join(compiled.messages)
+    if errors or not isinstance(command, str) or isinstance(compiled, CompileError):
+        raise CommandScriptError(errors)
+    app_state.database.add_script(
+        command=command,
+        source_code=form.source_code,
+        script_json=compiled.script_json,
+        stores=compiled.stores,
+        is_code_public=form.is_code_public,
+    )
+    app_state.reload_command_handlers()
+    return command
+
+
+async def update(app_state: AppState, script_name: str, form: CommandScriptForm) -> None:
+    """Saves the script's code and settings (stores keep their values if their type stays the same), and loads the
+    commands again. Raises `CommandScriptError` and `KeyError`."""
+    if app_state.database.get_script(script_name) is None:
+        raise KeyError(script_name)
+    compiled: Final = await compile_command_script(
+        app_state, script_name, form.source_code, _trigger_kinds(app_state, script_name)
+    )
+    if isinstance(compiled, CompileError):
+        raise CommandScriptError({"source": "\n".join(compiled.messages)})
+    app_state.database.update_script(
+        name=script_name,
+        source_code=form.source_code,
+        script_json=compiled.script_json,
+        stores=carry_over_store_values(app_state.database.get_script_stores(script_name), compiled),
+        is_code_public=form.is_code_public,
+    )
+    app_state.reload_command_handlers()
+
+
+def delete(app_state: AppState, script_name: str) -> None:
+    """Deletes the script's chat command triggers, and the script with its stores unless it has other triggers.
+    Raises `KeyError`."""
+    if not app_state.database.remove_triggers(script_name, TriggerKind.COMMAND):
+        raise KeyError(script_name)
+    app_state.reload_command_handlers()
+
+
+def split_arguments(text: str) -> list[str]:
+    """The arguments of a test run, split like in chat (quotes keep spaces). Raises `ValueError`."""
+    return split_command_line(text)
+
+
+async def run_test(
+    app_state: AppState, *, script_name: Optional[str], form: CommandScriptForm, arguments: list[str]
+) -> list[TimelineEntry] | list[str]:
+    """Runs the editor's script (saved or not) as if the command was sent in chat, and returns what would happen, or
+    the problems that keep it from running. Nothing is sent to the chat and stored values don't change."""
+    name: Final = script_name or form.command.strip().removeprefix("!") or "new"
+    kinds: Final = frozenset({TriggerKind.COMMAND}) if script_name is None else _trigger_kinds(app_state, script_name)
+    compiled: Final = await compile_command_script(app_state, name, form.source_code, kinds)
+    if isinstance(compiled, CompileError):
+        return [f"Script: {message}" for message in compiled.messages]
+    stores: Final[list[ScriptStoreData]] = (
+        compiled.stores
+        if script_name is None
+        else carry_over_store_values(app_state.database.get_script_stores(script_name), compiled)
+    )
+    effects: Final = PreviewEffects(review_decision=ReviewDecision.ALLOWED, tts_player=app_state.tts_player)
+    persistent_store: Final = PreviewPersistentStore(StartingStores(compiled, stores, app_state))
+    environment: Final = ExecutionEnvironment(
+        persistent_store=persistent_store,
+        effects=effects,
+        budget=ExecutionBudget(),
+        trigger=TriggerKind.COMMAND,
+    )
+    timeline: Final[list[TimelineEntry]] = []
+    command: Final = form.command.strip().removeprefix("!") or name
+    timeline.append(
+        TimelineEntry(
+            EntryKind.COMMAND,
+            "Someone sends the command",
+            text=" ".join([f"!{command}", *arguments]),
+            detail=_permission_detail(compiled.script.permission),
+        )
+    )
+    output: Optional[str] = None
+    error: Optional[str] = None
+    try:
+        output = await run_script(
+            compiled.script,
+            arguments=arguments,
+            environment=environment,
+            call_script=make_script_caller(app_state),
+            app_state=app_state,
+            timeout_seconds=script_timeout_seconds(app_state.database),
+            max_waiting_seconds=_TEST_MAX_WAITING_SECONDS,
+        )
+    except ScriptTimeoutError as e:
+        error = f"Timed out: {e}"
+    except Exception as e:
+        error = str(e)
+    timeline.extend(effect_entry(effect) for effect in effects.recorded)
+    changes: Final = persistent_store.changes()
+    if changes:
+        timeline.append(
+            TimelineEntry(
+                EntryKind.STORE_CHANGES,
+                "Stored values change",
+                detail="Only in this test: the stored values stay as they are.",
+                store_changes=tuple(
+                    StoreChange(
+                        name=store_label(key, compiled),
+                        before=None if before is None else before.to_string(),
+                        after=after.to_string(),
+                    )
+                    for key, (before, after) in changes.items()
+                ),
+            )
+        )
+    if error is not None:
+        timeline.append(TimelineEntry(EntryKind.ERROR, "The script failed", text=error, tone=Tone.DANGER))
+    elif output is not None:
+        timeline.append(TimelineEntry(EntryKind.CHAT_MESSAGE, "The bot answers", text=output, tone=Tone.SUCCESS))
+    else:
+        timeline.append(TimelineEntry(EntryKind.CHAT_MESSAGE, "The bot doesn't answer", tone=Tone.NEUTRAL))
+    return timeline
+
+
+def _permission_detail(permission: ScriptPermission) -> str:
+    match permission:
+        case ScriptPermission.VIEWER:
+            return "Everyone may run it."
+        case ScriptPermission.MODERATOR:
+            return "Only moderators and the broadcaster may run it from chat (PERMISSION moderator)."
+        case ScriptPermission.BROADCASTER:
+            return "Only the broadcaster may run it from chat (PERMISSION broadcaster)."

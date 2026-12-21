@@ -17,6 +17,7 @@ Chatbot2k is a multi-platform chatbot application with an integrated web dashboa
 ### Web Dashboard
 - **General Settings** – Configure basic application settings
 - **Commands Management** – View all available commands
+- **Scripts** – All scripts and what starts them (chat commands, channel point rewards), filtered by trigger
 - **Soundboard** – Upload, play, and delete audio/video clips
 - **Live Notifications** – Configure Twitch channels for stream-live notifications
 - **Moderation** – A moderator area at `/moderation/` (see [Moderator Area](#moderator-area))
@@ -191,15 +192,59 @@ The bot includes a custom scripting language for creating complex, stateful comm
 !command add-script !<command_name> "<script_code>"
 ```
 
+The script code can also be a URL to fetch the code from. The broadcaster adds, edits, tests and deletes scripts on the
+admin page **Scripts**.
+
+### Scripts and Triggers
+
+Every script has **triggers**: what starts it. There are two kinds of triggers so far:
+
+- **Chat command** – the script runs when someone sends the command (e.g. `!counter`); its arguments are the script's
+  `PARAMS`. Scripts added with `!command add-script` have the command as their trigger and are named after it.
+- **Channel point reward** – the script runs when a viewer redeems the reward (see
+  [Reward Script Functions](#reward-script-functions)). The reward's settings (title, cost, ...) belong to the trigger.
+
+The data model allows several triggers per script and several scripts per trigger; more kinds of triggers (Twitch
+events, long-running scripts, chat patterns, and library scripts without a trigger) are planned. The **Scripts** page
+lists all scripts, with a filter by trigger kind (the rewards alone are also at `/admin/reward-scripts`). A command's
+editor has a **Test** section that runs the script (saved or not) with the arguments you enter and shows the answer,
+chat messages and changes of stored values, without sending anything to the chat or changing stored values. A command
+can't be renamed (its stores are keyed by the script's name): add a new one and delete the old one.
+
+A built-in function that only some kinds of triggers allow (e.g. the `'redeem_...'` functions, only for rewards) may
+only be used if **every** trigger of the script allows it; this is checked when the script is saved. **`'trigger'()`**
+returns the kind of trigger that started the run: `'command'` or `'reward'` (scripts called by other scripts get the
+trigger of the script that started the run).
+
+**Who may run a script from chat.** A script declares it at its very top, before `STORE` and `PARAMS`:
+
+```
+PERMISSION moderator;
+PARAMS user;
+PRINT 'Shoutout to ' + user + '!';
+```
+
+`PERMISSION viewer;` (the default, if there is no declaration), `PERMISSION moderator;` (moderators and the
+broadcaster) or `PERMISSION broadcaster;`. The level only applies when the script is run from chat with its chat
+command: scripts called by other scripts, and scripts started by a reward, ignore it. A moderator-only script can
+therefore help a public one; whoever writes the public script is responsible for what it lets viewers do.
+
+**The public Commands page** (`/?section=scripts`) lists the scripts with a chat command, but each one only to those
+who may run it: everyone sees the viewer commands, logged-in moderators also the moderator commands, and the broadcaster
+all of them. Commands above viewer level carry a badge ("Mods", "Broadcaster"). The code is shown only if the script's
+**Show the code publicly** setting (in the editor) is on. It is on by default for viewer scripts and off for the
+others; scripts added with `!command add-script` get the default. Reward scripts never appear there.
+
 **⚠️ Note**: Soundboard clips cannot be added/removed via chat commands – they must be managed by the broadcaster through the web dashboard.
 
 ### Script Structure
 
 Each script can contain:
 
-1. **STORE declarations** (optional) – Persistent variables saved in the database
-2. **PARAMS declarations** (optional) – Parameters users provide when invoking the command
-3. **Statements** – The actual code (variable definitions, assignments, prints, etc.)
+1. **PERMISSION declaration** (optional) – Who may run the script from chat (see [Scripts and Triggers](#scripts-and-triggers))
+2. **STORE declarations** (optional) – Persistent variables saved in the database
+3. **PARAMS declarations** (optional) – Parameters users provide when invoking the command
+4. **Statements** – The actual code (variable definitions, assignments, prints, etc.)
 
 ### Data Types
 
@@ -219,8 +264,8 @@ The language supports the following data types:
 
 ```
 and     as      bool    false   fold    for     if      join
-LET     list    not     number  or      PARAMS  PRINT   sort
-split   string  STORE   true    with    yeet
+LET     list    not     number  or      PARAMS  PERMISSION      PRINT
+sort    split   string  STORE   true    with    yeet
 ```
 
 ### Identifiers
@@ -559,6 +604,7 @@ Call functions using `'function_name'(args...)`. All function names must be stri
 - **`'random'(min, max)`** – Random float between min and max
 - **`'timestamp'()`** – Current Unix timestamp (seconds since epoch)
 - **`'date'(format)`** – Current UTC date/time (Python `strftime` format)
+- **`'trigger'()`** – The kind of trigger that started the run: `'command'` or `'reward'`
 
 **Examples:**
 
@@ -586,9 +632,9 @@ PRINT 'date'('%Y-%m-%d');             // 2026-01-02
 
 #### Reward Script Functions
 
-Reward scripts run when a viewer redeems a channel point reward. The broadcaster creates them in the admin area under
-**Reward Scripts** (after connecting the channel under **Twitch Channel**): each one is a reward on Twitch plus its
-script. The bot creates the reward hidden and keeps it up to date when it is saved. Changes made in the Twitch dashboard
+Reward scripts run when a viewer redeems a channel point reward: they are scripts with a reward trigger. The
+broadcaster creates them in the admin area under **Scripts** (filter "Rewards", also at `/admin/reward-scripts`; after
+connecting the channel under **Twitch Channel**): each one is a reward on Twitch plus its script. The bot creates the reward hidden and keeps it up to date when it is saved. Changes made in the Twitch dashboard
 are shown there; visibility and pausing are taken over, other changes can be taken over or overwritten. Twitch doesn't
 let the bot set reward images, so upload them in the Twitch dashboard. A reward script's stores belong to it alone.
 When a viewer redeems a reward, the bot runs its script and tells Twitch the outcome. A refund is announced in chat
@@ -618,7 +664,8 @@ the channel's blocked terms from Twitch (needs `moderator:read:blocked_terms`) a
 `*` at the start or end matches anywhere in a word; terms with a `*` inside are skipped). Importing again adds the new
 ones and removes the ones that are gone on Twitch; terms that were on the list already keep their settings.
 
-These functions are only available in reward scripts; saving a command script that calls one of them fails.
+These functions are only available in reward scripts (scripts whose triggers are all rewards); saving a script with
+another trigger that calls one of them fails.
 
 - **`'redeem_user'()`**, **`'redeem_user_login'()`** – Display name and login of the viewer
 - **`'redeem_input'()`** – The text the viewer entered (empty if the reward takes no input), cleaned up as the
@@ -679,7 +726,7 @@ synthesizing competes with the texts read out on stream.
   meanwhile; a redemption that still comes in is refunded. A **TTS reward** is a reward whose script calls `'tts_say'`.
 - `!tts on` turns TTS on again and resumes the rewards the bot paused. Rewards you paused yourself stay paused.
 
-The **Reward Scripts** page has the same switch. TTS stays off after the bot restarts.
+The **Scripts** page (filter "Rewards") has the same switch. TTS stays off after the bot restarts.
 
 **TTS queue.** The page `/moderation/tts` (for moderators and the broadcaster, see
 [Moderator Area](#moderator-area)) shows live what is

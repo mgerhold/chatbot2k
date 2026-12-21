@@ -48,10 +48,14 @@ class _AppState:
         self.dictionary = SimpleNamespace(as_dict=lambda: {"LGTM": "Looks good to me", "PR": "A *pull* request"})
 
 
-def _script_handler(name: str, usages: list[str]) -> MagicMock:
+def _script_handler(
+    name: str, usages: list[str], permission_level: PermissionLevel = PermissionLevel.VIEWER
+) -> MagicMock:
     handler = MagicMock(spec=ScriptCommandHandler)
     handler.name = name
+    handler.script_name = name
     handler.usages = usages
+    handler.min_required_permission_level = permission_level
     return handler
 
 
@@ -102,7 +106,11 @@ def app_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_AppS
 
 
 def _make_client(
-    app_state: _AppState, *, is_broadcaster: bool = False, current_user: Optional[UserInfo] = None
+    app_state: _AppState,
+    *,
+    is_broadcaster: bool = False,
+    current_user: Optional[UserInfo] = None,
+    is_moderator: bool = False,
 ) -> TestClient:
     app = FastAPI()
     app.include_router(commands_routes.router)
@@ -122,6 +130,7 @@ def _make_client(
         pending_clips_count=0,
         unread_notifications_count=0,
         total_notifications_count=0,
+        is_moderator=is_moderator or is_broadcaster,
     )
     return TestClient(app, follow_redirects=False)
 
@@ -231,6 +240,60 @@ def test_scripts_section(app_state: _AppState) -> None:
     broadcaster_html = _make_client(app_state, is_broadcaster=True).get("/?section=scripts").text
     # Only scripts pulled from a URL can be refreshed.
     assert broadcaster_html.count('hx-post="/api/refresh-source-code/') == 1
+
+
+def _add_scripts_for_each_level(app_state: _AppState) -> None:
+    for name, level in (
+        ("hello", PermissionLevel.VIEWER),
+        ("modtools", PermissionLevel.MODERATOR),
+        ("raidnow", PermissionLevel.ADMIN),
+    ):
+        app_state.database.add_script(
+            command=name,
+            source_code=f"PRINT '{name}';",
+            script_json="{}",
+            stores=[],
+            is_code_public=level == PermissionLevel.VIEWER,
+        )
+        app_state.command_handlers.append(_script_handler(name, [f"!{name}"], level))
+
+
+@pytest.mark.parametrize(
+    ("visitor", "expected"),
+    [
+        ("guest", ["Script !hello"]),
+        ("moderator", ["Script !hello", "Script !modtools"]),
+        ("broadcaster", ["Script !hello", "Script !modtools", "Script !raidnow"]),
+    ],
+)
+def test_script_commands_are_only_listed_to_those_who_may_run_them(
+    app_state: _AppState, visitor: str, expected: list[str]
+) -> None:
+    _add_scripts_for_each_level(app_state)
+    client: Final = _make_client(
+        app_state,
+        is_broadcaster=visitor == "broadcaster",
+        is_moderator=visitor == "moderator",
+        current_user=None if visitor == "guest" else UserInfo(id="2", login="mod", display_name="Mod"),
+    )
+
+    html: Final = client.get("/?section=scripts").text
+
+    assert [card["aria-label"] for card in find_all_by_test_id(html, "script-card")] == expected
+    # Every command above viewer level has a badge.
+    assert len(find_all_by_test_id(html, "script-permission")) == len(expected) - 1
+
+
+def test_the_code_of_a_script_command_is_only_shown_if_it_is_public(app_state: _AppState) -> None:
+    _add_scripts_for_each_level(app_state)
+
+    html: Final = _make_client(app_state, is_broadcaster=True).get("/?section=scripts").text
+
+    assert "PRINT &#39;hello&#39;;" in html
+    assert "modtools&#39;;" not in html and "raidnow&#39;;" not in html
+    assert len(find_all_by_test_id(html, "script-code-hidden")) == 2
+    text: Final = _visible_text(html)
+    assert "Mods" in text and "Broadcaster" in text
 
 
 def test_script_without_source(app_state: _AppState, monkeypatch: pytest.MonkeyPatch) -> None:

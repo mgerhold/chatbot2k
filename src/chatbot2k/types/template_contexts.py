@@ -89,8 +89,13 @@ class ScriptCommandData(BaseModel):
 
     command: str
     aliases: list[str]
+    # `None` if the code isn't public (or couldn't be fetched from its URL).
     source_code: Optional[str]
     source_code_url: Optional[str]
+    # The script's "show code publicly" setting.
+    is_code_public: bool = True
+    # The badge of commands above viewer level ("Mods", "Broadcaster").
+    permission_badge: Optional[str] = None
 
     @computed_field
     @property
@@ -181,7 +186,7 @@ class AdminDashboardActivePage(StrEnum):
     AUTOMATIC_SHOUTOUTS = "automatic_shoutouts"
     EVENT_ACTIONS = "event_actions"
     TWITCH_CHANNEL = "twitch_channel"
-    REWARD_SCRIPTS = "reward_scripts"
+    SCRIPTS = "scripts"
     TEXT_MODERATION = "text_moderation"
     COMPONENTS = "components"
 
@@ -304,7 +309,7 @@ class AdminSectionSummary(BaseModel):
 
 @final
 class RedemptionCard(BaseModel):
-    """A channel point redemption in the list of the reward scripts page."""
+    """A channel point redemption in the list of the Scripts page (rewards)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -350,19 +355,54 @@ class RewardScriptCard(BaseModel):
 
 
 @final
-class AdminRewardScriptsContext(AdminContext):
+class CommandScriptCard(BaseModel):
+    """A script with chat command triggers in the list of the Scripts page."""
+
     model_config = ConfigDict(frozen=True)
 
-    reward_scripts: list[RewardScriptCard]
+    script_name: str
+    # The commands, with "!".
+    commands: list[str]
+    # Who may run it from chat, above viewer level ("Mods", "Broadcaster").
+    permission_badge: Optional[str]
+    is_code_public: bool
+    # Whether the code is fetched from a URL.
+    is_from_url: bool
+
+
+@final
+class ScriptFilterTab(BaseModel):
+    """A tab of the filter by trigger kind on the Scripts page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # A `TriggerKind` value, or `None` for all scripts.
+    trigger: Optional[str]
+    label: str
+    count: int
+
+
+@final
+class AdminScriptsContext(AdminContext):
+    """The Scripts page (#337): all scripts, or those with one kind of trigger (`trigger_filter`). The reward fields
+    are only filled when rewards are shown."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # A `TriggerKind` value, or `None` for all scripts.
+    trigger_filter: Optional[str]
+    filters: list[ScriptFilterTab]
+    command_scripts: list[CommandScriptCard] = []
+    reward_scripts: list[RewardScriptCard] = []
     # The latest redemptions, the newest first.
-    redemptions: list[RedemptionCard]
-    redemption_retention_days: int
-    is_channel_connected: bool
+    redemptions: list[RedemptionCard] = []
+    redemption_retention_days: int = 0
+    is_channel_connected: bool = False
     # All custom rewards of the channel, or `None` if Twitch couldn't be asked.
-    total_rewards: Optional[int]
-    max_rewards: int
+    total_rewards: Optional[int] = None
+    max_rewards: int = 0
     # Why Twitch couldn't be asked.
-    error: Optional[str]
+    error: Optional[str] = None
     # Whether there are terms for the text moderation (without any, texts aren't really checked).
     has_terms: bool = True
     # Whether TTS is on (`!tts on` / `!tts off`).

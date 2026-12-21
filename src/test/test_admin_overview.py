@@ -113,7 +113,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "/admin/entrance-sounds",
         "/admin/automatic-shoutouts",
         "/admin/event-actions",
-        "/admin/reward-scripts",
+        "/admin/scripts",
         "/admin/text-moderation",
         "/admin/twitch-channel",
     ]
@@ -128,7 +128,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "Entrance Sounds 0 sounds",
         "Automatic Shoutouts 0 users",
         "Event Actions 0 actions",
-        "Reward Scripts 0 rewards",
+        "Scripts 0 scripts",
         "Text Moderation 0 terms",
         "Twitch Channel not set up",
     ]

@@ -263,7 +263,7 @@ async def redemption_events(
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> StreamingResponse:
     """Server-sent events: "changed" whenever a redemption is recorded or changes (#319). Also for the broadcaster's
-    Reward Scripts page."""
+    Scripts page (rewards)."""
     return _change_events(request, app_state, [app_state.redemption_changes])
 
 

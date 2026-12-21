@@ -84,6 +84,8 @@ class FakeRedeemBusyError(Exception):
 @final
 class EntryKind(StrEnum):
     REDEEMED = "redeemed"
+    # A test run of a chat command script (see `chatbot2k.command_scripts`): the command as sent.
+    COMMAND = "command"
     TEXT_CHECK = "text_check"
     HELD = "held"
     CHAT_MESSAGE = "chat_message"
@@ -269,7 +271,7 @@ async def _run(
                 )
 
     effects: Final = PreviewEffects(review_decision=redeem.review_decision, tts_player=app_state.tts_player)
-    persistent_store: Final = PreviewPersistentStore(_StartingStores(compiled, stores, app_state))
+    persistent_store: Final = PreviewPersistentStore(StartingStores(compiled, stores, app_state))
     result: Final = await run_reward_script(
         compiled.script,
         redemption=Redemption(
@@ -303,7 +305,7 @@ async def _run(
                 detail="Only in this test: the stored values stay as they are.",
                 store_changes=tuple(
                     StoreChange(
-                        name=_store_name(key, compiled),
+                        name=store_label(key, compiled),
                         before=None if before is None else _shown(before),
                         after=_shown(after),
                     )
@@ -381,7 +383,8 @@ def _review_entry(title: str, decision: ReviewDecision, *, text: Optional[str] =
     )
 
 
-def _store_name(key: StoreKey, compiled: CompiledScript) -> str:
+def store_label(key: StoreKey, compiled: CompiledScript) -> str:
+    """How a changed store is named in the timeline: other scripts' stores with their script's name."""
     return key.store_name if key.script_name == compiled.script.name else f"{key.script_name}: {key.store_name}"
 
 
@@ -390,9 +393,9 @@ def _shown(value: Value) -> str:
 
 
 @final
-class _StartingStores(BasicPersistentStore):
-    """The values a fake redeem starts from: the reward script's own stores from `stores`, the other scripts' stores
-    from the database. Never written to (`PreviewPersistentStore` keeps the writes)."""
+class StartingStores(BasicPersistentStore):
+    """The values a fake redeem (or a test run of a command) starts from: the script's own stores from `stores`, the
+    other scripts' stores from the database. Never written to (`PreviewPersistentStore` keeps the writes)."""
 
     def __init__(self, compiled: CompiledScript, stores: Sequence[ScriptStoreData], app_state: AppState) -> None:
         self._name: Final = compiled.script.name

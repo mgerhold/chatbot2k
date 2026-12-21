@@ -8,6 +8,7 @@ from chatbot2k.scripting_engine.token import Token
 from chatbot2k.scripting_engine.token_types import TokenType
 
 _BUILTIN_KEYWORDS = {
+    "PERMISSION": TokenType.PERMISSION,
     "STORE": TokenType.STORE,
     "PARAMS": TokenType.PARAMS,
     "PRINT": TokenType.PRINT,

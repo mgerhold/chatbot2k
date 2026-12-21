@@ -1,0 +1,336 @@
+"""Admin page "Scripts" (#337): every script with its triggers, filtered by the kind of trigger (/admin/scripts?trigger=
+command, and /admin/reward-scripts for the rewards alone). Scripts with a chat command trigger are added, edited, tested
+and deleted here; reward triggers have their own editor (`chatbot2k.routes.admin_reward_scripts`).
+
+Included in the admin router, so only the broadcaster can open it.
+"""
+
+from typing import Annotated
+from typing import Final
+from typing import Optional
+
+from fastapi import APIRouter
+from fastapi import Depends
+from fastapi import Form
+from fastapi import HTTPException
+from pydantic import ValidationError
+from starlette.requests import Request
+from starlette.responses import RedirectResponse
+from starlette.responses import Response
+from starlette.templating import Jinja2Templates
+
+from chatbot2k import command_scripts
+from chatbot2k.app_state import AppState
+from chatbot2k.channel_rewards import MAX_CUSTOM_REWARDS
+from chatbot2k.command_handlers.script_command_handler import permission_level_of
+from chatbot2k.command_scripts import MAX_COMMAND_LENGTH
+from chatbot2k.command_scripts import CommandScriptError
+from chatbot2k.command_scripts import CommandScriptForm
+from chatbot2k.database.tables import Script
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_templates
+from chatbot2k.moderation.checks import TermAction
+from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
+from chatbot2k.reward_scripts import RewardScriptService
+from chatbot2k.routes.admin_reward_scripts import get_reward_script_service
+from chatbot2k.routes.admin_reward_scripts import is_channel_connected
+from chatbot2k.routes.admin_reward_scripts import redemption_cards
+from chatbot2k.routes.admin_reward_scripts import reward_cards
+from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.scripting_engine.types.ast import Script as ScriptAst
+from chatbot2k.tts.state import is_tts_enabled
+from chatbot2k.types.permission_level import PermissionLevel
+from chatbot2k.types.template_contexts import AdminDashboardActivePage
+from chatbot2k.types.template_contexts import AdminScriptsContext
+from chatbot2k.types.template_contexts import CommandScriptCard
+from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.template_contexts import ScriptFilterTab
+from chatbot2k.utils.htmx import HX_RESWAP_HEADER
+from chatbot2k.utils.htmx import Toast
+from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import close_dialogs
+from chatbot2k.utils.htmx import is_htmx_request
+from chatbot2k.utils.htmx import trigger_toast
+
+router: Final = APIRouter()
+
+# A starting point for new chat command scripts.
+NEW_COMMAND_SCRIPT_SOURCE: Final = """PARAMS name;
+PRINT 'Hello, ' + name + '!';"""
+
+type _Text = Annotated[str, Form()]
+type _Checkbox = Annotated[Optional[str], Form()]
+
+
+def _permission_badge(script_json: str) -> Optional[str]:
+    try:
+        permission: Final = ScriptAst.model_validate_json(script_json).permission
+    except ValidationError:
+        return None
+    match permission_level_of(permission):
+        case PermissionLevel.VIEWER:
+            return None
+        case PermissionLevel.MODERATOR:
+            return "Mods"
+        case PermissionLevel.ADMIN:
+            return "Broadcaster"
+
+
+def command_script_cards(app_state: AppState) -> list[CommandScriptCard]:
+    """The scripts with chat command triggers, by their first command."""
+    commands: Final[dict[str, list[str]]] = {}
+    scripts: Final[dict[str, Script]] = {}
+    for command_script in app_state.database.get_command_scripts():
+        commands.setdefault(command_script.script.name, []).append(f"!{command_script.command}")
+        scripts[command_script.script.name] = command_script.script
+    cards: Final = [
+        CommandScriptCard(
+            script_name=name,
+            commands=sorted(commands[name], key=str.lower),
+            permission_badge=_permission_badge(script.script_json),
+            is_code_public=script.is_code_public,
+            is_from_url=script.source_code.strip().startswith(("http://", "https://")),
+        )
+        for name, script in scripts.items()
+    ]
+    return sorted(cards, key=lambda card: card.commands[0].lower())
+
+
+def _filters(app_state: AppState) -> list[ScriptFilterTab]:
+    triggers: Final = app_state.database.get_script_triggers()
+    return [
+        ScriptFilterTab(trigger=None, label="All", count=len(app_state.database.get_scripts())),
+        *(
+            ScriptFilterTab(
+                trigger=kind.value,
+                label=kind.label,
+                count=len({trigger.script_name for trigger in triggers if trigger.kind == kind}),
+            )
+            for kind in TriggerKind
+        ),
+    ]
+
+
+async def _page(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    common_context: CommonContext,
+    service: RewardScriptService,
+    trigger: Optional[TriggerKind],
+) -> Response:
+    shows_rewards: Final = trigger in (None, TriggerKind.REWARD)
+    reward_fields: dict[str, object] = {}
+    if shows_rewards:
+        is_connected = is_channel_connected(app_state)
+        overview = await service.overview()
+        reward_fields = {
+            "reward_scripts": reward_cards(overview),
+            "redemptions": redemption_cards(app_state),
+            "redemption_retention_days": REDEMPTION_RETENTION_DAYS,
+            "is_channel_connected": is_connected,
+            "total_rewards": overview.total_rewards,
+            "max_rewards": MAX_CUSTOM_REWARDS,
+            # Without a connection, the page asks for connecting instead.
+            "error": overview.error if is_connected else None,
+            "has_terms": any(term.action != TermAction.ALLOW for term in app_state.database.get_moderation_terms()),
+            "is_tts_enabled": is_tts_enabled(app_state.database),
+        }
+    context: Final = AdminScriptsContext.model_validate(
+        {
+            **common_context.model_dump(),
+            "active_page": AdminDashboardActivePage.SCRIPTS,
+            "trigger_filter": None if trigger is None else trigger.value,
+            "filters": _filters(app_state),
+            "command_scripts": command_script_cards(app_state) if trigger in (None, TriggerKind.COMMAND) else [],
+            **reward_fields,
+        }
+    )
+    return templates.TemplateResponse(request=request, name="admin/scripts.html", context=context.model_dump())
+
+
+@router.get("/scripts", name="admin_scripts")
+async def admin_scripts(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
+    trigger: Optional[TriggerKind] = None,
+) -> Response:
+    return await _page(request, app_state, templates, common_context, service, trigger)
+
+
+@router.get("/reward-scripts", name="admin_reward_scripts")
+async def admin_reward_scripts(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
+) -> Response:
+    """The Scripts page, filtered to the scripts with a reward trigger."""
+    return await _page(request, app_state, templates, common_context, service, TriggerKind.REWARD)
+
+
+def _editor_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    script_name: Optional[str],
+    form: CommandScriptForm,
+    errors: Optional[dict[str, str]] = None,
+) -> Response:
+    """The edit sheet's content: adding (`script_name=None`) or editing, with inline errors (422)."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/command_script_editor.html",
+        context={
+            "script_name": script_name,
+            "form": form,
+            "errors": errors or {},
+            "max_command_length": MAX_COMMAND_LENGTH,
+        },
+        status_code=422 if errors else 200,
+    )
+
+
+def _list_response(request: Request, templates: Jinja2Templates, app_state: AppState, toast: Toast) -> Response:
+    """After a change: the list (out of band), closing the sheet, and a toast."""
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/command_script_list.html",
+        context={"command_scripts": [card.model_dump() for card in command_script_cards(app_state)], "oob": True},
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    close_dialogs(response)
+    return trigger_toast(response, toast)
+
+
+def _command(app_state: AppState, script_name: str) -> str:
+    command: Final = command_scripts.command_of(app_state, script_name)
+    if command is None or app_state.database.get_script(script_name) is None:
+        raise HTTPException(status_code=404, detail="The script doesn't exist anymore.")
+    return command
+
+
+def _form(command: str, source_code: str, is_code_public: Optional[str]) -> CommandScriptForm:
+    # Browsers send line breaks as CRLF.
+    return CommandScriptForm(
+        command=command, source_code=source_code.replace("\r\n", "\n"), is_code_public=is_code_public is not None
+    )
+
+
+@router.get("/scripts/command/new", name="new_command_script_editor")
+async def new_command_script_editor(
+    request: Request, templates: Annotated[Jinja2Templates, Depends(get_templates)]
+) -> Response:
+    return _editor_response(
+        request, templates, script_name=None, form=CommandScriptForm(source_code=NEW_COMMAND_SCRIPT_SOURCE)
+    )
+
+
+@router.get("/scripts/command/edit", name="command_script_editor")
+async def command_script_editor(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: str,
+) -> Response:
+    command: Final = _command(app_state, name)
+    script: Final = app_state.database.get_script(name)
+    if script is None:
+        raise HTTPException(status_code=404, detail="The script doesn't exist anymore.")
+    return _editor_response(request, templates, script_name=name, form=CommandScriptForm.of(script, command))
+
+
+@router.post("/scripts/command/add", name="add_command_script")
+async def add_command_script(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    command: _Text = "",
+    source_code: _Text = "",
+    is_code_public: _Checkbox = None,
+) -> Response:
+    form: Final = _form(command, source_code, is_code_public)
+    try:
+        added: Final = await command_scripts.create(app_state, form)
+    except CommandScriptError as e:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return _editor_response(request, templates, script_name=None, form=form, errors=e.errors)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_scripts"), status_code=303)
+    return _list_response(request, templates, app_state, Toast(kind=ToastKind.SUCCESS, message=f"!{added} added."))
+
+
+@router.post("/scripts/command/update", name="update_command_script")
+async def update_command_script(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: _Text = "",
+    source_code: _Text = "",
+    is_code_public: _Checkbox = None,
+) -> Response:
+    command: Final = _command(app_state, name)
+    form: Final = _form(command, source_code, is_code_public)
+    try:
+        await command_scripts.update(app_state, name, form)
+    except CommandScriptError as e:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return _editor_response(request, templates, script_name=name, form=form, errors=e.errors)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_scripts"), status_code=303)
+    return _list_response(request, templates, app_state, Toast(kind=ToastKind.SUCCESS, message=f"!{command} saved."))
+
+
+@router.post("/scripts/command/delete", name="delete_command_script")
+async def delete_command_script(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: _Text = "",
+) -> Response:
+    command: Final = _command(app_state, name)
+    command_scripts.delete(app_state, name)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_scripts"), status_code=303)
+    return _list_response(request, templates, app_state, Toast(kind=ToastKind.SUCCESS, message=f"!{command} deleted."))
+
+
+@router.post("/scripts/command/test", name="test_command_script")
+async def test_command_script(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: _Text = "",
+    command: _Text = "",
+    source_code: _Text = "",
+    test_arguments: _Text = "",
+) -> Response:
+    """Runs the editor's script (saved or not) as if the command was sent in chat, and shows what would happen."""
+
+    def result(*, timeline: Optional[list[object]] = None, errors: Optional[list[str]] = None) -> Response:
+        return templates.TemplateResponse(
+            request=request,
+            name="admin/partials/fake_redeem_result.html",
+            context={"timeline": timeline or [], "errors": errors or [], "error_title": "The test can't run"},
+        )
+
+    script_name: Final = name or None
+    if script_name is not None:
+        command = _command(app_state, script_name)
+    try:
+        arguments: Final = command_scripts.split_arguments(test_arguments)
+    except ValueError:
+        return result(errors=["Arguments: a quote isn't closed."])
+    outcome: Final = await command_scripts.run_test(
+        app_state, script_name=script_name, form=_form(command, source_code, None), arguments=arguments
+    )
+    if outcome and isinstance(outcome[0], str):
+        return result(errors=[str(message) for message in outcome])
+    return result(timeline=list(outcome))
