@@ -18,3 +18,6 @@ class ConfigurationSettingKind(Enum):
     DICTIONARY_DISCORD_COOLDOWN_MESSAGES = "dictionary_discord_cooldown_messages"
     # "true" or "false": whether TTS rewards are read out (see `chatbot2k.tts_switch`). On if not set.
     TTS_ENABLED = "tts_enabled"
+    # The secret key of the overlay URL (`/overlay?key=...`, #345/#346). Created when first needed; the Stage page can
+    # replace it. Never logged (see `chatbot2k.utils.log_redaction`).
+    OVERLAY_KEY = "overlay_key"

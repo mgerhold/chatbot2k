@@ -47,6 +47,7 @@ from chatbot2k.routes import admin_event_log
 from chatbot2k.routes import admin_mixer
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import admin_scripts
+from chatbot2k.routes import admin_stage
 from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import admin_twitch_channel
 from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
@@ -2722,6 +2723,7 @@ async def delete_event_action(
 # The component review page of the redesign (only for the broadcaster, like every admin page).
 router.include_router(admin_components.router)
 router.include_router(admin_mixer.router)
+router.include_router(admin_stage.router)
 router.include_router(admin_twitch_channel.router)
 router.include_router(admin_reward_scripts.router)
 router.include_router(admin_scripts.router)

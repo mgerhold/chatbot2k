@@ -55,6 +55,9 @@ from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import ScriptStore
 from chatbot2k.database.tables import ScriptTrigger
 from chatbot2k.database.tables import SoundboardCommand
+from chatbot2k.database.tables import StageElement
+from chatbot2k.database.tables import StageLayer
+from chatbot2k.database.tables import StageSoundRoute
 from chatbot2k.database.tables import StaticCommand
 from chatbot2k.database.tables import Translation
 from chatbot2k.database.tables import TwitchChannelConnection
@@ -1880,3 +1883,114 @@ class Database:
                 )
             )
             s.commit()
+
+    def get_stage_layers(self) -> list[StageLayer]:
+        """The layers of the Stage (#346), from the bottom to the top."""
+        with self._session() as s:
+            return list(s.exec(select(StageLayer).order_by(col(StageLayer.position), col(StageLayer.id))).all())
+
+    def get_stage_layer(self, layer_id: int) -> Optional[StageLayer]:
+        with self._session() as s:
+            return s.get(StageLayer, layer_id)
+
+    def add_stage_layer(self, name: str) -> StageLayer:
+        """Adds a layer on top of the others."""
+        with self._session() as s:
+            count: Final = s.exec(select(func.count()).select_from(StageLayer)).one()
+            top: Final = s.exec(select(func.max(StageLayer.position))).one() if count else -1
+            layer: Final = StageLayer(name=name, position=top + 1)
+            s.add(layer)
+            s.commit()
+            s.refresh(layer)
+            return layer
+
+    def update_stage_layer(
+        self,
+        layer_id: int,
+        *,
+        name: Optional[str] = None,
+        is_visible: Optional[bool] = None,
+        volume: Optional[float] = None,
+        is_muted: Optional[bool] = None,
+    ) -> Optional[StageLayer]:
+        """Changes the given settings of a layer (the ranges are checked by `chatbot2k.stage.layers`). `None` if there
+        is no such layer."""
+        with self._session() as s:
+            layer: Final = s.get(StageLayer, layer_id)
+            if layer is None:
+                return None
+            if name is not None:
+                layer.name = name
+            if is_visible is not None:
+                layer.is_visible = is_visible
+            if volume is not None:
+                layer.volume = volume
+            if is_muted is not None:
+                layer.is_muted = is_muted
+            s.add(layer)
+            s.commit()
+            s.refresh(layer)
+            return layer
+
+    def reorder_stage_layers(self, layer_ids: list[int]) -> None:
+        """Puts the layers in this order (the first at the bottom). Layers not listed keep their place above them."""
+        with self._session() as s:
+            layers: Final = {layer.id: layer for layer in s.exec(select(StageLayer)).all()}
+            rest: Final = sorted(
+                (layer for layer_id, layer in layers.items() if layer_id not in layer_ids),
+                key=lambda layer: (layer.position, layer.id or 0),
+            )
+            ordered: Final = [layers[layer_id] for layer_id in layer_ids if layer_id in layers] + rest
+            for position, layer in enumerate(ordered):
+                layer.position = position
+                s.add(layer)
+            s.commit()
+
+    def delete_stage_layer(self, layer_id: int) -> bool:
+        """Deletes a layer; the kinds of sound routed to it play on no layer again."""
+        with self._session() as s:
+            layer: Final = s.get(StageLayer, layer_id)
+            if layer is None:
+                return False
+            s.exec(
+                delete(StageSoundRoute)
+                .where(col(StageSoundRoute.layer_id) == layer_id)
+                .execution_options(synchronize_session=False)
+            )
+            s.delete(layer)
+            s.commit()
+            return True
+
+    def get_stage_sound_routes(self) -> list[StageSoundRoute]:
+        with self._session() as s:
+            return list(s.exec(select(StageSoundRoute)).all())
+
+    def set_stage_sound_route(self, sound_kind: str, layer_id: Optional[int]) -> None:
+        """Routes a kind of sound to a layer (`None`: to no layer)."""
+        with self._session() as s:
+            route: Final = s.get(StageSoundRoute, sound_kind)
+            if route is not None:
+                s.delete(route)
+                s.flush()
+            if layer_id is not None:
+                s.add(StageSoundRoute(sound_kind=sound_kind, layer_id=layer_id))
+            s.commit()
+
+    def get_stage_elements(self) -> list[StageElement]:
+        """The persistent elements of the overlay, oldest first."""
+        with self._session() as s:
+            return list(s.exec(select(StageElement).order_by(col(StageElement.created_at), col(StageElement.id))).all())
+
+    def add_stage_element(self, element_id: str, data: str) -> None:
+        with self._session() as s:
+            s.add(StageElement(id=element_id, data=data, created_at=datetime.now(UTC)))
+            s.commit()
+
+    def delete_stage_element(self, element_id: str) -> bool:
+        with self._session() as s:
+            element: Final = s.get(StageElement, element_id)
+            if element is None:
+                return False
+            s.delete(element)
+            s.commit()
+            return True

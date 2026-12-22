@@ -1,0 +1,51 @@
+{% from "components/buttons.html" import button %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- The overlay URL with its secret key, the OBS setup, and the live preview (#346). Replaced as a whole when the key
+    changes. The OBS websocket password is only explained: it never reaches the server. -#}
+<div class="grid gap-6 xl:grid-cols-2">
+    <section class="card flex flex-col gap-4" aria-labelledby="overlay-url-heading">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h3" id="overlay-url-heading">Overlay in OBS</h2>
+            <p class="text-small text-fg-secondary">The URL contains a secret key: don't show it on stream or share it.
+                Anyone with it could read what the overlay shows.</p>
+        </div>
+        <div class="field">
+            <label for="overlay-url">Overlay URL</label>
+            <div class="flex gap-2">
+                <input class="input font-mono text-small" id="overlay-url" type="text" readonly value="{{ overlay_url }}"
+                       autocomplete="off" spellcheck="false" data-testid="overlay-url">
+                {{ button("Copy", icon="link", attrs={"data-copy-target": "overlay-url", "data-testid": "copy-overlay-url"}) }}
+            </div>
+        </div>
+        <ol class="flex list-decimal flex-col gap-1 pl-5 text-small text-fg-secondary">
+            <li>In OBS, add a <strong class="text-fg">Browser</strong> source and paste the URL.</li>
+            <li>Set the width to <strong class="text-fg">1920</strong> and the height to
+                <strong class="text-fg">1080</strong>. The overlay scales to other sizes, too.</li>
+            <li>Turn on <strong class="text-fg">Control audio via OBS</strong>, so its sounds go through OBS's mixer.</li>
+            <li>For OBS control from scripts (planned): append <code>#obs=&lt;password&gt;</code> to the URL in OBS.
+                The password is in OBS under Tools → WebSocket Server Settings. Enter it only in OBS: it stays in OBS
+                and never reaches this server.</li>
+        </ol>
+        <div class="flex flex-wrap items-center gap-3">
+            {{ button("Generate new key", variant="danger", attrs={"data-dialog-open": "rotate-overlay-key",
+                                                                  "aria-haspopup": "dialog"}) }}
+            <p class="text-small text-fg-secondary">If the URL got out. The old URL stops working at once.</p>
+        </div>
+        {{ confirm_dialog("rotate-overlay-key", "Generate a new overlay key?",
+                          "The current overlay URL stops working right away, and the overlay in OBS goes blank until you paste the new URL into its browser source.",
+                          request.app.url_path_for("rotate_overlay_key"), "Generate new key",
+                          hx_attrs={"hx-target": "#stage-overlay-url", "hx-swap": "innerHTML"}) }}
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="stage-preview-heading">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h3" id="stage-preview-heading">Preview</h2>
+            <p class="text-small text-fg-secondary">The overlay as OBS shows it, scaled down (without sound). It doesn't
+                count as a connected overlay.</p>
+        </div>
+        <div class="stage-preview">
+            <iframe src="{{ preview_url }}" title="Overlay preview" loading="lazy" referrerpolicy="no-referrer"
+                    data-testid="stage-preview"></iframe>
+        </div>
+    </section>
+</div>

@@ -47,6 +47,7 @@ from chatbot2k.mixer import update_mixer_channel
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.models.tts_event import TtsEvent
+from chatbot2k.stage.assets import default_asset_resolver
 from chatbot2k.tts.player import TtsError
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
@@ -235,6 +236,12 @@ async def _test_sound(channel: MixerChannel, app_state: AppState) -> _TestSound:
                 events=[TtsEvent(tts_audio_url=chunk.audio_url, volume=1.0) for chunk in preview.chunks],
                 description=f'"{text}" (TTS)',
             )
+        case MixerChannel.OVERLAY:
+            sound: Final = random.choice(default_asset_resolver().sounds())  # noqa: S311 # Not security-sensitive.
+            return _TestSound(
+                events=[SoundboardEvent(clip_url=sound.url, volume=1.0, sound_kind=SoundKind.OVERLAY)],
+                description=f"the overlay sound '{sound.name}'",
+            )
         case MixerChannel.MASTER:
             return _test_tone(channel, label)
 
@@ -246,13 +253,16 @@ async def test_mixer_channel(
 ) -> Response:
     """Plays something through the channel on the overlay (htmx; the answer only carries a toast)."""
     response: Final = Response(status_code=200)
-    if not app_state.overlay_event_queues:
+    if not app_state.stage.overlay_count(app_state.overlay_event_queues):
         return trigger_toast(
             response,
             Toast(
                 kind=ToastKind.WARNING,
                 title="No overlay connected",
-                message="Add /overlay as a browser source in OBS (or open it in a browser) to hear the test sound.",
+                message=(
+                    "Add the overlay URL from the Stage page as a browser source in OBS (or open it in a browser) "
+                    + "to hear the test sound."
+                ),
             ),
         )
     test_sound: Final = await _test_sound(channel, app_state)
@@ -287,7 +297,9 @@ async def mixer_meters(
     relay: Final = app_state.meter_relay
 
     def _snapshot() -> bytes:
-        return sse_encode(relay.snapshot(overlays=len(app_state.overlay_event_queues))).encode("utf-8")
+        return sse_encode(
+            relay.snapshot(overlays=app_state.stage.overlay_count(app_state.overlay_event_queues))
+        ).encode("utf-8")
 
     async def _generate() -> AsyncIterator[bytes]:
         try:

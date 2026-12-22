@@ -63,6 +63,8 @@ from chatbot2k.routes import login
 from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
+from chatbot2k.stage.hub import StageHub
+from chatbot2k.stage.overlay_key import get_overlay_key
 from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.engine import TtsEngine
 from chatbot2k.tts.engine import encode_wav
@@ -246,6 +248,9 @@ class E2EAppState:
         self.event_script_handler: Optional[EventScriptHandler] = None
         # The chat messages the event scripts sent "for real".
         self.sent_chat_messages: list[str] = []
+        # The connected overlays (which are previews, what they render with). Not reset between tests: overlays of the
+        # last test may still be disconnecting.
+        self.stage = StageHub()
 
     def use_event_script_handler(self) -> None:
         """Lets replays and test runs on stream run, with chat messages recorded in `sent_chat_messages`."""
@@ -258,6 +263,10 @@ class E2EAppState:
             event_log=EventLog(database=self.database, changes=self.twitch_event_changes),
             send_chat_message=send_chat_message,
         )
+
+    def overlay_url(self, *, preview: bool = False) -> str:
+        """The overlay's URL with the current key (as the Stage page shows it)."""
+        return f"/overlay?key={get_overlay_key(self.database)}" + ("&preview=1" if preview else "")
 
     def reset(self, database: Database) -> None:
         self.database = database
@@ -285,6 +294,8 @@ class E2EAppState:
         self.meter_relay = MeterRelay()
         self.event_script_handler = None
         self.sent_chat_messages = []
+        # The elements of the last test's scripts (the overlays aren't reset, see `__init__`).
+        self.stage.elements.clear()
 
     def reconnect_overlays(self) -> None:
         """Ends the event streams of the connected overlays, as a restart of the server would; they reconnect."""

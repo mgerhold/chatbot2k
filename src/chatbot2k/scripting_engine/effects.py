@@ -16,6 +16,9 @@ from chatbot2k.scripting_engine.stores import BasicPersistentStore
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.value import Value
+from chatbot2k.stage.script_effects import PreviewStageEffects
+from chatbot2k.stage.script_effects import StageEffect
+from chatbot2k.stage.script_effects import StageEffects
 from chatbot2k.tts.player import TtsError
 from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.tts.player import TtsPreview
@@ -37,12 +40,21 @@ class LiveEffects(Effects):
         request_review: Optional[Callable[[str], Awaitable[ReviewDecision]]] = None,
         # Where the texts read out come from (the redemption), for the moderators' view of the queue.
         tts_info: Optional[TtsRequestInfo] = None,
+        # The overlay (`chatbot2k.stage.script_effects.LiveStageEffects`, one per run). Without it, the overlay
+        # functions aren't available.
+        stage: Optional[StageEffects] = None,
     ) -> None:
         self._send_chat_message: Final = send_chat_message
         self._tts_player: Final = tts_player
         self._request_review: Final = request_review
         self._tts_info: Final = tts_info
+        self._stage: Final = stage
         self._messages_sent = 0
+
+    @property
+    @override
+    def stage(self) -> StageEffects:
+        return super().stage if self._stage is None else self._stage
 
     @override
     async def send_chat_message(self, text: str) -> None:
@@ -104,7 +116,7 @@ class ReviewEffect:
     decision: ReviewDecision
 
 
-type RecordedEffect = ChatMessageEffect | TtsEffect | ReviewEffect
+type RecordedEffect = ChatMessageEffect | TtsEffect | ReviewEffect | StageEffect
 
 
 @final
@@ -115,6 +127,9 @@ class PreviewEffects(Effects):
 
     With a `tts_player`, `tts_say()` really synthesizes the text (see `TtsPlayer.preview`), but doesn't read it out on
     stream; without one, it returns `tts_outcome` immediately.
+
+    The overlay functions record what would show and play (`chatbot2k.stage.script_effects.PreviewStageEffects`), and
+    `'overlay_connected'()` returns `is_overlay_connected`.
     """
 
     def __init__(
@@ -123,11 +138,21 @@ class PreviewEffects(Effects):
         tts_outcome: TtsSayOutcome = TtsSayOutcome.PLAYED,
         review_decision: ReviewDecision = ReviewDecision.ALLOWED,
         tts_player: Optional[TtsPlayer] = None,
+        is_overlay_connected: bool = True,
     ) -> None:
         self._tts_outcome: Final = tts_outcome
         self._review_decision: Final = review_decision
         self._tts_player: Final = tts_player
         self.recorded: Final[list[RecordedEffect]] = []
+        self._stage: Final = PreviewStageEffects(self._record_stage_effect, is_overlay_connected=is_overlay_connected)
+
+    def _record_stage_effect(self, effect: StageEffect) -> None:
+        self.recorded.append(effect)
+
+    @property
+    @override
+    def stage(self) -> StageEffects:
+        return self._stage
 
     @override
     async def send_chat_message(self, text: str) -> None:

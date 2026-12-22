@@ -160,6 +160,13 @@ def assert_accessible(page: Page) -> None:
     assert violations == [], json.dumps(violations, indent=2)
 
 
+def expect_htmx_settled(page: Page) -> None:
+    """Waits until htmx has settled every swap. htmx wires the hx-* attributes of swapped-in content only when the swap
+    settles (`htmx.config.defaultSettleDelay`, 20 ms later), and marks the swapped elements with `htmx-settling` until
+    then: a control used right after it appeared (e.g. a select with `hx-trigger="change"`) would do nothing yet."""
+    expect(page.locator(".htmx-settling")).to_have_count(0)
+
+
 def dismiss_toasts(page: Page) -> None:
     """Closes the toasts, which can lie on top of the page's buttons (at the top right on desktop, at the bottom on
     phones) until they time out."""

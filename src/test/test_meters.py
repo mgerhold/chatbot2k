@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import tempfile
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Final
 from uuid import UUID
 
@@ -11,7 +13,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlmodel import SQLModel
 
+from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.meters import METERING_TIMEOUT_SECONDS
@@ -22,6 +26,8 @@ from chatbot2k.mixer import MixerChannel
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.routes import admin
 from chatbot2k.routes import overlay
+from chatbot2k.stage.hub import StageHub
+from chatbot2k.stage.overlay_key import get_overlay_key
 from chatbot2k.types.user_info import UserInfo
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
@@ -191,6 +197,13 @@ class _AppState:
         self.meter_relay = MeterRelay()
         self.is_shutting_down = asyncio.Event()
         self.overlay_event_queues: dict[UUID, asyncio.Queue[OverlayEvent]] = {}
+        self.stage = StageHub()
+        self.database = Database(Path(tempfile.mkdtemp()) / "test.db")
+        SQLModel.metadata.create_all(self.database._engine)  # type: ignore[reportPrivateUsage]
+
+    @property
+    def overlay_meters_url(self) -> str:
+        return f"/overlay/meters?key={get_overlay_key(self.database)}"
 
 
 def _make_client(app_state: _AppState) -> TestClient:
@@ -213,7 +226,7 @@ def test_an_overlay_sends_levels_over_the_websocket() -> None:
     app_state: Final = _AppState()
     relay: Final = app_state.meter_relay
 
-    with _make_client(app_state).websocket_connect("/overlay/meters") as websocket:
+    with _make_client(app_state).websocket_connect(app_state.overlay_meters_url) as websocket:
         websocket.send_text("not json")
         websocket.send_text('{"channels": {"master": {"peak": 99, "rms": 0}}}')
         websocket.send_bytes(b"\x00")

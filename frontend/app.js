@@ -12,6 +12,7 @@ import { initBusyRequests } from "./components/busy-request.js";
 import { initClipPlayerContent, initClipPlayers } from "./components/clip-player.js";
 import { initCommandNameChecks, initCommandNameContent } from "./components/command-name.js";
 import { initConfirmTexts } from "./components/confirm-text.js";
+import { initCopyButtons } from "./components/copy-text.js";
 import { initDialogContent, initDialogs } from "./components/dialog.js";
 import { initFileInputs } from "./components/file-input.js";
 import { initLibraryContent } from "./components/library.js";
@@ -51,6 +52,7 @@ window.chatbot2k = { showToast, setNotificationCounts };
 document.addEventListener("DOMContentLoaded", () => {
     initDialogs();
     initConfirmTexts();
+    initCopyButtons();
     initClipPlayers();
     initFileInputs();
     initReviewQueues();

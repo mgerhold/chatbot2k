@@ -1,0 +1,350 @@
+"""What the overlay functions of scripts do (#347): `'overlay_show'`, `'overlay_hide'`, `'overlay_wait'`,
+`'overlay_persist'`, `'overlay_connected'` and `'sound_play'`.
+
+The built-in functions check their arguments (template, animation, layer, asset) and then call a `StageEffects`, the
+part of a run's `Effects` for the overlay:
+
+- `LiveStageEffects` really shows the elements on the overlay and plays the sounds. It remembers the elements of its
+  run and lets the non-persistent ones leave when the run ends (`end_run`).
+- `PreviewStageEffects` only records what would happen (test runs in the admin interface), and doesn't wait.
+- `RecordingStageEffects` executes them with another `StageEffects` and records what happened (test runs on stream).
+- `UnavailableStageEffects` raises (e.g. for the initial values of stores).
+"""
+
+import asyncio
+import time
+from abc import ABC
+from abc import abstractmethod
+from collections.abc import Awaitable
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+from typing import Final
+from typing import Optional
+from typing import final
+from typing import override
+
+from chatbot2k.mixer import SoundKind
+from chatbot2k.models.soundboard_event import SoundboardEvent
+from chatbot2k.scripting_engine.types.execution_error import ExecutionError
+from chatbot2k.stage.animations import Animation
+from chatbot2k.stage.assets import Asset
+from chatbot2k.stage.elements import find_element
+from chatbot2k.stage.elements import hide_element
+from chatbot2k.stage.elements import persist_element
+from chatbot2k.stage.elements import show_element
+from chatbot2k.stage.templates import Node
+from chatbot2k.stage.templates import StageTemplate
+
+if TYPE_CHECKING:
+    from chatbot2k.app_state import AppState
+
+
+@final
+@dataclass(frozen=True)
+class ElementRequest:
+    """An element a script wants to show, with its arguments checked."""
+
+    template: StageTemplate
+    # The template's tree with the text filled in.
+    root: Node
+    text: str
+    enter: Animation
+    exit: Animation
+    layer_id: Optional[int]
+    # As the script named it (`None`: the default layer), for test runs.
+    layer_name: Optional[str] = None
+
+
+class StageEffects(ABC):
+    @abstractmethod
+    def is_overlay_connected(self) -> bool:
+        """Whether an overlay (not counting the Stage page's preview) is connected."""
+
+    @abstractmethod
+    async def show(self, request: ElementRequest) -> str:
+        """Shows an element and returns its handle at once (without waiting for its enter animation)."""
+
+    @abstractmethod
+    async def hide(self, handle: str, exit: Optional[Animation]) -> bool:
+        """Lets the element leave (`None`: with its template's exit animation). Returns at once. `False` if there is
+        no such element (any more)."""
+
+    @abstractmethod
+    async def wait(self, handle: str, duration_ms: Optional[int]) -> bool:
+        """Waits until the element has entered and then shown for `duration_ms` (default: its template's duration).
+        `False` if there is no such element (any more)."""
+
+    @abstractmethod
+    async def persist(self, handle: str) -> bool:
+        """Keeps the element after the run has ended. `False` if there is no such element (any more)."""
+
+    @abstractmethod
+    async def play_sound(self, asset: Asset) -> None:
+        """Plays a sound on the overlay (in the mixer channel of the overlay's sounds). Returns at once."""
+
+    async def end_run(self) -> None:
+        """The run has ended: its elements that aren't persistent leave."""
+        return None
+
+
+_UNAVAILABLE: Final = "The overlay is not available here."
+
+
+@final
+class UnavailableStageEffects(StageEffects):
+    @override
+    def is_overlay_connected(self) -> bool:
+        return False
+
+    @override
+    async def show(self, request: ElementRequest) -> str:
+        raise ExecutionError(_UNAVAILABLE)
+
+    @override
+    async def hide(self, handle: str, exit: Optional[Animation]) -> bool:
+        raise ExecutionError(_UNAVAILABLE)
+
+    @override
+    async def wait(self, handle: str, duration_ms: Optional[int]) -> bool:
+        raise ExecutionError(_UNAVAILABLE)
+
+    @override
+    async def persist(self, handle: str) -> bool:
+        raise ExecutionError(_UNAVAILABLE)
+
+    @override
+    async def play_sound(self, asset: Asset) -> None:
+        raise ExecutionError(_UNAVAILABLE)
+
+
+@final
+class LiveStageEffects(StageEffects):
+    """Shows the elements on the overlay for real. One per script run."""
+
+    def __init__(self, app_state: "AppState", *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
+        self._app_state: Final = app_state
+        self._sleep: Final = sleep
+        # The elements this run showed, in order.
+        self._handles: Final[list[str]] = []
+
+    @override
+    def is_overlay_connected(self) -> bool:
+        return self._app_state.stage.overlay_count(self._app_state.overlay_event_queues) > 0
+
+    @override
+    async def show(self, request: ElementRequest) -> str:
+        shown: Final = await show_element(
+            self._app_state,
+            template=request.template,
+            root=request.root,
+            text=request.text,
+            enter=request.enter,
+            exit=request.exit,
+            layer_id=request.layer_id,
+        )
+        self._handles.append(shown.element.id)
+        return shown.element.id
+
+    @override
+    async def hide(self, handle: str, exit: Optional[Animation]) -> bool:
+        return await hide_element(self._app_state, handle, exit)
+
+    @override
+    async def wait(self, handle: str, duration_ms: Optional[int]) -> bool:
+        shown: Final = find_element(self._app_state, handle)
+        if shown is None:
+            return False
+        remaining: Final = shown.remaining_seconds(duration_ms=duration_ms)
+        if remaining > 0:
+            await self._sleep(remaining)
+        return True
+
+    @override
+    async def persist(self, handle: str) -> bool:
+        return persist_element(self._app_state, handle)
+
+    @override
+    async def play_sound(self, asset: Asset) -> None:
+        # Not through the soundboard: turning the soundboard off doesn't silence scripts' sounds.
+        await self._app_state.publish_overlay_event(
+            SoundboardEvent(clip_url=asset.url, volume=1.0, sound_kind=SoundKind.OVERLAY)
+        )
+
+    @override
+    async def end_run(self) -> None:
+        for handle in self._handles:
+            shown = find_element(self._app_state, handle)
+            if shown is not None and not shown.is_persistent:
+                await hide_element(self._app_state, handle)
+        self._handles.clear()
+
+
+@final
+@dataclass(frozen=True)
+class OverlayShowEffect:
+    handle: str
+    template: str
+    text: str
+    enter: Animation
+    layer_name: Optional[str]
+
+
+@final
+@dataclass(frozen=True)
+class OverlayHideEffect:
+    handle: str
+    # `None`: with the template's exit animation.
+    exit: Optional[Animation]
+    # Whether the element existed.
+    found: bool
+    # Whether it leaves because the script has ended.
+    at_end: bool = False
+
+
+@final
+@dataclass(frozen=True)
+class OverlayWaitEffect:
+    handle: str
+    # How long the script would wait (0 if the element doesn't exist).
+    seconds: float
+
+
+@final
+@dataclass(frozen=True)
+class OverlayPersistEffect:
+    handle: str
+    found: bool
+
+
+@final
+@dataclass(frozen=True)
+class SoundEffect:
+    asset: str
+    url: str
+
+
+type StageEffect = OverlayShowEffect | OverlayHideEffect | OverlayWaitEffect | OverlayPersistEffect | SoundEffect
+
+
+@final
+class PreviewStageEffects(StageEffects):
+    """Records what would happen on the overlay (into `record`), without showing anything or waiting."""
+
+    def __init__(self, record: Callable[[StageEffect], None], *, is_overlay_connected: bool = True) -> None:
+        self._record: Final = record
+        self._is_overlay_connected: Final = is_overlay_connected
+        # The elements that would show, by handle.
+        self._elements: Final[dict[str, ElementRequest]] = {}
+        self._persistent: Final[set[str]] = set()
+        self._shown_count = 0
+
+    @override
+    def is_overlay_connected(self) -> bool:
+        return self._is_overlay_connected
+
+    @override
+    async def show(self, request: ElementRequest) -> str:
+        self._shown_count += 1
+        handle: Final = f"preview-{self._shown_count}"
+        self._elements[handle] = request
+        self._record(
+            OverlayShowEffect(
+                handle=handle,
+                template=request.template.name,
+                text=request.text,
+                enter=request.enter,
+                layer_name=request.layer_name,
+            )
+        )
+        return handle
+
+    @override
+    async def hide(self, handle: str, exit: Optional[Animation]) -> bool:
+        found: Final = self._elements.pop(handle, None) is not None
+        self._record(OverlayHideEffect(handle=handle, exit=exit, found=found))
+        return found
+
+    @override
+    async def wait(self, handle: str, duration_ms: Optional[int]) -> bool:
+        request: Final = self._elements.get(handle)
+        if request is None:
+            self._record(OverlayWaitEffect(handle=handle, seconds=0.0))
+            return False
+        shown_for: Final = request.template.duration_ms if duration_ms is None else duration_ms
+        self._record(OverlayWaitEffect(handle=handle, seconds=(request.enter.duration_ms + shown_for) / 1000.0))
+        return True
+
+    @override
+    async def persist(self, handle: str) -> bool:
+        found: Final = handle in self._elements
+        if found:
+            self._persistent.add(handle)
+        self._record(OverlayPersistEffect(handle=handle, found=found))
+        return found
+
+    @override
+    async def play_sound(self, asset: Asset) -> None:
+        self._record(SoundEffect(asset=asset.name, url=asset.url))
+
+    @override
+    async def end_run(self) -> None:
+        for handle in list(self._elements):
+            if handle not in self._persistent:
+                del self._elements[handle]
+                self._record(OverlayHideEffect(handle=handle, exit=None, found=True, at_end=True))
+
+
+@final
+class RecordingStageEffects(StageEffects):
+    """Executes the overlay's effects with `stage` (e.g. `LiveStageEffects`) and records what happened (`record`)."""
+
+    def __init__(self, stage: StageEffects, record: Callable[[StageEffect], None]) -> None:
+        self._stage: Final = stage
+        self._record: Final = record
+
+    @override
+    def is_overlay_connected(self) -> bool:
+        return self._stage.is_overlay_connected()
+
+    @override
+    async def show(self, request: ElementRequest) -> str:
+        handle: Final = await self._stage.show(request)
+        self._record(
+            OverlayShowEffect(
+                handle=handle,
+                template=request.template.name,
+                text=request.text,
+                enter=request.enter,
+                layer_name=request.layer_name,
+            )
+        )
+        return handle
+
+    @override
+    async def hide(self, handle: str, exit: Optional[Animation]) -> bool:
+        found: Final = await self._stage.hide(handle, exit)
+        self._record(OverlayHideEffect(handle=handle, exit=exit, found=found))
+        return found
+
+    @override
+    async def wait(self, handle: str, duration_ms: Optional[int]) -> bool:
+        started: Final = time.monotonic()
+        found: Final = await self._stage.wait(handle, duration_ms)
+        self._record(OverlayWaitEffect(handle=handle, seconds=time.monotonic() - started))
+        return found
+
+    @override
+    async def persist(self, handle: str) -> bool:
+        found: Final = await self._stage.persist(handle)
+        self._record(OverlayPersistEffect(handle=handle, found=found))
+        return found
+
+    @override
+    async def play_sound(self, asset: Asset) -> None:
+        await self._stage.play_sound(asset)
+        self._record(SoundEffect(asset=asset.name, url=asset.url))
+
+    @override
+    async def end_run(self) -> None:
+        await self._stage.end_run()

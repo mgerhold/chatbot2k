@@ -47,6 +47,8 @@ class SoundKind(StrEnum):
     SOUNDBOARD = "soundboard"
     ENTRANCE_SOUND = "entrance_sound"
     TTS = "tts"
+    # The overlay's own sounds (#347): 'sound_play' and the sound of videos in elements.
+    OVERLAY = "overlay"
 
 
 @final
@@ -57,6 +59,7 @@ class MixerChannel(StrEnum):
     SOUNDBOARD = SoundKind.SOUNDBOARD.value
     ENTRANCE_SOUND = SoundKind.ENTRANCE_SOUND.value
     TTS = SoundKind.TTS.value
+    OVERLAY = SoundKind.OVERLAY.value
 
 
 # In the order the mixer shows them: the master comes last, like on a mixing desk.
@@ -64,6 +67,7 @@ _CHANNEL_LABELS: Final[dict[MixerChannel, str]] = {
     MixerChannel.SOUNDBOARD: "Soundboard",
     MixerChannel.ENTRANCE_SOUND: "Entrance sounds",
     MixerChannel.TTS: "TTS",
+    MixerChannel.OVERLAY: "Overlay",
     MixerChannel.MASTER: "Master",
 }
 
@@ -72,6 +76,7 @@ _CHANNEL_ICONS: Final[dict[MixerChannel, str]] = {
     MixerChannel.SOUNDBOARD: "pads",
     MixerChannel.ENTRANCE_SOUND: "entrance",
     MixerChannel.TTS: "speaking-head",
+    MixerChannel.OVERLAY: "layers",
     MixerChannel.MASTER: "sliders",
 }
 

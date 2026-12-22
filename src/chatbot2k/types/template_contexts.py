@@ -192,6 +192,7 @@ class AdminDashboardActivePage(StrEnum):
     TEXT_MODERATION = "text_moderation"
     COMPONENTS = "components"
     MIXER = "mixer"
+    STAGE = "stage"
 
 
 class AdminContext(CommonContext):
@@ -697,6 +698,105 @@ class AdminMixerContext(AdminContext):
     mixer_channels: list[MixerChannelControl]
     # The dB scale beside the faders: (label, position in % of the travel, whether it's 0 dB).
     fader_scale: list[tuple[str, float, bool]]
+
+
+@final
+class StageLayerRow(BaseModel):
+    """A layer on the Stage page (#346)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    name: str
+    is_visible: bool
+    # Linear gain, 0.0 to 1.0.
+    volume: float
+    is_muted: bool
+    is_top: bool
+    is_bottom: bool
+    # The kinds of sound that play on it (their names, e.g. "TTS").
+    routed_kinds: list[str]
+
+
+@final
+class StageSoundRouteRow(BaseModel):
+    """Which layer a kind of sound plays on (`None`: no layer)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: str
+    label: str
+    layer_id: Optional[int]
+    help: Optional[str] = None
+
+
+@final
+class StageOverlayStatusView(BaseModel):
+    """The overlays connected to the server (not counting the Stage page's previews)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    count: int
+    # What they render with, e.g. ["WebGL"].
+    renderers: list[str]
+    is_rendering_unavailable: bool
+    renderer_errors: list[str]
+
+
+@final
+class StageTemplateRow(BaseModel):
+    """A template elements are made from (#347), for the Stage page's test form."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    description: str
+    duration_seconds: float
+
+
+@final
+class StageElementRow(BaseModel):
+    """A persistent element on the overlay (#347)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    template: str
+    text: str
+    # `None`: above every layer.
+    layer_name: Optional[str]
+
+
+@final
+class StageElementsView(BaseModel):
+    """The elements on the overlay right now (#347)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    persistent: list[StageElementRow]
+    # Elements of running scripts (and tests), which leave on their own.
+    showing_count: int
+
+
+@final
+class AdminStageContext(AdminContext):
+    """The Stage page (#346)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # The overlay's full URL with its key (only the broadcaster sees it).
+    overlay_url: str
+    # The preview's (relative) URL.
+    preview_url: str
+    overlay_status: StageOverlayStatusView
+    # The top layer first.
+    layers: list[StageLayerRow]
+    sound_routes: list[StageSoundRouteRow]
+    max_layer_name_length: int
+    templates: list[StageTemplateRow]
+    enter_animations: list[str]
+    max_text_length: int
+    elements: StageElementsView
 
 
 @final

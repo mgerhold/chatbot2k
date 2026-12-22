@@ -1,0 +1,224 @@
+"""End-to-end tests for the Stage page (#346): the overlay URL and its key, the connected overlays, the preview, and the
+layers, which the overlay follows live (its renderer and its audio)."""
+
+import time
+from collections.abc import Callable
+from typing import Final
+
+from playwright.sync_api import Page
+from playwright.sync_api import expect
+
+from chatbot2k.models.tts_event import TtsEvent
+from chatbot2k.stage.layers import load_stage_layers
+from chatbot2k.stage.overlay_key import get_overlay_key
+from e2e.helpers import assert_accessible
+from e2e.helpers import silent_wav
+from e2e.server import E2EAppState
+
+
+def _wait_until(condition: Callable[[], bool], message: str) -> None:
+    deadline: Final = time.monotonic() + 5
+    while not condition():
+        assert time.monotonic() < deadline, message
+        time.sleep(0.05)
+
+
+def _open_overlay(page: Page, state: E2EAppState) -> None:
+    before: Final = set(state.overlay_event_queues)
+    page.goto(state.overlay_url())
+    # Browsers only start the audio context after a user interaction. OBS doesn't have this restriction.
+    page.mouse.click(1, 1)
+    page.wait_for_function("window.overlayMixer.contextState() === 'running'")
+    _wait_until(lambda: bool(set(state.overlay_event_queues) - before), "The overlay didn't connect")
+    # The renderer started (or reported why not).
+    page.wait_for_function("(() => { const s = window.overlayStage.status(); return s.renderer || s.error; })()")
+
+
+def _layer_names_in_overlay(page: Page) -> list[str]:
+    """The layers the overlay's renderer has, from the bottom up."""
+    return page.evaluate(
+        "window.overlayStage.layers().layers.slice().sort((a, b) => a.position - b.position).map((l) => l.name)"
+    )
+
+
+def test_the_stage_page_manages_the_layers_and_the_overlay_follows(page: Page, e2e_state: E2EAppState) -> None:
+    overlay: Final = page.context.new_page()
+    _open_overlay(overlay, e2e_state)
+    renderer: Final = overlay.evaluate("window.overlayStage.status().renderer")
+    assert renderer in ("webgl", "webgpu", "canvas"), overlay.evaluate("window.overlayStage.status().error")
+
+    page.goto("/admin/")
+    viewport: Final = page.viewport_size
+    if viewport is not None and viewport["width"] >= 1024:
+        page.get_by_role("navigation", name="Admin sections").get_by_role("link", name="Stage").click()
+    else:
+        page.get_by_role("navigation", name="Admin").get_by_role("button", name="More").click()
+        page.get_by_role("navigation", name="All admin sections").get_by_role("link", name="Stage").click()
+    expect(page).to_have_url("/admin/stage")
+
+    # The overlay is connected (the page's own preview doesn't count) and says what it renders with.
+    status: Final = page.get_by_test_id("stage-status")
+    expect(status).to_contain_text("1 overlay connected")
+    expect(status).to_contain_text("Renders with")
+    expect(page.get_by_test_id("overlay-url")).to_have_value(
+        f"http://localhost/overlay?key={get_overlay_key(e2e_state.database)}"
+    )
+
+    for name in ("Alerts", "Background"):
+        page.get_by_label("New layer").fill(name)
+        page.get_by_role("button", name="Add layer").click()
+        expect(page.get_by_test_id("stage-layer").filter(has_text="")).to_have_count(1 if name == "Alerts" else 2)
+    # The top layer first.
+    rows = page.get_by_test_id("stage-layer")
+    expect(rows.first).to_have_attribute("data-layer-name", "Background")
+    overlay.wait_for_function("window.overlayStage.layers().layers.length === 2", polling=100)
+    assert _layer_names_in_overlay(overlay) == ["Alerts", "Background"]
+
+    page.get_by_role("button", name="Move Background down").click()
+    expect(rows.first).to_have_attribute("data-layer-name", "Alerts")
+    overlay.wait_for_function(
+        "window.overlayStage.layers().layers.find((l) => l.name === 'Background').position === 0", polling=100
+    )
+    assert _layer_names_in_overlay(overlay) == ["Background", "Alerts"]
+
+    page.get_by_role("button", name="Hide Alerts").click()
+    expect(page.get_by_role("button", name="Show Alerts")).to_be_visible()
+    overlay.wait_for_function(
+        "window.overlayStage.layers().layers.find((l) => l.name === 'Alerts').is_visible === false", polling=100
+    )
+
+    page.get_by_label("Name of the layer Background").fill("Scene")
+    page.get_by_role("button", name="Rename Background").click()
+    expect(rows.last).to_have_attribute("data-layer-name", "Scene")
+    assert [layer.name for layer in load_stage_layers(e2e_state.database).layers] == ["Scene", "Alerts"]
+    assert_accessible(page)
+
+    page.get_by_role("button", name="Delete Scene").click()
+    page.get_by_role("dialog").get_by_role("button", name="Delete layer").click()
+    expect(rows).to_have_count(1)
+    overlay.wait_for_function("window.overlayStage.layers().layers.length === 1", polling=100)
+
+
+def test_a_sound_on_a_layer_follows_the_layers_volume_mute_and_visibility(page: Page, e2e_state: E2EAppState) -> None:
+    layer: Final = e2e_state.database.add_stage_layer("Alerts")
+    assert layer.id is not None
+    overlay: Final = page.context.new_page()
+    _open_overlay(overlay, e2e_state)
+
+    page.goto("/admin/stage")
+    page.get_by_label("TTS", exact=True).select_option(label="Alerts")
+    expect(page.get_by_test_id("layer-state")).to_contain_text("Sounds: TTS")
+    overlay.wait_for_function("window.overlayStage.layers().sound_routes.tts !== undefined", polling=100)
+
+    audio_id: Final = e2e_state.tts_audio_store.add(silent_wav(10.0), keep_for_seconds=60)
+    e2e_state.send_to_overlays(TtsEvent(tts_audio_url=f"/overlay/tts/{audio_id}.wav", volume=1.0))
+    overlay.wait_for_function(
+        "(id) => window.overlayMixer.routedMedia().some((m) => m.kind === 'tts' && m.layerId === id)",
+        arg=layer.id,
+        polling=100,
+    )
+
+    def wait_for_layer_gain(expected: float) -> None:
+        overlay.wait_for_function(
+            "([id, expected]) => Math.abs(window.overlayMixer.layerGain(id, 'tts') - expected) < 0.001",
+            arg=[layer.id, expected],
+            polling=100,
+        )
+
+    wait_for_layer_gain(1.0)
+    assert page.request.post(f"/admin/stage/layers/{layer.id}/volume", data={"volume": 0.5}).ok
+    wait_for_layer_gain(0.5)
+    page.get_by_role("button", name="Mute Alerts").click()
+    wait_for_layer_gain(0.0)
+    page.get_by_role("button", name="Unmute Alerts").click()
+    wait_for_layer_gain(0.5)
+    # Hiding a layer mutes its sounds, too.
+    page.get_by_role("button", name="Hide Alerts").click()
+    wait_for_layer_gain(0.0)
+
+
+def test_the_preview_renders_but_doesnt_count_as_an_overlay(page: Page, e2e_state: E2EAppState) -> None:
+    page.goto("/admin/stage")
+
+    preview: Final = page.frame_locator("[data-testid=stage-preview]")
+    expect(preview.locator("canvas")).to_be_attached()
+    _wait_until(
+        lambda: any(client.is_preview for client in e2e_state.stage.clients.values()), "The preview didn't connect"
+    )
+    expect(page.get_by_test_id("stage-status")).to_contain_text("No overlay connected")
+    frame: Final = next(frame for frame in page.frames if "preview=1" in frame.url)
+    assert frame.evaluate("window.overlayStage.isPreview") is True
+    frame.wait_for_function("window.overlayStage.status().renderer !== null")
+
+
+def test_a_new_key_locks_out_the_old_url(
+    page: Page, e2e_state: E2EAppState, expected_console_errors: list[str]
+) -> None:
+    # The preview's connection is cut when the key changes; until it's replaced, reconnecting with the old key fails.
+    expected_console_errors.append("403")
+    old_url: Final = e2e_state.overlay_url()
+    page.goto("/admin/stage")
+
+    page.get_by_role("button", name="Generate new key").click()
+    page.get_by_role("dialog").get_by_role("button", name="Generate new key").click()
+
+    new_key: Final = get_overlay_key(e2e_state.database)
+    expect(page.get_by_test_id("overlay-url")).to_have_value(f"http://localhost/overlay?key={new_key}")
+    assert old_url != e2e_state.overlay_url()
+    assert page.request.get(old_url).status == 403
+    assert page.request.get(e2e_state.overlay_url()).status == 200
+
+
+def test_a_template_shows_on_the_overlay_and_leaves_after_its_duration(page: Page, e2e_state: E2EAppState) -> None:
+    """#347: an element made from a built-in template (with a GIF and text) renders on the overlay, enters, and leaves
+    after its template's duration, timed by the server."""
+    overlay: Final = page.context.new_page()
+    _open_overlay(overlay, e2e_state)
+    page.goto("/admin/stage")
+
+    page.get_by_test_id("test-template").select_option("alert")
+    page.get_by_label("Text", exact=True).fill("Thanks for the follow!")
+    page.get_by_role("button", name="Show on the overlay").click()
+    expect(page.get_by_text("Showing “alert” on the overlay.")).to_be_visible()
+
+    # It's built (the sparkle GIF loaded), and its pop animation ends fully visible at full size.
+    overlay.wait_for_function(
+        "(() => { const e = window.overlayStage.elements(); "
+        + "return e.length === 1 && e[0].ready && e[0].alpha === 1 && e[0].scale === 1; })()",
+        polling=100,
+        timeout=5000,
+    )
+    element: Final = overlay.evaluate("window.overlayStage.elements()[0]")
+    assert element["template"] == "alert"
+    assert element["layerId"] is None
+    # The Stage page's preview shows it, too.
+    preview: Final = page.frame_locator("[data-testid='stage-preview']")
+    expect(preview.locator("canvas")).to_have_count(1)
+    expect(page.get_by_test_id("stage-elements")).to_have_attribute("data-showing-count", "1")
+
+    # 450 ms pop + 5 s, then it leaves (fade, 400 ms) and is removed.
+    overlay.wait_for_function("window.overlayStage.elements().length === 0", polling=100, timeout=9000)
+    _wait_until(lambda: e2e_state.stage.elements == {}, "The server still has the element")
+    expect(page.get_by_test_id("stage-elements")).to_have_attribute("data-showing-count", "0")
+
+
+def test_an_element_on_a_hidden_layer_is_hidden(page: Page, e2e_state: E2EAppState) -> None:
+    e2e_state.database.add_stage_layer("Alerts")
+    overlay: Final = page.context.new_page()
+    _open_overlay(overlay, e2e_state)
+    page.goto("/admin/stage")
+    layer_id: Final = load_stage_layers(e2e_state.database).layers[0].id
+
+    page.get_by_test_id("test-template").select_option("toast")
+    page.get_by_label("Layer", exact=True).select_option(str(layer_id))
+    page.get_by_role("button", name="Show on the overlay").click()
+    overlay.wait_for_function(
+        "(() => { const e = window.overlayStage.elements(); return e.length === 1 && e[0].ready; })()",
+        polling=100,
+        timeout=5000,
+    )
+    assert overlay.evaluate("window.overlayStage.elements()[0].layerId") == layer_id
+    assert overlay.evaluate("window.overlayStage.elements()[0].visible") is True
+
+    page.get_by_test_id("stage-layer").get_by_test_id("layer-visibility").click()
+    overlay.wait_for_function("window.overlayStage.elements()[0].visible === false", polling=100, timeout=5000)

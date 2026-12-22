@@ -35,7 +35,7 @@ def _open_overlay(page: Page, state: E2EAppState) -> None:
     # The overlay of the previous test may still count as connected for a moment.
     connected_before: Final = set(state.overlay_event_queues)
     page.add_init_script(_RECORD_PLAYBACK)
-    page.goto("/overlay")
+    page.goto(state.overlay_url())
     # Browsers only play audio after a user interaction. OBS doesn't have this restriction.
     page.mouse.click(1, 1)
     deadline: Final = time.monotonic() + 5

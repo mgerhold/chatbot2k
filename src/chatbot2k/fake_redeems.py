@@ -54,6 +54,13 @@ from chatbot2k.scripting_engine.runner import run_reward_script
 from chatbot2k.scripting_engine.stores import BasicPersistentStore
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.value import Value
+from chatbot2k.stage.animations import Animation
+from chatbot2k.stage.animations import AnimationPreset
+from chatbot2k.stage.script_effects import OverlayHideEffect
+from chatbot2k.stage.script_effects import OverlayPersistEffect
+from chatbot2k.stage.script_effects import OverlayShowEffect
+from chatbot2k.stage.script_effects import OverlayWaitEffect
+from chatbot2k.stage.script_effects import SoundEffect
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.utils.public_url import get_public_base_url
@@ -93,6 +100,9 @@ class EntryKind(StrEnum):
     CHAT_MESSAGE = "chat_message"
     TTS = "tts"
     MODERATOR_REVIEW = "moderator_review"
+    # The overlay functions (#347): elements shown, hidden, waited for, made persistent.
+    OVERLAY = "overlay"
+    SOUND = "sound"
     STORE_CHANGES = "store_changes"
     # What an event script printed (event scripts don't send it to the chat).
     OUTPUT = "output"
@@ -345,8 +355,50 @@ def effect_entry(effect: RecordedEffect) -> TimelineEntry:
             return _tts_entry(effect)
         case ReviewEffect(text=text, decision=decision):
             return _review_entry("The script asks a moderator", decision, text=text)
+        case OverlayShowEffect():
+            layer: Final = "its default layer" if effect.layer_name is None else f"the layer “{effect.layer_name}”"
+            return TimelineEntry(
+                EntryKind.OVERLAY,
+                f"The overlay shows the template '{effect.template}'",
+                text=effect.text or None,
+                detail=f"Enters with {_animation_label(effect.enter)}, on {layer}. Handle: {effect.handle}. "
+                + _ONLY_HERE,
+            )
+        case OverlayHideEffect(handle=handle, exit=exit, found=found, at_end=at_end):
+            if not found:
+                return TimelineEntry(
+                    EntryKind.OVERLAY,
+                    f"Nothing to hide: {handle} doesn't show",
+                    detail="'overlay_hide' returns 'false'.",
+                )
+            how: Final = "the template's exit animation" if exit is None else _animation_label(exit)
+            ended: Final = " (the script has ended)" if at_end else ""
+            return TimelineEntry(EntryKind.OVERLAY, f"{handle} leaves the overlay{ended}", detail=f"With {how}.")
+        case OverlayWaitEffect(handle=handle, seconds=seconds):
+            return TimelineEntry(
+                EntryKind.OVERLAY,
+                f"The script waits for {handle}",
+                detail=f"On stream: {seconds:.1f} s (its enter animation and how long it shows). Here: no waiting.",
+            )
+        case OverlayPersistEffect(handle=handle, found=found):
+            return TimelineEntry(
+                EntryKind.OVERLAY,
+                f"{handle} stays after the script" if found else f"Nothing to keep: {handle} doesn't show",
+                detail="Until a script hides it or it's removed on the Stage page." if found else None,
+            )
+        case SoundEffect(asset=asset):
+            return TimelineEntry(EntryKind.SOUND, f"The overlay plays the sound '{asset}'", detail=_ONLY_HERE)
         case _:
             assert_never(effect)
+
+
+_ONLY_HERE: Final = "Only here: nothing shows or plays on stream."
+
+
+def _animation_label(animation: Animation) -> str:
+    if animation.preset == AnimationPreset.NONE:
+        return "no animation"
+    return f"'{animation.preset.value}' ({animation.duration_ms} ms)"
 
 
 def _tts_entry(effect: TtsEffect) -> TimelineEntry:

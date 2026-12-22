@@ -19,6 +19,7 @@ from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.ast import ScriptPermission
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
+from chatbot2k.stage.script_effects import LiveStageEffects
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
@@ -91,7 +92,11 @@ class ScriptCommandHandler(CommandHandler):
 
         environment: Final = ExecutionEnvironment(
             persistent_store=self._persistent_store,
-            effects=LiveEffects(send_chat_message=send_chat_message, tts_player=self._app_state.tts_player),
+            effects=LiveEffects(
+                send_chat_message=send_chat_message,
+                tts_player=self._app_state.tts_player,
+                stage=LiveStageEffects(self._app_state),
+            ),
             budget=ExecutionBudget(max_steps=script_max_steps(self._app_state.database)),
             trigger=TriggerKind.COMMAND,
         )
