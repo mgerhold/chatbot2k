@@ -21,12 +21,19 @@ from typing import final
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.lexer import LexerError
 from chatbot2k.scripting_engine.token_types import TokenType
+from chatbot2k.visual_scripts.code_to_blocks import ATOM
 from chatbot2k.visual_scripts.code_to_blocks import BINARY_PRECEDENCE
 from chatbot2k.visual_scripts.code_to_blocks import CLOSING
 from chatbot2k.visual_scripts.code_to_blocks import GREEDY_KEYWORDS
+from chatbot2k.visual_scripts.code_to_blocks import LOWEST
 from chatbot2k.visual_scripts.code_to_blocks import OPENING
 from chatbot2k.visual_scripts.code_to_blocks import OPERAND_ENDS
-from chatbot2k.visual_scripts.code_to_blocks import UNSUPPORTED_INFIX
+from chatbot2k.visual_scripts.code_to_blocks import POSTFIX
+from chatbot2k.visual_scripts.code_to_blocks import RANGE_PRECEDENCE
+from chatbot2k.visual_scripts.code_to_blocks import TERNARY
+from chatbot2k.visual_scripts.code_to_blocks import TERNARY_TOKENS
+from chatbot2k.visual_scripts.code_to_blocks import UNARY
+from chatbot2k.visual_scripts.code_to_blocks import UNARY_TOKENS
 from chatbot2k.visual_scripts.palette import ARITHMETIC_OPERATORS
 from chatbot2k.visual_scripts.palette import COMPARISON_OPERATORS
 from chatbot2k.visual_scripts.palette import FUNCTION_BLOCKS_BY_TYPE
@@ -35,34 +42,45 @@ from chatbot2k.visual_scripts.palette import LOGIC_OPERATORS
 type _Object = Mapping[str, object]
 
 _INDENT: Final = "    "
-# Precedences of the written expressions (as in `BINARY_PRECEDENCE`); raw code with an operator outside of brackets is
-# `_LOWEST`, so it gets brackets as an operand.
-_LOWEST: Final = 0
-_UNARY: Final = 7
-_ATOM: Final = 8
 _OPERATORS: Final = {
     name: operator
     for operators in (ARITHMETIC_OPERATORS, COMPARISON_OPERATORS, LOGIC_OPERATORS)
     for operator, name in operators.items()
 }
+# The precedences of the written binary operators (as in `BINARY_PRECEDENCE`).
 _PRECEDENCE_BY_OPERATOR: Final = {
-    "or": 1,
-    "and": 2,
-    "==": 3,
-    "!=": 3,
-    "<": 4,
-    "<=": 4,
-    ">": 4,
-    ">=": 4,
-    "+": 5,
-    "-": 5,
-    "*": 6,
-    "/": 6,
-    "%": 6,
+    "or": 2,
+    "and": 3,
+    "==": 5,
+    "!=": 5,
+    "<": 6,
+    "<=": 6,
+    ">": 6,
+    ">=": 6,
+    "+": 7,
+    "-": 7,
+    "*": 8,
+    "/": 8,
+    "%": 8,
 }
+_UNARY_OPERATORS: Final = {
+    "cb_not": "not ",
+    "cb_negate": "-",
+    "cb_to_number": "$",
+    "cb_to_text": "#",
+    "cb_to_bool": "?",
+    "cb_evaluate": "!",
+}
+_PERMISSIONS: Final = frozenset({"viewer", "moderator", "broadcaster"})
+_TYPE: Final = re.compile(r"(list<)*(string|number|bool)(>)*")
 _NAME: Final = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _STATEMENT_TYPES: Final = frozenset(
     {
+        "cb_permission",
+        "cb_store",
+        "cb_params",
+        "cb_let_typed",
+        "cb_call_script_stmt",
         "cb_let",
         "cb_assign",
         "cb_print",
@@ -87,6 +105,20 @@ _VALUE_TYPES: Final = frozenset(
         "cb_not",
         "cb_negate",
         "cb_raw_expression",
+        "cb_ternary",
+        "cb_to_number",
+        "cb_to_text",
+        "cb_to_bool",
+        "cb_evaluate",
+        "cb_list",
+        "cb_subscript",
+        "cb_range",
+        "cb_comprehension",
+        "cb_fold",
+        "cb_split",
+        "cb_join",
+        "cb_sort",
+        "cb_call_script",
     }
 )
 
@@ -158,32 +190,39 @@ def _number_literal(value: object) -> tuple[str, int]:
     try:
         number: Final = float(value) if isinstance(value, int | float | str) else 0.0
     except ValueError:
-        return "0", _ATOM
+        return "0", ATOM
     text: Final = str(int(number)) if number.is_integer() else repr(number)
     # A negative number is written as a negation.
-    return text, _UNARY if number < 0 else _ATOM
+    return text, UNARY if number < 0 else ATOM
+
+
+def _item_count(block: _Object) -> int:
+    count: Final = _mapping(block.get("extraState")).get("itemCount")
+    return count if isinstance(count, int) and 0 <= count <= 1000 else 0
 
 
 def raw_expression_precedence(code: str) -> int:
-    """How tightly raw code binds as an operand: `_LOWEST` if it has an operator outside of brackets (or doesn't
-    lex), so it gets brackets; otherwise it is a unary operation, a call, a literal or a name."""
+    """How tightly raw code binds as an operand: `LOWEST` if it has an operator outside of brackets (or doesn't lex),
+    so it gets brackets; `UNARY` for a unary operation; otherwise it is a call, a subscript, a literal or a name."""
     try:
         tokens: Final = Lexer(code).tokenize()
     except LexerError:
-        return _LOWEST
+        return LOWEST
     depth = 0
     for index, token in enumerate(tokens):
         if token.type in CLOSING:
             depth -= 1
         if depth == 0:
             if token.type in GREEDY_KEYWORDS:
-                return _LOWEST
+                return LOWEST
             binary_position = index > 0 and tokens[index - 1].type in OPERAND_ENDS
-            if binary_position and (token.type in BINARY_PRECEDENCE or token.type in UNSUPPORTED_INFIX):
-                return _LOWEST
+            if binary_position and (token.type in BINARY_PRECEDENCE or token.type in TERNARY_TOKENS):
+                return LOWEST
         if token.type in OPENING:
             depth += 1
-    return _UNARY if tokens and tokens[0].type != TokenType.END_OF_INPUT else _ATOM
+    if not tokens or tokens[0].type == TokenType.END_OF_INPUT:
+        return ATOM
+    return UNARY if tokens[0].type in UNARY_TOKENS else POSTFIX
 
 
 @final
@@ -196,8 +235,10 @@ class _Writer:
         if message not in self.problems:
             self.problems.append(message)
 
-    def _name(self, block: _Object) -> str:
-        name: Final = _text_field(block, "NAME").strip()
+    def _name(self, block: _Object, field_name: str = "NAME") -> str:
+        return self._checked_name(_text_field(block, field_name).strip())
+
+    def _checked_name(self, name: str) -> str:
         if not _NAME.fullmatch(name):
             self._problem(f"'{name}' isn't a valid name: use letters, digits and _, starting with a letter.")
         return name
@@ -217,6 +258,21 @@ class _Writer:
     def _statement(self, block: _Object, indent: int) -> None:
         block_type: Final = block.get("type")
         match block_type:
+            case "cb_permission":
+                level = _text_field(block, "LEVEL")
+                self._line(indent, f"PERMISSION {level if level in _PERMISSIONS else 'viewer'};")
+            case "cb_store":
+                self._line(indent, f"STORE {self._name(block)} = {self._value(block, 'VALUE')};")
+            case "cb_params":
+                names = [self._checked_name(name.strip()) for name in _text_field(block, "NAMES").split(",")]
+                self._line(indent, f"PARAMS {', '.join(names)};")
+            case "cb_let_typed":
+                type_text = _text_field(block, "TYPE").replace(" ", "")
+                if not _TYPE.fullmatch(type_text) or type_text.count("<") != type_text.count(">"):
+                    self._problem(f"'{type_text}' isn't a type: use string, number, bool or list<…>.")
+                self._line(indent, f"LET {self._name(block)}: {type_text} = {self._value(block, 'VALUE')};")
+            case "cb_call_script_stmt":
+                self._line(indent, f"{self._script_call(block)};")
             case "cb_let":
                 self._line(indent, f"LET {self._name(block)} = {self._value(block, 'VALUE')};")
             case "cb_assign":
@@ -267,11 +323,16 @@ class _Writer:
     # ------------------------------------------------------------------ expressions
 
     def _value(self, block: _Object, input_name: str) -> str:
+        """The expression in an input, where any expression fits (no brackets needed)."""
         child: Final = _input(block, input_name)
         if child is None:
             self._problem("A block has an empty slot: drop a value into it.")
             return ""
         return self._expression(child)[0]
+
+    def _optional(self, block: _Object, input_name: str) -> Optional[str]:
+        child: Final = _input(block, input_name)
+        return None if child is None else self._expression(child)[0]
 
     def _operand(self, block: _Object, input_name: str, needs_brackets: Callable[[int], bool]) -> str:
         child: Final = _input(block, input_name)
@@ -287,32 +348,88 @@ class _Writer:
             case "cb_number":
                 return _number_literal(_field(block, "NUM"))
             case "cb_text":
-                return _string_literal(_text_field(block, "TEXT")), _ATOM
+                return _string_literal(_text_field(block, "TEXT")), ATOM
             case "cb_bool":
-                return ("false" if _text_field(block, "BOOL") == "FALSE" else "true"), _ATOM
+                return ("false" if _text_field(block, "BOOL") == "FALSE" else "true"), ATOM
             case "cb_variable":
-                return self._name(block), _ATOM
+                return self._name(block), ATOM
             case "cb_arithmetic" | "cb_compare" | "cb_logic":
                 operator = _OPERATORS.get(_text_field(block, "OP"), "+")
-                precedence = _PRECEDENCE_BY_OPERATOR[operator]
-                # Left-associative: `a - (b - c)` needs the brackets, `(a - b) - c` doesn't.
-                left = self._operand(block, "A", lambda left_precedence: left_precedence < precedence)
-                right = self._operand(block, "B", lambda right_precedence: right_precedence <= precedence)
-                return f"{left} {operator} {right}", precedence
-            case "cb_not":
-                return f"not {self._operand(block, 'VALUE', lambda inner: inner < _UNARY)}", _UNARY
-            case "cb_negate":
-                return f"-{self._operand(block, 'VALUE', lambda inner: inner < _UNARY)}", _UNARY
+                return self._binary(block, "A", operator, "B", _PRECEDENCE_BY_OPERATOR[operator])
+            case "cb_range":
+                operator = "..<" if _text_field(block, "OP") == "EXCLUSIVE" else "..="
+                return self._binary(block, "FROM", operator, "TO", RANGE_PRECEDENCE)
+            case str() as block_type if block_type in _UNARY_OPERATORS:
+                operand = self._operand(block, "VALUE", lambda inner: inner < UNARY)
+                return f"{_UNARY_OPERATORS[block_type]}{operand}", UNARY
+            case "cb_ternary":
+                # Left-associative: a ternary as the condition needs no brackets, in the values it does.
+                condition = self._operand(block, "IF", lambda inner: inner < TERNARY)
+                then = self._operand(block, "THEN", lambda inner: inner <= TERNARY)
+                otherwise = self._operand(block, "ELSE", lambda inner: inner <= TERNARY)
+                return f"{condition} ? {then} : {otherwise}", TERNARY
+            case "cb_list":
+                items = [self._value(block, f"ITEM{index}") for index in range(_item_count(block))]
+                return f"[{', '.join(items)}]", ATOM
+            case "cb_subscript":
+                value = self._operand(block, "VALUE", lambda inner: inner < POSTFIX)
+                return f"{value}[{self._value(block, 'INDEX')}]", POSTFIX
+            case "cb_comprehension":
+                return self._comprehension(block), LOWEST
+            case "cb_fold":
+                fold = f"fold {self._value(block, 'LIST')} as {self._value(block, 'START')}, "
+                return (
+                    f"{fold}{self._name(block, 'ACC')}, {self._name(block, 'NAME')} with {self._value(block, 'VALUE')}",
+                    LOWEST,
+                )
+            case "cb_split" | "cb_join" as block_type:
+                keyword = "split" if block_type == "cb_split" else "join"
+                arguments = [self._value(block, "TEXT" if keyword == "split" else "LIST")]
+                delimiter = self._optional(block, "DELIMITER")
+                if delimiter is not None:
+                    arguments.append(delimiter)
+                return f"{keyword}({', '.join(arguments)})", ATOM
+            case "cb_sort":
+                compare = self._optional(block, "COMPARE")
+                if compare is None:
+                    return f"sort({self._value(block, 'LIST')})", ATOM
+                names = f"{self._name(block, 'A')}, {self._name(block, 'B')}"
+                return f"sort({self._value(block, 'LIST')}; {names} yeet {compare})", ATOM
+            case "cb_call_script":
+                return self._script_call(block), ATOM
             case "cb_raw_expression":
                 code = _text_field(block, "CODE").strip()
                 if not code:
                     self._problem("A code block is empty.")
                 return code, raw_expression_precedence(code)
             case str() as block_type if block_type in FUNCTION_BLOCKS_BY_TYPE and not _is_statement(block):
-                return self._call(block), _ATOM
+                return self._call(block), ATOM
             case block_type:
                 self._problem(f"Unknown block '{block_type}' was left out.")
-                return "", _ATOM
+                return "", ATOM
+
+    def _binary(self, block: _Object, left: str, operator: str, right: str, precedence: int) -> tuple[str, int]:
+        # Left-associative: `a - (b - c)` needs the brackets, `(a - b) - c` doesn't.
+        left_code: Final = self._operand(block, left, lambda left_precedence: left_precedence < precedence)
+        right_code: Final = self._operand(block, right, lambda right_precedence: right_precedence <= precedence)
+        return f"{left_code} {operator} {right_code}", precedence
+
+    def _comprehension(self, block: _Object) -> str:
+        parts: Final = [f"for {self._value(block, 'LIST')} as {self._name(block)}"]
+        condition: Final = self._optional(block, "IF")
+        if condition is not None:
+            parts.append(f"if {condition}")
+        value: Final = self._value(block, "VALUE")
+        # Another comprehension right after `yeet` needs brackets.
+        parts.append(f"yeet ({value})" if re.match(r"for\b", value) else f"yeet {value}")
+        return " ".join(parts)
+
+    def _script_call(self, block: _Object) -> str:
+        name: Final = _text_field(block, "NAME")
+        if not name:
+            self._problem("A 'call' block has no name.")
+        arguments: Final = [self._value(block, f"ARG{index}") for index in range(_item_count(block))]
+        return f"{_string_literal(name)}({', '.join(arguments)})"
 
     def _call(self, block: _Object) -> str:
         block_type: Final = block.get("type")
@@ -333,4 +450,8 @@ class _Writer:
             if missing is not None:
                 self._problem(f"'{name}' needs a value for '{missing}' before '{parameter.name}'.")
             arguments.append(self._expression(child)[0])
+        if function.variadic:
+            # The further arguments of the last parameter (`min(1, 2, 3)`).
+            for index in range(len(function.parameters), _item_count(block)):
+                arguments.append(self._value(block, f"ARG{index}"))
         return f"{name}({', '.join(arguments)})"

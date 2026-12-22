@@ -28,6 +28,7 @@ const BLOCK_COLOURS = {
     event: "#ffaca7",
     action: "#8fdcc4",
     function: "#c9d8ff",
+    list: "#f3c1e4",
     comment: "#d1c7df",
     raw: "#b4a9c4",
 };
@@ -186,6 +187,66 @@ const ifBlock = {
     },
 };
 
+// Blocks whose inputs grow: lists (`[a, b, c]`), calls of other scripts and variadic functions (`min(1, 2, 3)`).
+// Their shape is their extra state ({itemCount}); inputs are added and removed from the context menu. The palette
+// says per block type how the inputs are named and labelled (`item_blocks()` in visual_scripts/palette.py).
+let itemSpecs = {};
+
+const itemsMixin = {
+    spec_() {
+        return itemSpecs[this.type] ?? { prefix: "ITEM", min: 0, labels: ["", ","], noun: "item" };
+    },
+    saveExtraState() {
+        return { itemCount: this.itemCount_ };
+    },
+    loadExtraState(state) {
+        this.setItemCount_(Math.max(this.spec_().min, Number(state?.itemCount) || 0));
+    },
+    setItemCount_(count) {
+        const { prefix, min, labels } = this.spec_();
+        // Inputs that go away leave their blocks on the workspace (unplugged), so nothing is lost.
+        while (this.itemCount_ > Math.max(count, min)) {
+            const name = `${prefix}${this.itemCount_ - 1}`;
+            this.getInput(name)?.connection?.targetBlock()?.unplug();
+            this.removeInput(name);
+            this.itemCount_ -= 1;
+        }
+        while (this.itemCount_ < count) {
+            const index = this.itemCount_;
+            this.appendValueInput(`${prefix}${index}`).appendField(index === 0 ? labels[0] : labels[1]);
+            this.itemCount_ += 1;
+        }
+    },
+    changeItemCount_(count) {
+        const before = JSON.stringify(this.saveExtraState());
+        Blockly.Events.setGroup(true);
+        this.setItemCount_(count);
+        const after = JSON.stringify(this.saveExtraState());
+        const BlockChange = Blockly.Events.get(Blockly.Events.BLOCK_CHANGE);
+        Blockly.Events.fire(new BlockChange(this, "mutation", null, before, after));
+        Blockly.Events.setGroup(false);
+    },
+    customContextMenu(options) {
+        if (this.isInFlyout) {
+            return;
+        }
+        const { min, noun } = this.spec_();
+        options.push(
+            { text: `Add ${noun}`, enabled: true, callback: () => this.changeItemCount_(this.itemCount_ + 1) },
+            {
+                text: `Remove last ${noun}`,
+                enabled: this.itemCount_ > min,
+                callback: () => this.changeItemCount_(this.itemCount_ - 1),
+            },
+        );
+    },
+};
+
+function itemsInit() {
+    // The inputs from the block's definition (e.g. the first parameter of `min`) count as items.
+    this.itemCount_ = this.spec_().min;
+}
+
 // "Show in toolbox": opens the category of the block's type and points at the block there.
 function categoryOf(toolbox, type) {
     return toolbox?.getToolboxItems().find((item) => {
@@ -293,6 +354,8 @@ async function setUp(paletteUrl) {
     if (!isSetUp) {
         Blockly.setLocale(English);
         registerFieldMultilineInput();
+        itemSpecs = palette.items ?? {};
+        Blockly.Extensions.registerMutator("cb_items", itemsMixin, itemsInit);
         Blockly.common.defineBlocksWithJsonArray(palette.blocks);
         ifTexts = palette.ifBlock ?? ifTexts;
         Blockly.Blocks.cb_if = ifBlock;

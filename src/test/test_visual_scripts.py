@@ -131,6 +131,48 @@ _SUPPORTED: Final = [
         id="generated-function-blocks",
     ),
     pytest.param("IF true { // why\n    PRINT 1; // and\n}", id="comments-after-braces-and-statements"),
+    # The rest of the language (#436, language coverage).
+    pytest.param(
+        "PERMISSION moderator;\nSTORE count = 0;\nSTORE total = count + 10;\nPARAMS name, message;\nPRINT name;",
+        id="declarations",
+    ),
+    pytest.param("'!greet'('Alice');\nLET out = '!greet'('Bob', 'x') + '!other'();\nPRINT out;", id="script-calls"),
+    pytest.param("LET x = 'upper'('a') + 'b';\nPRINT x;", id="quoted-built-in-call"),
+    pytest.param("LET n = 3;\nPRINT n > 2 ? 'many' : 'few';", id="ternary"),
+    pytest.param(
+        "LET a = true;\nPRINT a ? 1 > 0 : false ? 'x' : 'y';\nPRINT a ? (a ? 1 : 2) : (a ? 3 : 4);",
+        id="nested-ternaries",
+    ),
+    pytest.param("LET l: list<string> = [];\nLET m: list<list<number>> = [[], []];\nPRINT l;", id="typed-let"),
+    pytest.param("LET l = [1, 2, 3];\nPRINT l[0] + [[1], [2]][1][0];\nPRINT 'Hello'[1];", id="lists-and-subscripts"),
+    pytest.param("LET n = $'4' * 2;\nPRINT #n + #-n;\nPRINT ?1 and ?'true';\nPRINT !'PRINT 1;';", id="conversions"),
+    pytest.param("PRINT 1 ..= 5;\nPRINT 0 ..< 3;\nPRINT (1 ..= 3) + [4];", id="ranges"),
+    pytest.param(
+        "LET l = [1, 2];\nLET doubled = for l as x yeet x * 2;\nLET big = for l as x if x > 1 yeet #x;\nPRINT doubled;",
+        id="list-comprehensions",
+    ),
+    pytest.param(
+        "LET nested = [[1, 2], [3, 4]];\nPRINT for nested as sub yeet (for sub as n yeet n * 2);",
+        id="nested-comprehension",
+    ),
+    pytest.param(
+        "LET nums = [1, 2, 3];\nPRINT fold nums as 0, acc, n with acc + n;\n"
+        + "PRINT (fold nums as 1, p, n with p * n) + 1;",
+        id="folds",
+    ),
+    pytest.param(
+        "\n".join(
+            [
+                "LET parts = split('a,b', ',');",
+                "LET words = split('hello world');",
+                "PRINT join(parts) + join(words, '-');",
+                "PRINT sort([3, 1, 2]);",
+                "PRINT sort(words; a, b yeet a < b);",
+            ]
+        ),
+        id="split-join-sort",
+    ),
+    pytest.param("LET x = min(1, 2, 3) + max(4) + min([5, 6]);\nPRINT x;", id="variadic-min-and-max"),
     pytest.param("// first\nPRINT 1;\n// between\nPRINT 2;\n// last", id="comments-between-statements"),
 ]
 
@@ -166,29 +208,16 @@ def test_the_formatting_is_normalised() -> None:
 
 _UNSUPPORTED: Final = [
     pytest.param(
-        "PERMISSION moderator;\nSTORE count = 0;\nPARAMS name;\nPRINT name;",
-        ["PERMISSION moderator;", "STORE count = 0;", "PARAMS name;"],
-        id="declarations",
-    ),
-    pytest.param("'!greet'('Alice');", ["'!greet'('Alice');"], id="quoted-script-call"),
-    pytest.param("LET x = 'upper'('a') + 'b';\nPRINT x;", ["'upper'('a')"], id="quoted-call-inside-an-expression"),
-    pytest.param("LET n = 3;\nPRINT n > 2 ? 'many' : 'few';", ["n > 2 ? 'many' : 'few'"], id="ternary"),
-    pytest.param("LET l: list<string> = [];\nPRINT l;", ["LET l: list<string> = [];"], id="type-annotation"),
-    pytest.param("LET l = [1, 2, 3];\nPRINT l[0] + 1;", ["[1, 2, 3]", "l[0]"], id="lists-and-subscripts"),
-    pytest.param("LET n = $'4' * 2;\nPRINT #n;", ["$'4'", "#n"], id="conversions"),
-    pytest.param(
-        "LET l = [1, 2];\nLET doubled = for l as x yeet x * 2;\nPRINT doubled;",
-        ["[1, 2]", "for l as x yeet x * 2"],
-        id="list-comprehension",
-    ),
-    pytest.param(
         "LET x = 1 + // one\n    2;\nPRINT x;", ["LET x = 1 + // one\n    2;"], id="comment-inside-a-statement"
     ),
     pytest.param(
         "IF // why\n  true {\n    PRINT 1;\n}", ["IF // why\n  true {\n    PRINT 1;\n}"], id="comment-in-an-if-header"
     ),
-    pytest.param("LET x = min(1, 2, 3);\nPRINT x;", ["min(1, 2, 3)"], id="more-arguments-than-the-block-has"),
     pytest.param("LET f = 'upper';\nPRINT f('a');", ["f('a')"], id="a-variable-called-like-a-function-calls-a-script"),
+    pytest.param("LET x = +1;\nPRINT x;", ["+1"], id="unary-plus"),
+    pytest.param(
+        "LET l = [1];\nLET x = [0] + for l as e yeet e;\nPRINT x;", ["[0] + for l as e yeet e"], id="for-as-an-operand"
+    ),
 ]
 
 
@@ -221,6 +250,9 @@ def test_code_that_does_not_compile_cannot_be_opened_as_blocks() -> None:
 def _arguments(function_name: str) -> str:
     """Arguments of the right types for the required parameters of a function."""
     literals: Final = {"string": "'a'", "number": "1", "bool": "true", None: "'a'"}
+    if function_name in {"min", "max"}:
+        # Untyped inputs (the function also takes a list), but numbers.
+        return "1, 2"
     return ", ".join(
         literals[parameter.type_name]
         for parameter in FUNCTION_BLOCKS[function_name].parameters

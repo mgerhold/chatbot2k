@@ -308,3 +308,37 @@ def test_a_block_can_be_shown_in_the_toolbox(page: Page, viewport: Viewport) -> 
     assert page.evaluate("window.scrollY") == 0
     if _SCREENSHOTS:
         page.screenshot(path=f"{_SCREENSHOTS}/blocks-editor-show-in-toolbox.png")
+
+
+def test_the_whole_language_opens_as_blocks(page: Page, viewport: Viewport) -> None:
+    if viewport.is_mobile:
+        return
+    source: Final = "\n".join(
+        [
+            "STORE count = 0;",
+            "LET l: list<number> = [];",
+            "LET nums = [1, 2];",
+            "LET big = for nums as n if n > 1 yeet n * 2;",
+            "LET total = fold nums as 0, acc, n with acc + n;",
+            "PRINT #min(1, 2, 3) + (count > 0 ? 'yes' : 'no') + join(split('a b'), ',');",
+            "'!greet'('Alice');",
+        ]
+    )
+    workspace = _open_blocks(page, source)
+    canvas = workspace.locator(".blocklySvg .blocklyBlockCanvas")
+    # No raw code blocks: everything has its block.
+    for label in ("store", "for each", "only if", "fold", "starting with", "text of", "split", "join", "call"):
+        expect(canvas.get_by_text(label, exact=True).first).to_be_visible()
+    expect(canvas.get_by_text("code", exact=True)).to_have_count(0)
+    code = page.get_by_test_id("event-script-editor").get_by_label("Script", exact=True)
+
+    # A list grows and shrinks from its context menu; the empty slot is a problem until it is filled.
+    canvas.get_by_text("list", exact=True).nth(1).click(button="right")
+    page.get_by_role("menuitem", name="Add item").click()
+    status = page.get_by_test_id("script-editor-status")
+    expect(status).to_contain_text("A block has an empty slot")
+    canvas.get_by_text("list", exact=True).nth(1).click(button="right")
+    page.get_by_role("menuitem", name="Remove last item").click()
+    expect(status).not_to_contain_text("A block has an empty slot")
+    page.get_by_test_id("event-script-editor").get_by_role("tab", name="Code").click()
+    expect(code).to_have_value(source)
