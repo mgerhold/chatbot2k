@@ -48,6 +48,8 @@ from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
 from chatbot2k.routes.admin_mixer import TTS_TEST_SENTENCES
+from chatbot2k.stage.hub import StageHub
+from chatbot2k.stage.overlay_key import get_overlay_key
 from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.engine import TtsEngine
 from chatbot2k.tts.engine import encode_wav
@@ -102,6 +104,7 @@ class _AppState:
         self.channel_connection = ChannelConnectionManager(
             database=database, oauth=None, channel="streamer", client_id="id", client_secret="secret"
         )
+        self.stage = StageHub()
 
     async def publish_overlay_event(self, event: OverlayEvent) -> None:
         for queue in self.overlay_event_queues.values():
@@ -311,12 +314,13 @@ def test_an_overlay_that_connects_gets_the_version_and_then_the_current_mixer_st
     # The stream ends after the first event (as when the bot shuts down), so the test can read it completely.
     app_state.is_shutting_down.set()
 
-    response: Final = _make_client(app_state).get("/overlay/events")
+    response: Final = _make_client(app_state).get(f"/overlay/events?key={get_overlay_key(app_state.database)}")
 
     assert response.status_code == 200
-    assert response.text == sse_encode(OverlayVersionEvent(overlay_version=overlay_version())) + sse_encode(
-        MixerEvent(mixer=load_mixer_state(app_state.database))
-    )
+    # Between them the ID of the connection; after them the layers (see `test_overlay_key`).
+    events: Final = [event + "\r\n\r\n" for event in response.text.split("\r\n\r\n")[:-1]]
+    assert events[0] == sse_encode(OverlayVersionEvent(overlay_version=overlay_version()))
+    assert events[2] == sse_encode(MixerEvent(mixer=load_mixer_state(app_state.database)))
     assert app_state.overlay_event_queues == {}
 
 

@@ -28,7 +28,7 @@ _TOLERANCE: Final = 1.5
 
 def _open_overlay(page: Page, state: E2EAppState, *, click: bool = True) -> None:
     connected_before: Final = set(state.overlay_event_queues)
-    page.goto("/overlay")
+    page.goto(state.overlay_url())
     if click:
         # Browsers only start the audio context after a user interaction. OBS doesn't have this restriction.
         page.mouse.click(1, 1)

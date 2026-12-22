@@ -1,0 +1,124 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import empty_state %}
+{% from "components/media.html" import volume_control %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- The layers (the top one first) and the sound routes (#346). Every form answers with this part of the page. -#}
+{%- set swap = {"hx-target": "#stage-layers", "hx-swap": "innerHTML"} -%}
+<div class="grid gap-6 xl:grid-cols-[2fr_1fr]">
+    <section class="card flex flex-col gap-4" aria-labelledby="stage-layers-heading">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h3" id="stage-layers-heading">Layers</h2>
+            <p class="text-small text-fg-secondary">The top layer is drawn over the others. A hidden layer shows
+                nothing and mutes its sounds. A layer's volume applies to its sounds before their mixer channel.</p>
+        </div>
+
+        <form class="flex flex-wrap items-end gap-2" method="post" action="{{ request.app.url_path_for('add_stage_layer') }}"
+              hx-post="{{ request.app.url_path_for('add_stage_layer') }}" {{ swap | xmlattr }}>
+            <div class="field min-w-48 flex-1">
+                <label for="new-layer-name">New layer</label>
+                <input class="input" id="new-layer-name" name="name" type="text" required
+                       maxlength="{{ max_layer_name_length }}" placeholder="e.g. Alerts" autocomplete="off">
+            </div>
+            {{ button("Add layer", variant="primary", type="submit", icon="plus") }}
+        </form>
+
+        {%- if layers %}
+        <ol class="flex flex-col gap-3" data-testid="stage-layer-list" aria-label="Layers, the top one first">
+            {%- for layer in layers %}
+            <li class="stage-layer{% if not layer.is_visible %} stage-layer-hidden{% endif %}" data-testid="stage-layer"
+                data-layer-id="{{ layer.id }}" data-layer-name="{{ layer.name }}">
+                <div class="flex flex-wrap items-center gap-2">
+                    <form class="flex min-w-0 grow basis-56 items-center gap-2" method="post"
+                          action="{{ request.app.url_path_for('rename_stage_layer', layer_id=layer.id) }}"
+                          hx-post="{{ request.app.url_path_for('rename_stage_layer', layer_id=layer.id) }}" {{ swap | xmlattr }}>
+                        <label class="sr-only" for="layer-name-{{ layer.id }}">Name of the layer {{ layer.name }}</label>
+                        <input class="input min-w-0 flex-1 font-semibold" id="layer-name-{{ layer.id }}" name="name"
+                               type="text" required maxlength="{{ max_layer_name_length }}" value="{{ layer.name }}"
+                               autocomplete="off">
+                        {{ button("Rename " ~ layer.name, icon="check", icon_only=True, type="submit") }}
+                    </form>
+                    <div class="flex items-center gap-1">
+                        <form method="post" action="{{ request.app.url_path_for('move_stage_layer', layer_id=layer.id) }}"
+                              hx-post="{{ request.app.url_path_for('move_stage_layer', layer_id=layer.id) }}" {{ swap | xmlattr }}>
+                            <input type="hidden" name="direction" value="up">
+                            {{ button("Move " ~ layer.name ~ " up", icon="arrow-up", icon_only=True, type="submit",
+                                      disabled=layer.is_top) }}
+                        </form>
+                        <form method="post" action="{{ request.app.url_path_for('move_stage_layer', layer_id=layer.id) }}"
+                              hx-post="{{ request.app.url_path_for('move_stage_layer', layer_id=layer.id) }}" {{ swap | xmlattr }}>
+                            <input type="hidden" name="direction" value="down">
+                            {{ button("Move " ~ layer.name ~ " down", icon="arrow-down", icon_only=True, type="submit",
+                                      disabled=layer.is_bottom) }}
+                        </form>
+                        <form method="post" action="{{ request.app.url_path_for('set_stage_layer_visibility', layer_id=layer.id) }}"
+                              hx-post="{{ request.app.url_path_for('set_stage_layer_visibility', layer_id=layer.id) }}" {{ swap | xmlattr }}>
+                            <input type="hidden" name="is_visible" value="{{ 'false' if layer.is_visible else 'true' }}">
+                            {{ button(("Hide " if layer.is_visible else "Show ") ~ layer.name,
+                                      icon=("eye" if layer.is_visible else "eye-off"), icon_only=True, type="submit",
+                                      attrs={"aria-pressed": "false" if layer.is_visible else "true",
+                                             "data-testid": "layer-visibility"}) }}
+                        </form>
+                        <form method="post" action="{{ request.app.url_path_for('set_stage_layer_mute', layer_id=layer.id) }}"
+                              hx-post="{{ request.app.url_path_for('set_stage_layer_mute', layer_id=layer.id) }}" {{ swap | xmlattr }}>
+                            <input type="hidden" name="is_muted" value="{{ 'false' if layer.is_muted else 'true' }}">
+                            {{ button(("Unmute " if layer.is_muted else "Mute ") ~ layer.name, variant="secondary",
+                                      icon="volume", icon_only=True, type="submit",
+                                      class=("stage-layer-muted" if layer.is_muted else ""),
+                                      attrs={"aria-pressed": "true" if layer.is_muted else "false",
+                                             "data-testid": "layer-mute"}) }}
+                        </form>
+                        {{ button("Delete " ~ layer.name, variant="ghost", icon="x", icon_only=True,
+                                  attrs={"data-dialog-open": "delete-layer-" ~ layer.id, "aria-haspopup": "dialog"}) }}
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <div class="min-w-64 flex-1">
+                        {{ volume_control(layer.volume,
+                                          save_url=request.app.url_path_for("set_stage_layer_volume", layer_id=layer.id),
+                                          label="layer " ~ layer.id, name=layer.name, save_while_dragging=True) }}
+                    </div>
+                    <p class="text-small text-fg-secondary" data-testid="layer-state">
+                        {%- if not layer.is_visible %}Hidden (and muted){% elif layer.is_muted %}Muted{% else %}Visible{% endif -%}
+                        {%- if layer.routed_kinds %} · Sounds: {{ layer.routed_kinds | join(", ") }}{% endif -%}
+                    </p>
+                </div>
+                {{ confirm_dialog("delete-layer-" ~ layer.id, "Delete the layer " ~ layer.name ~ "?",
+                                  "What it shows disappears from the overlay, and the sounds routed to it play on no layer.",
+                                  request.app.url_path_for("delete_stage_layer", layer_id=layer.id), "Delete layer",
+                                  hx_attrs=swap) }}
+            </li>
+            {%- endfor %}
+        </ol>
+        {%- else %}
+        {{ empty_state("No layers yet", "Add a layer, e.g. “Alerts”, and route sounds to it. Until then, everything shows and plays on no layer.", icon_name="layers") }}
+        {%- endif %}
+    </section>
+
+    <section class="card flex flex-col gap-4" aria-labelledby="stage-routes-heading">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h3" id="stage-routes-heading">Sounds on layers</h2>
+            <p class="text-small text-fg-secondary">Which layer each kind of sound plays on. On no layer, it is always
+                audible (through its mixer channel).</p>
+        </div>
+        {%- for route in sound_routes %}
+        <form method="post" action="{{ request.app.url_path_for('set_stage_sound_route', kind=route.kind) }}"
+              hx-post="{{ request.app.url_path_for('set_stage_sound_route', kind=route.kind) }}" hx-trigger="change"
+              {{ swap | xmlattr }}>
+            <div class="field">
+                <label for="route-{{ route.kind }}">{{ route.label }}</label>
+                <div class="select-wrapper">
+                    <select class="input" id="route-{{ route.kind }}" name="layer_id" data-testid="sound-route">
+                        <option value=""{% if route.layer_id is none %} selected{% endif %}>No layer</option>
+                        {%- for layer in layers %}
+                        <option value="{{ layer.id }}"{% if route.layer_id == layer.id %} selected{% endif %}>{{ layer.name }}</option>
+                        {%- endfor %}
+                    </select>
+                    {{ icon("chevron", size="sm") }}
+                </div>
+            </div>
+            <noscript>{{ button("Save", type="submit") }}</noscript>
+        </form>
+        {%- endfor %}
+    </section>
+</div>

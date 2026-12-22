@@ -24,6 +24,8 @@ _PROJECT_ROOT: Final = Path(__file__).parent.parent.parent
 OVERLAY_FILES: Final[tuple[Path, ...]] = (
     _PROJECT_ROOT / "templates" / "overlay.html",
     _PROJECT_ROOT / "static" / "overlay" / "mixer-worklet.js",
+    # The renderer (frontend/overlay/, built by `npm run build:overlay`).
+    _PROJECT_ROOT / "static" / "js" / "overlay.bundle.js",
 )
 
 

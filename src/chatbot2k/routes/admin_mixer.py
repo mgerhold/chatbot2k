@@ -246,13 +246,16 @@ async def test_mixer_channel(
 ) -> Response:
     """Plays something through the channel on the overlay (htmx; the answer only carries a toast)."""
     response: Final = Response(status_code=200)
-    if not app_state.overlay_event_queues:
+    if not app_state.stage.overlay_count(app_state.overlay_event_queues):
         return trigger_toast(
             response,
             Toast(
                 kind=ToastKind.WARNING,
                 title="No overlay connected",
-                message="Add /overlay as a browser source in OBS (or open it in a browser) to hear the test sound.",
+                message=(
+                    "Add the overlay URL from the Stage page as a browser source in OBS (or open it in a browser) "
+                    + "to hear the test sound."
+                ),
             ),
         )
     test_sound: Final = await _test_sound(channel, app_state)
@@ -287,7 +290,9 @@ async def mixer_meters(
     relay: Final = app_state.meter_relay
 
     def _snapshot() -> bytes:
-        return sse_encode(relay.snapshot(overlays=len(app_state.overlay_event_queues))).encode("utf-8")
+        return sse_encode(
+            relay.snapshot(overlays=app_state.stage.overlay_count(app_state.overlay_event_queues))
+        ).encode("utf-8")
 
     async def _generate() -> AsyncIterator[bytes]:
         try:

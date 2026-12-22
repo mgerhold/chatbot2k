@@ -30,6 +30,7 @@ from chatbot2k.meters import MeterRelay
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.moderation.reviews import ReviewBoard
+from chatbot2k.stage.hub import StageHub
 from chatbot2k.translations_manager import TranslationsManager
 from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.engine import SupertonicEngine
@@ -68,6 +69,7 @@ class Globals(AppState):
         self._redemption_changes: Final = ChangeSignal()
         self._twitch_event_changes: Final = ChangeSignal()
         self._meter_relay: Final = MeterRelay()
+        self._stage: Final = StageHub()
         self._twitch_events: Final = TwitchEventDispatcher()
         self._tts_audio_store: Final = TtsAudioStore()
         self._tts_player: Final = TtsPlayer(
@@ -160,6 +162,11 @@ class Globals(AppState):
     @override
     def meter_relay(self) -> MeterRelay:
         return self._meter_relay
+
+    @property
+    @override
+    def stage(self) -> StageHub:
+        return self._stage
 
     @property
     @override

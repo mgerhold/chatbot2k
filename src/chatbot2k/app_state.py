@@ -16,6 +16,7 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dictionary import Dictionary
 from chatbot2k.meters import MeterRelay
 from chatbot2k.mixer import SoundKind
+from chatbot2k.stage.hub import StageHub
 from chatbot2k.translations_manager import TranslationsManager
 from chatbot2k.types.commands import Command
 from chatbot2k.utils.regular_expressions import parse_regular_expression
@@ -153,6 +154,11 @@ class AppState(ABC):
     @abstractmethod
     def meter_relay(self) -> MeterRelay:
         """The level meters of the mixer, from the overlay to the admin pages (#385)."""
+
+    @property
+    @abstractmethod
+    def stage(self) -> StageHub:
+        """The connected overlays (which are previews, what they render with) (#346)."""
 
     @property
     @abstractmethod

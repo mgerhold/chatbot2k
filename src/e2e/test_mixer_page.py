@@ -18,7 +18,7 @@ from e2e.server import E2EAppState
 
 def _open_overlay(page: Page, state: E2EAppState) -> None:
     connected_before: Final = set(state.overlay_event_queues)
-    page.goto("/overlay")
+    page.goto(state.overlay_url())
     # Browsers only start the audio context after a user interaction. OBS doesn't have this restriction.
     page.mouse.click(1, 1)
     page.wait_for_function("window.overlayMixer.contextState() === 'running'")

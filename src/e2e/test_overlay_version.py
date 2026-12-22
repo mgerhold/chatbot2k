@@ -35,7 +35,7 @@ def _wait_for_new_connection(state: E2EAppState, before: set[object]) -> None:
 def _open_overlay(page: Page, state: E2EAppState) -> None:
     before: Final = _connected(state)
     page.add_init_script(_COUNT_LOADS)
-    page.goto("/overlay")
+    page.goto(state.overlay_url())
     # Browsers only play audio after a user interaction. OBS doesn't have this restriction.
     page.mouse.click(1, 1)
     _wait_for_new_connection(state, before)
@@ -49,7 +49,7 @@ def test_the_page_knows_its_version(page: Page, e2e_state: E2EAppState) -> None:
     _open_overlay(page, e2e_state)
 
     assert page.evaluate("window.overlayVersion.page") == overlay_version()
-    response: Final = page.request.get("/overlay")
+    response: Final = page.request.get(e2e_state.overlay_url())
     assert response.headers["cache-control"] == "no-cache"
 
 
@@ -88,12 +88,12 @@ def test_a_page_that_cant_be_updated_reloads_only_once(
     expected_console_errors.append("ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS")
     _open_overlay(page, e2e_state)
     # From now on, the overlay page stays the old one (e.g. a cache that ignores `no-cache`).
-    old_page: Final = page.request.get("/overlay").text()
+    old_page: Final = page.request.get(e2e_state.overlay_url()).text()
 
     def serve_old_page(route: Route) -> None:
         route.fulfill(status=200, content_type="text/html; charset=utf-8", body=old_page)
 
-    page.route("**/overlay", serve_old_page)
+    page.route("**/overlay?*", serve_old_page)
 
     e2e_state.overlay_version = "new-version"
     before: Final = _connected(e2e_state)
