@@ -37,6 +37,7 @@ from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.environment import UnavailableEffects
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
+from chatbot2k.scripting_engine.parser import ParserError
 from chatbot2k.scripting_engine.runner import run_script
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.stage.animations import NO_ANIMATION
@@ -246,6 +247,61 @@ async def test_sound_play() -> None:
     assert effects.recorded == [SoundEffect(asset="chime", url="/static/stage/chime.wav")]
     with pytest.raises(ExecutionError, match="There is no sound 'sparkle'. Use one of: 'chime', 'pop'."):
         await _run("PRINT 'sound_play'('sparkle');", PreviewEffects())
+
+
+# --- The typed (bare and namespaced) call forms of language v2 (#329) -------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_overlay_functions_can_be_called_namespaced() -> None:
+    effects: Final = PreviewEffects()
+    output: Final = await _run(
+        "LET card = overlay.show('banner', 'Raid!', 'slide-in-right');\n"
+        + "LET waited = overlay.wait(card, 1000);\n"
+        + "IF overlay.connected() and waited { PRINT 'shown '; }\n"
+        + "sound.play('chime');\n"
+        + "overlay.persist(card);\n"
+        + "PRINT overlay.hide(card, 'fade') ? 'hidden' : 'gone';",
+        effects,
+    )
+    assert output == "shown hidden"
+    assert [type(effect) for effect in effects.recorded] == [
+        OverlayShowEffect,
+        OverlayWaitEffect,
+        SoundEffect,
+        OverlayPersistEffect,
+        OverlayHideEffect,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_overlay_functions_can_be_called_bare() -> None:
+    effects: Final = PreviewEffects()
+    output: Final = await _run(
+        "LET e = overlay_show('toast');\noverlay_wait(e);\nsound_play('pop');\n"
+        + "PRINT overlay_hide(e) == overlay_connected();",
+        effects,
+    )
+    assert output == "true"
+    assert len(effects.recorded) == 4
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "overlay.show(1);",
+        "overlay.show('a', 'b', 'c', 'd', 'e');",
+        "overlay.wait('handle', '1000');",
+        "overlay.hide();",
+        "overlay.connected('x');",
+        "PRINT sound.play('chime');",
+        "LET handle = overlay.persist('h') + 1;",
+    ],
+)
+def test_typed_overlay_calls_are_checked_when_saving(source: str) -> None:
+    # Wrong operand types are a `TypeError`, like for other typed expressions.
+    with pytest.raises((ParserError, TypeError)):
+        Parser("!command", Lexer(source).tokenize()).parse()
 
 
 @pytest.mark.parametrize(

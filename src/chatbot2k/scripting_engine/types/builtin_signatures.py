@@ -138,6 +138,25 @@ _SIGNATURES: Final = [
     _signature("event_user", "()", _STRING),
     _signature("event_user_login", "()", _STRING),
     _signature("event_field", "(name: string)", _STRING, _fixed(_STRING)),
+    # The overlay (#347). `overlay_hide`, `overlay_wait` and `overlay_persist` tell whether the element still shows.
+    _signature(
+        "overlay_show",
+        "(template: string, text: string = '', animation: string = template's, layer: string = default)",
+        _STRING,
+        _fixed(_STRING, _STRING, _STRING, _STRING, optional=3),
+    ),
+    _signature(
+        "overlay_hide", "(handle: string, animation: string = template's)", _BOOL, _fixed(_STRING, _STRING, optional=1)
+    ),
+    _signature(
+        "overlay_wait",
+        "(handle: string, milliseconds: number = template's duration)",
+        _BOOL,
+        _fixed(_STRING, _NUMBER, optional=1),
+    ),
+    _signature("overlay_persist", "(handle: string)", _BOOL, _fixed(_STRING)),
+    _signature("overlay_connected", "()", _BOOL),
+    _signature("sound_play", "(sound: string)", None, _fixed(_STRING)),
 ]
 
 BUILTIN_SIGNATURES: Final[dict[str, BuiltinSignature]] = {signature.name: signature for signature in _SIGNATURES}
@@ -158,6 +177,12 @@ NAMESPACED_BUILTINS: Final[dict[str, str]] = {
     "redeem.cost": "redeem_cost",
     "redeem.fulfill": "redeem_fulfill",
     "redeem.refund": "redeem_refund",
+    "overlay.show": "overlay_show",
+    "overlay.hide": "overlay_hide",
+    "overlay.wait": "overlay_wait",
+    "overlay.persist": "overlay_persist",
+    "overlay.connected": "overlay_connected",
+    "sound.play": "sound_play",
 }
 
 # The names of the built-in namespaces, also those of planned functions (libraries can't be imported under them).

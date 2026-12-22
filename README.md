@@ -688,7 +688,7 @@ There are three ways to call a built-in function:
 | quoted | `'length'(names)`, `'chat_send'('hi')` | always a `string` (the form from before; still works) |
 
 The bare and namespaced forms are checked when the script is saved: the number and the types of the arguments must
-fit, and functions without a result (`chat.send`, `redeem.fulfill`, `redeem.refund`) can only be called as a
+fit, and functions without a result (`chat.send`, `redeem.fulfill`, `redeem.refund`, `sound.play`) can only be called as a
 [statement](#call-statements). The quoted form returns the result as text and checks the arguments when the script
 runs, as before. A variable with the name of a function hides the bare function (calling a variable calls the
 function or script whose name it holds, e.g. `LET f = '!greet'; f('Bob')`); the namespaced name still works.
@@ -704,6 +704,8 @@ The functions that use the world outside the script also have a namespaced name;
 | `redeem.user`, `redeem.user_login`, `redeem.input`, `redeem.input_raw`, `redeem.reward` | `redeem_user`, ... |
 | `redeem.cost` (a `number`) | `redeem_cost` |
 | `redeem.fulfill`, `redeem.refund` | `redeem_fulfill`, `redeem_refund` |
+| `overlay.show` (a handle), `overlay.hide`, `overlay.wait`, `overlay.persist`, `overlay.connected` (`bool`s) | `overlay_show`, ... |
+| `sound.play` | `sound_play` |
 
 The quoted form only knows the flat names (`'chat.send'(...)` would call a script of that name).
 
@@ -772,6 +774,11 @@ at the top with a sparkle), `banner` (along the bottom edge), `toast` (top right
 Stage page shows them with their durations and lets you try them. The animations are `fade`, `pop`, `shake`, `none`
 and `slide-in`/`slide-out` (from or to the left; also `-left`, `-right`, `-top`, `-bottom`, e.g. `slide-in-top`).
 
+Each function also has a namespaced name (`overlay.show`, `overlay.hide`, `overlay.wait`, `overlay.persist`,
+`overlay.connected`, `sound.play`; see [Built-in Functions](#built-in-functions)). Called bare or namespaced,
+`overlay.hide`, `overlay.wait`, `overlay.persist` and `overlay.connected` return a `bool`, and `sound.play` returns
+nothing.
+
 - **`'overlay_show'(template)`**, **`(template, text)`**, **`(template, text, animation)`**,
   **`(template, text, animation, layer)`** – Shows an element and returns its **handle** right away (without waiting
   for the animation). The text replaces `{text}` in the template. Without an animation (or with `''`), it enters with
@@ -789,9 +796,9 @@ and `slide-in`/`slide-out` (from or to the left; also `-left`, `-right`, `-top`,
 
 ```
 // An event script for follows
-LET card = 'overlay_show'('alert', 'Thanks for the follow, ' + 'event_user'() + '!');
-PRINT 'sound_play'('chime');
-LET shown = 'overlay_wait'(card);   // the alert's 5 seconds; it leaves when the script ends
+LET card = overlay.show('alert', 'Thanks for the follow, ' + event_user() + '!');
+sound.play('chime');
+overlay.wait(card);   // the alert's 5 seconds; it leaves when the script ends
 ```
 
 In test runs, the result lists what would show and play, without waiting; fake events run on stream and replays
