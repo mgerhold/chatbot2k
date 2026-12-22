@@ -34,6 +34,7 @@ from chatbot2k.command_handlers.script_command_handler import script_timeout_sec
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import EventScript
 from chatbot2k.database.tables import TwitchEventScriptRun
+from chatbot2k.discord_messages import discord_sender
 from chatbot2k.event_log import EventLog
 from chatbot2k.script_versions import disabled_message
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
@@ -275,6 +276,7 @@ def create_event_script_handler(
         return LiveEffects(
             send_chat_message=send_chat_message,
             tts_player=app_state.tts_player,
+            send_discord_message=discord_sender(app_state),
             # For the moderators' view of the TTS queue: who caused the event, and which script reads the text out.
             tts_info=TtsRequestInfo(
                 redemption_id=event.message_id,

@@ -7,8 +7,8 @@ A fake event is an event model like the real ones (`make_fake_event`), built fro
 
 - **Preview**: nothing happens on stream or in the chat (`PreviewEffects`). Texts are synthesized for the broadcaster
   to listen to, and the effects are listed.
-- **On stream**: chat messages are sent and texts are read out for real (the handler's `LiveEffects`), e.g. to check
-  an alert in OBS. The effects are listed as they happened.
+- **On stream**: chat messages are sent, Discord messages are posted and texts are read out for real (the handler's
+  `LiveEffects`), e.g. to check an alert in OBS. The effects are listed as they happened.
 
 In both modes, stored values stay as they are (the changes are only listed), and the run isn't recorded in the Event
 Log: the log holds the channel's real events (they count in the daily statistics and on the viewers' privacy pages).
@@ -43,15 +43,19 @@ from chatbot2k.fake_redeems import StartingStores
 from chatbot2k.fake_redeems import StoreChange
 from chatbot2k.fake_redeems import TimelineEntry
 from chatbot2k.fake_redeems import Tone
+from chatbot2k.fake_redeems import discord_entry
 from chatbot2k.fake_redeems import effect_entry
 from chatbot2k.fake_redeems import store_label
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.effects import ChatMessageEffect
+from chatbot2k.scripting_engine.effects import DiscordMessageEffect
 from chatbot2k.scripting_engine.effects import PreviewEffects
 from chatbot2k.scripting_engine.effects import PreviewPersistentStore
 from chatbot2k.scripting_engine.effects import RecordedEffect
 from chatbot2k.scripting_engine.effects import TtsEffect
+from chatbot2k.scripting_engine.environment import DiscordMessage
+from chatbot2k.scripting_engine.environment import DiscordSendOutcome
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
 from chatbot2k.scripting_engine.runner import run_event_script
@@ -474,6 +478,12 @@ class RecordingEffects(Effects):
         self.recorded.append(ChatMessageEffect(text=text))
 
     @override
+    async def send_discord_message(self, message: DiscordMessage) -> DiscordSendOutcome:
+        outcome: Final = await self._effects.send_discord_message(message)
+        self.recorded.append(DiscordMessageEffect(message=message, outcome=outcome))
+        return outcome
+
+    @override
     async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
         outcome: Final = await self._effects.say(text, language)
         self.recorded.append(TtsEffect(text=text, language=language, outcome=outcome))
@@ -521,7 +531,8 @@ async def _run(
             EntryKind.EVENT,
             describe(record),
             text=record.user_message or None,
-            detail="A fake event, on stream: chat messages are sent and texts are read out for real."
+            detail="A fake event, on stream: chat messages are sent, Discord messages are posted and texts are read "
+            + "out for real."
             if on_stream
             else "A fake event: nothing happens on stream or in the chat.",
         )
@@ -583,6 +594,8 @@ def live_effect_entry(effect: RecordedEffect) -> TimelineEntry:
     match effect:
         case ChatMessageEffect(text=text):
             return TimelineEntry(EntryKind.CHAT_MESSAGE, "The script sent a chat message", text=text)
+        case DiscordMessageEffect():
+            return discord_entry(effect, on_stream=True)
         case TtsEffect(text=text, outcome=outcome, reason=None):
             returned: Final = f"'tts_say' returned '{outcome.value}'."
             match outcome:

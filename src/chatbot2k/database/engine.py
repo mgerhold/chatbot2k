@@ -35,6 +35,7 @@ from chatbot2k.database.tables import ConfigurationSetting
 from chatbot2k.database.tables import Constant
 from chatbot2k.database.tables import DictionaryEntry
 from chatbot2k.database.tables import DiscordLogin
+from chatbot2k.database.tables import DiscordScriptChannel
 from chatbot2k.database.tables import EmailVerificationToken
 from chatbot2k.database.tables import EntranceSound
 from chatbot2k.database.tables import LimiterSetting
@@ -2026,3 +2027,61 @@ class Database:
             s.delete(element)
             s.commit()
             return True
+
+    def get_discord_script_channels(self) -> list[DiscordScriptChannel]:
+        """The Discord channels scripts post to with 'discord_send', by name."""
+        with self._session() as s:
+            return list(s.exec(select(DiscordScriptChannel).order_by(col(DiscordScriptChannel.name))).all())
+
+    def get_discord_script_channel(self, name: str) -> Optional[DiscordScriptChannel]:
+        with self._session() as s:
+            return s.get(DiscordScriptChannel, name)
+
+    def add_discord_script_channel(
+        self, *, name: str, discord_channel_id: int, discord_channel_name: str, allow_pings: bool = False
+    ) -> None:
+        """Raises `ValueError` if the name is taken."""
+        with self._session() as s:
+            if s.get(DiscordScriptChannel, name) is not None:
+                raise ValueError(f"Discord channel '{name}' already exists")
+            s.add(
+                DiscordScriptChannel(
+                    name=name,
+                    discord_channel_id=discord_channel_id,
+                    discord_channel_name=discord_channel_name,
+                    allow_pings=allow_pings,
+                )
+            )
+            s.commit()
+
+    def update_discord_script_channel(
+        self, *, old_name: str, name: str, discord_channel_id: int, discord_channel_name: str, allow_pings: bool = False
+    ) -> None:
+        """Renames the channel and changes the Discord channel it stands for, at once. Raises `KeyError` if it doesn't
+        exist, `ValueError` if the new name is taken."""
+        with self._session() as s:
+            channel = s.get(DiscordScriptChannel, old_name)
+            if channel is None:
+                raise KeyError(f"Discord channel '{old_name}' not found")
+            if name != old_name and s.get(DiscordScriptChannel, name) is not None:
+                raise ValueError(f"Discord channel '{name}' already exists")
+            s.delete(channel)
+            s.flush()
+            s.add(
+                DiscordScriptChannel(
+                    name=name,
+                    discord_channel_id=discord_channel_id,
+                    discord_channel_name=discord_channel_name,
+                    allow_pings=allow_pings,
+                )
+            )
+            s.commit()
+
+    def remove_discord_script_channel(self, name: str) -> None:
+        """Raises `KeyError` if it doesn't exist."""
+        with self._session() as s:
+            channel = s.get(DiscordScriptChannel, name)
+            if channel is None:
+                raise KeyError(f"Discord channel '{name}' not found")
+            s.delete(channel)
+            s.commit()

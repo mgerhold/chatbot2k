@@ -181,6 +181,7 @@ class AdminDashboardActivePage(StrEnum):
     CONSTANTS = "constants"
     BROADCASTS = "broadcasts"
     LIVE_NOTIFICATIONS = "live_notifications"
+    DISCORD_CHANNELS = "discord_channels"
     SOUNDBOARD = "soundboard"
     PENDING_CLIPS = "pending_clips"
     ENTRANCE_SOUNDS = "entrance_sounds"
@@ -282,6 +283,28 @@ class AdminLiveNotificationsContext(AdminContext):
 
     channels: list[LiveNotificationChannel]
     discord_text_channels: Optional[list[str]]
+
+
+@final
+class DiscordScriptChannelEntry(BaseModel):
+    """A Discord channel that scripts post to with 'discord_send', by its name (Discord Channels page)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    # As text, since the IDs are too large for JavaScript's numbers.
+    discord_channel_id: str
+    # Empty if it isn't known (entered by ID while Discord wasn't reachable).
+    discord_channel_name: str
+    # Whether @everyone, @here and role mentions ping.
+    allow_pings: bool = False
+
+
+@final
+class AdminDiscordChannelsContext(AdminContext):
+    model_config = ConfigDict(frozen=True)
+
+    channels: list[DiscordScriptChannelEntry]
 
 
 @final

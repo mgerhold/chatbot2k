@@ -3,6 +3,7 @@ deleting scripts with a chat command trigger or Twitch event triggers (#340), wi
 
 import re
 from collections.abc import Iterator
+from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Final
@@ -528,3 +529,48 @@ def test_disabled_scripts_are_flagged_in_the_list_and_the_editor(client: TestCli
     assert len(find_all_by_test_id(editor, "script-compile-error")) == 1
     assert "Script parsing error: nope" in editor
     assert find_all_by_test_id(client.get("/admin/scripts/command/edit?name=fine").text, "script-compile-error") == []
+
+
+# --- Posting to Discord (#367) ---
+
+
+def test_a_chat_command_script_may_not_post_to_discord(client: TestClient, app_state: _AppState) -> None:
+    """Viewers can't post to Discord with a chat command: saving and testing such a script is refused."""
+    source: Final = "PRINT 'discord_send'('announcements', 'We are live!');"
+    saved: Final = client.post(
+        "/admin/scripts/command/add", data={"command": "announce", "source_code": source}, headers=_HTMX
+    )
+    assert saved.status_code == 422
+    message: Final = "'discord_send' can only be used in event scripts and reward scripts."
+    assert message in unescape(saved.text)
+    assert app_state.database.get_scripts() == []
+
+    tested: Final = client.post(
+        "/admin/scripts/command/test",
+        data={"command": "announce", "source_code": source, "test_arguments": ""},
+        headers=_HTMX,
+    )
+    assert message in unescape(tested.text)
+    assert find_all_by_test_id(tested.text, "fake-redeem-entry") == []
+
+
+def test_an_event_test_for_stream_offline_shows_what_would_be_posted_to_discord(
+    client: TestClient, app_state: _AppState
+) -> None:
+    app_state.database.add_discord_script_channel(
+        name="announcements", discord_channel_id=123456789012345678, discord_channel_name="stream-news"
+    )
+    response: Final = client.post(
+        "/admin/scripts/event/test",
+        data={
+            "name": "offline",
+            "event_kinds": ["stream_offline"],
+            "source_code": "PRINT 'discord_send'('announcements', 'Thanks for watching!');",
+            "test_kind": "stream_offline",
+        },
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 200, response.text
+    assert "Would post to Discord #announcements" in response.text
+    assert "Thanks for watching!" in response.text

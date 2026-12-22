@@ -34,7 +34,7 @@
 
         {{ textarea_field("source_code", "Script", value=form.source_code, id="event-script-source", rows=8, mono=True,
                           required=True, error=errors.get("source"),
-                          help="Read the event with 'event_type'(), 'event_user'() and 'event_field'(name), e.g. 'event_field'('months'). Send chat messages with 'chat_send'(text) and read texts out with 'tts_say'(text): the script's output isn't sent to the chat, but shown in the Event Log.",
+                          help="Read the event with 'event_type'(), 'event_user'() and 'event_field'(name), e.g. 'event_field'('months'). Send chat messages with 'chat_send'(text), post to Discord with 'discord_send'(channel, text) and read texts out with 'tts_say'(text): the script's output isn't sent to the chat, but shown in the Event Log.",
                           attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
 
         <p class="text-small text-fg-secondary">Events that arrive more than 30 seconds late (e.g. after the bot
@@ -53,7 +53,7 @@
             </div>
             {% include "admin/partials/event_script_test_fields.html" %}
             {{ radio_group("test_mode", "Where", test_modes, selected="preview",
-                           help="On stream, chat messages are sent and texts are read out for real, e.g. to check an alert in OBS.") }}
+                           help="On stream, chat messages are sent, Discord messages are posted and texts are read out for real, e.g. to check an alert in OBS.") }}
             <div>
                 {{ button("Run test", icon="play",
                           attrs={"hx-post": request.app.url_path_for("test_event_script"),

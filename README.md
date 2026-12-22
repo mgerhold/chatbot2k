@@ -21,6 +21,8 @@ Chatbot2k is a multi-platform chatbot application with an integrated web dashboa
   trigger
 - **Soundboard** – Upload, play, and delete audio/video clips
 - **Live Notifications** – Configure Twitch channels for stream-live notifications
+- **Discord Channels** – Names for the Discord channels that scripts post to with `'discord_send'`, and whether
+  `@everyone`/`@here` and role mentions may ping there (see [Chat Functions](#chat-functions))
 - **Event Log** – The channel's latest Twitch events, filtered by kind and updated live (see
   [Event Log](#event-log))
 - **Moderation** – A moderator area at `/moderation/` (see [Moderator Area](#moderator-area))
@@ -698,6 +700,7 @@ The functions that use the world outside the script also have a namespaced name;
 | Namespaced | Flat name |
 |---|---|
 | `chat.send` | `chat_send` |
+| `discord.send` | `discord_send` |
 | `tts.say` | `tts_say` |
 | `text.check`, `text.clean`, `text.language` | `text_check`, `text_clean`, `text_language` |
 | `text.review` | `moderator_review` |
@@ -764,7 +767,31 @@ PRINT date('%Y-%m-%d');               // 2026-01-02
 #### Chat Functions
 
 - **`chat.send(text)`** – Sends a chat message right away (before the script's output). Returns nothing (`''` when quoted). A script
-  can send at most 5 messages this way.
+  can send at most 5 messages this way (together with `discord.send`).
+- **`discord.send(channel, text)`** – Posts a message to Discord right away. `channel` is a name that the
+  broadcaster configures in the admin area under **Discord Channels** (e.g. `'announcements'`); scripts never contain
+  Discord channel IDs. Names are lowercase letters, digits, `-` and `_`; the script's name is compared in lowercase.
+  Instead of failing the script, it returns (a `string`):
+  - `'sent'` – posted;
+  - `'unknown_channel'` – no channel has that name;
+  - `'failed'` – not posted: Discord isn't connected, the bot can't see the channel or isn't allowed to post there,
+    or the text is empty.
+
+  Texts longer than Discord's limit of 2,000 characters are cut (ending with `…`). Mentions are posted as text, but
+  don't notify anyone, unless the channel has **Allow @everyone/@here and role pings** checked on the **Discord
+  Channels** page (off by default): then `@everyone`, `@here` and role mentions notify, e.g. for "the stream is live".
+  Mentions of users never do.
+
+  It is only available in event and reward scripts (like `tts.say`), so viewers can't post to Discord with a chat
+  command: a chat command script that calls it can't be saved, and a call from a chat command (e.g. through a called
+  script) fails. It counts against the same limit as `chat.send`: a script run can send at most 5 messages with
+  `chat.send` and `discord.send` together (also with an unknown channel or an empty text). Test runs in the admin
+  area (fake redeems, fake events) don't post anything: they show "Would post to Discord #name" with the text, and
+  `discord.send` returns `'sent'` for a configured channel. A fake event "on stream" posts for real.
+
+  The bot needs the **View Channel** and **Send Messages** permissions in the channel. The **Discord Channels** page
+  offers the text channels where it has both; while Discord isn't reachable, the channel's ID is entered instead (in
+  Discord with developer mode on: right-click the channel, **Copy Channel ID**).
 
 #### Overlay Functions
 
@@ -987,6 +1014,14 @@ LET thanks = kind == 'cheer' ? 'Thanks for the ' + event_field('bits') + ' bits,
 chat.send(thanks);
 LET message = event_field('message');
 LET result = message == '' ? 'nothing' : tts.say(who + ' says: ' + message);
+```
+
+An event script with a `stream_offline` trigger can say goodbye on Discord (with a channel named `announcements` on
+the **Discord Channels** page):
+
+```
+LET result = discord.send('announcements', 'The stream is over. Thanks for watching, see you next time!');
+PRINT result;  // 'sent', 'unknown_channel' or 'failed', in the Event Log
 ```
 
 ### Limits

@@ -42,11 +42,14 @@ from chatbot2k.redemptions import refund_message
 from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import ChatMessageEffect
+from chatbot2k.scripting_engine.effects import DiscordMessageEffect
 from chatbot2k.scripting_engine.effects import PreviewEffects
 from chatbot2k.scripting_engine.effects import PreviewPersistentStore
 from chatbot2k.scripting_engine.effects import RecordedEffect
 from chatbot2k.scripting_engine.effects import ReviewEffect
 from chatbot2k.scripting_engine.effects import TtsEffect
+from chatbot2k.scripting_engine.environment import MAX_DISCORD_MESSAGE_LENGTH
+from chatbot2k.scripting_engine.environment import DiscordSendOutcome
 from chatbot2k.scripting_engine.environment import Redemption
 from chatbot2k.scripting_engine.environment import RedemptionDecisionKind
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
@@ -98,6 +101,8 @@ class EntryKind(StrEnum):
     TEXT_CHECK = "text_check"
     HELD = "held"
     CHAT_MESSAGE = "chat_message"
+    # A message to Discord ('discord_send').
+    DISCORD_MESSAGE = "discord_message"
     TTS = "tts"
     MODERATOR_REVIEW = "moderator_review"
     # The overlay functions (#347): elements shown, hidden, waited for, made persistent.
@@ -351,6 +356,8 @@ def effect_entry(effect: RecordedEffect) -> TimelineEntry:
     match effect:
         case ChatMessageEffect(text=text):
             return TimelineEntry(EntryKind.CHAT_MESSAGE, "The script sends a chat message", text=text)
+        case DiscordMessageEffect():
+            return discord_entry(effect, on_stream=False)
         case TtsEffect():
             return _tts_entry(effect)
         case ReviewEffect(text=text, decision=decision):
@@ -399,6 +406,54 @@ def _animation_label(animation: Animation) -> str:
     if animation.preset == AnimationPreset.NONE:
         return "no animation"
     return f"'{animation.preset.value}' ({animation.duration_ms} ms)"
+
+
+def discord_entry(effect: DiscordMessageEffect, *, on_stream: bool) -> TimelineEntry:
+    """How a message to Discord shows up in the timeline: in a preview (nothing is posted) or `on_stream` (for real)."""
+    message: Final = effect.message
+    channel: Final = f"#{message.channel}"
+    returned: Final = f"'discord_send' {'returned' if on_stream else 'returns'} '{effect.outcome.value}'."
+    truncated: Final = (
+        f"The text is cut to {MAX_DISCORD_MESSAGE_LENGTH:,} characters, Discord's limit. "
+        if message.is_truncated
+        else ""
+    ) + ("@everyone, @here and role mentions ping in this channel. " if message.allow_pings else "")
+    match effect.outcome:
+        case DiscordSendOutcome.SENT:
+            if on_stream:
+                return TimelineEntry(
+                    EntryKind.DISCORD_MESSAGE,
+                    f"Posted to Discord {channel}",
+                    text=message.text,
+                    detail=truncated + returned,
+                )
+            return TimelineEntry(
+                EntryKind.DISCORD_MESSAGE,
+                f"Would post to Discord {channel}",
+                text=message.text,
+                detail=f"{truncated}Only here: nothing is posted to Discord. {returned}",
+            )
+        case DiscordSendOutcome.UNKNOWN_CHANNEL:
+            return TimelineEntry(
+                EntryKind.DISCORD_MESSAGE,
+                f"Not posted to Discord: no channel named '{message.channel}'",
+                text=message.text,
+                detail=f"Add the channel in the admin area under Discord Channels. {returned}",
+                tone=Tone.WARNING,
+            )
+        case DiscordSendOutcome.FAILED:
+            reason: Final = (
+                "The text is empty."
+                if not message.text.strip()
+                else "Discord isn't connected, or the bot can't post in the channel."
+            )
+            return TimelineEntry(
+                EntryKind.DISCORD_MESSAGE,
+                f"Not posted to Discord {channel}",
+                text=message.text or None,
+                detail=f"{reason} {returned}",
+                tone=Tone.WARNING,
+            )
 
 
 def _tts_entry(effect: TtsEffect) -> TimelineEntry:
