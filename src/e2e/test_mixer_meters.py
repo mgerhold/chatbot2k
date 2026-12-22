@@ -56,7 +56,7 @@ def test_the_meters_show_what_the_overlay_plays(page: Page, e2e_state: E2EAppSta
     page.bring_to_front()
     page.goto("/admin/mixer")
     meters = page.get_by_test_id("mixer")
-    expect(meters.get_by_test_id("level-meter")).to_have_count(4)
+    expect(meters.get_by_test_id("level-meter")).to_have_count(5)
     # Nothing plays yet: an overlay that measures silence.
     expect(meters).to_have_attribute("data-metering", "true")
     expect(page.get_by_test_id("meter-status")).to_be_hidden()

@@ -54,11 +54,12 @@ def test_the_mixer_page_shows_a_strip_per_channel_with_the_master_last(page: Pag
     expect(page).to_have_url("/admin/mixer")
 
     strips = page.get_by_test_id("mixer-strip")
-    expect(strips).to_have_count(4)
+    expect(strips).to_have_count(5)
     assert [strip.get_attribute("data-strip-channel") for strip in strips.all()] == [
         "soundboard",
         "entrance_sound",
         "tts",
+        "overlay",
         "master",
     ]
     master = strips.last

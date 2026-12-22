@@ -2256,6 +2256,12 @@
             gap: 6px;
         }
 
+        /* Strips scrolled into view (focus, keyboard) stop next to the sticky master, not underneath it:
+           its width, its padding and the gap. */
+        .desk-strips {
+            scroll-padding-inline-end: calc(152px + 8px + 6px);
+        }
+
         /* Room for three 44 px keys. */
         .strip {
             width: 152px;
