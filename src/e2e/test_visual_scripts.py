@@ -10,15 +10,17 @@ from playwright.sync_api import expect
 
 from e2e.helpers import Viewport
 
-_SCRIPT: Final = "\n".join([
-    "LET bits = event_field('bits');",
-    "IF bits == '1000' {",
-    "    chat.send('Thank you, ' + event_user() + '!');",
-    "} ELSE {",
-    "    tts.say('Thanks');",
-    "}",
-    "'!other'();",
-])
+_SCRIPT: Final = "\n".join(
+    [
+        "LET bits = event_field('bits');",
+        "IF bits == '1000' {",
+        "    chat.send('Thank you, ' + event_user() + '!');",
+        "} ELSE {",
+        "    tts.say('Thanks');",
+        "}",
+        "'!other'();",
+    ]
+)
 # Set to a directory to keep screenshots of the editor (for reviews of the theme).
 _SCREENSHOTS: Final = os.environ.get("CHATBOT2K_E2E_SCREENSHOTS")
 
