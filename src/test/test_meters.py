@@ -22,7 +22,6 @@ from chatbot2k.meters import METERING_TIMEOUT_SECONDS
 from chatbot2k.meters import MeterFrame
 from chatbot2k.meters import MeterReading
 from chatbot2k.meters import MeterRelay
-from chatbot2k.mixer import MixerChannel
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.routes import admin
 from chatbot2k.routes import overlay
@@ -42,7 +41,7 @@ class _Clock:
 
 
 def _frame(master_peak: float) -> MeterFrame:
-    return MeterFrame(channels={MixerChannel.MASTER: MeterReading(peak=master_peak, rms=master_peak - 3.0)})
+    return MeterFrame(channels={"master": MeterReading(peak=master_peak, rms=master_peak - 3.0)})
 
 
 # --- The relay ------------------------------------------------------------------------------------------------------
@@ -68,7 +67,7 @@ def test_the_newest_frame_of_the_first_overlay_is_shown() -> None:
     snapshot: Final = relay.snapshot(overlays=2)
     assert snapshot.overlays == 2
     assert snapshot.is_metering
-    assert snapshot.channels == {MixerChannel.MASTER: MeterReading(peak=-10.0, rms=-13.0)}
+    assert snapshot.channels == {"master": MeterReading(peak=-10.0, rms=-13.0)}
 
 
 def test_the_next_overlay_is_shown_when_the_first_one_disconnects() -> None:
@@ -82,7 +81,7 @@ def test_the_next_overlay_is_shown_when_the_first_one_disconnects() -> None:
     # No levels until the next overlay sends some (not the first overlay's last ones).
     assert relay.snapshot(overlays=1).channels is None
     relay.publish(second, _frame(-5.0))
-    assert relay.snapshot(overlays=1).channels == {MixerChannel.MASTER: MeterReading(peak=-5.0, rms=-8.0)}
+    assert relay.snapshot(overlays=1).channels == {"master": MeterReading(peak=-5.0, rms=-8.0)}
 
 
 def test_another_overlay_disconnecting_keeps_the_levels() -> None:
@@ -128,7 +127,8 @@ def test_the_relay_signals_frames_and_connections() -> None:
     [
         {"channels": {"master": {"peak": 30.0, "rms": None}}},  # Above the scale.
         {"channels": {"master": {"peak": -500.0, "rms": None}}},  # Below the scale.
-        {"channels": {"cowbell": {"peak": -6.0, "rms": -9.0}}},  # Not a channel.
+        {"channels": {"cowbell": {"peak": -6.0, "rms": -9.0}}},  # Not a strip.
+        {"channels": {"tts": {"peak": -6.0, "rms": -9.0}}},  # A kind of sound, not a strip (#435).
         {"channels": {"master": {"peak": -6.0, "rms": -9.0, "lufs": -14.0}}},  # Unknown field.
         {"channels": {}, "secret": 1},
     ],
@@ -144,9 +144,9 @@ def test_frames_carry_the_meters_of_the_limiters_that_are_on() -> None:
     frame: Final = MeterFrame.model_validate_json(
         json.dumps(
             {
-                "channels": {"tts": {"peak": -1.0, "rms": -4.0}},
+                "channels": {"layer-1": {"peak": -1.0, "rms": -4.0}},
                 "limiters": {
-                    "tts": {
+                    "layer-1": {
                         "input": {"peak": 2.5, "rms": -1.0},
                         "output": {"peak": -1.0, "rms": -4.0},
                         "gain_reduction": -2.0,
@@ -161,7 +161,7 @@ def test_frames_carry_the_meters_of_the_limiters_that_are_on() -> None:
 
     limiters: Final = relay.snapshot(overlays=1).limiters
     assert limiters is not None
-    assert limiters[MixerChannel.TTS].gain_reduction_max == -3.5
+    assert limiters["layer-1"].gain_reduction_max == -3.5
 
 
 @pytest.mark.parametrize("gain_reduction", [0.5, -201.0])
@@ -172,7 +172,7 @@ def test_gain_reductions_are_zero_or_less(gain_reduction: float) -> None:
             {
                 "channels": {},
                 "limiters": {
-                    "tts": {
+                    "layer-1": {
                         "input": reading,
                         "output": reading,
                         "gain_reduction": gain_reduction,
@@ -184,9 +184,9 @@ def test_gain_reductions_are_zero_or_less(gain_reduction: float) -> None:
 
 
 def test_silence_is_null() -> None:
-    frame: Final = MeterFrame.model_validate_json('{"channels": {"tts": {"peak": null, "rms": null}}}')
+    frame: Final = MeterFrame.model_validate_json('{"channels": {"layer-1": {"peak": null, "rms": null}}}')
 
-    assert frame.channels == {MixerChannel.TTS: MeterReading()}
+    assert frame.channels == {"layer-1": MeterReading()}
 
 
 # --- Routes ---------------------------------------------------------------------------------------------------------
@@ -234,7 +234,7 @@ def test_an_overlay_sends_levels_over_the_websocket() -> None:
         websocket.send_text(_frame(-12.5).model_dump_json())
 
         _wait_until(lambda: relay.snapshot(overlays=1).is_metering)
-        assert relay.snapshot(overlays=1).channels == {MixerChannel.MASTER: MeterReading(peak=-12.5, rms=-15.5)}
+        assert relay.snapshot(overlays=1).channels == {"master": MeterReading(peak=-12.5, rms=-15.5)}
 
     # Disconnected: the levels are gone.
     _wait_until(lambda: not relay.snapshot(overlays=0).is_metering)

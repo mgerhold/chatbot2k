@@ -11,7 +11,8 @@
             <h2 class="text-h3" id="stage-layers-heading">Layers</h2>
             <p class="text-small text-fg-secondary">The top layer is drawn over the others. A hidden layer shows
                 nothing and mutes its sounds; unmute it to play its sounds while it stays hidden (e.g. background
-                music). A layer's volume applies to its sounds before their mixer channel.</p>
+                music). A layer's volume and mute are its strip's fader and mute in the
+                <a class="link" href="{{ request.app.url_path_for('admin_mixer') }}">Audio Mixer</a>.</p>
         </div>
 
         <form class="flex flex-wrap items-end gap-2" method="post" action="{{ request.app.url_path_for('add_stage_layer') }}"
@@ -83,7 +84,8 @@
                     <div class="min-w-64 flex-1">
                         {{ volume_control(layer.volume,
                                           save_url=request.app.url_path_for("set_stage_layer_volume", layer_id=layer.id),
-                                          label="layer " ~ layer.id, name=layer.name, save_while_dragging=True) }}
+                                          label="layer " ~ layer.id, name=layer.name, save_while_dragging=True,
+                                          max_db=6.0) }}
                     </div>
                     {#- Always one line (no text that comes and goes with the toggles: no layout shift, #433). -#}
                     <p class="truncate text-small text-fg-secondary" data-testid="layer-sounds">
@@ -105,8 +107,8 @@
     <section class="card flex flex-col gap-4" aria-labelledby="stage-routes-heading">
         <div class="flex flex-col gap-1">
             <h2 class="text-h3" id="stage-routes-heading">Sounds on layers</h2>
-            <p class="text-small text-fg-secondary">Which layer each kind of sound plays on. On no layer, it is always
-                audible (through its mixer channel).</p>
+            <p class="text-small text-fg-secondary">Which layer each kind of sound plays on (the Audio Mixer's
+                routing table). On no layer, it goes straight to the master.</p>
         </div>
         {%- for route in sound_routes %}
         <form method="post" action="{{ request.app.url_path_for('set_stage_sound_route', kind=route.kind) }}"
@@ -116,7 +118,7 @@
                 <label for="route-{{ route.kind }}">{{ route.label }}</label>
                 <div class="select-wrapper">
                     <select class="input" id="route-{{ route.kind }}" name="layer_id" data-testid="sound-route"{% if route.help %} aria-describedby="route-{{ route.kind }}-help"{% endif %}>
-                        <option value=""{% if route.layer_id is none %} selected{% endif %}>No layer</option>
+                        <option value=""{% if route.layer_id is none %} selected{% endif %}>No layer (master)</option>
                         {%- for layer in layers %}
                         <option value="{{ layer.id }}"{% if route.layer_id == layer.id %} selected{% endif %}>{{ layer.name }}</option>
                         {%- endfor %}

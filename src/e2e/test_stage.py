@@ -121,7 +121,7 @@ def test_a_sound_on_a_layer_follows_the_layers_volume_mute_and_visibility(page: 
 
     def wait_for_layer_gain(expected: float) -> None:
         overlay.wait_for_function(
-            "([id, expected]) => Math.abs(window.overlayMixer.layerGain(id, 'tts') - expected) < 0.001",
+            "([id, expected]) => Math.abs(window.overlayMixer.layerGain(id) - expected) < 0.001",
             arg=[layer.id, expected],
             polling=100,
         )
@@ -166,7 +166,7 @@ def test_a_layer_muted_while_nothing_plays_is_muted_for_the_next_sound(page: Pag
         e2e_state.send_to_overlays(TtsEvent(tts_audio_url=f"/overlay/tts/{audio_id}.wav", volume=1.0))
 
     def param() -> dict[str, object]:
-        return overlay.evaluate("(id) => window.overlayMixer.layerParam(id, 'tts')", layer.id)
+        return overlay.evaluate("(id) => window.overlayMixer.layerParam(id)", layer.id)
 
     # A first sound creates the layer's node; then nothing plays.
     play(0.2)
@@ -174,15 +174,13 @@ def test_a_layer_muted_while_nothing_plays_is_muted_for_the_next_sound(page: Pag
     overlay.wait_for_function("window.overlayMixer.routedMedia().length === 0", polling=50, timeout=5000)
 
     page.get_by_role("button", name="Mute Alerts", exact=True).click()
-    overlay.wait_for_function(
-        "(id) => window.overlayMixer.layerGain(id, 'tts') === 0", arg=layer.id, polling=50, timeout=5000
-    )
+    overlay.wait_for_function("(id) => window.overlayMixer.layerGain(id) === 0", arg=layer.id, polling=50, timeout=5000)
     assert param() == {"value": 0.0, "change": "set"}
 
     assert page.request.post(f"/admin/stage/layers/{layer.id}/volume", data={"volume": 0.5}).ok
     page.get_by_role("button", name="Unmute Alerts", exact=True).click()
     overlay.wait_for_function(
-        "(id) => window.overlayMixer.layerGain(id, 'tts') === 0.5", arg=layer.id, polling=50, timeout=5000
+        "(id) => window.overlayMixer.layerGain(id) === 0.5", arg=layer.id, polling=50, timeout=5000
     )
     assert param() == {"value": 0.5, "change": "set"}
 
@@ -192,7 +190,7 @@ def test_a_layer_muted_while_nothing_plays_is_muted_for_the_next_sound(page: Pag
     assert param() == {"value": 0.5, "change": "set"}
     page.get_by_role("button", name="Mute Alerts", exact=True).click()
     overlay.wait_for_function(
-        "(id) => window.overlayMixer.layerParam(id, 'tts').change === 'ramp'", arg=layer.id, polling=50, timeout=5000
+        "(id) => window.overlayMixer.layerParam(id).change === 'ramp'", arg=layer.id, polling=50, timeout=5000
     )
 
 

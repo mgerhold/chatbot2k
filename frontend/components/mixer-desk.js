@@ -1,4 +1,5 @@
-// The channel strips of the mixer page (#392): input gain knob, fader, mute and solo. Every change is saved at once
+// The strips of the mixer page (#392, #435: layers, groups and the master): input gain knob, fader, mute and solo, where
+// a layer goes (its group), and the icon picker. Every change is saved at once
 // (`POST` to the strip's `data-url`) and reaches the overlay live; while a control moves, the newest value is saved
 // one request after the other (save-queue.js). The limiter in the effect slot is limiter.js, the meters
 // mixer-meters.js, the test buttons post with htmx.
@@ -131,13 +132,28 @@ function renderFader(strip, input) {
     return db === null ? 0 : 10 ** (db / 20);
 }
 
-// Dims the strips that a solo silences (the master never is).
+// Dims the strips that a solo silences, like `chatbot2k.mixer.MixerState.is_silenced` ("solo in place"): while
+// anything is soloed, a layer is heard if it or its group is soloed, a group if it or one of its layers is. The master
+// never is silenced.
 function renderSolo(strip) {
     const strips = [...stripsOf(strip)];
     const anySoloed = strips.some((other) => other.dataset.soloed === "true");
+    const soloedGroups = new Set(
+        strips.filter((other) => other.dataset.stripKind === "group" && other.dataset.soloed === "true")
+            .map((other) => other.dataset.stripChannel),
+    );
+    const groupsWithSoloedLayers = new Set(
+        strips.filter((other) => other.dataset.stripKind === "layer" && other.dataset.soloed === "true" && other.dataset.groupId)
+            .map((other) => `group-${other.dataset.groupId}`),
+    );
     for (const other of strips) {
-        const silenced = other.dataset.stripChannel !== "master" && anySoloed && other.dataset.soloed !== "true";
-        other.dataset.soloSilenced = String(silenced);
+        let heard = !anySoloed || other.dataset.stripKind === "master" || other.dataset.soloed === "true";
+        if (other.dataset.stripKind === "layer" && other.dataset.groupId) {
+            heard ||= soloedGroups.has(`group-${other.dataset.groupId}`);
+        } else if (other.dataset.stripKind === "group") {
+            heard ||= groupsWithSoloedLayers.has(other.dataset.stripChannel);
+        }
+        other.dataset.soloSilenced = String(!heard);
     }
 }
 
@@ -146,6 +162,10 @@ function setToggle(strip, button, field, dataKey, value) {
     strip.dataset[dataKey] = String(value);
     if (field === "is_soloed") {
         renderSolo(strip);
+    }
+    // A hidden layer (#433): muted again means "muted because hidden" (grayed out); unmuted, it plays while hidden.
+    if (field === "is_muted" && strip.dataset.mutedWhileHidden !== undefined && strip.dataset.hidden === "true") {
+        strip.dataset.mutedWhileHidden = String(value);
     }
 }
 
@@ -232,11 +252,55 @@ function initStrip(strip) {
     if (solo) {
         initToggle(strip, solo, "is_soloed", "soloed");
     }
+    // Where a layer goes (saved by its form, with htmx): the solo dimming follows.
+    strip.querySelector("[data-strip-output]")?.addEventListener("change", (event) => {
+        strip.dataset.groupId = event.target.value;
+        renderSolo(strip);
+    });
+    initIconPicker(strip);
     renderSolo(strip);
 }
 
-// On wide screens, the settings of an effect open beside its slot (right of it, or left if there's no room); on
-// phones they are a bottom sheet (CSS).
+// The icon picker of a layer or group (#435): choosing an icon saves it and shows it on the nameplate at once.
+function initIconPicker(strip) {
+    const picker = strip.querySelector("[data-icon-picker]");
+    if (!picker) {
+        return;
+    }
+    picker.addEventListener("click", async (event) => {
+        const choice = event.target.closest("[data-icon-choice]");
+        if (!choice) {
+            return;
+        }
+        const icon = choice.dataset.iconChoice;
+        const use = strip.querySelector(".strip-icon-button use");
+        const previous = use.getAttribute("href");
+        const select = (name) => {
+            use.setAttribute("href", `/static/icons.svg#${name}`);
+            for (const other of picker.querySelectorAll("[data-icon-choice]")) {
+                other.setAttribute("aria-pressed", String(other.dataset.iconChoice === name));
+            }
+        };
+        select(icon);
+        picker.closest("[popover]")?.hidePopover();
+        try {
+            const response = await fetch(picker.dataset.url, {
+                method: "POST",
+                headers: { "Content-Type": "application/x-www-form-urlencoded", "HX-Request": "true" },
+                body: new URLSearchParams({ icon }),
+            });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+        } catch {
+            select(previous.split("#").pop());
+            showToast({ kind: "error", title: "Icon not changed", message: "Check your connection and try again." });
+        }
+    });
+}
+
+// On wide screens, the settings of an effect open beside its slot (right of it, or left if there's no room), and the
+// icon picker beside the strip's nameplate; on phones they are a bottom sheet (CSS).
 const phone = window.matchMedia("(max-width: 47.99rem)");
 
 function placePopover(popover) {
@@ -245,8 +309,11 @@ function placePopover(popover) {
         popover.style.top = "";
         return;
     }
-    const slot = popover.closest(".effect-slot");
-    const rect = slot.getBoundingClientRect();
+    const anchor = popover.closest(".effect-slot") ?? popover.closest(".strip-nameplate");
+    if (!anchor) {
+        return;
+    }
+    const rect = anchor.getBoundingClientRect();
     const width = popover.offsetWidth;
     const left = rect.right + 12 + width < window.innerWidth ? rect.right + 12 : rect.left - 12 - width;
     popover.style.left = `${Math.max(12, left)}px`;

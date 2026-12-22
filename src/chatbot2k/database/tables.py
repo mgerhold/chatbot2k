@@ -505,10 +505,11 @@ class ModeratorActivity(SQLModel, table=True):
 
 @final
 class MixerChannelSetting(SQLModel, table=True):
-    """A channel strip of the audio mixer: input gain, fader, mute and solo (see `chatbot2k.mixer` for the ranges). A
-    channel without a row has the defaults (0 dB, not muted or soloed)."""
+    """The master strip of the audio mixer: fader and mute (see `chatbot2k.mixer` for the ranges). Without a row it
+    has the defaults (0 dB, not muted). (Until #435 there was a row per kind of sound, too; the migration of #435 turned
+    those into layers.)"""
 
-    # A `MixerChannel` value, e.g. "master" or "tts". Later also channels per layer of the Stage (#346).
+    # "master".
     channel: str = Field(primary_key=True)
     input_gain_db: float = 0.0
     # The fader, as linear gain: 0.0 (off) up to `chatbot2k.mixer.MAX_VOLUME` (+6 dB).
@@ -519,16 +520,33 @@ class MixerChannelSetting(SQLModel, table=True):
 
 @final
 class LimiterSetting(SQLModel, table=True):
-    """The limiter of a channel of the audio mixer (#386, see `chatbot2k.mixer.LimiterSettings` for the ranges). A
-    channel without a row has the default settings (bypassed)."""
+    """The limiter of a strip of the audio mixer (#386, see `chatbot2k.mixer.LimiterSettings` for the ranges). A strip
+    without a row has the default settings (bypassed)."""
 
-    # A `MixerChannel` value, e.g. "master" or "tts".
+    # The strip's key (`chatbot2k.mixer`): "master", "layer-<id>" or "group-<id>".
     channel: str = Field(primary_key=True)
     is_bypassed: bool
     ceiling_db: float
     output_gain_db: float
     release_ms: float
     lookahead_ms: float
+
+
+@final
+class MixerGroup(SQLModel, table=True):
+    """A group of the audio mixer (#435): a bus that layers feed, with a strip of its own; it feeds the master. See
+    `chatbot2k.mixer`."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = Field(unique=True)
+    position: int
+    # A symbol in static/icons.svg (`chatbot2k.mixer.STRIP_ICONS`).
+    icon: str
+    input_gain_db: float = 0.0
+    # The fader, as linear gain (0.0 is off, up to +6 dB).
+    volume: float = 1.0
+    is_muted: bool = False
+    is_soloed: bool = False
 
 
 @final
@@ -615,10 +633,19 @@ class StageLayer(SQLModel, table=True):
     name: str = Field(unique=True)
     position: int
     is_visible: bool = True
-    # The layer's gain for its sounds, as linear gain (0.0 is off, 1.0 is 0 dB). It applies before the sound's mixer
-    # channel: clip x layer -> channel strip -> master.
+    # The layer's strip in the audio mixer (#435): the layers are its input channels. `volume` is the fader, as linear
+    # gain (0.0 is off, 1.0 is 0 dB, up to +6 dB).
+    input_gain_db: float = Field(default=0.0, sa_column=Column(Float, nullable=False, server_default=text("0")))
     volume: float = 1.0
     is_muted: bool = False
+    is_soloed: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=text("0")))
+    # The strip's icon: a symbol in static/icons.svg (`chatbot2k.mixer.STRIP_ICONS`).
+    icon: str = Field(default="layers", sa_column=Column(String, nullable=False, server_default=text("'layers'")))
+    # The group its strip feeds (`None`: the master).
+    group_id: Optional[int] = Field(
+        default=None,
+        sa_column=Column("group_id", Integer, ForeignKey("mixergroup.id", ondelete="SET NULL"), nullable=True),
+    )
     # Whether its sounds stay audible while it's hidden (#433): a hidden layer mutes its sounds, unless the broadcaster
     # unmuted it while it was hidden. Muting it while it's hidden sets this back.
     plays_while_hidden: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=text("0")))
@@ -626,8 +653,9 @@ class StageLayer(SQLModel, table=True):
 
 @final
 class StageSoundRoute(SQLModel, table=True):
-    """Which layer a kind of sound (and, for alerts, the elements) goes to (#346). A kind without a row plays on no
-    layer: straight into its mixer channel, always audible (elements: above every layer, always visible)."""
+    """Which layer a kind of sound (and, for alerts, the elements) goes to (#346): the routing table of the audio mixer
+    (#435). A kind without a row plays on no layer: straight into the master (elements: above every layer, always
+    visible)."""
 
     # A `SoundKind` value, e.g. "tts".
     sound_kind: str = Field(primary_key=True)

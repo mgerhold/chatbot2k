@@ -41,6 +41,7 @@ from chatbot2k.database.tables import EntranceSound
 from chatbot2k.database.tables import LimiterSetting
 from chatbot2k.database.tables import LiveNotificationChannel
 from chatbot2k.database.tables import MixerChannelSetting
+from chatbot2k.database.tables import MixerGroup
 from chatbot2k.database.tables import ModerationTerm
 from chatbot2k.database.tables import ModeratorActivity
 from chatbot2k.database.tables import Notification
@@ -1946,6 +1947,11 @@ class Database:
         volume: Optional[float] = None,
         is_muted: Optional[bool] = None,
         plays_while_hidden: Optional[bool] = None,
+        input_gain_db: Optional[float] = None,
+        is_soloed: Optional[bool] = None,
+        icon: Optional[str] = None,
+        group_id: Optional[int] = None,
+        clear_group: bool = False,
     ) -> Optional[StageLayer]:
         """Changes the given settings of a layer (the ranges are checked by `chatbot2k.stage.layers`). `None` if there
         is no such layer."""
@@ -1963,6 +1969,16 @@ class Database:
                 layer.is_muted = is_muted
             if plays_while_hidden is not None:
                 layer.plays_while_hidden = plays_while_hidden
+            if input_gain_db is not None:
+                layer.input_gain_db = input_gain_db
+            if is_soloed is not None:
+                layer.is_soloed = is_soloed
+            if icon is not None:
+                layer.icon = icon
+            if group_id is not None:
+                layer.group_id = group_id
+            if clear_group:
+                layer.group_id = None
             s.add(layer)
             s.commit()
             s.refresh(layer)
@@ -1993,7 +2009,74 @@ class Database:
                 .where(col(StageSoundRoute.layer_id) == layer_id)
                 .execution_options(synchronize_session=False)
             )
+            # Its strip's limiter (#435).
+            limiter: Final = s.get(LimiterSetting, f"layer-{layer_id}")
+            if limiter is not None:
+                s.delete(limiter)
             s.delete(layer)
+            s.commit()
+            return True
+
+    def get_mixer_groups(self) -> list[MixerGroup]:
+        """The groups of the audio mixer (#435), in their order."""
+        with self._session() as s:
+            return list(s.exec(select(MixerGroup).order_by(col(MixerGroup.position), col(MixerGroup.id))).all())
+
+    def add_mixer_group(self, name: str, *, icon: str) -> MixerGroup:
+        """Adds a group after the others."""
+        with self._session() as s:
+            count: Final = s.exec(select(func.count()).select_from(MixerGroup)).one()
+            last: Final = s.exec(select(func.max(MixerGroup.position))).one() if count else -1
+            group: Final = MixerGroup(name=name, position=last + 1, icon=icon)
+            s.add(group)
+            s.commit()
+            s.refresh(group)
+            return group
+
+    def update_mixer_group(
+        self,
+        group_id: int,
+        *,
+        name: Optional[str] = None,
+        icon: Optional[str] = None,
+        input_gain_db: Optional[float] = None,
+        volume: Optional[float] = None,
+        is_muted: Optional[bool] = None,
+        is_soloed: Optional[bool] = None,
+    ) -> Optional[MixerGroup]:
+        """Changes the given settings of a group (checked by `chatbot2k.mixer`). `None` if there is no such group."""
+        with self._session() as s:
+            group: Final = s.get(MixerGroup, group_id)
+            if group is None:
+                return None
+            for field, value in (
+                ("name", name),
+                ("icon", icon),
+                ("input_gain_db", input_gain_db),
+                ("volume", volume),
+                ("is_muted", is_muted),
+                ("is_soloed", is_soloed),
+            ):
+                if value is not None:
+                    setattr(group, field, value)
+            s.add(group)
+            s.commit()
+            s.refresh(group)
+            return group
+
+    def delete_mixer_group(self, group_id: int) -> bool:
+        """Deletes a group; the layers that fed it feed the master again."""
+        with self._session() as s:
+            group: Final = s.get(MixerGroup, group_id)
+            if group is None:
+                return False
+            for layer in s.exec(select(StageLayer).where(col(StageLayer.group_id) == group_id)).all():
+                layer.group_id = None
+                s.add(layer)
+            limiter: Final = s.get(LimiterSetting, f"group-{group_id}")
+            if limiter is not None:
+                s.delete(limiter)
+            s.delete(group)
             s.commit()
             return True
 

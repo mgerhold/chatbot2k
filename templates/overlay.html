@@ -77,18 +77,20 @@
         }
       }
 
-      // ---- Audio mixer (#318, #384, #392) ----
-      // Every sound plays through one Web Audio graph of channel strips, like on a mixing desk:
-      //   media element -> clip gain -> channel strip of its kind (soundboard, entrance_sound, tts) -> master strip
-      //   -> speakers
-      // A channel strip is: input gain -> effect slots (the limiter) -> fader (volume, mute, solo) -> level meter.
-      // The master strip has no input gain. The admin pages change the strips live (`mixer` events, also sent when the
-      // overlay connects), with short ramps instead of steps. The test tone of the mixer plays through the same strips.
-      // Layers (#346): a sound on a layer goes through the layer's gain first (its volume; off while it's muted or hidden):
-      //   media element -> clip gain -> layer gain -> channel strip -> master strip. One gain node per layer and kind
-      //   (`channelInput`). Which layer a sound plays on depends on its kind (the `stage_layers` message's routes).
+      // ---- Audio mixer (#318, #384, #392, #435) ----
+      // Every sound plays through one Web Audio graph of strips, like on a mixing desk:
+      //   media element -> clip gain -> layer strip -> (group strip) -> master strip -> speakers
+      // The Stage layers are the input channels; the kinds of sound (soundboard, entrance_sound, tts, overlay) go to the
+      // layer they're routed to (`sound_routes`), or without a route straight to the master (through `directBus`).
+      // Elements' videos go to their element's layer. A layer feeds the master or a group; a group feeds the master.
+      // A strip is: input gain -> effect slots (the limiter) -> fader (volume, mute, solo; a layer's also off while it's
+      // hidden, unless it plays while hidden, #433) -> level meter. The master strip has no input gain. The admin pages
+      // change the strips live (`mixer` events, also sent when the overlay connects); the test tone of the mixer plays
+      // through the same strips. Strips are named by key: "master", "layer-<id>", "group-<id>".
       //
-      // Solo: while any channel is soloed, the others are silent (the master never is). Mute wins over solo.
+      // Solo ("solo in place", like `chatbot2k.mixer`): while anything is soloed, only a soloed layer, the layers of a
+      // soloed group, and a group that is soloed or has a soloed layer are heard; sounds without a layer are silent.
+      // The master never is. Mute wins over solo.
       //
       // This works in OBS with "Control audio via OBS" (checked with tools/obs-audio-test, see #345). When the mixer
       // seemed to have no effect there, OBS was showing an old overlay page (#382 makes the overlay reload itself).
@@ -96,57 +98,97 @@
       // OBS browser sources may always play audio. Normal browsers start the audio context suspended until the page
       // was clicked; media that starts while it's suspended plays without the graph instead, with the mixer's volume
       // set on the element (`HTMLMediaElement.volume`, updated live, at most full volume), so it isn't silent.
-      const DEFAULT_CHANNEL = { input_gain_db: 0.0, volume: 1.0, is_muted: false, is_soloed: false, effects: [] };
-      const mixerState = { channels: {} };
+      const DEFAULT_STRIP = { input_gain_db: 0.0, volume: 1.0, is_muted: false, is_soloed: false, effects: [] };
+      const mixerState = { master: { ...DEFAULT_STRIP }, layers: [], groups: [], sound_routes: {} };
       let audioContext = null;
-      // channel ("master" or a kind) -> { name, input: GainNode, fader: GainNode, limiter, meter, to }
+      // key -> { name, input: GainNode, fader: GainNode, limiter, meter, to }
       const strips = new Map();
-      // The media playing through the graph now (for the read-only view below).
-      const routedMedia = new Set(); // { el, kind, clipGain }
+      // Sounds without a layer -> the master (off while something is soloed).
+      let directBus = null;
+      // The media playing through the graph now (for the read-only view below). `key`: its layer's strip, or null.
+      const routedMedia = new Set(); // { el, kind, clipGain, layerId, key }
       // The media playing without the graph (audio context not running): their volume is updated when the mixer
       // changes.
-      const unroutedMedia = new Set(); // { el, kind, clipVolume }
+      const unroutedMedia = new Set(); // { el, kind, clipVolume, layerId, key }
 
       function clamp01(value) {
         return Math.max(0.0, Math.min(1.0, value));
       }
 
-      // The layers (`stage_layers`): id -> layer, and kind -> layer id.
-      const layerState = { layers: new Map(), routes: {} };
-      // "<layer id>:<kind>" -> { node: GainNode, layerId }
-      const layerInputs = new Map();
+      const layerKey = (id) => `layer-${id}`;
+      const groupKey = (id) => `group-${id}`;
 
-      function layerGain(layerId) {
-        if (layerId == null) return 1.0;
-        const layer = layerState.layers.get(layerId);
-        if (!layer) return 1.0; // A deleted layer: its sounds play on no layer.
-        // Hidden means muted, unless it was unmuted while hidden (#433).
-        return layer.is_muted || (!layer.is_visible && !layer.plays_while_hidden) ? 0.0 : clamp01(layer.volume);
+      function layerById(id) {
+        return mixerState.layers.find((layer) => layer.id === id) || null;
       }
 
+      function groupById(id) {
+        return id == null ? null : mixerState.groups.find((group) => group.id === id) || null;
+      }
+
+      // { kind: "master" | "layer" | "group", item } (item: the layer or group; null for the master or an unknown key).
+      function stripOf(key) {
+        if (key === "master") return { kind: "master", item: null };
+        const match = /^(layer|group)-(\d+)$/.exec(key);
+        if (!match) return { kind: null, item: null };
+        const id = Number(match[2]);
+        return { kind: match[1], item: match[1] === "layer" ? layerById(id) : groupById(id) };
+      }
+
+      function stripState(key) {
+        if (key === "master") return { ...DEFAULT_STRIP, ...mixerState.master };
+        const { item } = stripOf(key);
+        return { ...DEFAULT_STRIP, ...((item && item.strip) || {}) };
+      }
+
+      // The layer a kind of sound goes to (null: none, straight to the master).
       function routeOf(kind) {
-        const layerId = layerState.routes[kind];
-        return layerId == null ? null : layerId;
-      }
-
-      function channelState(channel) {
-        return { ...DEFAULT_CHANNEL, ...(mixerState.channels[channel] || {}) };
+        const layerId = mixerState.sound_routes[kind];
+        return layerId != null && layerById(layerId) ? layerId : null;
       }
 
       function isAnySoloed() {
-        return Object.entries(mixerState.channels).some(([channel, state]) => channel !== "master" && state.is_soloed);
+        return mixerState.layers.some((layer) => layer.strip.is_soloed) ||
+          mixerState.groups.some((group) => group.strip.is_soloed);
       }
 
-      // The gain of a channel's fader, with its mute and the solos.
-      function faderGain(channel) {
-        const state = channelState(channel);
+      function isHeardInSolo(key) {
+        if (key === "master" || !isAnySoloed()) return true;
+        const { kind, item } = stripOf(key);
+        if (!item) return false;
+        if (kind === "layer") {
+          const group = groupById(item.group_id);
+          return item.strip.is_soloed || Boolean(group && group.strip.is_soloed);
+        }
+        return item.strip.is_soloed ||
+          mixerState.layers.some((layer) => layer.group_id === item.id && layer.strip.is_soloed);
+      }
+
+      // The gain of a strip's fader, with its mute, hiding (layers) and the solos.
+      function faderGain(key) {
+        const state = stripState(key);
         if (state.is_muted) return 0.0;
-        if (channel !== "master" && isAnySoloed() && !state.is_soloed) return 0.0;
+        const { kind, item } = stripOf(key);
+        // Hidden means muted, unless it was unmuted while hidden (#433).
+        if (kind === "layer" && item && !item.is_visible && !item.plays_while_hidden) return 0.0;
+        if (!isHeardInSolo(key)) return 0.0;
         return Math.max(0.0, state.volume);
       }
 
-      function inputGain(channel) {
-        return channel === "master" ? 1.0 : 10 ** ((channelState(channel).input_gain_db || 0) / 20);
+      function inputGain(key) {
+        return key === "master" ? 1.0 : 10 ** ((stripState(key).input_gain_db || 0) / 20);
+      }
+
+      function directGain() {
+        return isAnySoloed() ? 0.0 : 1.0;
+      }
+
+      // Where a strip goes: a layer to its group (if it still exists) or the master, a group to the master.
+      function outputKey(key) {
+        if (key === "master") return null;
+        const { kind, item } = stripOf(key);
+        if (kind === "layer" && item && groupById(item.group_id)) return groupKey(item.group_id);
+        return "master";
       }
 
       function getAudioContext() {
@@ -159,23 +201,38 @@
           return null;
         }
         createStrip("master", audioContext.destination);
+        directBus = audioContext.createGain();
+        directBus.gain.value = directGain();
+        directBus.connect(strips.get("master").input);
+        syncStrips();
         setUpMeters();
         return audioContext;
       }
 
-      function createStrip(channel, to) {
-        const strip = { name: channel, input: audioContext.createGain(), fader: audioContext.createGain(), to };
-        strip.input.gain.value = inputGain(channel);
-        strip.fader.gain.value = faderGain(channel);
-        strips.set(channel, strip);
+      function createStrip(key, to) {
+        const strip = { name: key, input: audioContext.createGain(), fader: audioContext.createGain(), to };
+        strip.input.gain.value = inputGain(key);
+        strip.fader.gain.value = faderGain(key);
+        gainTargets.set(strip.input, strip.input.gain.value);
+        gainTargets.set(strip.fader, strip.fader.gain.value);
+        strips.set(key, strip);
         wireStrip(strip);
         return strip;
+      }
+
+      // The strip (created with what it feeds, if it doesn't exist yet).
+      function ensureStrip(key) {
+        const existing = strips.get(key);
+        if (existing) return existing;
+        return createStrip(key, ensureStrip(outputKey(key)).input);
       }
 
       // Connects input -> (limiter) -> fader -> (meter) -> next; the limiter and the meter once the worklet is loaded.
       function wireStrip(strip) {
         strip.input.disconnect();
         strip.fader.disconnect();
+        if (strip.limiter) strip.limiter.disconnect();
+        if (strip.meter) strip.meter.disconnect();
         if (metersReady && !strip.limiter) addWorkletNodes(strip);
         if (strip.limiter) {
           strip.input.connect(strip.limiter);
@@ -188,25 +245,55 @@
         }
       }
 
-      // Where a sound of this kind enters the mixer: the channel strip, or on a layer the layer's gain node, which feeds
-      // the strip.
-      function channelInput(kind, layerId = null) {
-        const strip = strips.get(kind) || createStrip(kind, strips.get("master").input);
-        if (layerId == null) return strip.input;
-        const id = `${layerId}:${kind}`;
-        let input = layerInputs.get(id);
-        if (!input) {
-          input = { node: audioContext.createGain(), layerId };
-          input.node.gain.value = layerGain(layerId);
-          input.node.connect(strip.input);
-          layerInputs.set(id, input);
+      function removeStrip(key) {
+        const strip = strips.get(key);
+        if (!strip) return;
+        strips.delete(key);
+        for (const node of [strip.input, strip.limiter, strip.fader, strip.meter]) {
+          try { node && node.disconnect(); } catch {}
         }
-        return input.node;
+        if (strip.limiter) strip.limiter.port.onmessage = null;
+        if (strip.meter) strip.meter.port.onmessage = null;
+        meterReadings.delete(key);
+        limiterReadings.delete(key);
+        // A sound on a deleted layer goes on, straight to the master.
+        for (const entry of routedMedia) {
+          if (entry.key !== key) continue;
+          try { entry.clipGain.disconnect(); entry.clipGain.connect(directBus); } catch {}
+          entry.key = null;
+        }
+      }
+
+      // Every layer and group the mixer knows has its strip (so its limiter runs, and the meters show it, from the
+      // start), each connected to where it goes now; the strips of deleted layers and groups go.
+      function syncStrips() {
+        const wanted = new Set(["master", ...mixerState.groups.map((g) => groupKey(g.id)), ...mixerState.layers.map((l) => layerKey(l.id))]);
+        for (const key of [...strips.keys()]) {
+          if (!wanted.has(key)) removeStrip(key);
+        }
+        for (const key of wanted) ensureStrip(key);
+        for (const [key, strip] of strips) {
+          if (key === "master") continue;
+          const to = strips.get(outputKey(key)).input;
+          if (strip.to !== to) {
+            strip.to = to;
+            wireStrip(strip);
+          }
+        }
+      }
+
+      // Where a sound enters the mixer: its layer's strip, or (no layer, or an unknown one) the direct bus.
+      function mixerInput(layerId) {
+        if (layerId != null && layerById(layerId)) {
+          const key = layerKey(layerId);
+          return { node: ensureStrip(key).input, key };
+        }
+        return { node: directBus, key: null };
       }
 
       // Routes a media element through the mixer, or (while the audio context isn't running) sets its volume directly.
-      // `layerId`: the layer it plays on (by default the one its kind is routed to). Returns a function that
-      // disconnects it again.
+      // `layerId`: the layer it plays on (by default the one its kind is routed to; null: none). Returns a function
+      // that disconnects it again.
       function connectToMixer(el, kind, clipVolume, layerId = routeOf(kind)) {
         const ctx = getAudioContext();
         if (ctx && ctx.state === "running") {
@@ -216,10 +303,11 @@
             const clipGain = ctx.createGain();
             clipGain.gain.value = clamp01(clipVolume);
             source.connect(clipGain);
-            clipGain.connect(channelInput(kind, layerId));
-            settleGains(chainOf(kind, layerId));
+            const input = mixerInput(layerId);
+            clipGain.connect(input.node);
+            settleGains(chainOf(input.key));
             el.volume = 1.0;
-            const entry = { el, kind, clipGain, layerId };
+            const entry = { el, kind, clipGain, layerId, key: input.key };
             routedMedia.add(entry);
             return () => {
               routedMedia.delete(entry);
@@ -227,18 +315,23 @@
             };
           } catch {}
         }
-        const entry = { el, kind, clipVolume, layerId };
+        const entry = { el, kind, clipVolume, layerId, key: layerId != null && layerById(layerId) ? layerKey(layerId) : null };
         unroutedMedia.add(entry);
         applyMediaVolume(entry);
         return () => unroutedMedia.delete(entry);
       }
 
+      // The gain of a strip and what it feeds, down to the master (without the graph: no effects).
+      function pathGain(key) {
+        let gain = 1.0;
+        for (let current = key; current; current = outputKey(current)) gain *= inputGain(current) * faderGain(current);
+        return gain;
+      }
+
       // (Without the graph there are no effects, and nothing plays louder than at full volume.)
       function applyMediaVolume(entry) {
-        entry.el.volume = clamp01(
-          faderGain("master") * inputGain(entry.kind) * faderGain(entry.kind) * layerGain(entry.layerId) *
-            clamp01(entry.clipVolume)
-        );
+        const path = entry.key && stripOf(entry.key).item ? pathGain(entry.key) : directGain() * pathGain("master");
+        entry.el.volume = clamp01(path * clamp01(entry.clipVolume));
       }
 
       // The gain each node is heading for (`AudioParam.value` lags behind while it ramps, and browsers may not update
@@ -291,44 +384,41 @@
         }
       }
 
-      // The gain nodes a sound of this kind goes through, on its layer.
-      function chainOf(kind, layerId) {
-        const strip = strips.get(kind);
-        const master = strips.get("master");
-        const layerInput = layerId == null ? null : layerInputs.get(`${layerId}:${kind}`);
-        return [layerInput && layerInput.node, strip && strip.input, strip && strip.fader, master.input, master.fader];
+      // The gain nodes a sound that enters at this strip (null: the direct bus) goes through.
+      function chainOf(key) {
+        const nodes = key ? [] : [directBus];
+        for (let current = key || "master"; current; current = outputKey(current)) {
+          const strip = strips.get(current);
+          if (strip) nodes.push(strip.input, strip.fader);
+        }
+        return nodes;
       }
 
       function applyMixer(state) {
-        mixerState.channels = state.channels || {};
+        mixerState.master = state.master || { ...DEFAULT_STRIP };
+        mixerState.layers = state.layers || [];
+        mixerState.groups = state.groups || [];
+        mixerState.sound_routes = state.sound_routes || {};
         if (audioContext) {
-          if (metersReady) createChannels();
-          for (const [channel, strip] of strips) {
-            setGain(strip.input, inputGain(channel));
-            setGain(strip.fader, faderGain(channel));
-            if (strip.limiter) configureLimiter(channel, strip.limiter);
+          syncStrips();
+          for (const [key, strip] of strips) {
+            setGain(strip.input, inputGain(key));
+            setGain(strip.fader, faderGain(key));
+            if (strip.limiter) configureLimiter(key, strip.limiter);
           }
+          setGain(directBus, directGain());
         }
         for (const entry of unroutedMedia) applyMediaVolume(entry);
       }
 
-      // The layers changed (or the overlay connected): new gains for the sounds on them, live.
-      function applyLayerAudio(state) {
-        layerState.layers = new Map((state.layers || []).map((layer) => [layer.id, layer]));
-        layerState.routes = state.sound_routes || {};
-        if (audioContext) {
-          for (const input of layerInputs.values()) setGain(input.node, layerGain(input.layerId));
-        }
-        for (const entry of unroutedMedia) applyMediaVolume(entry);
-      }
-
-      // A short tone through the channel ("Test" button in the mixer). "master" plays straight into the master strip.
-      function playTestTone(channel) {
+      // A short tone through a strip ("Test" button in the mixer).
+      function playTestTone(key) {
         if (IS_PREVIEW) return;
         const ctx = getAudioContext();
         if (!ctx) return;
+        if (key !== "master" && !stripOf(key).item) return;
         const play = () => {
-          const target = channel === "master" ? strips.get("master").input : channelInput(channel);
+          const target = ensureStrip(key).input;
           const oscillator = ctx.createOscillator();
           const envelope = ctx.createGain();
           const start = ctx.currentTime + 0.01;
@@ -341,7 +431,7 @@
           envelope.gain.linearRampToValueAtTime(0.0, start + 0.35);
           oscillator.connect(envelope);
           envelope.connect(target);
-          settleGains(chainOf(channel, null));
+          settleGains(chainOf(key));
           playingTones++;
           oscillator.start(start);
           oscillator.stop(start + 0.36);
@@ -368,8 +458,8 @@
       const METER_STALE_AFTER = 150; // ms
       let metersReady = false;
       let metersOffReason = null;
-      const meterReadings = new Map(); // channel ("master" or a kind) -> { peak, rms, at, peakSinceSend }
-      // channel -> { input, output, gainReduction, gainReductionMax, at } (linear; peaks and the most gain reduction
+      const meterReadings = new Map(); // strip key -> { peak, rms, at, peakSinceSend }
+      // strip key -> { input, output, gainReduction, gainReductionMax, at } (linear; peaks and the most gain reduction
       // since the last frame); no entry while the limiter is bypassed.
       const limiterReadings = new Map();
       let meterSocket = null;
@@ -387,7 +477,6 @@
             metersReady = true;
             // Put the limiters and meters into the strips that exist by now.
             for (const strip of strips.values()) wireStrip(strip);
-            createChannels();
             connectMeterSocket();
           },
           (error) => {
@@ -433,7 +522,7 @@
 
       // The settings of a channel's limiter, as the worklet takes them.
       function limiterSettings(channel) {
-        const settings = (channelState(channel).effects || []).find((effect) => effect.type === "limiter") || {};
+        const settings = (stripState(channel).effects || []).find((effect) => effect.type === "limiter") || {};
         return {
           enabled: settings.is_bypassed === false,
           ceilingDb: settings.ceiling_db,
@@ -450,14 +539,6 @@
       // A gain reduction in dB (0 or less), rounded to 0.1 dB.
       function reductionDecibels(gain) {
         return Math.max(-200, Math.min(0, Math.round(200 * Math.log10(Math.max(gain, 1e-10))) / 10));
-      }
-
-      // Every channel the mixer knows gets its strip now, not only when its first sound plays: so its limiter runs,
-      // and the meters show it, from the start.
-      function createChannels() {
-        for (const channel of Object.keys(mixerState.channels)) {
-          if (channel !== "master") channelInput(channel);
-        }
       }
 
       // dBFS, rounded to 0.1 dB; null for silence.
@@ -523,23 +604,34 @@
       window.overlayMixer = {
         state: () => JSON.parse(JSON.stringify(mixerState)),
         contextState: () => (audioContext ? audioContext.state : null),
-        // The gain of a channel's fader (with mute and solo), and of its input gain.
-        gain: (channel) => (strips.has(channel) ? targetOf(strips.get(channel).fader) : null),
-        inputGain: (channel) => (strips.has(channel) ? targetOf(strips.get(channel).input) : null),
-        // The media playing through the graph now, as `{ kind, clipGain, layerId }`.
-        routedMedia: () =>
-          [...routedMedia].map((entry) => ({ kind: entry.kind, clipGain: entry.clipGain.gain.value, layerId: entry.layerId })),
-        // The gain of a layer's node for a kind of sound (null if no sound of that kind played on it yet).
-        layerGain: (layerId, kind) =>
-          layerInputs.has(`${layerId}:${kind}`) ? targetOf(layerInputs.get(`${layerId}:${kind}`).node) : null,
-        // The gain a layer's node for a kind of sound has now (its AudioParam), and how it was changed last.
-        layerParam: (layerId, kind) => {
-          const input = layerInputs.get(`${layerId}:${kind}`);
-          return input ? { value: input.node.gain.value, change: gainChanges.get(input.node) || null } : null;
+        // The strips the graph has now (keys).
+        strips: () => [...strips.keys()],
+        // The gain of a strip's fader (with mute, hiding and solo), and of its input gain.
+        gain: (key) => (strips.has(key) ? targetOf(strips.get(key).fader) : null),
+        inputGain: (key) => (strips.has(key) ? targetOf(strips.get(key).input) : null),
+        // Where a strip goes (its key; null: the speakers).
+        output: (key) => {
+          const strip = strips.get(key);
+          if (!strip) return null;
+          return [...strips].find(([, other]) => other.input === strip.to)?.[0] ?? null;
         },
-        // The same for a channel's fader.
-        faderParam: (channel) => {
-          const strip = strips.get(channel);
+        // The gain of sounds without a layer (off while something is soloed).
+        directGain: () => (directBus ? targetOf(directBus) : null),
+        // The media playing through the graph now, as `{ kind, clipGain, layerId, strip }`.
+        routedMedia: () =>
+          [...routedMedia].map((entry) => ({
+            kind: entry.kind, clipGain: entry.clipGain.gain.value, layerId: entry.layerId, strip: entry.key,
+          })),
+        // A layer's fader gain (null if the graph has no strip for it).
+        layerGain: (layerId) => (strips.has(layerKey(layerId)) ? targetOf(strips.get(layerKey(layerId)).fader) : null),
+        // The gain a layer's fader has now (its AudioParam), and how it was changed last.
+        layerParam: (layerId) => {
+          const strip = strips.get(layerKey(layerId));
+          return strip ? { value: strip.fader.gain.value, change: gainChanges.get(strip.fader) || null } : null;
+        },
+        // The same for any strip's fader.
+        faderParam: (key) => {
+          const strip = strips.get(key);
           return strip ? { value: strip.fader.gain.value, change: gainChanges.get(strip.fader) || null } : null;
         },
         // The media playing without the graph (audio context not running), as `{ kind, volume }`.
@@ -550,7 +642,7 @@
           offReason: metersOffReason,
           connected: !!meterSocket && meterSocket.readyState === WebSocket.OPEN,
         }),
-        // The channels whose limiter isn't bypassed and runs.
+        // The strips whose limiter isn't bypassed and runs.
         activeLimiters: () => [...limiterReadings.keys()],
       };
 
@@ -743,8 +835,8 @@
           return started;
         });
 
-      // The sound of a video element: on the element's layer, in the mixer channel of the overlay's sounds. The
-      // preview stays silent.
+      // The sound of a video element: through the strip of the element's layer (without one, straight to the master).
+      // The preview stays silent.
       function connectVideo(video, volume, layerId) {
         if (IS_PREVIEW) {
           video.muted = true;
@@ -802,7 +894,7 @@
               clientId = data.overlay_client;
               reportStatus();
             } else if (data && data.stage_layers && typeof data.stage_layers === "object") {
-              applyLayerAudio(data.stage_layers);
+              // (The layers' sound comes with the `mixer` message.)
               withStage((started) => started.applyLayers(data.stage_layers));
             } else if (data && data.element_show && typeof data.element_show === "object") {
               withStage((started) => started.showElement(data.element_show));

@@ -1,4 +1,5 @@
-"""End-to-end tests for the mixer page (#392): channel strips with input gain, a limiter slot, fader, mute and solo."""
+"""End-to-end tests for the mixer page (#392, #435): channel strips with input gain, a limiter slot, fader, mute and
+solo. The strips are two layers, "Soundboard" and "TTS" (on top), with these kinds of sounds routed to them."""
 
 import time
 from collections.abc import Callable
@@ -9,11 +10,21 @@ from playwright.sync_api import Locator
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
-from chatbot2k.mixer import MixerChannel
 from chatbot2k.mixer import MixerChannelState
 from chatbot2k.mixer import load_mixer_state
+from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.server import E2EAppState
+
+# (The database is fresh for each test, so the layers' IDs are known.)
+_SOUNDBOARD: Final = "layer-1"
+_TTS: Final = "layer-2"
+
+
+@pytest.fixture(autouse=True)
+def _layers(data: E2EData) -> None:
+    assert f"layer-{data.add_layer('Soundboard', kinds=('soundboard',))}" == _SOUNDBOARD
+    assert f"layer-{data.add_layer('TTS', kinds=('tts',))}" == _TTS
 
 
 def _open_overlay(page: Page, state: E2EAppState) -> None:
@@ -36,14 +47,20 @@ def _wait_for_gain(page: Page, channel: str, expected: float) -> None:
     )
 
 
-def _wait_until(state: E2EAppState, channel: MixerChannel, condition: Callable[[MixerChannelState], bool]) -> None:
+def _strip_state(state: E2EAppState, key: str) -> MixerChannelState:
+    strip: Final = load_mixer_state(state.database).strip(key)
+    assert strip is not None, f"There is no strip {key}"
+    return strip
+
+
+def _wait_until(state: E2EAppState, key: str, condition: Callable[[MixerChannelState], bool]) -> None:
     deadline: Final = time.monotonic() + 5
-    while not condition(load_mixer_state(state.database).channel(channel)):
-        assert time.monotonic() < deadline, f"{channel}: {load_mixer_state(state.database).channel(channel)}"
+    while not condition(_strip_state(state, key)):
+        assert time.monotonic() < deadline, f"{key}: {_strip_state(state, key)}"
         time.sleep(0.05)
 
 
-def test_the_mixer_page_shows_a_strip_per_channel_with_the_master_last(page: Page) -> None:
+def test_the_mixer_page_shows_a_strip_per_layer_with_the_master_last(page: Page) -> None:
     page.goto("/admin/")
     viewport: Final = page.viewport_size
     if viewport is not None and viewport["width"] >= 1024:
@@ -54,14 +71,9 @@ def test_the_mixer_page_shows_a_strip_per_channel_with_the_master_last(page: Pag
     expect(page).to_have_url("/admin/mixer")
 
     strips = page.get_by_test_id("mixer-strip")
-    expect(strips).to_have_count(5)
-    assert [strip.get_attribute("data-strip-channel") for strip in strips.all()] == [
-        "soundboard",
-        "entrance_sound",
-        "tts",
-        "overlay",
-        "master",
-    ]
+    # The layers from the top one down, then the master.
+    expect(strips).to_have_count(3)
+    assert [strip.get_attribute("data-strip-channel") for strip in strips.all()] == [_TTS, _SOUNDBOARD, "master"]
     master = strips.last
     # The master has no input gain and no solo.
     expect(master.get_by_role("slider", name="Master input gain")).to_have_count(0)
@@ -75,16 +87,16 @@ def test_the_strips_change_the_overlay(page: Page, e2e_state: E2EAppState) -> No
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/mixer")
-    tts = page.locator('[data-strip-channel="tts"]')
-    soundboard = page.locator('[data-strip-channel="soundboard"]')
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
+    soundboard = page.locator(f'[data-strip-channel="{_SOUNDBOARD}"]')
 
     # The fader has a desk taper: 62 % of the travel is −10 dB.
     fader = tts.get_by_role("slider", name="TTS volume")
     fader.fill("62")
     expect(fader).to_have_attribute("aria-valuetext", "−10.0 dB")
     expect(tts.locator("[data-strip-fader-value]")).to_have_text("−10.0 dB")
-    _wait_for_gain(overlay, "tts", 10 ** (-10 / 20))
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: abs(state.volume - 10 ** (-10 / 20)) < 1e-6)
+    _wait_for_gain(overlay, _TTS, 10 ** (-10 / 20))
+    _wait_until(e2e_state, _TTS, lambda state: abs(state.volume - 10 ** (-10 / 20)) < 1e-6)
 
     # The gain knob: a range input, so the keyboard works.
     gain = tts.get_by_role("slider", name="TTS input gain")
@@ -92,30 +104,32 @@ def test_the_strips_change_the_overlay(page: Page, e2e_state: E2EAppState) -> No
     for _ in range(4):
         page.keyboard.press("ArrowRight")
     expect(gain).to_have_attribute("aria-valuetext", "+2.0 dB")
-    overlay.wait_for_function("Math.abs(window.overlayMixer.inputGain('tts') - 10 ** (2 / 20)) < 0.01", polling=100)
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == 2.0)
+    overlay.wait_for_function(
+        "(key) => Math.abs(window.overlayMixer.inputGain(key) - 10 ** (2 / 20)) < 0.01", arg=_TTS, polling=100
+    )
+    _wait_until(e2e_state, _TTS, lambda state: state.input_gain_db == 2.0)
 
-    # Solo: the other channels go silent (and dim), the master doesn't.
+    # Solo: the other strips go silent (and dim), the master doesn't.
     soundboard.get_by_role("button", name="Solo Soundboard").click()
     expect(soundboard.get_by_role("button", name="Solo Soundboard")).to_have_attribute("aria-pressed", "true")
     expect(tts).to_have_attribute("data-solo-silenced", "true")
     expect(page.locator('[data-strip-channel="master"]')).to_have_attribute("data-solo-silenced", "false")
-    _wait_for_gain(overlay, "tts", 0.0)
-    _wait_for_gain(overlay, "soundboard", 1.0)
+    _wait_for_gain(overlay, _TTS, 0.0)
+    _wait_for_gain(overlay, _SOUNDBOARD, 1.0)
     soundboard.get_by_role("button", name="Solo Soundboard").click()
-    _wait_for_gain(overlay, "tts", 10 ** (-10 / 20))
+    _wait_for_gain(overlay, _TTS, 10 ** (-10 / 20))
 
     # Mute.
     tts.get_by_role("button", name="Mute TTS").click()
     expect(tts).to_have_attribute("data-muted", "true")
     expect(tts.get_by_role("button", name="Mute TTS")).to_have_attribute("aria-pressed", "true")
-    _wait_for_gain(overlay, "tts", 0.0)
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.is_muted and not state.is_soloed)
+    _wait_for_gain(overlay, _TTS, 0.0)
+    _wait_until(e2e_state, _TTS, lambda state: state.is_muted and not state.is_soloed)
 
     # Double-clicking the fader sets it back to 0 dB.
     fader.dblclick()
     expect(fader).to_have_attribute("aria-valuetext", "0.0 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: abs(state.volume - 1.0) < 1e-9)
+    _wait_until(e2e_state, _TTS, lambda state: abs(state.volume - 1.0) < 1e-9)
 
 
 def _desk_layout(page: Page) -> list[list[float]]:
@@ -147,7 +161,7 @@ def _assert_same_layout(page: Page, expected: list[list[float]]) -> None:
 
 def test_mute_and_solo_dont_shift_the_layout(page: Page, e2e_state: E2EAppState) -> None:
     page.goto("/admin/mixer")
-    tts = page.locator('[data-strip-channel="tts"]')
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
     mute = tts.get_by_role("button", name="Mute TTS")
     solo = tts.get_by_role("button", name="Solo TTS")
     master_mute = page.get_by_role("button", name="Mute Master")
@@ -158,7 +172,7 @@ def test_mute_and_solo_dont_shift_the_layout(page: Page, e2e_state: E2EAppState)
     _assert_same_layout(page, before)
     solo.click()
     expect(solo).to_have_attribute("aria-pressed", "true")
-    expect(page.locator('[data-strip-channel="soundboard"]')).to_have_attribute("data-solo-silenced", "true")
+    expect(page.locator(f'[data-strip-channel="{_SOUNDBOARD}"]')).to_have_attribute("data-solo-silenced", "true")
     _assert_same_layout(page, before)
     mute.click()
     expect(mute).to_have_attribute("aria-pressed", "false")
@@ -166,12 +180,12 @@ def test_mute_and_solo_dont_shift_the_layout(page: Page, e2e_state: E2EAppState)
     master_mute.click()
     expect(master_mute).to_have_attribute("aria-pressed", "true")
     _assert_same_layout(page, before)
-    _wait_until(e2e_state, MixerChannel.MASTER, lambda state: state.is_muted)
+    _wait_until(e2e_state, "master", lambda state: state.is_muted)
 
 
 def test_the_limiter_slot_switches_the_bypass_and_opens_the_settings(page: Page, e2e_state: E2EAppState) -> None:
     page.goto("/admin/mixer")
-    slot = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="tts"]'))
+    slot = page.get_by_test_id("limiter").and_(page.locator(f'[data-limiter-channel="{_TTS}"]'))
     power = slot.get_by_role("button", name="Limiter of TTS on")
 
     expect(power).to_have_attribute("aria-pressed", "false")
@@ -179,7 +193,7 @@ def test_the_limiter_slot_switches_the_bypass_and_opens_the_settings(page: Page,
     power.click()
     expect(power).to_have_attribute("aria-pressed", "true")
     expect(slot).to_have_attribute("data-enabled", "true")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: not state.limiter.is_bypassed)
+    _wait_until(e2e_state, _TTS, lambda state: not state.limiter.is_bypassed)
 
     slot.get_by_role("button", name="Limiter settings, TTS").click()
     settings = page.get_by_role("dialog", name="Limiter · TTS")
@@ -188,7 +202,7 @@ def test_the_limiter_slot_switches_the_bypass_and_opens_the_settings(page: Page,
     expect(settings.get_by_role("switch", name="Bypass the limiter of TTS")).not_to_be_checked()
     settings.get_by_role("slider", name="Output gain").fill("3")
     expect(settings.locator("[data-setting-value]").nth(1)).to_have_text("3.0 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.limiter.output_gain_db == 3.0)
+    _wait_until(e2e_state, _TTS, lambda state: state.limiter.output_gain_db == 3.0)
     assert_accessible(page)
 
     page.keyboard.press("Escape")
@@ -214,7 +228,7 @@ def _drag(page: Page, target: Locator, dx: float, dy: float) -> None:
 
 def test_the_gain_knob_turns_by_dragging_up_and_down(page: Page, e2e_state: E2EAppState) -> None:
     page.goto("/admin/mixer")
-    tts = page.locator('[data-strip-channel="tts"]')
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
     gain = tts.get_by_role("slider", name="TTS input gain")
     knob = tts.locator(".gain-knob")
     read_out = tts.locator("[data-strip-gain-value]")
@@ -231,12 +245,12 @@ def test_the_gain_knob_turns_by_dragging_up_and_down(page: Page, e2e_state: E2EA
     _drag(page, knob, 0, -50)
     expect(gain).to_have_attribute("aria-valuetext", "+12.0 dB")
     expect(read_out).to_have_text("+12.0 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == 12.0)
+    _wait_until(e2e_state, _TTS, lambda state: state.input_gain_db == 12.0)
 
     # Relative: 25 px down from there are −6 dB.
     _drag(page, knob, 0, 25)
     expect(gain).to_have_attribute("aria-valuetext", "+6.0 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == 6.0)
+    _wait_until(e2e_state, _TTS, lambda state: state.input_gain_db == 6.0)
 
     # Sideways does nothing.
     _drag(page, knob, 80, 0)
@@ -246,7 +260,7 @@ def test_the_gain_knob_turns_by_dragging_up_and_down(page: Page, e2e_state: E2EA
     # It stops at the ends.
     _drag(page, knob, 0, 150)
     expect(gain).to_have_attribute("aria-valuetext", "−24.0 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == -24.0)
+    _wait_until(e2e_state, _TTS, lambda state: state.input_gain_db == -24.0)
 
     # With Shift, four times finer: 40 px up are +2.4 dB, rounded to the 0.5 dB steps.
     page.keyboard.down("Shift")
@@ -258,15 +272,15 @@ def test_the_gain_knob_turns_by_dragging_up_and_down(page: Page, e2e_state: E2EA
     gain.focus()
     page.keyboard.press("ArrowUp")
     expect(gain).to_have_attribute("aria-valuetext", "−21.0 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == -21.0)
+    _wait_until(e2e_state, _TTS, lambda state: state.input_gain_db == -21.0)
     knob.dblclick()
     expect(gain).to_have_attribute("aria-valuetext", "0.0 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == 0.0)
+    _wait_until(e2e_state, _TTS, lambda state: state.input_gain_db == 0.0)
 
 
 def test_the_input_gain_can_be_typed(page: Page, e2e_state: E2EAppState) -> None:
     page.goto("/admin/mixer")
-    tts = page.locator('[data-strip-channel="tts"]')
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
     gain = tts.get_by_role("slider", name="TTS input gain")
     edit = tts.get_by_role("button", name="Edit TTS input gain")
     field = tts.get_by_role("textbox", name="TTS input gain in dB")
@@ -281,20 +295,20 @@ def test_the_input_gain_can_be_typed(page: Page, e2e_state: E2EAppState) -> None
     expect(edit).to_have_text("−3.5 dB")
     expect(edit).to_be_focused()
     expect(gain).to_have_attribute("aria-valuetext", "−3.5 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == -3.5)
+    _wait_until(e2e_state, _TTS, lambda state: state.input_gain_db == -3.5)
 
     # Out of range: clamped. Between two steps: rounded. Leaving the field takes the value, too.
     edit.click()
     field.fill("+30")
     field.press("Enter")
     expect(edit).to_have_text("+24.0 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == 24.0)
+    _wait_until(e2e_state, _TTS, lambda state: state.input_gain_db == 24.0)
     edit.click()
     field.fill("3.3")
     field.blur()
     expect(edit).to_have_text("+3.5 dB")
     expect(gain).to_have_attribute("aria-valuetext", "+3.5 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.input_gain_db == 3.5)
+    _wait_until(e2e_state, _TTS, lambda state: state.input_gain_db == 3.5)
 
     # Not a number: the field stays (marked invalid) until it's corrected or given up with Escape.
     edit.click()
@@ -311,12 +325,12 @@ def test_the_input_gain_can_be_typed(page: Page, e2e_state: E2EAppState) -> None
     field.press("Escape")
     expect(edit).to_have_text("+3.5 dB")
     expect(gain).to_have_attribute("aria-valuetext", "+3.5 dB")
-    assert load_mixer_state(e2e_state.database).channel(MixerChannel.TTS).input_gain_db == 3.5
+    assert _strip_state(e2e_state, _TTS).input_gain_db == 3.5
 
 
 def test_the_limiter_settings_can_be_typed(page: Page, e2e_state: E2EAppState) -> None:
     page.goto("/admin/mixer")
-    slot = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="tts"]'))
+    slot = page.get_by_test_id("limiter").and_(page.locator(f'[data-limiter-channel="{_TTS}"]'))
     slot.get_by_role("button", name="Limiter settings, TTS").click()
     settings = page.get_by_role("dialog", name="Limiter · TTS")
     ceiling = settings.get_by_role("slider", name="Ceiling")
@@ -328,20 +342,20 @@ def test_the_limiter_settings_can_be_typed(page: Page, e2e_state: E2EAppState) -
     field.press("Enter")
     expect(ceiling).to_have_attribute("aria-valuetext", "−6.5 dBFS")
     expect(settings.get_by_role("button", name="Edit ceiling")).to_have_text("−6.5 dBFS")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.limiter.ceiling_db == -6.5)
+    _wait_until(e2e_state, _TTS, lambda state: state.limiter.ceiling_db == -6.5)
 
     # Clamped to the slider's range, rounded to its step.
     settings.get_by_role("button", name="Edit ceiling").click()
     field.fill("-40")
     field.press("Enter")
     expect(ceiling).to_have_attribute("aria-valuetext", "−30.0 dBFS")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.limiter.ceiling_db == -30.0)
+    _wait_until(e2e_state, _TTS, lambda state: state.limiter.ceiling_db == -30.0)
     settings.get_by_role("button", name="Edit release").click()
     release = settings.get_by_role("textbox", name="Release in ms")
     release.fill("123 ms")
     release.press("Enter")
     expect(settings.get_by_role("slider", name="Release")).to_have_attribute("aria-valuetext", "120 ms")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.limiter.release_ms == 120.0)
+    _wait_until(e2e_state, _TTS, lambda state: state.limiter.release_ms == 120.0)
 
     # Invalid text is rejected; Escape ends the typing without closing the settings.
     settings.get_by_role("button", name="Edit output gain").click()
@@ -353,12 +367,12 @@ def test_the_limiter_settings_can_be_typed(page: Page, e2e_state: E2EAppState) -
     expect(output_gain).to_have_count(0)
     expect(settings).to_be_visible()
     expect(settings.get_by_role("slider", name="Output gain")).to_have_attribute("aria-valuetext", "0.0 dB")
-    assert load_mixer_state(e2e_state.database).channel(MixerChannel.TTS).limiter.output_gain_db == 0.0
+    assert _strip_state(e2e_state, _TTS).limiter.output_gain_db == 0.0
 
 
 def test_the_fader_level_can_be_typed(page: Page, e2e_state: E2EAppState) -> None:
     page.goto("/admin/mixer")
-    tts = page.locator('[data-strip-channel="tts"]')
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
     fader = tts.get_by_role("slider", name="TTS volume")
     edit = tts.get_by_role("button", name="Edit TTS volume")
     field = tts.get_by_role("textbox", name="TTS volume in dB")
@@ -370,7 +384,7 @@ def test_the_fader_level_can_be_typed(page: Page, e2e_state: E2EAppState) -> Non
     field.press("Enter")
     expect(edit).to_have_text("−6.0 dB")
     expect(fader).to_have_attribute("aria-valuetext", "−6.0 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: abs(state.volume - 10 ** (-6 / 20)) < 1e-6)
+    _wait_until(e2e_state, _TTS, lambda state: abs(state.volume - 10 ** (-6 / 20)) < 1e-6)
 
     # Snapped to the fader's nearest position, and what's shown is what's saved: −3.4 dB is −3.5 dB.
     edit.click()
@@ -378,14 +392,14 @@ def test_the_fader_level_can_be_typed(page: Page, e2e_state: E2EAppState) -> Non
     field.press("Enter")
     expect(edit).to_have_text("−3.5 dB")
     expect(fader).to_have_attribute("aria-valuetext", "−3.5 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: abs(state.volume - 10 ** (-3.5 / 20)) < 1e-6)
+    _wait_until(e2e_state, _TTS, lambda state: abs(state.volume - 10 ** (-3.5 / 20)) < 1e-6)
 
     # Above +6 dB: +6 dB.
     edit.click()
     field.fill("+10")
     field.press("Enter")
     expect(edit).to_have_text("+6.0 dB")
-    _wait_until(e2e_state, MixerChannel.TTS, lambda state: abs(state.volume - 10 ** (6 / 20)) < 1e-6)
+    _wait_until(e2e_state, _TTS, lambda state: abs(state.volume - 10 ** (6 / 20)) < 1e-6)
 
     # Off: "off", "-inf" or "−∞", or below −60 dB.
     for text in ("off", "−∞", "-inf", "-70"):
@@ -398,7 +412,7 @@ def test_the_fader_level_can_be_typed(page: Page, e2e_state: E2EAppState) -> Non
         field.press("Enter")
         expect(edit).to_have_text("Off")
         expect(fader).to_have_attribute("aria-valuetext", "Off")
-        _wait_until(e2e_state, MixerChannel.TTS, lambda state: state.volume == 0.0)
+        _wait_until(e2e_state, _TTS, lambda state: state.volume == 0.0)
 
     # Escape keeps the old level; invalid text is rejected.
     edit.click()
@@ -412,4 +426,71 @@ def test_the_fader_level_can_be_typed(page: Page, e2e_state: E2EAppState) -> Non
     expect(field).to_have_attribute("aria-invalid", "true")
     field.press("Escape")
     expect(edit).to_have_text("Off")
-    assert load_mixer_state(e2e_state.database).channel(MixerChannel.TTS).volume == 0.0
+    assert _strip_state(e2e_state, _TTS).volume == 0.0
+
+
+def test_the_icon_picker_changes_the_strips_icon(page: Page, e2e_state: E2EAppState) -> None:
+    page.goto("/admin/mixer")
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
+
+    tts.get_by_role("button", name="Icon of TTS").click()
+    picker = page.get_by_role("dialog", name="Icon · TTS")
+    expect(picker).to_be_visible()
+    expect(picker.get_by_role("button", name="layers", exact=True)).to_have_attribute("aria-pressed", "true")
+    assert_accessible(page)
+    picker.get_by_role("button", name="speaking head").click()
+
+    expect(picker).to_be_hidden()
+    expect(tts.locator(".strip-icon-button use")).to_have_attribute("href", "/static/icons.svg#speaking-head")
+    deadline: Final = time.monotonic() + 5
+    while (layer := load_mixer_state(e2e_state.database).layer(2)) is None or layer.icon != "speaking-head":
+        assert time.monotonic() < deadline, f"The icon wasn't saved: {layer}"
+        time.sleep(0.05)
+    # It stays after a reload.
+    page.reload()
+    expect(tts.locator(".strip-icon-button use")).to_have_attribute("href", "/static/icons.svg#speaking-head")
+
+
+def test_a_hidden_layers_mute_is_grayed_out_and_can_be_switched_off(page: Page, e2e_state: E2EAppState) -> None:
+    e2e_state.database.update_stage_layer(2, is_visible=False)
+    page.goto("/admin/mixer")
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
+    mute = tts.get_by_role("button", name="Mute TTS")
+    before: Final = _desk_layout(page)
+
+    # Hidden: muted (shown grayed out), but the mute still works: switched off, the layer plays while hidden (#433).
+    expect(tts).to_have_attribute("data-muted-while-hidden", "true")
+    expect(mute).to_have_attribute("aria-pressed", "true")
+    mute.click()
+    expect(mute).to_have_attribute("aria-pressed", "false")
+    expect(tts).to_have_attribute("data-muted-while-hidden", "false")
+    _assert_same_layout(page, before)
+    deadline: Final = time.monotonic() + 5
+    while (layer := load_mixer_state(e2e_state.database).layer(2)) is None or not layer.plays_while_hidden:
+        assert time.monotonic() < deadline, f"The layer doesn't play while hidden: {layer}"
+        time.sleep(0.05)
+
+    # Muted again while hidden: grayed out again.
+    mute.click()
+    expect(mute).to_have_attribute("aria-pressed", "true")
+    expect(tts).to_have_attribute("data-muted-while-hidden", "true")
+    _assert_same_layout(page, before)
+
+
+def test_a_layer_can_feed_a_group(page: Page, e2e_state: E2EAppState) -> None:
+    group_id: Final = e2e_state.database.add_mixer_group("Talk", icon="queue").id
+    page.goto("/admin/mixer")
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
+    output = tts.get_by_test_id("strip-output")
+
+    expect(output).to_have_value("")
+    output.select_option(label="Talk")
+    expect(tts).to_have_attribute("data-group-id", str(group_id))
+    deadline: Final = time.monotonic() + 5
+    while (layer := load_mixer_state(e2e_state.database).layer(2)) is None or layer.group_id != group_id:
+        assert time.monotonic() < deadline, f"The layer doesn't feed the group: {layer}"
+        time.sleep(0.05)
+    page.reload()
+    expect(output).to_have_value(str(group_id))
+    expect(page.locator(f'[data-strip-channel="group-{group_id}"]')).to_be_visible()
+    assert_accessible(page)

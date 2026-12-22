@@ -19,7 +19,9 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.mixer import MixerEvent
 from chatbot2k.mixer import SoundKind
+from chatbot2k.mixer import load_mixer_state
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands as commands_routes
@@ -313,7 +315,10 @@ def test_adding_a_layer_answers_with_the_list_and_tells_the_overlays(app_state: 
     assert response.status_code == 200
     assert [row.get("data-layer-name") for row in find_all_by_test_id(response.text, "stage-layer")] == ["Alerts"]
     assert "Layer added." in response.headers["HX-Trigger"]
-    assert _drain(queue) == [StageLayersEvent(stage_layers=load_stage_layers(app_state.database))]
+    assert _drain(queue) == [
+        StageLayersEvent(stage_layers=load_stage_layers(app_state.database)),
+        MixerEvent(mixer=load_mixer_state(app_state.database)),  # The layers are the mixer's strips (#435).
+    ]
 
 
 def test_an_invalid_name_shows_an_error_and_changes_nothing(app_state: _AppState) -> None:
@@ -356,8 +361,8 @@ def test_renaming_moving_hiding_muting_and_the_volume(app_state: _AppState) -> N
         ("Alerts", False, False, 1.0),
     ]
     events: Final = _drain(queue)
-    assert len(events) == 5
-    assert events[-1] == StageLayersEvent(stage_layers=state)
+    assert len(events) == 10  # Each change: the layers, then the mixer (#435).
+    assert events[-2:] == [StageLayersEvent(stage_layers=state), MixerEvent(mixer=load_mixer_state(app_state.database))]
 
 
 @pytest.mark.parametrize(
@@ -377,8 +382,8 @@ def test_invalid_changes_are_refused(app_state: _AppState, path: str, data: dict
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("volume", [-0.1, 1.01])
-def test_the_volume_goes_from_off_to_0_db(app_state: _AppState, volume: float) -> None:
+@pytest.mark.parametrize("volume", [-0.1, 2.0])
+def test_the_volume_goes_from_off_to_plus_6_db(app_state: _AppState, volume: float) -> None:
     ids: Final = _add(app_state, "A")
 
     response: Final = _make_client(app_state).post(f"/admin/stage/layers/{ids[0]}/volume", json={"volume": volume})
@@ -432,7 +437,10 @@ def test_deleting_a_layer_drops_its_routes_and_tells_the_overlays(app_state: _Ap
     assert state.layers[0].position == 0
     assert state.sound_routes == {}
     assert app_state.database.get_stage_sound_routes() == []
-    assert _drain(queue) == [StageLayersEvent(stage_layers=state)]
+    assert _drain(queue) == [
+        StageLayersEvent(stage_layers=state),
+        MixerEvent(mixer=load_mixer_state(app_state.database)),
+    ]
 
 
 # --- The overlay ----------------------------------------------------------------------------------------------------

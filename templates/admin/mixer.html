@@ -1,19 +1,26 @@
 {% extends "admin/base.html" %}
 {% from "components/mixer.html" import channel_strip with context %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/overlays.html" import confirm_dialog %}
 
-{#- The mixer page (#392): a channel strip per kind of sound on the overlay, like on a mixing desk, with the master on
-    the right. On narrow screens the strips scroll sideways and the master stays in view. -#}
+{#- The mixer page (#392, #435): a strip per Stage layer (the input channels), then the groups (buses), then the master
+    on the right, like on a mixing desk; below it the routing table of the kinds of sound and the groups. On narrow
+    screens the strips scroll sideways and the master stays in view. -#}
 
 {% block title %}{{ bot_name }} — Audio Mixer{% endblock %}
 
 {% block dashboard_content %}
+{%- set layer_strips = mixer_channels | selectattr("kind", "equalto", "layer") | list %}
+{%- set group_strips = mixer_channels | selectattr("kind", "equalto", "group") | list %}
 <div class="flex flex-col gap-6">
     <header class="flex flex-col gap-2">
         <p class="eyebrow">Broadcaster / Live</p>
         <h1 class="text-h1 lg:text-display">Audio Mixer</h1>
-        <p class="text-fg-secondary">How the sounds on the overlay are mixed. Each channel runs from top to bottom: input
-            gain, effects, fader, then mute and solo. Every channel feeds the master. Changes apply right away, also to
-            sounds that are playing.</p>
+        <p class="text-fg-secondary">How the sounds on the overlay are mixed. Every
+            <a class="link" href="{{ request.app.url_path_for('admin_stage') }}">Stage layer</a> is a channel; each
+            kind of sound goes to a layer (or straight to the master), each layer to the master or a group, and each
+            group to the master. Changes apply right away, also to sounds that are playing.</p>
     </header>
 
     <section class="card desk" aria-label="Audio Mixer" data-testid="mixer" data-mixer-meters
@@ -22,32 +29,121 @@
            hidden></p>
         <div class="desk-strips">
             <div class="desk-channels">
-                {%- for channel in mixer_channels if channel.channel != "master" %}
-                {{ channel_strip(channel, fader_scale) }}
+                {%- for channel in layer_strips %}
+                {{ channel_strip(channel, fader_scale, groups=groups, strip_icons=strip_icons) }}
+                {%- else %}
+                <div class="desk-empty" data-testid="mixer-no-layers">
+                    {{ icon("layers") }}
+                    <p class="font-semibold text-fg">No layers yet</p>
+                    <p>Every sound goes straight to the master. To mix kinds of sound on their own, add layers on the
+                        <a class="link" href="{{ request.app.url_path_for('admin_stage') }}">Stage page</a> (e.g.
+                        “TTS”) and route the sounds to them below.</p>
+                </div>
+                {%- endfor %}
+                {%- for channel in group_strips %}
+                {{ channel_strip(channel, fader_scale, strip_icons=strip_icons) }}
                 {%- endfor %}
             </div>
             <div class="desk-master">
-                {%- for channel in mixer_channels if channel.channel == "master" %}
+                {%- for channel in mixer_channels if channel.kind == "master" %}
                 {{ channel_strip(channel, fader_scale) }}
                 {%- endfor %}
             </div>
         </div>
     </section>
 
+    <div class="grid gap-6 lg:grid-cols-2">
+        <section class="card flex flex-col gap-4" aria-labelledby="mixer-routes-heading" data-testid="mixer-routes">
+            <div class="flex flex-col gap-1">
+                <h2 class="text-h3" id="mixer-routes-heading">Sources</h2>
+                <p class="text-small text-fg-secondary">Where each kind of sound goes: to a layer's strip, or straight
+                    to the master (then only the master's settings apply). The same as “Sounds on layers” on the Stage
+                    page.</p>
+            </div>
+            {%- for route in routes %}
+            <form method="post" action="{{ request.app.url_path_for('set_mixer_route', kind=route.kind) }}"
+                  hx-post="{{ request.app.url_path_for('set_mixer_route', kind=route.kind) }}" hx-trigger="change"
+                  hx-swap="none">
+                <div class="field">
+                    <label class="flex items-center gap-2" for="mixer-route-{{ route.kind }}">{{ icon(route.icon, size="sm") }}{{ route.label }}</label>
+                    <div class="select-wrapper">
+                        <select class="input" id="mixer-route-{{ route.kind }}" name="layer_id" data-testid="mixer-route">
+                            <option value=""{% if route.layer_id is none %} selected{% endif %}>Master (no layer)</option>
+                            {%- for layer_id, name in layer_choices %}
+                            <option value="{{ layer_id }}"{% if route.layer_id == layer_id %} selected{% endif %}>{{ name }}</option>
+                            {%- endfor %}
+                        </select>
+                        {{ icon("chevron", size="sm") }}
+                    </div>
+                </div>
+                <noscript>{{ button("Save", type="submit") }}</noscript>
+            </form>
+            {%- endfor %}
+        </section>
+
+        <section class="card flex flex-col gap-4" aria-labelledby="mixer-groups-heading" data-testid="mixer-groups">
+            <div class="flex flex-col gap-1">
+                <h2 class="text-h3" id="mixer-groups-heading">Groups</h2>
+                <p class="text-small text-fg-secondary">A group is a bus: layers feed it (choose it under “Out” on
+                    their strip), and its strip applies its effects, fader and mute to all of them before the master.
+                    Groups always feed the master.</p>
+            </div>
+            <form class="flex flex-wrap items-end gap-2" method="post" action="{{ request.app.url_path_for('add_mixer_group') }}"
+                  hx-post="{{ request.app.url_path_for('add_mixer_group') }}" hx-swap="none">
+                <div class="field min-w-48 flex-1">
+                    <label for="new-group-name">New group</label>
+                    <input class="input" id="new-group-name" name="name" type="text" required
+                           maxlength="{{ max_group_name_length }}" placeholder="e.g. Effects" autocomplete="off">
+                </div>
+                {{ button("Add group", variant="primary", type="submit", icon="plus") }}
+            </form>
+            {%- if groups %}
+            <ul class="flex flex-col gap-2" aria-label="Groups">
+                {%- for group in groups %}
+                <li class="flex flex-wrap items-center gap-2" data-testid="mixer-group">
+                    <form class="flex min-w-0 grow items-center gap-2" method="post"
+                          action="{{ request.app.url_path_for('rename_mixer_group', group_id=group.id) }}"
+                          hx-post="{{ request.app.url_path_for('rename_mixer_group', group_id=group.id) }}" hx-swap="none">
+                        <label class="sr-only" for="group-name-{{ group.id }}">Name of the group {{ group.name }}</label>
+                        <input class="input min-w-0 flex-1" id="group-name-{{ group.id }}" name="name" type="text" required
+                               maxlength="{{ max_group_name_length }}" value="{{ group.name }}" autocomplete="off">
+                        {{ button("Rename " ~ group.name, icon="check", icon_only=True, type="submit") }}
+                    </form>
+                    {{ button("Delete " ~ group.name, variant="ghost", icon="x", icon_only=True,
+                              attrs={"data-dialog-open": "delete-group-" ~ group.id, "aria-haspopup": "dialog"}) }}
+                    {{ confirm_dialog("delete-group-" ~ group.id, "Delete the group " ~ group.name ~ "?",
+                                      "The layers that feed it go to the master again.",
+                                      request.app.url_path_for("delete_mixer_group", group_id=group.id), "Delete group",
+                                      hx_attrs={"hx-swap": "none"}) }}
+                </li>
+                {%- endfor %}
+            </ul>
+            {%- endif %}
+        </section>
+    </div>
+
     <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="mixer-help-heading">
         <h2 class="text-h3 text-fg" id="mixer-help-heading">How it works</h2>
         <ul class="flex list-disc flex-col gap-1 pl-5">
-            <li><strong class="text-fg">Gain</strong> sets the level going into the channel's effects (−24 to +24 dB).
+            <li><strong class="text-fg">Layers</strong> are the channels. Add, rename, order and hide them on the
+                <a class="link" href="{{ request.app.url_path_for('admin_stage') }}">Stage page</a>; a layer's volume
+                and mute there are its fader and mute here. A hidden layer is muted (grayed out); unmute it to hear it
+                while it stays hidden. Click a strip's icon to choose another.</li>
+            <li><strong class="text-fg">Gain</strong> sets the level going into the strip's effects (−24 to +24 dB).
                 Drag the knob up for more, down for less (hold Shift for fine steps), or click the number to type a
-                value. The master has none: it gets the sum of the channels.</li>
+                value. The master has none: it gets the sum of the strips.</li>
             <li><strong class="text-fg">Effects</strong> are bypassed until you switch them on with their light. The
                 name opens the settings; click a setting's number to type a value.</li>
+            <li><strong class="text-fg">Out</strong>: where a layer goes, the master or a group.</li>
             <li><strong class="text-fg">Fader</strong>: from off up to +6 dB. Double-click it (or the gain) to go back
                 to 0 dB, or click the number below it to type a level (“off” for off). The meter beside it shows the level after the fader (bar: average, line: peak).</li>
-            <li><strong class="text-fg">M</strong> mutes a channel. <strong class="text-fg">S</strong> solos it: while
-                any channel is soloed, the others are silent on stream (the master never is). Mute and solo are saved.</li>
-            <li><strong class="text-fg">Test</strong> plays a random clip, a random entrance sound or a TTS test
-                sentence on the overlay (Master: a short tone).</li>
+            <li><strong class="text-fg">M</strong> mutes a strip. <strong class="text-fg">S</strong> solos it: while
+                anything is soloed, only the soloed layers and groups (and the layers of a soloed group) are heard on
+                stream; sounds that go straight to the master are silent then, too. The master is never silenced by a
+                solo. Mute and solo are saved.</li>
+            <li><strong class="text-fg">Test</strong> plays a sound routed to the layer (a random clip, a random
+                entrance sound, a TTS test sentence or an overlay sound), or a short tone if none is (groups and the
+                master: a tone).</li>
         </ul>
     </section>
 </div>

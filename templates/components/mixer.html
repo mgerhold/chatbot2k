@@ -59,21 +59,28 @@
     ms). Bypassed, the sound passes unchanged.</p>
 {%- endmacro %}
 
-{#- A channel strip of the mixer page (#392), top to bottom in signal order: input gain (not on the master), effect
-    slots, fader with its scale and meter, mute / solo (not on the master) / test, and the name. Saved and sent to
-    the overlay at once by frontend/components/mixer-desk.js (the limiter by limiter.js). -#}
-{% macro channel_strip(channel, fader_scale) -%}
+{#- A strip of the mixer page (#392, #435): a layer, a group or the master. Top to bottom in signal order: input gain
+    (not on the master), effect slots, where it goes (a layer: the master or a group), fader with its scale and meter,
+    mute / solo (not on the master) / test, and the nameplate (a layer's or group's icon opens the icon picker; a
+    layer's also names the sounds routed to it). Saved and sent to the overlay at once by
+    frontend/components/mixer-desk.js (the limiter by limiter.js). `groups`: the groups a layer can feed. -#}
+{% macro channel_strip(channel, fader_scale, groups=[], strip_icons=[]) -%}
 {%- set ch = channel.channel -%}
 {%- set id = "strip-" ~ ch -%}
-{%- set is_master = ch == "master" -%}
-<section class="strip{% if is_master %} strip-master{% endif %}" data-strip data-strip-channel="{{ ch }}"
+{%- set is_master = channel.kind == "master" -%}
+{%- set is_layer = channel.kind == "layer" -%}
+<section class="strip strip-{{ channel.kind }}" data-strip data-strip-channel="{{ ch }}" data-strip-kind="{{ channel.kind }}"
          data-testid="mixer-strip" data-url="{{ request.app.url_path_for('set_mixer_channel', channel=ch) }}"
          data-muted="{{ 'true' if channel.is_muted else 'false' }}"
-         data-soloed="{{ 'true' if channel.is_soloed else 'false' }}" aria-labelledby="{{ id }}-name">
+         data-soloed="{{ 'true' if channel.is_soloed else 'false' }}"
+         {%- if is_layer %} data-group-id="{{ channel.group_id if channel.group_id is not none else '' }}"
+         data-hidden="{{ 'true' if channel.is_hidden else 'false' }}"
+         data-muted-while-hidden="{{ 'true' if channel.is_muted_while_hidden else 'false' }}"{% endif %}
+         aria-labelledby="{{ id }}-name">
     <div class="strip-section">
         <span class="strip-label">Gain</span>
         {%- if is_master %}
-        <p class="strip-gain-none">Sum of all channels</p>
+        <p class="strip-gain-none">Sum of all strips</p>
         {%- else %}
         <div class="strip-gain">
             {%- set t = (channel.input_gain_db + 24) / 48 %}
@@ -124,6 +131,27 @@
             </div>
         </div>
     </div>
+    <div class="strip-section strip-section-compact">
+        {#- Where the strip goes (#435): a layer feeds the master or a group, a group the master. #}
+        {%- if is_layer %}
+        <label class="strip-label" for="{{ id }}-output">Out</label>
+        <form class="select-wrapper strip-output" method="post"
+              action="{{ request.app.url_path_for('set_mixer_channel_output', channel=ch) }}"
+              hx-post="{{ request.app.url_path_for('set_mixer_channel_output', channel=ch) }}" hx-trigger="change"
+              hx-swap="none">
+            <select class="input" id="{{ id }}-output" name="group_id" data-strip-output data-testid="strip-output">
+                <option value=""{% if channel.group_id is none %} selected{% endif %}>Master</option>
+                {%- for group in groups %}
+                <option value="{{ group.id }}"{% if channel.group_id == group.id %} selected{% endif %}>{{ group.name }}</option>
+                {%- endfor %}
+            </select>
+            {{ icon("chevron", size="sm") }}
+        </form>
+        {%- else %}
+        <span class="strip-label">Out</span>
+        <p class="strip-output-fixed">{{ "Stream" if is_master else "Master" }}</p>
+        {%- endif %}
+    </div>
     <div class="strip-fader">
         <span class="strip-scale" aria-hidden="true">
             {%- for label, position, is_zero in fader_scale %}
@@ -139,8 +167,10 @@
             data-value-entry-for="{{ id }}-fader" data-value-entry-label="{{ channel.label }} volume in dB"
             aria-label="Edit {{ channel.label }} volume">{{ channel.fader_label }}</button>
     <div class="strip-keys">
+        {#- A hidden layer is muted (grayed out); unmuting it plays its sounds while it stays hidden (#433). #}
         <button type="button" class="strip-key strip-key-mute" data-strip-mute
-                aria-pressed="{{ 'true' if channel.is_muted else 'false' }}" aria-label="Mute {{ channel.label }}">M</button>
+                aria-pressed="{{ 'true' if channel.is_muted else 'false' }}" aria-label="Mute {{ channel.label }}"
+                {%- if is_layer and channel.is_hidden %} title="Hidden, so muted. Unmute to hear it while it stays hidden."{% endif %}>M</button>
         {%- if not is_master %}
         <button type="button" class="strip-key strip-key-solo" data-strip-solo
                 aria-pressed="{{ 'true' if channel.is_soloed else 'false' }}" aria-label="Solo {{ channel.label }}">S</button>
@@ -153,8 +183,34 @@
         </button>
     </div>
     <div class="strip-nameplate">
+        {%- if is_master %}
         {{ icon(channel.icon, size="sm", class="strip-icon") }}
+        {%- else %}
+        <button type="button" class="strip-icon-button" popovertarget="{{ id }}-icons" data-testid="strip-icon-button"
+                aria-label="Icon of {{ channel.label }}">{{ icon(channel.icon, size="sm", class="strip-icon") }}</button>
+        <div class="effect-popover icon-picker" popover id="{{ id }}-icons" role="dialog" aria-labelledby="{{ id }}-icons-title">
+            <div class="effect-popover-handle" aria-hidden="true"></div>
+            <div class="effect-popover-header">
+                <h2 class="text-h3" id="{{ id }}-icons-title">Icon · {{ channel.label }}</h2>
+                {{ button("Close", variant="ghost", icon="x", icon_only=True,
+                          attrs={"popovertarget": id ~ "-icons", "popovertargetaction": "hide"}) }}
+            </div>
+            <div class="icon-picker-grid" role="group" aria-label="Icons" data-icon-picker
+                 data-url="{{ request.app.url_path_for('set_mixer_channel_icon', channel=ch) }}">
+                {%- for name in strip_icons %}
+                <button type="button" class="icon-picker-choice" data-icon-choice="{{ name }}"
+                        aria-pressed="{{ 'true' if name == channel.icon else 'false' }}"
+                        aria-label="{{ name | replace('-', ' ') }}">{{ icon(name) }}</button>
+                {%- endfor %}
+            </div>
+        </div>
+        {%- endif %}
         <span class="strip-name" id="{{ id }}-name">{{ channel.label }}</span>
+        {%- if is_layer %}
+        <span class="strip-sources" data-testid="strip-sources">
+            {{- channel.sources | join(", ") if channel.sources else "No sounds" -}}
+        </span>
+        {%- endif %}
     </div>
 </section>
 {%- endmacro %}

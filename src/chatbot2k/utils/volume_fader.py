@@ -2,7 +2,8 @@
 
 A fader position is a level in dB from `MIN_DB` to 0 dB (in steps of `STEP_DB`), or `OFF_POSITION` (one step below
 `MIN_DB`), which means silent. The frontend does the same conversion (`frontend/components/clip-player.js`); keep the
-two in step. There is no boost above 0 dB: media elements can't play louder than their full volume.
+two in step. Clip volumes have no boost above 0 dB (media elements can't play louder than their full volume); a Stage
+layer's volume is the fader of its strip in the mixer and goes up to +6 dB (`max_db`, #435).
 """
 
 import math
@@ -16,28 +17,28 @@ STEP_DB: Final = 0.5
 OFF_POSITION: Final = MIN_DB - 1.0
 
 
-def fader_position(gain: float) -> float:
-    """The fader position that shows a saved gain (0.0–1.0), rounded to the fader's steps."""
+def fader_position(gain: float, max_db: float = 0.0) -> float:
+    """The fader position that shows a saved gain (0.0 up to `max_db`), rounded to the fader's steps."""
     if gain <= 0.0:
         return OFF_POSITION
-    level: Final = 20.0 * math.log10(min(gain, 1.0))
+    level: Final = 20.0 * math.log10(gain)
     if level < MIN_DB:
         return OFF_POSITION
-    return min(0.0, round(level / STEP_DB) * STEP_DB)
+    return min(max_db, round(level / STEP_DB) * STEP_DB)
 
 
-def fader_gain(position: float) -> float:
-    """The gain (0.0–1.0) of a fader position."""
+def fader_gain(position: float, max_db: float = 0.0) -> float:
+    """The gain (0.0 up to `max_db`) of a fader position."""
     if position < MIN_DB:
         return 0.0
-    return 10.0 ** (min(position, 0.0) / 20.0)
+    return 10.0 ** (min(position, max_db) / 20.0)
 
 
 def fader_label(position: float) -> str:
     """How the fader shows its position, e.g. "−6.0 dB" or "Off"."""
     if position < MIN_DB:
         return "Off"
-    return f"{position:.1f} dB".replace("-", "−")
+    return f"{'+' if position > 0 else ''}{position:.1f} dB".replace("-", "−")
 
 
 @final
@@ -54,10 +55,11 @@ class VolumeFader:
     step: float = STEP_DB
 
 
-def volume_fader(gain: float) -> VolumeFader:
-    position: Final = fader_position(gain)
+def volume_fader(gain: float, max_db: float = 0.0) -> VolumeFader:
+    position: Final = fader_position(gain, max_db)
     return VolumeFader(
         position=position,
         label=fader_label(position),
-        fill_percent=round((position - OFF_POSITION) / (0.0 - OFF_POSITION) * 100.0, 2),
+        fill_percent=round((position - OFF_POSITION) / (max_db - OFF_POSITION) * 100.0, 2),
+        max_position=max_db,
     )
