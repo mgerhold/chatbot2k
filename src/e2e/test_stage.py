@@ -150,6 +150,52 @@ def test_a_sound_on_a_layer_follows_the_layers_volume_mute_and_visibility(page: 
     wait_for_layer_gain(0.5)
 
 
+def test_a_layer_muted_while_nothing_plays_is_muted_for_the_next_sound(page: Page, e2e_state: E2EAppState) -> None:
+    """Regression (OBS, 2026-12-22): after muting a layer (or changing its volume) while nothing played, the next sound
+    still started at the old gain. A change while nothing plays is applied at once, and a sound that starts puts its
+    nodes at their targets; while something plays, changes ramp."""
+    layer: Final = e2e_state.database.add_stage_layer("Alerts")
+    assert layer.id is not None
+    e2e_state.database.set_stage_sound_route("tts", layer.id)
+    overlay: Final = page.context.new_page()
+    _open_overlay(overlay, e2e_state)
+    page.goto("/admin/stage")
+
+    def play(seconds: float) -> None:
+        audio_id = e2e_state.tts_audio_store.add(silent_wav(seconds), keep_for_seconds=60)
+        e2e_state.send_to_overlays(TtsEvent(tts_audio_url=f"/overlay/tts/{audio_id}.wav", volume=1.0))
+
+    def param() -> dict[str, object]:
+        return overlay.evaluate("(id) => window.overlayMixer.layerParam(id, 'tts')", layer.id)
+
+    # A first sound creates the layer's node; then nothing plays.
+    play(0.2)
+    overlay.wait_for_function("window.overlayMixer.routedMedia().length === 1", polling=50)
+    overlay.wait_for_function("window.overlayMixer.routedMedia().length === 0", polling=50, timeout=5000)
+
+    page.get_by_role("button", name="Mute Alerts", exact=True).click()
+    overlay.wait_for_function(
+        "(id) => window.overlayMixer.layerGain(id, 'tts') === 0", arg=layer.id, polling=50, timeout=5000
+    )
+    assert param() == {"value": 0.0, "change": "set"}
+
+    assert page.request.post(f"/admin/stage/layers/{layer.id}/volume", data={"volume": 0.5}).ok
+    page.get_by_role("button", name="Unmute Alerts", exact=True).click()
+    overlay.wait_for_function(
+        "(id) => window.overlayMixer.layerGain(id, 'tts') === 0.5", arg=layer.id, polling=50, timeout=5000
+    )
+    assert param() == {"value": 0.5, "change": "set"}
+
+    # While a sound plays, a change ramps (no click).
+    play(10.0)
+    overlay.wait_for_function("window.overlayMixer.routedMedia().length === 1", polling=50)
+    assert param() == {"value": 0.5, "change": "set"}
+    page.get_by_role("button", name="Mute Alerts", exact=True).click()
+    overlay.wait_for_function(
+        "(id) => window.overlayMixer.layerParam(id, 'tts').change === 'ramp'", arg=layer.id, polling=50, timeout=5000
+    )
+
+
 def _layers_layout(page: Page) -> list[list[float]]:
     """The boxes of everything in the Layers card, relative to it (scrolled to the top first). Not the insides of the
     icons: the eye and the crossed-out eye have different shapes in the same box."""

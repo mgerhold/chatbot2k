@@ -217,6 +217,7 @@
             clipGain.gain.value = clamp01(clipVolume);
             source.connect(clipGain);
             clipGain.connect(channelInput(kind, layerId));
+            settleGains(chainOf(kind, layerId));
             el.volume = 1.0;
             const entry = { el, kind, clipGain, layerId };
             routedMedia.add(entry);
@@ -243,15 +244,59 @@
       // The gain each node is heading for (`AudioParam.value` lags behind while it ramps, and browsers may not update
       // it at all while nothing plays through the node).
       const gainTargets = new WeakMap(); // GainNode -> number
+      // How each node's gain was changed last: "ramp" (something was playing) or "set" (for the tests).
+      const gainChanges = new WeakMap(); // GainNode -> "ramp" | "set"
+      // Test tones playing now (media playing now: `routedMedia`).
+      let playingTones = 0;
 
+      function isAnythingPlaying() {
+        return routedMedia.size > 0 || playingTones > 0;
+      }
+
+      // Puts a node's gain at a value right away, without a ramp, dropping what was scheduled (also a ramp that
+      // started earlier: `cancelScheduledValues(now)` would keep it).
+      function snapGain(gainNode, value) {
+        const param = gainNode.gain;
+        param.cancelScheduledValues(0);
+        param.value = value;
+        gainChanges.set(gainNode, "set");
+      }
+
+      // A new gain for a node. While something plays, with a short ramp, so that moving a slider doesn't click. While
+      // nothing plays, at once: a ramp scheduled while no sound flows through the node may only start once sound
+      // flows again (seen in OBS, 2026-12-22: after muting a layer, the next sound still played at the old gain).
       function setGain(gainNode, value) {
         gainTargets.set(gainNode, value);
-        // A short ramp, so that moving a slider doesn't click.
-        gainNode.gain.setTargetAtTime(value, audioContext.currentTime, 0.02);
+        if (!isAnythingPlaying()) {
+          snapGain(gainNode, value);
+          return;
+        }
+        const param = gainNode.gain;
+        const now = audioContext.currentTime;
+        const current = param.value;
+        param.cancelScheduledValues(0);
+        param.setValueAtTime(current, now);
+        param.setTargetAtTime(value, now, 0.02);
+        gainChanges.set(gainNode, "ramp");
       }
 
       function targetOf(gainNode) {
         return gainTargets.has(gainNode) ? gainTargets.get(gainNode) : gainNode.gain.value;
+      }
+
+      // Before a sound starts: every node it goes through is at its target (not still at an old gain, see setGain).
+      function settleGains(nodes) {
+        for (const node of nodes) {
+          if (node && Math.abs(node.gain.value - targetOf(node)) > 1e-6) snapGain(node, targetOf(node));
+        }
+      }
+
+      // The gain nodes a sound of this kind goes through, on its layer.
+      function chainOf(kind, layerId) {
+        const strip = strips.get(kind);
+        const master = strips.get("master");
+        const layerInput = layerId == null ? null : layerInputs.get(`${layerId}:${kind}`);
+        return [layerInput && layerInput.node, strip && strip.input, strip && strip.fader, master.input, master.fader];
       }
 
       function applyMixer(state) {
@@ -296,9 +341,12 @@
           envelope.gain.linearRampToValueAtTime(0.0, start + 0.35);
           oscillator.connect(envelope);
           envelope.connect(target);
+          settleGains(chainOf(channel, null));
+          playingTones++;
           oscillator.start(start);
           oscillator.stop(start + 0.36);
           oscillator.onended = () => {
+            playingTones--;
             try { oscillator.disconnect(); envelope.disconnect(); } catch {}
           };
         };
@@ -484,6 +532,16 @@
         // The gain of a layer's node for a kind of sound (null if no sound of that kind played on it yet).
         layerGain: (layerId, kind) =>
           layerInputs.has(`${layerId}:${kind}`) ? targetOf(layerInputs.get(`${layerId}:${kind}`).node) : null,
+        // The gain a layer's node for a kind of sound has now (its AudioParam), and how it was changed last.
+        layerParam: (layerId, kind) => {
+          const input = layerInputs.get(`${layerId}:${kind}`);
+          return input ? { value: input.node.gain.value, change: gainChanges.get(input.node) || null } : null;
+        },
+        // The same for a channel's fader.
+        faderParam: (channel) => {
+          const strip = strips.get(channel);
+          return strip ? { value: strip.fader.gain.value, change: gainChanges.get(strip.fader) || null } : null;
+        },
         // The media playing without the graph (audio context not running), as `{ kind, volume }`.
         mediaVolumes: () => [...unroutedMedia].map((entry) => ({ kind: entry.kind, volume: entry.el.volume })),
         // Whether the level meters run (and why not), and whether they're connected to the server.
