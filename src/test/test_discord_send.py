@@ -40,10 +40,15 @@ from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.environment import UnavailableEffects
 from chatbot2k.scripting_engine.event_data import EventContext
 from chatbot2k.scripting_engine.lexer import Lexer
+from chatbot2k.scripting_engine.parser import BuiltinArgumentTypeError
 from chatbot2k.scripting_engine.parser import Parser
 from chatbot2k.scripting_engine.runner import run_script
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
+from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_NAMESPACES
+from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
+from chatbot2k.scripting_engine.types.builtin_signatures import NAMESPACED_BUILTINS
+from chatbot2k.scripting_engine.types.data_types import StringType
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.types.commands import RetrieveDiscordChatCommand
@@ -447,3 +452,59 @@ def test_channel_names_and_ids_are_validated() -> None:
     assert discord_messages.parse_channel_id(" 123456789012345678 ") == 123456789012345678
     for text in ("", "1234", "12345678901234567x", "123456789012345678901"):
         assert discord_messages.parse_channel_id(text) is None, text
+
+
+# --- The call forms (#329) ---
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "discord_send('announcements', 'Bye!')",
+        "discord.send('announcements', 'Bye!')",
+        "'discord_send'('announcements', 'Bye!')",
+    ],
+)
+@pytest.mark.asyncio
+async def test_every_call_form_posts(database: Database, call: str) -> None:
+    sender: Final = _Sender()
+    assert await _run(f"LET result = {call}; PRINT result;", _live(sender), database) == "sent"
+    assert sender.sent == [(_ANNOUNCEMENTS_ID, "Bye!")]
+
+
+@pytest.mark.asyncio
+async def test_the_typed_call_returns_a_string(database: Database) -> None:
+    source: Final = "LET result = discord.send('nowhere', 'hi'); PRINT result == 'unknown_channel';"
+    assert await _run(source, PreviewEffects(), database) == "true"
+
+
+@pytest.mark.parametrize("call", ["discord.send('announcements', 'hi')", "discord_send('announcements', 'hi')"])
+def test_chat_command_scripts_may_not_post_to_discord_in_any_form(call: str) -> None:
+    assert check_script(_parse(f"LET r = {call}; PRINT r;"), TriggerKind.COMMAND) == [
+        "'discord_send' can only be used in event scripts and reward scripts."
+    ]
+    assert check_script(_parse(f"LET r = {call}; PRINT r;"), TriggerKind.EVENT) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        (
+            "PRINT discord.send('announcements');",
+            r"'discord\.send' takes \(channel: string, text: string\), but got \(string\)",
+        ),
+        (
+            "PRINT discord_send('announcements', 1);",
+            r"'discord_send' takes \(channel: string, text: string\), but got \(string, number\)",
+        ),
+    ],
+)
+def test_the_arguments_are_checked_when_saving(source: str, message: str) -> None:
+    with pytest.raises(BuiltinArgumentTypeError, match=message):
+        _parse(source)
+
+
+def test_discord_send_has_a_signature_and_a_namespaced_name() -> None:
+    assert BUILTIN_SIGNATURES["discord_send"].result == StringType()
+    assert NAMESPACED_BUILTINS["discord.send"] == "discord_send"
+    assert "discord" in BUILTIN_NAMESPACES

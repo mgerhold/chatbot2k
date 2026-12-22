@@ -1,7 +1,7 @@
 """Add a table for the Discord channels that scripts post to with 'discord_send' (#367), by name
 
 Revision ID: c4e9a7d2b5f1
-Revises: 7c2e9a4d1f05
+Revises: c4e9a7d2b815
 Create Date: 2026-12-21 22:00:00.000000
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c4e9a7d2b5f1"
-down_revision: str | Sequence[str] | None = "7c2e9a4d1f05"
+down_revision: str | Sequence[str] | None = "c4e9a7d2b815"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

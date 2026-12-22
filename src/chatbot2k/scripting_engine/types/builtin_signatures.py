@@ -120,6 +120,7 @@ _SIGNATURES: Final = [
     _signature("read_file", "(path: string)", _STRING, _fixed(_STRING)),
     # Flat names of namespaced functions (`NAMESPACED_BUILTINS`).
     _signature("chat_send", "(text: string)", None, _fixed(_STRING)),
+    _signature("discord_send", "(channel: string, text: string)", _STRING, _fixed(_STRING, _STRING)),
     _signature("tts_say", "(text: string, language: string = detected)", _STRING, _fixed(_STRING, _STRING, optional=1)),
     _signature("text_check", "(text: string)", _STRING, _fixed(_STRING)),
     _signature("text_clean", "(text: string)", _STRING, _fixed(_STRING)),
@@ -164,6 +165,7 @@ BUILTIN_SIGNATURES: Final[dict[str, BuiltinSignature]] = {signature.name: signat
 # The namespaced names of built-in functions, with their flat (v1) names.
 NAMESPACED_BUILTINS: Final[dict[str, str]] = {
     "chat.send": "chat_send",
+    "discord.send": "discord_send",
     "tts.say": "tts_say",
     "text.check": "text_check",
     "text.clean": "text_clean",
