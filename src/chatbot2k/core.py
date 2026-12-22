@@ -26,6 +26,7 @@ from chatbot2k.event_scripts import create_event_script_handler
 from chatbot2k.live_notifications import MonitoredStreamsManager
 from chatbot2k.redemptions import create_redemption_handler
 from chatbot2k.redemptions import redemption_of_event
+from chatbot2k.script_versions import recompile_outdated_scripts
 from chatbot2k.types.broadcast_message import BroadcastMessage
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_message import ChatMessage
@@ -152,7 +153,20 @@ async def _handle_send_twitch_broadcast_command(command: SendTwitchBroadcastComm
         logger.exception("Failed to send broadcast to Twitch chat.")
 
 
+async def _recompile_outdated_scripts(app_state: AppState) -> None:
+    """Compiles the scripts saved with an older language version again (see `chatbot2k.script_versions`), and loads
+    the chat commands again if any changed. A failure here must not keep the bot from starting."""
+    try:
+        summary: Final = await recompile_outdated_scripts(app_state)
+    except Exception:
+        logger.exception("Compiling outdated scripts again failed.")
+        return
+    if summary.recompiled or summary.disabled:
+        app_state.reload_command_handlers()
+
+
 async def run_main_loop(app_state: AppState) -> None:
+    await _recompile_outdated_scripts(app_state)
     chats: Final[list[Chat]] = [
         await TwitchChat.create(app_state),
         await DiscordChat.create(app_state),

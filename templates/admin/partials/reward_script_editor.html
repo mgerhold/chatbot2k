@@ -19,6 +19,7 @@
         <p class="text-fg-secondary">
             {%- if editing %}Saving updates the reward on Twitch too.
             {%- else %}The bot creates the reward on Twitch. It starts hidden, so viewers can't redeem it yet.{% endif %}</p>
+        {% include "admin/partials/script_compile_error.html" %}
         {%- if errors.get("twitch") %}
         <div data-testid="reward-script-twitch-error">{{ alert("Twitch didn't accept the change", errors.get("twitch"), tone="danger", urgent=True) }}</div>
         {%- endif %}

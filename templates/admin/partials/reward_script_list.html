@@ -19,6 +19,7 @@
             {%- elif reward.visibility == "paused" %}{{ pill("Paused", tone="warning") }}
             {%- else %}{{ pill("Hidden") }}{% endif %}
             {%- if reward.is_tts %}{{ pill("Reads texts out", icon_name="volume") }}{% endif %}
+            {%- if reward.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
             {%- if reward.sync == "changed_on_twitch" %}{{ pill("Changed on Twitch", tone="warning", icon_name="alert") }}
             {%- elif reward.sync == "missing_on_twitch" %}{{ pill("Missing on Twitch", tone="danger", icon_name="alert") }}
             {%- endif %}

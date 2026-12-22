@@ -285,6 +285,11 @@ async def admin_overview(
         sections=_admin_section_summaries(app_state, common_context.pending_clips_count),
         is_soundboard_enabled=app_state.is_soundboard_enabled,
         mixer_channels=admin_mixer.mixer_channel_controls(app_state.database),
+        disabled_scripts=[
+            (script.name, script.compile_error)
+            for script in app_state.database.get_scripts()
+            if script.compile_error is not None
+        ],
     )
     return templates.TemplateResponse(
         request=request,

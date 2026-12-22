@@ -105,6 +105,7 @@ def test_command_scripts_become_scripts_with_a_command_trigger(
     _fill_old_tables(connection)
 
     command.upgrade(config, _REVISION)
+    command.upgrade(config, "head")  # `Database` reads the current tables.
 
     database: Final = Database(database_file)
     commands: Final = {
@@ -132,6 +133,7 @@ def test_reward_scripts_become_scripts_with_a_reward_trigger(
     _fill_old_tables(connection)
 
     command.upgrade(config, _REVISION)
+    command.upgrade(config, "head")  # `Database` reads the current tables.
 
     database: Final = Database(database_file)
     (reward_script,) = database.get_reward_scripts()

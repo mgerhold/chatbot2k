@@ -12,6 +12,7 @@
             {%- if script.permission_badge %}{{ pill(script.permission_badge, tone=("info" if script.permission_badge == "Mods" else "warning")) }}{% endif %}
             {%- if not script.is_code_public %}{{ pill("Code hidden") }}{% endif %}
             {%- if script.is_from_url %}{{ pill("From a URL") }}{% endif %}
+            {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
         </div>
     </div>
     {% endcall %}

@@ -35,6 +35,7 @@ from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import EventScript
 from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.event_log import EventLog
+from chatbot2k.script_versions import disabled_message
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import LiveEffects
 from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
@@ -227,18 +228,23 @@ class EventScriptHandler:
             TwitchEventScriptRun(message_id=event.message_id, script_name=name, started_at=self._now())
         )
         self._changes.notify()
+        compile_error: Final = event_script.script.compile_error
         try:
-            result = await run_event_script(
-                Script.model_validate_json(event_script.script.script_json),
-                event=event,
-                effects=self._make_effects(event, name),
-                persistent_store=DatabasePersistentStore(self._database),
-                call_script=self._call_script,
-                app_state=self._app_state,
-                timeout_seconds=self._timeout_seconds(),
-                max_steps=self._max_steps(),
-                cheermote_prefixes=cheermote_prefixes,
-            )
+            if compile_error is not None:
+                # Disabled after a change of the language (see `chatbot2k.script_versions`).
+                result = EventScriptResult(output=None, error=disabled_message(name, compile_error))
+            else:
+                result = await run_event_script(
+                    Script.model_validate_json(event_script.script.script_json),
+                    event=event,
+                    effects=self._make_effects(event, name),
+                    persistent_store=DatabasePersistentStore(self._database),
+                    call_script=self._call_script,
+                    app_state=self._app_state,
+                    timeout_seconds=self._timeout_seconds(),
+                    max_steps=self._max_steps(),
+                    cheermote_prefixes=cheermote_prefixes,
+                )
         except Exception as e:
             logger.exception(f"Running the event script “{name}” failed.")
             result = EventScriptResult(output=None, error=str(e))

@@ -515,3 +515,16 @@ def test_on_stream_needs_the_running_bot(client: TestClient) -> None:
     text: Final = _test(client, test_mode="on_stream")
 
     assert "The bot isn&#39;t running" in text
+
+
+def test_disabled_scripts_are_flagged_in_the_list_and_the_editor(client: TestClient, app_state: _AppState) -> None:
+    _add_command(client, "greet", "PRINT 'hi';")
+    _add_command(client, "fine", "PRINT 'fine';")
+    app_state.database.disable_script("greet", compile_error="Script parsing error: nope")
+
+    page: Final = client.get("/admin/scripts?trigger=command").text
+    assert page.count("Disabled: doesn&#39;t compile") == 1
+    editor: Final = client.get("/admin/scripts/command/edit?name=greet").text
+    assert len(find_all_by_test_id(editor, "script-compile-error")) == 1
+    assert "Script parsing error: nope" in editor
+    assert find_all_by_test_id(client.get("/admin/scripts/command/edit?name=fine").text, "script-compile-error") == []

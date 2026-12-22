@@ -105,6 +105,7 @@ def _card(reward_script: RewardScript, sync: str, differences: list[str]) -> Rew
         differences=differences,
         is_tts=is_tts_reward(reward_script),
         is_paused_for_tts=reward_script.is_paused_for_tts,
+        compile_error=reward_script.compile_error,
     )
 
 
@@ -191,8 +192,10 @@ def _editor_response(
     reward_script_id: Optional[str],
     form: RewardScriptForm,
     errors: Optional[dict[str, str]] = None,
+    compile_error: Optional[str] = None,
 ) -> Response:
-    """The edit sheet's content: adding (`reward_script_id=None`) or editing, with inline errors (422)."""
+    """The edit sheet's content: adding (`reward_script_id=None`) or editing, with inline errors (422). `compile_error`:
+    why the script is disabled (`Script.compile_error`)."""
     return templates.TemplateResponse(
         request=request,
         name="admin/partials/reward_script_editor.html",
@@ -200,6 +203,7 @@ def _editor_response(
             "reward_script_id": reward_script_id,
             "form": form,
             "errors": errors or {},
+            "compile_error": compile_error,
             "max_title_length": MAX_TITLE_LENGTH,
             "max_prompt_length": MAX_PROMPT_LENGTH,
             "max_input_length": MAX_INPUT_LENGTH,
@@ -276,7 +280,11 @@ async def reward_script_editor(
 ) -> Response:
     reward_script: Final = _get(app_state, reward_script_id)
     return _editor_response(
-        request, templates, reward_script_id=reward_script.id, form=RewardScriptForm.of(reward_script)
+        request,
+        templates,
+        reward_script_id=reward_script.id,
+        form=RewardScriptForm.of(reward_script),
+        compile_error=reward_script.compile_error,
     )
 
 

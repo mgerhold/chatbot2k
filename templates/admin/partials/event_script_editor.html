@@ -17,6 +17,7 @@
           hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
         {%- if editing %}
         <input type="hidden" name="name" value="{{ script_name }}">
+        {% include "admin/partials/script_compile_error.html" %}
         {%- else %}
         {{ text_field("name", "Name", value=form.name, id="event-script-name", required=True, error=errors.get("name"),
                       placeholder="e.g. sub-alert", mono=True,

@@ -112,6 +112,7 @@ def command_script_cards(app_state: AppState) -> list[CommandScriptCard]:
             permission_badge=_permission_badge(script.script_json),
             is_code_public=script.is_code_public,
             is_from_url=script.source_code.strip().startswith(("http://", "https://")),
+            compile_error=script.compile_error,
         )
         for name, script in scripts.items()
     ]
@@ -125,6 +126,7 @@ def event_script_cards(app_state: AppState) -> list[EventScriptCard]:
         EventScriptCard(
             script_name=event_script.script.name,
             events=[kind_label(kind) for kind in sorted(event_script.event_kinds, key=lambda kind: order.get(kind, 0))],
+            compile_error=event_script.script.compile_error,
         )
         for event_script in app_state.database.get_event_scripts()
     ]
@@ -215,8 +217,10 @@ def _editor_response(
     script_name: Optional[str],
     form: CommandScriptForm,
     errors: Optional[dict[str, str]] = None,
+    compile_error: Optional[str] = None,
 ) -> Response:
-    """The edit sheet's content: adding (`script_name=None`) or editing, with inline errors (422)."""
+    """The edit sheet's content: adding (`script_name=None`) or editing, with inline errors (422). `compile_error`: why
+    the script is disabled (`Script.compile_error`)."""
     return templates.TemplateResponse(
         request=request,
         name="admin/partials/command_script_editor.html",
@@ -224,6 +228,7 @@ def _editor_response(
             "script_name": script_name,
             "form": form,
             "errors": errors or {},
+            "compile_error": compile_error,
             "max_command_length": MAX_COMMAND_LENGTH,
         },
         status_code=422 if errors else 200,
@@ -276,7 +281,13 @@ async def command_script_editor(
     script: Final = app_state.database.get_script(name)
     if script is None:
         raise HTTPException(status_code=404, detail="The script doesn't exist anymore.")
-    return _editor_response(request, templates, script_name=name, form=CommandScriptForm.of(script, command))
+    return _editor_response(
+        request,
+        templates,
+        script_name=name,
+        form=CommandScriptForm.of(script, command),
+        compile_error=script.compile_error,
+    )
 
 
 @router.post("/scripts/command/add", name="add_command_script")
@@ -377,8 +388,10 @@ def _event_editor_response(
     script_name: Optional[str],
     form: EventScriptForm,
     errors: Optional[dict[str, str]] = None,
+    compile_error: Optional[str] = None,
 ) -> Response:
-    """The event script sheet's content: adding (`script_name=None`) or editing, with inline errors (422)."""
+    """The event script sheet's content: adding (`script_name=None`) or editing, with inline errors (422).
+    `compile_error`: why the script is disabled (`Script.compile_error`)."""
     return templates.TemplateResponse(
         request=request,
         name="admin/partials/event_script_editor.html",
@@ -386,6 +399,7 @@ def _event_editor_response(
             "script_name": script_name,
             "form": form,
             "errors": errors or {},
+            "compile_error": compile_error,
             "event_kinds": event_kind_choices(),
             "max_name_length": MAX_NAME_LENGTH,
             "test_modes": _TEST_MODES,
@@ -465,7 +479,13 @@ async def event_script_editor(
     script: Final = app_state.database.get_script(name)
     if script is None:
         raise HTTPException(status_code=404, detail="The script doesn't exist anymore.")
-    return _event_editor_response(request, templates, script_name=name, form=EventScriptForm.of(script, kinds))
+    return _event_editor_response(
+        request,
+        templates,
+        script_name=name,
+        form=EventScriptForm.of(script, kinds),
+        compile_error=script.compile_error,
+    )
 
 
 @router.post("/scripts/event/add", name="add_event_script")

@@ -49,6 +49,7 @@ from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.moderation.twitch_moderation import LiveTwitchModerationApi
 from chatbot2k.moderation.twitch_moderation import TwitchModerationApi
+from chatbot2k.script_versions import disabled_message
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import LiveEffects
 from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
@@ -357,6 +358,13 @@ class RedemptionHandler:
     async def _run_script(
         self, reward_script: RewardScript, redemption: Redemption, record: RewardRedemption, approved_texts: list[str]
     ) -> None:
+        if reward_script.compile_error is not None:
+            # Disabled after a change of the language (see `chatbot2k.script_versions`).
+            message: Final = disabled_message(reward_script.script_name, reward_script.compile_error)
+            logger.warning(f"The reward script of “{reward_script.title}” didn't run: {message}")
+            await self._finish(record, fulfill=False, reason=REASON_FAILED, error=message)
+            return
+
         async def request_review(text: str) -> ReviewDecision:
             return await self._review(record, text, reason=REVIEW_REASON_SCRIPT, by_script=True)
 

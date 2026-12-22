@@ -7,6 +7,7 @@ from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.parameterized_response_command import ParameterizedResponseCommand
 from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
 from chatbot2k.command_handlers.static_response_command import StaticResponseCommand
+from chatbot2k.script_versions import disabled_message
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.parser import Script
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
@@ -64,6 +65,10 @@ def load_commands(app_state: AppState) -> list[CommandHandler]:
     for command_script in app_state.database.get_command_scripts():
         if command_script.command.lower() in (command.name.lower() for command in result):
             raise AssertionError
+        if command_script.script.compile_error is not None:
+            # Disabled after a change of the language (see `chatbot2k.script_versions`): its triggers don't fire.
+            logging.warning(f"Not loading the script command !{command_script.command}: it doesn't compile anymore.")
+            continue
         logging.info(f"Loaded script command: !{command_script.command}")
         result.append(
             ScriptCommandHandler(
@@ -88,6 +93,8 @@ def make_script_caller(app_state: AppState) -> ScriptCaller:
         if database_script is None:
             msg = f"Script '{script_name}' not found."
             raise ExecutionError(msg)
+        if database_script.compile_error is not None:
+            raise ExecutionError(disabled_message(script_name, database_script.compile_error))
         script: Final = Script.model_validate_json(database_script.script_json)
         # Note: `Script.execute()` performs an arity check.
         script_output: Final = await script.execute(

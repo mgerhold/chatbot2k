@@ -208,3 +208,14 @@ def test_general_settings_moved(app_state: _AppState) -> None:
     # The account menu's "Admin" link leads to the overview; General Settings has its own URL now.
     assert 'href="/admin/general-settings"' in html
     assert 'href="/admin/"><svg' in html
+
+
+def test_overview_lists_disabled_scripts_with_their_error(app_state: _AppState) -> None:
+    assert find_all_by_test_id(_make_client(app_state).get("/admin/").text, "overview-disabled-scripts") == []
+    app_state.database.add_script(command="greet", source_code="PRINT ;", script_json="{}", stores=[])
+    app_state.database.disable_script("greet", compile_error="Script parsing error: nope")
+
+    response = _make_client(app_state).get("/admin/")
+
+    assert len(find_all_by_test_id(response.text, "overview-disabled-scripts")) == 1
+    assert "greet : Script parsing error: nope" in _visible_text(response.text)
