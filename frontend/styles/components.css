@@ -1032,7 +1032,8 @@
 
     /* The Blockly workspace. Blockly draws the blocks; the theme (frontend/blocks_editor.js) has the colours. */
     .blocks-workspace {
-        height: min(560px, calc(100dvh - 320px));
+        /* Most of the window: the dialog takes all of it while the Blocks tab is open (below). */
+        height: calc(100dvh - 240px);
         min-height: 360px;
         overflow: hidden;
         border: 1px solid var(--cb-divider);
@@ -1049,9 +1050,15 @@
         list-style: disc;
     }
 
-    /* The editor dialog widens while the Blocks tab is open. */
+    /* The editor dialog takes the whole window while the Blocks tab is open. */
     .dialog:has([data-blocks-editor][data-view="blocks"]) {
-        width: min(1200px, calc(100vw - 32px));
+        width: 100vw;
+        max-width: 100vw;
+        height: 100dvh;
+        max-height: 100dvh;
+        margin: 0;
+        border: 0;
+        border-radius: 0;
     }
 
     /* Broadcast preview: the rendered message, as it will be posted. */

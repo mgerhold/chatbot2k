@@ -14,3 +14,9 @@
     font-family: var(--font-sans);
     font-size: var(--text-small);
 }
+
+/* Blockly hides its scrollbars (e.g. the flyout's, when a toolbox category closes) with the SVG attribute
+   display="none". Tailwind's base styles give every <svg> `display: block`, which beats presentation attributes. */
+.blocks-workspace svg[display="none"] {
+    display: none;
+}

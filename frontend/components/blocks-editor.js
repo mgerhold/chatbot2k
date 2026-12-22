@@ -91,6 +91,8 @@ function initBlocksEditor(root) {
         if (view === "blocks") {
             if (await openBlocks()) {
                 rememberView("blocks");
+                // The dialog now takes the whole window: bring the tabs and the workspace to its top.
+                root.scrollIntoView({ block: "start" });
             }
         } else {
             await controller?.leave();

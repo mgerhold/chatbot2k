@@ -5,6 +5,7 @@ import os
 import re
 from typing import Final
 
+from playwright.sync_api import Locator
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
@@ -108,3 +109,79 @@ def test_saving_from_the_blocks_tab_saves_the_code(page: Page, viewport: Viewpor
     expect(editor_sheet.get_by_role("tab", name="Blocks")).to_have_attribute("aria-selected", "true")
     editor_sheet.get_by_role("tab", name="Code").click()
     expect(editor_sheet.get_by_label("Script", exact=True)).to_have_value("chat.send('Hello');")
+
+
+def _open_blocks(page: Page, source: str) -> Locator:
+    page.goto("/admin/scripts?trigger=event")
+    page.get_by_test_id("add-event-script").first.click()
+    sheet = page.get_by_role("dialog", name="Add event script")
+    sheet.get_by_label("Script", exact=True).fill(source)
+    sheet.get_by_role("tab", name="Blocks").click()
+    workspace = sheet.get_by_test_id("blocks-workspace")
+    expect(workspace.locator(".blocklyMainBackground")).to_be_visible()
+    return workspace
+
+
+def test_the_blocks_editor_takes_the_window_and_scrolls_with_the_wheel(page: Page, viewport: Viewport) -> None:
+    if viewport.is_mobile:
+        return
+    # Long enough to scroll.
+    workspace = _open_blocks(page, "\n".join(f"chat.send('Line {line}');" for line in range(40)))
+    # The dialog takes the whole window while the Blocks tab is open.
+    box = page.get_by_role("dialog", name="Add event script").bounding_box()
+    assert box is not None
+    assert (box["width"], box["height"]) == (viewport.width, viewport.height)
+
+    # Closing a toolbox category hides its flyout's scrollbar too (regression: it stayed over the blocks).
+    flyout_scrollbar = workspace.locator(".blocklyFlyoutScrollbar.blocklyScrollbarVertical")
+    workspace.get_by_role("treeitem", name="Event").click()
+    expect(workspace.locator(".blocklyToolboxFlyout")).to_be_visible()
+    workspace.get_by_role("treeitem", name="Event").click()
+    expect(workspace.locator(".blocklyToolboxFlyout")).to_be_hidden()
+    expect(flyout_scrollbar).to_be_hidden()
+
+    # The wheel scrolls the workspace instead of zooming it; Ctrl + wheel zooms.
+    # The scale and the vertical offset of the blocks.
+    canvas = "document.querySelector('[data-testid=blocks-workspace] .blocklySvg .blocklyBlockCanvas')"
+    transform = f"(() => {{ const m = {canvas}.transform.baseVal.consolidate().matrix; return [m.a, m.f]; }})()"
+    before = page.evaluate(transform)
+    area = workspace.bounding_box()
+    assert area is not None
+    page.mouse.move(area["x"] + area["width"] / 2, area["y"] + area["height"] / 2)
+    page.mouse.wheel(0, 120)
+    page.wait_for_timeout(100)
+    scrolled = page.evaluate(transform)
+    assert scrolled[0] == before[0]
+    assert scrolled[1] != before[1]
+    page.keyboard.down("Control")
+    page.mouse.wheel(0, -120)
+    page.keyboard.up("Control")
+    page.wait_for_timeout(100)
+    zoomed = page.evaluate(transform)
+    assert zoomed[0] > before[0]
+    if _SCREENSHOTS:
+        page.screenshot(path=f"{_SCREENSHOTS}/blocks-editor-full.png")
+
+
+def test_a_block_can_be_shown_in_the_toolbox(page: Page, viewport: Viewport) -> None:
+    if viewport.is_mobile:
+        return
+    workspace = _open_blocks(page, "overlay.hide('x');")
+    canvas = workspace.locator(".blocklyBlockCanvas")
+    scroll_top = "document.querySelector('dialog[open]').scrollTop"
+    top = page.evaluate(scroll_top)
+    assert top > 0  # The Blocks tab scrolled the workspace up.
+    canvas.get_by_text("overlay.hide handle", exact=True).click(button="right")
+    menu = page.get_by_role("menu")
+    # The generated blocks have help (the README section) and their types and description as tooltip.
+    expect(menu.get_by_role("menuitem", name="Help")).to_be_visible()
+    menu.get_by_role("menuitem", name="Show in toolbox").click()
+    expect(workspace.get_by_role("treeitem", name="Overlay")).to_have_attribute("aria-selected", "true")
+    flyout = workspace.locator(".blocklyToolboxFlyout")
+    expect(flyout).to_be_visible()
+    expect(flyout.locator(".blocklySelected")).to_contain_text("overlay.hide handle")
+    # Using Blockly's menu doesn't scroll the dialog (regression: it jumped to the top).
+    page.wait_for_timeout(200)
+    assert page.evaluate(scroll_top) == top
+    if _SCREENSHOTS:
+        page.screenshot(path=f"{_SCREENSHOTS}/blocks-editor-show-in-toolbox.png")

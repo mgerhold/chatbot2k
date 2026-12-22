@@ -8,11 +8,13 @@ Every function with a result has two blocks: a value block (`fn_<name>`) and a s
 call statement whose result is discarded). Functions without a result only have the statement block.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Final
 from typing import Optional
 from typing import final
 
+from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_DESCRIPTIONS
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
 from chatbot2k.scripting_engine.types.builtin_signatures import NAMESPACED_BUILTINS
 from chatbot2k.scripting_engine.types.builtin_signatures import BuiltinSignature
@@ -97,6 +99,58 @@ _LABELS: Final = {
     "event_field": "event field %1",
     "event_user": "user of the event",
 }
+
+
+# The README, for the "Help" entry of the blocks' context menus.
+README_URL: Final = "https://github.com/mgerhold/chatbot2k/blob/main/README.md"
+# The README section of each built-in function (by its v1 name); the others link to "Built-in Functions".
+_FUNCTION_SECTIONS: Final = {
+    **dict.fromkeys(["type", "length"], "Type & Inspection"),
+    **dict.fromkeys(
+        ["upper", "lower", "trim", "replace", "substring", "contains", "starts_with", "ends_with"], "String Functions"
+    ),
+    **dict.fromkeys(["abs", "round", "floor", "ceil", "sqrt", "pow", "min", "max"], "Math Functions"),
+    **dict.fromkeys(["random", "timestamp", "date", "trigger"], "Utility Functions"),
+    **dict.fromkeys(["chat_send", "discord_send"], "Chat Functions"),
+    **dict.fromkeys(
+        ["overlay_show", "overlay_hide", "overlay_wait", "overlay_persist", "overlay_connected", "sound_play"],
+        "Overlay Functions",
+    ),
+    **dict.fromkeys(["text_check", "text_clean", "text_language"], "Text Functions"),
+    **dict.fromkeys(
+        [
+            "tts_say",
+            "moderator_review",
+            "redeem_user",
+            "redeem_user_login",
+            "redeem_input",
+            "redeem_input_raw",
+            "redeem_reward",
+            "redeem_cost",
+            "redeem_fulfill",
+            "redeem_refund",
+        ],
+        "Reward Script Functions",
+    ),
+    **dict.fromkeys(["event_type", "event_user", "event_user_login", "event_field"], "Event Script Functions"),
+}
+
+
+def readme_anchor(heading: str) -> str:
+    """The anchor GitHub gives a README heading, e.g. "type--inspection" for "Type & Inspection"."""
+    return re.sub(r"[^a-z0-9 _-]", "", heading.lower()).replace(" ", "-")
+
+
+def _help_url(heading: str) -> str:
+    return f"{README_URL}#{readme_anchor(heading)}"
+
+
+def function_section(function_name: str) -> str:
+    return _FUNCTION_SECTIONS.get(function_name, "Built-in Functions")
+
+
+def _type_name(data_type: Optional[DataType]) -> str:
+    return "nothing" if data_type is None else str(data_type)
 
 
 def _parameters(signature: BuiltinSignature) -> tuple[FunctionParameter, ...]:
@@ -185,7 +239,8 @@ def _function_definition(function: FunctionBlock, *, statement: bool) -> dict[st
         "args0": arguments,
         "inputsInline": True,
         "style": _CATEGORY_STYLES[function.category],
-        "tooltip": f"{function.written_name}{signature.parameters}",
+        "tooltip": _function_tooltip(function, signature, statement=statement),
+        "helpUrl": _help_url(function_section(function.function_name)),
     }
     if statement:
         definition["previousStatement"] = None
@@ -193,6 +248,18 @@ def _function_definition(function: FunctionBlock, *, statement: bool) -> dict[st
     else:
         definition["output"] = _output_check(function.result)
     return definition
+
+
+def _function_tooltip(function: FunctionBlock, signature: BuiltinSignature, *, statement: bool) -> str:
+    """The signature with the types, e.g. "tts.say(text: string, language: string = detected) → string", and the
+    description."""
+    lines: Final = [
+        f"{function.written_name}{signature.parameters} → {_type_name(function.result)}",
+        BUILTIN_DESCRIPTIONS.get(function.function_name, ""),
+    ]
+    if statement and function.result is not None:
+        lines.append("As a statement: the result is discarded.")
+    return "\n".join(line for line in lines if line)
 
 
 def _statement(definition: dict[str, Json]) -> dict[str, Json]:
@@ -381,9 +448,36 @@ _FIXED_BLOCKS: Final[list[dict[str, Json]]] = [
 ]
 
 
+# The README section and the type (of the value, or of what the inputs take) of the fixed blocks.
+_FIXED_HELP: Final = {
+    "cb_let": ("Variable Definitions", "The variable gets the type of the value."),
+    "cb_assign": ("Assignments", "The value must have the type of the variable."),
+    "cb_print": ("PRINT Statement", "Takes a string, number, bool or list."),
+    "cb_while": ("IF and WHILE", "The condition is a bool."),
+    "cb_break": ("IF and WHILE", None),
+    "cb_continue": ("IF and WHILE", None),
+    "cb_comment": ("Comments", None),
+    "cb_raw_statement": ("Statements", None),
+    "cb_number": ("Data Types", "→ number"),
+    "cb_text": ("Data Types", "→ string"),
+    "cb_bool": ("Data Types", "→ bool"),
+    "cb_variable": ("Identifiers", "→ the type of the variable"),
+    "cb_arithmetic": ("Expressions", "number + number → number, string + string → string; - * / % → number"),
+    "cb_compare": ("Expressions", "two values of the same type → bool"),
+    "cb_logic": ("Expressions", "bool and/or bool → bool"),
+    "cb_not": ("Expressions", "not bool → bool"),
+    "cb_negate": ("Expressions", "- number → number"),
+    "cb_raw_expression": ("Expressions", None),
+}
+
+
 def block_definitions() -> list[Json]:
     """The JSON definitions of all blocks but `cb_if`, which the frontend defines (it changes its shape)."""
-    definitions: Final[list[Json]] = list(_FIXED_BLOCKS)
+    definitions: Final[list[Json]] = []
+    for definition in _FIXED_BLOCKS:
+        heading, types = _FIXED_HELP[str(definition["type"])]
+        tooltip = str(definition["tooltip"]) + (f"\n{types}" if types else "")
+        definitions.append({**definition, "tooltip": tooltip, "helpUrl": _help_url(heading)})
     for function in FUNCTION_BLOCKS.values():
         definitions.append(_function_definition(function, statement=True))
         if function.result is not None:
@@ -499,4 +593,13 @@ def toolbox() -> dict[str, Json]:
 
 
 def palette() -> dict[str, Json]:
-    return {"blocks": block_definitions(), "toolbox": toolbox()}
+    return {
+        "blocks": block_definitions(),
+        "toolbox": toolbox(),
+        # `cb_if` is defined by the frontend; these are its texts.
+        "ifBlock": {
+            "tooltip": "IF: runs the blocks inside when the condition is true (a bool). "
+            + "More branches: context menu.",
+            "helpUrl": _help_url("IF and WHILE"),
+        },
+    }

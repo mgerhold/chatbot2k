@@ -51,7 +51,10 @@
                 <div class="blocks-workspace" data-blocks-workspace data-testid="blocks-workspace"></div>
                 <div class="text-small" aria-live="polite" data-blocks-status></div>
                 <p class="field-help">Each change of the blocks updates the code. Saving and testing use the code.
-                    Code without blocks (yet) shows as "code" blocks and stays as written.</p>
+                    Code without blocks (yet) shows as "code" blocks and stays as written. The shapes of the
+                    connectors show the types: a point for bool, round for number, square for text; a puzzle tab fits
+                    any type. Hover over a block for its description; right-click for help and "Show in toolbox".
+                    Ctrl + mouse wheel zooms.</p>
             </div>
             <div id="event-script-code-panel" role="tabpanel" aria-labelledby="event-script-tab-code" data-code-panel>
                 {{ textarea_field("source_code", "Script", value=form.source_code, id="event-script-source", rows=8, mono=True,

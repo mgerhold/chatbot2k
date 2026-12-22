@@ -66,6 +66,43 @@ function theme() {
     });
 }
 
+// Value connections show their type by their shape: a point for bool, a round tab for number, a square one for
+// string. Untyped ones (variables, `+`, raw code, …) keep the puzzle tab and fit everywhere.
+class TypedConstants extends Blockly.blockRendering.ConstantProvider {
+    init() {
+        super.init();
+        const w = this.TAB_WIDTH;
+        const h = this.TAB_HEIGHT;
+        const tab = (pathDown, pathUp) => ({ type: this.SHAPES.PUZZLE, width: w, height: h, pathDown, pathUp });
+        const bulge = w * 1.33;
+        this.TYPED_TABS = {
+            Boolean: tab(`l ${-w} ${h / 2} l ${w} ${h / 2}`, `l ${-w} ${-h / 2} l ${w} ${-h / 2}`),
+            Number: tab(`c ${-bulge} 0 ${-bulge} ${h} 0 ${h}`, `c ${-bulge} 0 ${-bulge} ${-h} 0 ${-h}`),
+            String: tab(`h ${-w} v ${h} h ${w}`, `h ${-w} v ${-h} h ${w}`),
+        };
+    }
+
+    shapeFor(connection) {
+        const isValue =
+            connection.type === Blockly.ConnectionType.INPUT_VALUE ||
+            connection.type === Blockly.ConnectionType.OUTPUT_VALUE;
+        const check = connection.getCheck();
+        if (isValue && check?.length === 1 && this.TYPED_TABS[check[0]]) {
+            return this.TYPED_TABS[check[0]];
+        }
+        return super.shapeFor(connection);
+    }
+}
+
+class TypedRenderer extends Blockly.thrasos.Renderer {
+    makeConstants_() {
+        return new TypedConstants();
+    }
+}
+
+// The tooltip and help link of `cb_if` (from the palette).
+let ifTexts = { tooltip: "", helpUrl: "" };
+
 // `IF` with any number of `ELSE IF` branches and an optional `ELSE`. Its shape is its extra state
 // ({elseIfCount, hasElse}); branches are added and removed from its context menu (also by keyboard).
 const ifBlock = {
@@ -77,7 +114,8 @@ const ifBlock = {
         this.setPreviousStatement(true);
         this.setNextStatement(true);
         this.setStyle("control_blocks");
-        this.setTooltip("IF: runs the blocks inside when the condition is true. More branches: context menu.");
+        this.setTooltip(ifTexts.tooltip);
+        this.setHelpUrl(ifTexts.helpUrl);
     },
     saveExtraState() {
         return { elseIfCount: this.elseIfCount_, hasElse: this.hasElse_ };
@@ -147,6 +185,49 @@ const ifBlock = {
     },
 };
 
+// "Show in toolbox": opens the category of the block's type and points at the block there.
+function categoryOf(toolbox, type) {
+    return toolbox?.getToolboxItems().find((item) => {
+        const contents = typeof item.getContents === "function" ? item.getContents() : null;
+        return Array.isArray(contents) && contents.some((entry) => entry.type === type);
+    });
+}
+
+function showInToolbox(block) {
+    const toolbox = block.workspace.getToolbox();
+    const category = categoryOf(toolbox, block.type);
+    if (!category) {
+        return;
+    }
+    toolbox.setSelectedItem(category);
+    const flyoutWorkspace = toolbox.getFlyout()?.getWorkspace();
+    const target = flyoutWorkspace?.getTopBlocks(true).find((candidate) => candidate.type === block.type);
+    if (!target) {
+        return;
+    }
+    // Focusing it scrolls the flyout to it (and lets keyboard users go on from there).
+    Blockly.getFocusManager().focusNode(target);
+    target.addSelect();
+    setTimeout(() => target.removeSelect(), 1500);
+}
+
+const showInToolboxItem = {
+    id: "cb_show_in_toolbox",
+    scopeType: Blockly.ContextMenuRegistry.ScopeType.BLOCK,
+    displayText: "Show in toolbox",
+    weight: 210,
+    preconditionFn(scope) {
+        const block = scope.block;
+        if (!block || block.isInFlyout) {
+            return "hidden";
+        }
+        return categoryOf(block.workspace.getToolbox(), block.type) ? "enabled" : "hidden";
+    },
+    callback(scope) {
+        showInToolbox(scope.block);
+    },
+};
+
 async function setUp(paletteUrl) {
     palettePromise ??= fetch(paletteUrl, { headers: { Accept: "application/json" } }).then((response) => {
         if (!response.ok) {
@@ -159,7 +240,10 @@ async function setUp(paletteUrl) {
         Blockly.setLocale(English);
         registerFieldMultilineInput();
         Blockly.common.defineBlocksWithJsonArray(palette.blocks);
+        ifTexts = palette.ifBlock ?? ifTexts;
         Blockly.Blocks.cb_if = ifBlock;
+        Blockly.blockRendering.register("chatbot2k", TypedRenderer);
+        Blockly.ContextMenuRegistry.registry.register(showInToolboxItem);
         // Keyboard navigation and screen reader announcements are part of Blockly's core (and on by default) since
         // v13; the shortcuts that jump between stacks and through the toolbox and flyout aren't.
         Blockly.ShortcutItems.registerNavigationShortcuts();
@@ -212,13 +296,14 @@ export async function mountBlocksEditor(root) {
     const workspace = Blockly.inject(container, {
         toolbox: palette.toolbox,
         theme: theme(),
-        renderer: "thrasos",
+        renderer: "chatbot2k",
         media: mediaUrl,
         sounds: false,
         trashcan: false,
         grid: { spacing: 24, length: 2, colour: token("--cb-divider"), snap: true },
-        zoom: { controls: true, wheel: true, startScale: 0.9 },
-        move: { scrollbars: true, drag: true, wheel: false },
+        // The wheel scrolls; Ctrl (or ⌘) + wheel zooms, in small steps.
+        zoom: { controls: true, wheel: true, startScale: 0.9, scaleSpeed: 1.1 },
+        move: { scrollbars: true, drag: true, wheel: true },
     });
 
     // The code the blocks stand for. When the code field still has it, the blocks are up to date.
@@ -294,6 +379,30 @@ export async function mountBlocksEditor(root) {
     };
     dialog?.addEventListener("cancel", onCancel);
 
+    // While one of Blockly's menus or field editors is open (they live in the dialog, see above), and right after,
+    // the browser scrolls the dialog to its top (e.g. when a menu entry is highlighted or chosen). Undo those scrolls.
+    let stableTop = dialog?.scrollTop ?? 0;
+    let widgetSeenAt = -Infinity;
+    const isWidgetOpen = () => Blockly.WidgetDiv.isVisible() || Blockly.DropDownDiv.isVisible();
+    const noteWidget = () => {
+        if (isWidgetOpen()) {
+            widgetSeenAt = performance.now();
+        }
+    };
+    const onDialogScroll = () => {
+        noteWidget();
+        if (performance.now() - widgetSeenAt < 500) {
+            dialog.scrollTop = stableTop;
+        } else {
+            stableTop = dialog.scrollTop;
+        }
+    };
+    if (dialog) {
+        dialog.addEventListener("pointerdown", noteWidget, true);
+        dialog.addEventListener("keydown", noteWidget, true);
+        dialog.addEventListener("scroll", onDialogScroll);
+    }
+
     const resizeObserver = new ResizeObserver(() => Blockly.svgResize(workspace));
     resizeObserver.observe(container);
     mounted = {
@@ -301,6 +410,9 @@ export async function mountBlocksEditor(root) {
             clearTimeout(timer);
             resizeObserver.disconnect();
             dialog?.removeEventListener("cancel", onCancel);
+            dialog?.removeEventListener("pointerdown", noteWidget, true);
+            dialog?.removeEventListener("keydown", noteWidget, true);
+            dialog?.removeEventListener("scroll", onDialogScroll);
             workspace.dispose();
             mounted = null;
         },

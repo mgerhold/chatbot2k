@@ -3,7 +3,9 @@ from line numbers) for everything that has blocks, raw code blocks keep everythi
 palette is generated from the typed signatures of the built-in functions."""
 
 import json
+import re
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Final
 from typing import Optional
 
@@ -15,14 +17,18 @@ from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.routes import admin
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
+from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_DESCRIPTIONS
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.visual_scripts.blocks_to_code import blocks_to_code
 from chatbot2k.visual_scripts.code_to_blocks import NotConvertibleError
 from chatbot2k.visual_scripts.code_to_blocks import code_to_blocks
 from chatbot2k.visual_scripts.palette import FUNCTION_BLOCKS
+from chatbot2k.visual_scripts.palette import README_URL
 from chatbot2k.visual_scripts.palette import Json
 from chatbot2k.visual_scripts.palette import block_definitions
+from chatbot2k.visual_scripts.palette import palette
+from chatbot2k.visual_scripts.palette import readme_anchor
 from chatbot2k.visual_scripts.palette import toolbox
 from test.test_script_examples import _EXAMPLES  # type: ignore[reportPrivateUsage]
 
@@ -252,6 +258,27 @@ def test_the_palette_has_blocks_for_every_typed_built_in() -> None:
     assert toolbox_types - {"cb_if"} <= set(types)
     # Including the shadow blocks in their inputs.
     assert {str(block["type"]) for block in _blocks(toolbox())} - {"cb_if"} <= set(types)
+
+
+def test_every_block_has_help_and_shows_its_types() -> None:
+    assert set(BUILTIN_DESCRIPTIONS) == set(BUILTIN_SIGNATURES)
+    readme: Final = Path(__file__).resolve().parents[2].joinpath("README.md").read_text(encoding="utf-8")
+    anchors: Final = {readme_anchor(heading) for heading in re.findall(r"^#+ (.+)$", readme, flags=re.MULTILINE)}
+    definitions: Final = [definition for definition in block_definitions() if isinstance(definition, dict)]
+    if_block: Final = palette()["ifBlock"]
+    assert isinstance(if_block, dict)
+    for definition in [*definitions, if_block]:
+        help_url = str(definition["helpUrl"])
+        assert help_url.startswith(f"{README_URL}#")
+        assert help_url.removeprefix(f"{README_URL}#") in anchors, help_url
+    tooltips: Final = {str(definition["type"]): str(definition["tooltip"]) for definition in definitions}
+    assert tooltips["fn_tts_say"].splitlines() == [
+        "tts.say(text: string, language: string = detected) → string",
+        BUILTIN_DESCRIPTIONS["tts_say"],
+    ]
+    assert tooltips["fn_chat_send_stmt"].startswith("chat.send(text: string) → nothing\n")
+    assert tooltips["fn_tts_say_stmt"].endswith("As a statement: the result is discarded.")
+    assert tooltips["cb_compare"].endswith("two values of the same type → bool")
 
 
 def _toolbox_entries(value: Json) -> Iterator[dict[str, Json]]:
