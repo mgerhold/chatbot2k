@@ -479,6 +479,19 @@ export async function mountBlocksEditor(root) {
         event.preventDefault();
         flush().then(() => event.detail.issueRequest(true));
     });
+    // Saving sends the blocks too, if they stand for the code: the server keeps where they are (the stacks, the
+    // collapsed blocks) for the next time they are opened.
+    form?.addEventListener("htmx:configRequest", (event) => {
+        if (event.detail.elt !== form || syncedCode === null || source.value !== syncedCode) {
+            return;
+        }
+        const state = JSON.stringify(Blockly.serialization.workspaces.save(workspace));
+        if (event.detail.formData) {
+            event.detail.formData.set("blocks_layout", state);
+        } else {
+            event.detail.parameters.blocks_layout = state;
+        }
+    });
 
     const resizeObserver = new ResizeObserver(() => Blockly.svgResize(workspace));
     resizeObserver.observe(container);
@@ -497,7 +510,10 @@ export async function mountBlocksEditor(root) {
             if (source.value === syncedCode) {
                 return null;
             }
-            const { ok, data } = await postForm(fromCodeUrl, { source_code: source.value });
+            const { ok, data } = await postForm(fromCodeUrl, {
+                source_code: source.value,
+                layout: root.dataset.blocksLayout ?? "",
+            });
             if (!ok) {
                 return data.error ?? "The code couldn't be opened as blocks.";
             }

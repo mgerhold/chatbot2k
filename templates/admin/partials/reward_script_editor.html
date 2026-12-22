@@ -20,7 +20,8 @@
 
     <div class="script-editor-body">
         {{ script_code_editor("reward-script", form.source_code, error=errors.get("source"), trigger="reward",
-                              help_id="reward-script-source-help", view=script_editor_view | default("code")) }}
+                              help_id="reward-script-source-help", view=script_editor_view | default("code"),
+                              blocks_layout=blocks_layout | default(none)) }}
 
         <aside class="script-editor-side" aria-label="Reward settings and test">
             <p class="text-fg-secondary">

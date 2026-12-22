@@ -57,6 +57,8 @@ from chatbot2k.routes.admin_reward_scripts import get_reward_script_service
 from chatbot2k.routes.admin_reward_scripts import is_channel_connected
 from chatbot2k.routes.admin_reward_scripts import redemption_cards
 from chatbot2k.routes.admin_reward_scripts import reward_cards
+from chatbot2k.routes.script_editor_page import form_blocks_layout
+from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
 from chatbot2k.routes.script_editor_page import saved_and_redirected
 from chatbot2k.routes.script_editor_page import script_editor_page
@@ -71,13 +73,7 @@ from chatbot2k.types.template_contexts import CommandScriptCard
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import EventScriptCard
 from chatbot2k.types.template_contexts import ScriptFilterTab
-from chatbot2k.utils.htmx import CHANGES_SAVED_EVENT
-from chatbot2k.utils.htmx import Toast
-from chatbot2k.utils.htmx import ToastKind
 from chatbot2k.utils.htmx import is_htmx_request
-from chatbot2k.utils.htmx import redirect_with_toast
-from chatbot2k.utils.htmx import trigger_event
-from chatbot2k.utils.htmx import trigger_toast
 
 router: Final = APIRouter()
 
@@ -242,12 +238,16 @@ def _command_editor_errors(
     script_name: Optional[str],
     form: CommandScriptForm,
     errors: dict[str, str],
+    blocks_layout: Optional[str],
 ) -> Response:
     """The editor's form again, with the user's input and inline errors (422); swapped into the page."""
     return templates.TemplateResponse(
         request=request,
         name=_COMMAND_EDITOR_TEMPLATE,
-        context=_command_editor_context(script_name=script_name, form=form, errors=errors),
+        context={
+            **_command_editor_context(script_name=script_name, form=form, errors=errors),
+            "blocks_layout": blocks_layout,
+        },
         status_code=422,
     )
 
@@ -317,6 +317,7 @@ async def command_script_editor(
         editor_context=_command_editor_context(
             script_name=name, form=CommandScriptForm.of(script, command), compile_error=script.compile_error
         ),
+        blocks_layout=script.blocks_layout,
     )
 
 
@@ -328,6 +329,7 @@ async def add_command_script(
     command: _Text = "",
     source_code: _Text = "",
     is_code_public: _Checkbox = None,
+    blocks_layout: _Text = "",
 ) -> Response:
     """Adds the script; the editor goes on with the new script's page."""
     form: Final = _form(command, source_code, is_code_public)
@@ -336,7 +338,15 @@ async def add_command_script(
     except CommandScriptError as e:
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return _command_editor_errors(request, templates, script_name=None, form=form, errors=e.errors)
+        return _command_editor_errors(
+            request,
+            templates,
+            script_name=None,
+            form=form,
+            errors=e.errors,
+            blocks_layout=form_blocks_layout(app_state, None, form.source_code, blocks_layout),
+        )
+    save_blocks_layout(app_state, added, form.source_code, blocks_layout)
     # The script is named after its command.
     url: Final = command_script_editor_url(request, added)
     if not is_htmx_request(request):
@@ -352,6 +362,7 @@ async def update_command_script(
     name: _Text = "",
     source_code: _Text = "",
     is_code_public: _Checkbox = None,
+    blocks_layout: _Text = "",
 ) -> Response:
     """Saves the script; the page stays as it is."""
     command: Final = _command(app_state, name)
@@ -361,7 +372,15 @@ async def update_command_script(
     except CommandScriptError as e:
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return _command_editor_errors(request, templates, script_name=name, form=form, errors=e.errors)
+        return _command_editor_errors(
+            request,
+            templates,
+            script_name=name,
+            form=form,
+            errors=e.errors,
+            blocks_layout=form_blocks_layout(app_state, name, form.source_code, blocks_layout),
+        )
+    save_blocks_layout(app_state, name, form.source_code, blocks_layout)
     if not is_htmx_request(request):
         return RedirectResponse(command_script_editor_url(request, name), status_code=303)
     return saved(f"!{command} saved.")
@@ -446,6 +465,7 @@ def _event_editor_page(
     script_name: Optional[str],
     form: EventScriptForm,
     compile_error: Optional[str] = None,
+    blocks_layout: Optional[str] = None,
 ) -> Response:
     """The page of the event script editor (#436): adding (`script_name=None`) or editing.
     `compile_error`: why the script is disabled (`Script.compile_error`)."""
@@ -457,6 +477,7 @@ def _event_editor_page(
         page_title=f"Edit {script_name}" if script_name is not None else "Add event script",
         editor_template=_EVENT_EDITOR_TEMPLATE,
         editor_context=_event_editor_context(script_name=script_name, form=form, compile_error=compile_error),
+        blocks_layout=blocks_layout,
     )
 
 
@@ -467,12 +488,16 @@ def _event_editor_errors(
     script_name: Optional[str],
     form: EventScriptForm,
     errors: dict[str, str],
+    blocks_layout: Optional[str],
 ) -> Response:
     """The editor's form again, with the user's input and inline errors (422); swapped into the page."""
     return templates.TemplateResponse(
         request=request,
         name=_EVENT_EDITOR_TEMPLATE,
-        context=_event_editor_context(script_name=script_name, form=form, errors=errors),
+        context={
+            **_event_editor_context(script_name=script_name, form=form, errors=errors),
+            "blocks_layout": blocks_layout,
+        },
         status_code=422,
     )
 
@@ -561,6 +586,7 @@ async def event_script_editor(
         script_name=name,
         form=EventScriptForm.of(script, kinds),
         compile_error=script.compile_error,
+        blocks_layout=script.blocks_layout,
     )
 
 
@@ -572,6 +598,7 @@ async def add_event_script(
     name: _Text = "",
     event_kinds: _Choices = [],  # noqa: B006 (FastAPI copies the default)
     source_code: _Text = "",
+    blocks_layout: _Text = "",
 ) -> Response:
     """Adds the script; the editor goes on with the new script's page."""
     form: Final = _event_form(name, event_kinds, source_code)
@@ -580,14 +607,18 @@ async def add_event_script(
     except EventScriptError as e:
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return _event_editor_errors(request, templates, script_name=None, form=form, errors=e.errors)
+        return _event_editor_errors(
+            request,
+            templates,
+            script_name=None,
+            form=form,
+            errors=e.errors,
+            blocks_layout=form_blocks_layout(app_state, None, form.source_code, blocks_layout),
+        )
+    save_blocks_layout(app_state, added, form.source_code, blocks_layout)
     if not is_htmx_request(request):
         return RedirectResponse(event_script_editor_url(request, added), status_code=303)
-    response: Final = Response(status_code=204)
-    trigger_event(response, CHANGES_SAVED_EVENT)
-    return redirect_with_toast(
-        response, event_script_editor_url(request, added), Toast(kind=ToastKind.SUCCESS, message=f"{added} added.")
-    )
+    return saved_and_redirected(event_script_editor_url(request, added), f"{added} added.")
 
 
 @router.post("/scripts/event/update", name="update_event_script")
@@ -598,6 +629,7 @@ async def update_event_script(
     name: _Text = "",
     event_kinds: _Choices = [],  # noqa: B006 (FastAPI copies the default)
     source_code: _Text = "",
+    blocks_layout: _Text = "",
 ) -> Response:
     """Saves the script; the page stays as it is (no swap, so the block editor keeps its view)."""
     _event_kinds(app_state, name)
@@ -607,12 +639,18 @@ async def update_event_script(
     except EventScriptError as e:
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return _event_editor_errors(request, templates, script_name=name, form=form, errors=e.errors)
+        return _event_editor_errors(
+            request,
+            templates,
+            script_name=name,
+            form=form,
+            errors=e.errors,
+            blocks_layout=form_blocks_layout(app_state, name, form.source_code, blocks_layout),
+        )
+    save_blocks_layout(app_state, name, form.source_code, blocks_layout)
     if not is_htmx_request(request):
         return RedirectResponse(event_script_editor_url(request, name), status_code=303)
-    response: Final = Response(status_code=204)
-    trigger_event(response, CHANGES_SAVED_EVENT)
-    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"{name} saved."))
+    return saved(f"{name} saved.")
 
 
 @router.post("/scripts/event/delete", name="delete_event_script")
@@ -626,11 +664,7 @@ async def delete_event_script(
     event_script_editing.delete(app_state, name)
     if not is_htmx_request(request):
         return RedirectResponse(_event_scripts_url(request), status_code=303)
-    response: Final = Response(status_code=204)
-    trigger_event(response, CHANGES_SAVED_EVENT)
-    return redirect_with_toast(
-        response, _event_scripts_url(request), Toast(kind=ToastKind.SUCCESS, message=f"{name} deleted.")
-    )
+    return saved_and_redirected(_event_scripts_url(request), f"{name} deleted.")
 
 
 @router.get("/scripts/event/test-fields", name="event_script_test_fields")

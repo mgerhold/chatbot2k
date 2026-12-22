@@ -26,6 +26,7 @@ from chatbot2k.types.user_info import UserInfo
 from chatbot2k.visual_scripts.blocks_to_code import blocks_to_code
 from chatbot2k.visual_scripts.code_to_blocks import NotConvertibleError
 from chatbot2k.visual_scripts.code_to_blocks import code_to_blocks
+from chatbot2k.visual_scripts.layout import apply_layout
 from chatbot2k.visual_scripts.palette import palette
 
 router: Final = APIRouter()
@@ -62,13 +63,16 @@ async def visual_script_view(
 
 
 @router.post("/scripts/blocks/from-code", name="visual_script_from_code")
-async def visual_script_from_code(source_code: Annotated[str, Form()] = "") -> JSONResponse:
-    """The code as blocks, or (422) why it can't be opened as blocks."""
+async def visual_script_from_code(
+    source_code: Annotated[str, Form()] = "", layout: Annotated[str, Form()] = ""
+) -> JSONResponse:
+    """The code as blocks, laid out as the script's stored `layout` says (if it belongs to this code); or (422) why
+    the code can't be opened as blocks."""
     try:
         workspace: Final = code_to_blocks(source_code.replace("\r\n", "\n"))
     except NotConvertibleError as e:
         return JSONResponse({"error": str(e)}, status_code=422)
-    return JSONResponse({"workspace": workspace})
+    return JSONResponse({"workspace": apply_layout(workspace, layout) if layout else workspace})
 
 
 @router.post("/scripts/blocks/to-code", name="visual_script_to_code")

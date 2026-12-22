@@ -21,7 +21,8 @@
 
     <div class="script-editor-body">
         {{ script_code_editor("event-script", form.source_code, error=errors.get("source"), trigger="event",
-                              help_id="event-script-source-help", view=script_editor_view | default("code")) }}
+                              help_id="event-script-source-help", view=script_editor_view | default("code"),
+                              blocks_layout=blocks_layout | default(none)) }}
 
         <aside class="script-editor-side" aria-label="Script settings and test">
             {%- if editing %}
