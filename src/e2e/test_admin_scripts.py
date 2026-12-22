@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
+from e2e.helpers import expect_htmx_settled
 from e2e.server import E2EAppState
 
 _COUNTER: Final = "STORE count = 0;\ncount = count + 1;\nPRINT 'Count: ';\nPRINT count;"
@@ -165,6 +166,7 @@ def test_an_event_script_is_tested_with_a_fake_event(page: Page, data: E2EData, 
     # The test starts with the script's event, and shows only its fields.
     expect(test.get_by_label("Event")).to_have_value("cheer")
     expect(test.get_by_label("Bits")).to_have_value("100")
+    expect_htmx_settled(page)  # The editor was just swapped in: the select only asks for the fields after that.
     test.get_by_label("Event").select_option("raid")
     expect(test.get_by_label("Raiders")).to_have_value("25")
     expect(test.get_by_label("Bits")).to_have_count(0)

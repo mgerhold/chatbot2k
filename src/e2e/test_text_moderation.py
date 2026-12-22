@@ -16,6 +16,7 @@ from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.redemptions import RedemptionStatus
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
+from e2e.helpers import expect_htmx_settled
 from e2e.server import E2EAppState
 
 
@@ -51,6 +52,7 @@ def test_import_try_and_manage_terms(page: Page, data: E2EData) -> None:
     term = page.get_by_test_id("moderation-term")
     expect(term).to_have_count(1)
     expect(term).to_have_attribute("data-action", "review")
+    expect_htmx_settled(page)  # The search just swapped the list in: its selects only save after that.
     term.get_by_label("Action").select_option(label="Block")
     expect(page.get_by_role("status").filter(has_text="“Spoiler” saved.")).to_be_visible()
     assert any((row.term, row.action) == ("Spoiler", "block") for row in data.database.get_moderation_terms())
