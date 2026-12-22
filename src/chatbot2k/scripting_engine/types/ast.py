@@ -19,6 +19,7 @@ from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.expressions import Expression
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.scripting_engine.types.statements import Statement
+from chatbot2k.scripting_engine.types.statements import execute_statements
 from chatbot2k.scripting_engine.types.statements import is_not_empty
 from chatbot2k.scripting_engine.types.value import StringValue
 from chatbot2k.scripting_engine.types.value import Value
@@ -28,8 +29,9 @@ logger: Final = logging.getLogger(__name__)
 # The version of the language that the parser writes into every AST (`Script.language_version`). It goes up whenever the
 # AST changes; saved scripts with an older version are compiled again from their source code at startup (see
 # `chatbot2k.script_versions`). The source code is the truth, the saved AST only a cache.
-# 1: before language v2. 2: call statements, bare and namespaced calls of built-in functions (#329).
-CURRENT_LANGUAGE_VERSION: Final = 2
+# 1: before language v2. 2: call statements, bare and namespaced calls of built-in functions (#329). 3: IF, WHILE,
+# BREAK and CONTINUE (#330).
+CURRENT_LANGUAGE_VERSION: Final = 3
 
 
 @final
@@ -96,7 +98,6 @@ class Script(BaseModel):
             parameter.name: StringValue(value=argument_value)
             for parameter, argument_value in zip(self.parameters, arguments, strict=True)
         }
-        output: Optional[str] = None
 
         execution_context: Final = ExecutionContext(
             app_state=app_state,
@@ -107,15 +108,8 @@ class Script(BaseModel):
             call_script=call_script,
             environment=environment,
         )
-        trace: Final = environment.trace
-        budget: Final = environment.budget
-        with budget.call():
-            for statement in self.statements:
-                if trace is not None:
-                    trace.record(self.name, statement.line)
-                await budget.step()
-                if (result := await statement.execute(execution_context)) is not None:
-                    output = result if output is None else f"{output}{result}"
+        with environment.budget.call():
+            output = await execute_statements(self.statements, execution_context)
         environment.persistent_store.store_values(execution_context.stores)
         return output
 

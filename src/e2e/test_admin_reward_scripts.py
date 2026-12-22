@@ -49,7 +49,7 @@ def test_add_edit_and_delete(page: Page, data: E2EData, e2e_state: E2EAppState) 
     page.get_by_role("button", name="Add reward").first.click()
     sheet = page.get_by_role("dialog", name="Add reward")
     # New rewards start with an example script.
-    expect(sheet.get_by_label("Script", exact=True)).to_have_value(re.compile("tts_say"))
+    expect(sheet.get_by_label("Script", exact=True)).to_have_value(re.compile(r"tts\.say"))
     sheet.get_by_label("Title").fill("Hydrate!")
     sheet.get_by_label("Cost (channel points)").fill("100")
     sheet.get_by_label("Script", exact=True).fill("PRINT 'hello';")

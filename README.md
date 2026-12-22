@@ -278,7 +278,7 @@ Each script can contain:
 1. **PERMISSION declaration** (optional) – Who may run the script from chat (see [Scripts and Triggers](#scripts-and-triggers))
 2. **STORE declarations** (optional) – Persistent variables saved in the database
 3. **PARAMS declarations** (optional) – Parameters users provide when invoking the command
-4. **Statements** – The actual code (variable definitions, assignments, prints, etc.)
+4. **Statements** – The actual code (variable definitions, assignments, calls, prints, `IF`, `WHILE`)
 
 ### Data Types
 
@@ -297,10 +297,14 @@ The language supports the following data types:
 ### Reserved Keywords
 
 ```
-and     as      bool    false   fold    for     if      join
-LET     list    not     number  or      PARAMS  PERMISSION      PRINT
-sort    split   string  STORE   true    with    yeet
+and     as      bool    BREAK   CONTINUE        ELSE    false   fold
+for     IF      if      join    LET     list    not     number
+or      PARAMS  PERMISSION      PRINT   sort    split   string
+STORE   true    WHILE   with    yeet
 ```
+
+The statement keywords (`LET`, `PRINT`, `IF`, `ELSE`, `WHILE`, ...) are uppercase; the lowercase `if` belongs to list
+comprehensions.
 
 ### Identifiers
 
@@ -425,6 +429,50 @@ chat.send('Hello!');          // the same, by its namespaced name
 
 Only calls can be statements: `1 + 2;` or `x == 3;` are errors ("did you forget PRINT or `=`?"), and so is `'a'() + 'b'();`
 (the outermost operation must be the call).
+
+#### IF and WHILE
+
+`IF` runs a block when its condition is `true`; `ELSE IF` and `ELSE` add further branches. `WHILE` runs its block
+again and again as long as its condition is `true`. Conditions must be `bool` (write `count > 0`, not `count`), and the
+braces are required, even around a single statement. There is no `;` after the closing brace.
+
+```
+STORE secret = 7;
+PARAMS input;
+LET guess = $input;
+IF guess == secret {
+    PRINT 'Correct!';
+} ELSE IF guess < secret {
+    PRINT 'Too low.';
+} ELSE {
+    PRINT 'Too high.';
+}
+```
+
+Inside a `WHILE`, `BREAK` leaves the loop and `CONTINUE` goes on with the next check of the condition. Both belong to
+the innermost `WHILE`; using them outside of one is an error when saving.
+
+```
+LET countdown = 5;
+WHILE true {
+    countdown = countdown - 1;
+    IF countdown == 2 {
+        CONTINUE;
+    }
+    IF countdown == 0 {
+        BREAK;
+    }
+    PRINT #countdown + ' ';
+}
+PRINT 'Go!';
+```
+
+Output: `4 3 1 Go!`
+
+Variables defined with `LET` inside a block exist only until the end of that block. Like everywhere else, a name can't
+be defined twice: a variable inside a block can't have the name of a variable outside it. Assignments to variables from
+outside the block stay after it. Every check of a `WHILE` condition counts as a step (see [Limits](#limits)), so an
+endless loop stops with an error.
 
 #### PRINT Statement
 
@@ -640,7 +688,7 @@ There are three ways to call a built-in function:
 | quoted | `'length'(names)`, `'chat_send'('hi')` | always a `string` (the form from before; still works) |
 
 The bare and namespaced forms are checked when the script is saved: the number and the types of the arguments must
-fit, and functions without a result (`chat.send`, `redeem.fulfill`, `redeem.refund`) can only be called as a
+fit, and functions without a result (`chat.send`, `redeem.fulfill`, `redeem.refund`, `sound.play`) can only be called as a
 [statement](#call-statements). The quoted form returns the result as text and checks the arguments when the script
 runs, as before. A variable with the name of a function hides the bare function (calling a variable calls the
 function or script whose name it holds, e.g. `LET f = '!greet'; f('Bob')`); the namespaced name still works.
@@ -656,6 +704,8 @@ The functions that use the world outside the script also have a namespaced name;
 | `redeem.user`, `redeem.user_login`, `redeem.input`, `redeem.input_raw`, `redeem.reward` | `redeem_user`, ... |
 | `redeem.cost` (a `number`) | `redeem_cost` |
 | `redeem.fulfill`, `redeem.refund` | `redeem_fulfill`, `redeem_refund` |
+| `overlay.show` (a handle), `overlay.hide`, `overlay.wait`, `overlay.persist`, `overlay.connected` (`bool`s) | `overlay_show`, ... |
+| `sound.play` | `sound_play` |
 
 The quoted form only knows the flat names (`'chat.send'(...)` would call a script of that name).
 
@@ -724,6 +774,11 @@ at the top with a sparkle), `banner` (along the bottom edge), `toast` (top right
 Stage page shows them with their durations and lets you try them. The animations are `fade`, `pop`, `shake`, `none`
 and `slide-in`/`slide-out` (from or to the left; also `-left`, `-right`, `-top`, `-bottom`, e.g. `slide-in-top`).
 
+Each function also has a namespaced name (`overlay.show`, `overlay.hide`, `overlay.wait`, `overlay.persist`,
+`overlay.connected`, `sound.play`; see [Built-in Functions](#built-in-functions)). Called bare or namespaced,
+`overlay.hide`, `overlay.wait`, `overlay.persist` and `overlay.connected` return a `bool`, and `sound.play` returns
+nothing.
+
 - **`'overlay_show'(template)`**, **`(template, text)`**, **`(template, text, animation)`**,
   **`(template, text, animation, layer)`** – Shows an element and returns its **handle** right away (without waiting
   for the animation). The text replaces `{text}` in the template. Without an animation (or with `''`), it enters with
@@ -741,9 +796,9 @@ and `slide-in`/`slide-out` (from or to the left; also `-left`, `-right`, `-top`,
 
 ```
 // An event script for follows
-LET card = 'overlay_show'('alert', 'Thanks for the follow, ' + 'event_user'() + '!');
-PRINT 'sound_play'('chime');
-LET shown = 'overlay_wait'(card);   // the alert's 5 seconds; it leaves when the script ends
+LET card = overlay.show('alert', 'Thanks for the follow, ' + event_user() + '!');
+sound.play('chime');
+overlay.wait(card);   // the alert's 5 seconds; it leaves when the script ends
 ```
 
 In test runs, the result lists what would show and play, without waiting; fake events run on stream and replays
@@ -811,9 +866,9 @@ another trigger that calls one of them fails. `'tts_say'` is also available in
 - **`redeem.fulfill()`** – Marks the redemption as fulfilled. Returns nothing (`''` when quoted).
 - **`redeem.refund(reason)`** – Refunds the channel points. Returns nothing (`''` when quoted).
 
-A reward script must call `'redeem_fulfill'()` or `'redeem_refund'(reason)` **exactly once on every path**. This is
-checked when the script is saved, so these calls can't be inside `for`, `fold` or `sort`, and must be written with
-their literal name. Scripts called by a reward script (and code run with `!`) can't call them, but can use the other
+A reward script must call `redeem.fulfill()` or `redeem.refund(reason)` (in any of their forms) **exactly once on
+every path**: in an `IF`, either both branches decide or neither does. This is checked when the script is saved, so
+these calls can't be inside `WHILE`, `for`, `fold` or `sort`, and must be written with their literal name. Scripts called by a reward script (and code run with `!`) can't call them, but can use the other
 functions above. Waiting for `'tts_say'` doesn't count against the script timeout.
 
 New rewards start with this script and the description "Your text is read out by a computer voice.": reading the
@@ -821,22 +876,28 @@ viewer's name first makes clear who wrote the text and that a computer voice rea
 asks for that).
 
 ```
-LET language = 'text_language'('redeem_input'());
+LET language = text.language(redeem.input());
 LET says = language == 'de' ? ' sagt: ' : ' says: ';
-LET result = 'tts_say'('redeem_user'() + says + 'redeem_input'(), language);
-PRINT result == 'played'
-    ? 'redeem_fulfill'()
-    : 'redeem_refund'('Sorry, that did not work (' + result + ').');
+LET result = tts.say(redeem.user() + says + redeem.input(), language);
+IF result == 'played' {
+    redeem.fulfill();
+} ELSE {
+    redeem.refund('Sorry, that did not work (' + result + ').');
+}
 ```
 
 A script that builds its own text can ask a moderator when the check isn't sure:
 
 ```
-LET text = 'Today\'s question: ' + 'redeem_input'();
-LET verdict = 'text_check'(text);
-LET decision = verdict == 'uncertain' ? 'moderator_review'(text) : verdict;
-PRINT decision == 'allowed' ? 'chat_send'(text) : '';
-PRINT decision == 'allowed' ? 'redeem_fulfill'() : 'redeem_refund'('Not allowed (' + decision + ').');
+LET question = 'Today\'s question: ' + redeem.input();
+LET verdict = text.check(question);
+LET decision = verdict == 'uncertain' ? text.review(question) : verdict;
+IF decision == 'allowed' {
+    chat.send(question);
+    redeem.fulfill();
+} ELSE {
+    redeem.refund('Not allowed (' + decision + ').');
+}
 ```
 
 **Testing.** The editor's **Test** section redeems the reward as a viewer would, with the script in the editor (saved or
@@ -936,7 +997,7 @@ Many scripts can run at the same time without slowing down the rest of the bot (
   `'tts_say'` to be played, or for a moderator) has its own limit of 15 minutes.
 - **Steps** (General Settings, default 200,000): a script run, together with the scripts it calls and the code it runs
   with `!`, may take this many steps. A step is a statement, an iteration of a list comprehension or `fold`, a
-  comparison of `sort` with a custom comparison, an element of a list that a range, `+` on lists or the default `sort`
+  comparison of `sort` with a custom comparison, a check of a `WHILE` condition, an element of a list that a range, `+` on lists or the default `sort`
   creates, and the statements of called scripts. A script that takes more steps (e.g. a very large list) stops with an
   error. Unlike the time limit, the number of steps doesn't depend on how busy the bot is.
 - **Call depth:** scripts may call each other (or run code with `!`) at most 32 levels deep, so that an endless

@@ -71,12 +71,14 @@ _RECENT_REDEMPTIONS: Final = 20
 
 # A starting point for new reward scripts: reads the viewer's text out after their name (so it's clear who wrote it, and
 # that a computer voice reads it), in the text's language, and refunds if that didn't work.
-NEW_REWARD_SCRIPT_SOURCE: Final = """LET language = 'text_language'('redeem_input'());
+NEW_REWARD_SCRIPT_SOURCE: Final = """LET language = text.language(redeem.input());
 LET says = language == 'de' ? ' sagt: ' : ' says: ';
-LET result = 'tts_say'('redeem_user'() + says + 'redeem_input'(), language);
-PRINT result == 'played'
-    ? 'redeem_fulfill'()
-    : 'redeem_refund'('Sorry, that did not work (' + result + ').');"""
+LET result = tts.say(redeem.user() + says + redeem.input(), language);
+IF result == 'played' {
+    redeem.fulfill();
+} ELSE {
+    redeem.refund('Sorry, that did not work (' + result + ').');
+}"""
 # Who redeems in a fake redeem, unless the broadcaster enters someone.
 DEFAULT_FAKE_USER: Final = "TestViewer"
 # The description of new rewards: viewers should know that a computer voice reads their text.

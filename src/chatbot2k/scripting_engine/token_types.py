@@ -31,12 +31,20 @@ class TokenType(Enum):
     LEFT_SQUARE_BRACKET = auto()
     RIGHT_SQUARE_BRACKET = auto()
     DOT = auto()
+    LEFT_CURLY_BRACKET = auto()
+    RIGHT_CURLY_BRACKET = auto()
 
     PERMISSION = auto()
     STORE = auto()
     PARAMS = auto()
     PRINT = auto()
     LET = auto()
+    # The uppercase `IF` of blocks (#330); the lowercase `if` of list comprehensions is `IF`.
+    IF_BLOCK = auto()
+    ELSE = auto()
+    WHILE = auto()
+    BREAK = auto()
+    CONTINUE = auto()
 
     IDENTIFIER = auto()
     STRING_LITERAL = auto()

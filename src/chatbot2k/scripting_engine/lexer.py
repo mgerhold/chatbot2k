@@ -13,6 +13,11 @@ _BUILTIN_KEYWORDS = {
     "PARAMS": TokenType.PARAMS,
     "PRINT": TokenType.PRINT,
     "LET": TokenType.LET,
+    "IF": TokenType.IF_BLOCK,
+    "ELSE": TokenType.ELSE,
+    "WHILE": TokenType.WHILE,
+    "BREAK": TokenType.BREAK,
+    "CONTINUE": TokenType.CONTINUE,
     "true": TokenType.BOOL_LITERAL,
     "false": TokenType.BOOL_LITERAL,
     "and": TokenType.AND,
@@ -48,6 +53,8 @@ _SINGLE_CHAR_TOKENS = {
     ")": TokenType.RIGHT_PARENTHESIS,
     "[": TokenType.LEFT_SQUARE_BRACKET,
     "]": TokenType.RIGHT_SQUARE_BRACKET,
+    "{": TokenType.LEFT_CURLY_BRACKET,
+    "}": TokenType.RIGHT_CURLY_BRACKET,
     "#": TokenType.HASH,
 }
 

@@ -1,5 +1,6 @@
 from abc import ABC
 from abc import abstractmethod
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import Annotated
 from typing import Final
@@ -20,6 +21,7 @@ from chatbot2k.scripting_engine.types.expressions import Expression
 from chatbot2k.scripting_engine.types.expressions import ParameterIdentifierExpression
 from chatbot2k.scripting_engine.types.expressions import StoreIdentifierExpression
 from chatbot2k.scripting_engine.types.expressions import VariableIdentifierExpression
+from chatbot2k.scripting_engine.types.value import BoolValue
 
 
 class BaseStatement(BaseModel, ABC):
@@ -40,6 +42,10 @@ class StatementKind(StrEnum):
     ASSIGNMENT = "assignment"
     VARIABLE_DEFINITION = "variable_definition"
     CALL = "call"
+    IF = "if"
+    WHILE = "while"
+    BREAK = "break"
+    CONTINUE = "continue"
 
 
 @final
@@ -155,6 +161,142 @@ class CallStatement(BaseStatement):
         return None
 
 
+@final
+class IfStatement(BaseStatement):
+    """`IF condition { ... } ELSE IF condition { ... } ELSE { ... }` (#330). An `ELSE IF` is an `IF` statement as the
+    only statement of the `else_body`."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal[StatementKind.IF] = StatementKind.IF
+    condition: Expression
+    then_body: "list[Statement]"
+    # `None` without `ELSE`.
+    else_body: "Optional[list[Statement]]" = None
+
+    @override
+    async def execute(self, context: ExecutionContext) -> Optional[str]:
+        if await _evaluate_condition(self.condition, "IF", context):
+            return await execute_block(self.then_body, context)
+        if self.else_body is None:
+            return None
+        return await execute_block(self.else_body, context)
+
+
+@final
+class WhileStatement(BaseStatement):
+    """`WHILE condition { ... }` (#330): runs the body as long as the condition is true. Every evaluation of the
+    condition counts as a step, so an endless loop ends with the step budget (or the time limit)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal[StatementKind.WHILE] = StatementKind.WHILE
+    condition: Expression
+    body: "list[Statement]"
+
+    @override
+    async def execute(self, context: ExecutionContext) -> Optional[str]:
+        output: Optional[str] = None
+        while True:
+            await context.environment.budget.step()
+            if not await _evaluate_condition(self.condition, "WHILE", context):
+                return output
+            try:
+                result = await execute_block(self.body, context)
+            except _Break as signal:
+                return _joined(output, signal.output)
+            except _Continue as signal:
+                result = signal.output
+            output = _joined(output, result)
+
+
+@final
+class BreakStatement(BaseStatement):
+    """`BREAK;` (#330): ends the innermost `WHILE` (the parser only allows it inside one)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal[StatementKind.BREAK] = StatementKind.BREAK
+
+    @override
+    async def execute(self, context: ExecutionContext) -> Optional[str]:
+        raise _Break()
+
+
+@final
+class ContinueStatement(BaseStatement):
+    """`CONTINUE;` (#330): goes on with the next evaluation of the innermost `WHILE`'s condition."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal[StatementKind.CONTINUE] = StatementKind.CONTINUE
+
+    @override
+    async def execute(self, context: ExecutionContext) -> Optional[str]:
+        raise _Continue()
+
+
+class _LoopSignal(Exception):
+    """Raised by `BREAK` and `CONTINUE` up to their `WHILE`. Carries the output printed on the way (in the blocks that
+    the signal leaves early)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.output: Optional[str] = None
+
+
+@final
+class _Break(_LoopSignal): ...
+
+
+@final
+class _Continue(_LoopSignal): ...
+
+
+def _joined(first: Optional[str], second: Optional[str]) -> Optional[str]:
+    if first is None:
+        return second
+    if second is None:
+        return first
+    return first + second
+
+
+async def _evaluate_condition(condition: Expression, keyword: str, context: ExecutionContext) -> bool:
+    value: Final = await condition.evaluate(context)
+    if not isinstance(value, BoolValue):
+        msg: Final = f"The condition of {keyword} must be a bool, got {value.get_data_type()}."
+        raise ExecutionError(msg)
+    return value.value
+
+
+async def execute_statements(statements: "Sequence[Statement]", context: ExecutionContext) -> Optional[str]:
+    """Runs statements in order and returns what they printed (`None` if nothing). Each statement counts as a step and
+    is recorded in the trace (to tell where a script failed)."""
+    trace: Final = context.environment.trace
+    output: Optional[str] = None
+    try:
+        for statement in statements:
+            if trace is not None:
+                trace.record(context.call_stack[0], statement.line)
+            await context.environment.budget.step()
+            output = _joined(output, await statement.execute(context))
+    except _LoopSignal as signal:
+        signal.output = _joined(output, signal.output)
+        raise
+    return output
+
+
+async def execute_block(statements: "Sequence[Statement]", context: ExecutionContext) -> Optional[str]:
+    """Runs the statements of a block (#330): the variables defined in it (`LET`) end with it. Variables from outside
+    the block keep the values assigned to them."""
+    defined_before: Final = set(context.variables)
+    try:
+        return await execute_statements(statements, context)
+    finally:
+        for name in [name for name in context.variables if name not in defined_before]:
+            del context.variables[name]
+
+
 def is_not_empty[T](values: list[T]) -> list[T]:
     if not values:
         raise ValueError("List must not be empty")
@@ -162,6 +304,16 @@ def is_not_empty[T](values: list[T]) -> list[T]:
 
 
 type Statement = Annotated[
-    PrintStatement | AssignmentStatement | VariableDefinitionStatement | CallStatement,
+    PrintStatement
+    | AssignmentStatement
+    | VariableDefinitionStatement
+    | CallStatement
+    | IfStatement
+    | WhileStatement
+    | BreakStatement
+    | ContinueStatement,
     Discriminator("kind"),
 ]
+
+IfStatement.model_rebuild()
+WhileStatement.model_rebuild()

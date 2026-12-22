@@ -48,10 +48,14 @@ from chatbot2k.scripting_engine.types.expressions import UnaryOperationExpressio
 from chatbot2k.scripting_engine.types.expressions import UnaryOperator
 from chatbot2k.scripting_engine.types.expressions import VariableIdentifierExpression
 from chatbot2k.scripting_engine.types.statements import AssignmentStatement
+from chatbot2k.scripting_engine.types.statements import BreakStatement
 from chatbot2k.scripting_engine.types.statements import CallStatement
+from chatbot2k.scripting_engine.types.statements import ContinueStatement
+from chatbot2k.scripting_engine.types.statements import IfStatement
 from chatbot2k.scripting_engine.types.statements import PrintStatement
 from chatbot2k.scripting_engine.types.statements import Statement
 from chatbot2k.scripting_engine.types.statements import VariableDefinitionStatement
+from chatbot2k.scripting_engine.types.statements import WhileStatement
 
 
 class ParserError(RuntimeError): ...
@@ -117,6 +121,21 @@ class BuiltinArgumentTypeError(ParserError):
     def __init__(self, name: str, parameters: str, argument_types: list[DataType], token: Token) -> None:
         arguments: Final = ", ".join(str(argument_type) for argument_type in argument_types)
         super().__init__(f"'{name}' takes {parameters}, but got ({arguments}) at {_position(token)}.")
+
+
+@final
+class OutsideOfLoopError(ParserError):
+    def __init__(self, token: Token) -> None:
+        keyword: Final = token.source_location.lexeme
+        super().__init__(f"'{keyword}' can only be used inside 'WHILE' (at {_position(token)}).")
+
+
+@final
+class ConditionTypeError(ParserError):
+    def __init__(self, keyword: str, condition_type: DataType, token: Token) -> None:
+        super().__init__(
+            f"The condition of '{keyword}' must be a bool, got '{condition_type}' (at {_position(token)})."
+        )
 
 
 @final
@@ -362,6 +381,8 @@ class Parser:
         self._script_name: Final = script_name
         self._tokens: Final = tokens
         self._current_index = 0
+        # How many `WHILE` loops surround the statement being parsed (`BREAK` and `CONTINUE` need one).
+        self._loop_depth = 0
 
     def parse(self) -> Script:
         permission: Final = self._permission()
@@ -468,6 +489,12 @@ class Parser:
         statement: Statement
         line: Final = self._current().source_location.range.start.line
         match self._current().type:
+            case TokenType.IF_BLOCK:
+                return self._if_statement(environment).model_copy(update={"line": line})
+            case TokenType.WHILE:
+                return self._while_statement(environment).model_copy(update={"line": line})
+            case TokenType.BREAK | TokenType.CONTINUE:
+                statement = self._loop_control_statement()
             case TokenType.PRINT:
                 statement = self._print_statement(environment)
             case TokenType.IDENTIFIER if self._peek().type == TokenType.EQUALS:
@@ -480,6 +507,78 @@ class Parser:
                 raise ExpectedTokenError(self._current(), "statement")
         self._expect(TokenType.SEMICOLON, "';' after statement")
         return statement.model_copy(update={"line": line})
+
+    def _if_statement(
+        self,
+        context: _ParseContext,
+    ) -> IfStatement:
+        """`IF condition { ... }`, optionally followed by `ELSE IF condition { ... }` (an `IF` inside the `ELSE`) and
+        `ELSE { ... }`."""
+        keyword: Final = self._expect(TokenType.IF_BLOCK, "'IF'")  # This is a double-check.
+        condition: Final = self._condition(keyword, context)
+        then_body: Final = self._block(context, "IF")
+        if self._match(TokenType.ELSE) is None:
+            return IfStatement(condition=condition, then_body=then_body)
+        if self._current().type == TokenType.IF_BLOCK:
+            line: Final = self._current().source_location.range.start.line
+            else_if: Final = self._if_statement(context).model_copy(update={"line": line})
+            return IfStatement(condition=condition, then_body=then_body, else_body=[else_if])
+        return IfStatement(condition=condition, then_body=then_body, else_body=self._block(context, "ELSE"))
+
+    def _while_statement(
+        self,
+        context: _ParseContext,
+    ) -> WhileStatement:
+        keyword: Final = self._expect(TokenType.WHILE, "'WHILE'")  # This is a double-check.
+        condition: Final = self._condition(keyword, context)
+        self._loop_depth += 1
+        try:
+            body: Final = self._block(context, "WHILE")
+        finally:
+            self._loop_depth -= 1
+        return WhileStatement(condition=condition, body=body)
+
+    def _loop_control_statement(self) -> Statement:
+        """`BREAK` or `CONTINUE` (without the ';'), only inside a `WHILE`."""
+        token: Final = self._advance()
+        if self._loop_depth == 0:
+            raise OutsideOfLoopError(token)
+        return BreakStatement() if token.type == TokenType.BREAK else ContinueStatement()
+
+    def _condition(
+        self,
+        keyword: Token,
+        context: _ParseContext,
+    ) -> Expression:
+        start: Final = self._current()
+        condition: Final = self._expression(context, Precedence.UNKNOWN)
+        condition_type: Final = condition.get_data_type()
+        if not isinstance(condition_type, BoolType):
+            raise ConditionTypeError(keyword.source_location.lexeme, condition_type, start)
+        return condition
+
+    def _block(
+        self,
+        context: _ParseContext,
+        keyword: str,
+    ) -> list[Statement]:
+        """`{ statements }` (may be empty). The variables defined inside end with the block, so sibling blocks and the
+        statements after the block may define them again; inside, no name of the outside may be defined again."""
+        self._expect(
+            TokenType.LEFT_CURLY_BRACKET,
+            f"'{{' after the condition of '{keyword}'" if keyword != "ELSE" else "'{' after 'ELSE'",
+        )
+        defined_before: Final = len(context.variable_definitions)
+        statements: Final[list[Statement]] = []
+        try:
+            while self._current().type != TokenType.RIGHT_CURLY_BRACKET:
+                if self._is_at_end():
+                    raise ExpectedTokenError(self._current(), f"'}}' at the end of the block of '{keyword}'")
+                statements.append(self._statement(context))
+        finally:
+            del context.variable_definitions[defined_before:]
+        self._expect(TokenType.RIGHT_CURLY_BRACKET, "'}'")
+        return statements
 
     def _call_statement(
         self,
@@ -1301,11 +1400,18 @@ class Parser:
         TokenType.LEFT_SQUARE_BRACKET: _TableEntry(_list_literal, _subscript_operator, Precedence.CALL),
         TokenType.RIGHT_SQUARE_BRACKET: _TableEntry.unused(),
         TokenType.DOT: _TableEntry.unused(),
+        TokenType.LEFT_CURLY_BRACKET: _TableEntry.unused(),
+        TokenType.RIGHT_CURLY_BRACKET: _TableEntry.unused(),
         TokenType.PERMISSION: _TableEntry.unused(),
         TokenType.STORE: _TableEntry.unused(),
         TokenType.PARAMS: _TableEntry.unused(),
         TokenType.PRINT: _TableEntry.unused(),
         TokenType.LET: _TableEntry.unused(),
+        TokenType.IF_BLOCK: _TableEntry.unused(),
+        TokenType.ELSE: _TableEntry.unused(),
+        TokenType.WHILE: _TableEntry.unused(),
+        TokenType.BREAK: _TableEntry.unused(),
+        TokenType.CONTINUE: _TableEntry.unused(),
         TokenType.IDENTIFIER: _TableEntry(_identifier, None, Precedence.UNARY),
         TokenType.STRING_LITERAL: _TableEntry(_string_literal, None, Precedence.UNARY),
         TokenType.NUMBER_LITERAL: _TableEntry(_number_literal, None, Precedence.UNARY),

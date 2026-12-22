@@ -25,6 +25,7 @@ from chatbot2k.scripting_engine.parser import UnknownNamespaceError
 from chatbot2k.scripting_engine.runner import run_reward_script
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
+from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_NAMESPACES
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
 from chatbot2k.scripting_engine.types.builtin_signatures import NAMESPACED_BUILTINS
 from chatbot2k.scripting_engine.types.builtins import BUILTIN_FUNCTIONS
@@ -220,7 +221,12 @@ async def test_a_variable_does_not_hide_a_namespace() -> None:
 def test_every_signature_and_namespaced_name_belongs_to_a_built_in_function() -> None:
     assert set(BUILTIN_SIGNATURES) <= set(BUILTIN_FUNCTIONS)
     assert set(NAMESPACED_BUILTINS.values()) <= set(BUILTIN_SIGNATURES)
-    assert all(name.split(".")[0] in {"chat", "tts", "text", "redeem"} for name in NAMESPACED_BUILTINS)
+    assert all(name.split(".")[0] in BUILTIN_NAMESPACES for name in NAMESPACED_BUILTINS)
+
+
+def test_every_built_in_function_has_a_signature() -> None:
+    # So that every built-in function can be called bare (a new one needs a signature, too).
+    assert set(BUILTIN_FUNCTIONS) == set(BUILTIN_SIGNATURES)
 
 
 # --- Static checks ---
