@@ -117,10 +117,10 @@ class Lexer:
                 case ".":
                     start_offset = self._current_offset
                     self._advance()
-                    # Must be followed by another '.'
                     if self._current() != ".":
-                        msg = f"Unexpected character '{self._current()}' after '.'."
-                        raise LexerError(msg, self._current_source_location)
+                        # A single '.' separates a namespace from a name, e.g. `chat.send`.
+                        tokens.append(self._create_token(TokenType.DOT, start_offset))
+                        continue
                     self._advance()
                     # Range operators: ..= or ..<
                     if self._current() == "=":

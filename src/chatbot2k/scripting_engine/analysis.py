@@ -15,6 +15,7 @@ from chatbot2k.scripting_engine.types.builtins import unknown_event_field_messag
 from chatbot2k.scripting_engine.types.expressions import BinaryOperationExpression
 from chatbot2k.scripting_engine.types.expressions import BinaryOperator
 from chatbot2k.scripting_engine.types.expressions import BoolLiteralExpression
+from chatbot2k.scripting_engine.types.expressions import BuiltinCallExpression
 from chatbot2k.scripting_engine.types.expressions import CallOperationExpression
 from chatbot2k.scripting_engine.types.expressions import Expression
 from chatbot2k.scripting_engine.types.expressions import FoldExpression
@@ -33,6 +34,7 @@ from chatbot2k.scripting_engine.types.expressions import TernaryOperationExpress
 from chatbot2k.scripting_engine.types.expressions import UnaryOperationExpression
 from chatbot2k.scripting_engine.types.expressions import VariableIdentifierExpression
 from chatbot2k.scripting_engine.types.statements import AssignmentStatement
+from chatbot2k.scripting_engine.types.statements import CallStatement
 from chatbot2k.scripting_engine.types.statements import PrintStatement
 from chatbot2k.scripting_engine.types.statements import Statement
 from chatbot2k.scripting_engine.types.statements import VariableDefinitionStatement
@@ -164,6 +166,8 @@ def _statement_expression(statement: Statement) -> Expression:
             return expression
         case VariableDefinitionStatement(initial_value=expression):
             return expression
+        case CallStatement(call=expression):
+            return expression
 
 
 def _children(expression: Expression) -> list[Expression]:
@@ -187,6 +191,8 @@ def _children(expression: Expression) -> list[Expression]:
             return [condition, true_expr, false_expr]
         case CallOperationExpression(callee=callee, arguments=arguments):
             return [callee, *arguments]
+        case BuiltinCallExpression(arguments=arguments):
+            return list(arguments)
         case ListLiteralExpression(elements=elements):
             return list(elements)
         case SubscriptOperationExpression(operand=operand, index=index):
@@ -216,14 +222,23 @@ def _loop_bodies(expression: Expression) -> list[Expression]:
             return []
 
 
-def _literal_callee(expression: CallOperationExpression) -> Optional[str]:
-    return expression.callee.value if isinstance(expression.callee, StringLiteralExpression) else None
+def _literal_callee(expression: Expression) -> Optional[str]:
+    """The name of the function or script that the expression calls by its name: a built-in function called bare or
+    namespaced (by its v1 name, e.g. 'chat_send' for `chat.send(...)`), or a quoted name (`'chat_send'(...)`). `None`
+    if the expression isn't such a call."""
+    match expression:
+        case BuiltinCallExpression(function_name=name):
+            return name
+        case CallOperationExpression(callee=StringLiteralExpression(value=name)):
+            return name
+        case _:
+            return None
 
 
 def _called_functions(expression: Expression) -> set[str]:
-    """The names of all functions called by a literal name anywhere in the expression."""
+    """The names of all functions called by their name anywhere in the expression."""
     names: Final = set[str]()
-    if isinstance(expression, CallOperationExpression) and (name := _literal_callee(expression)) is not None:
+    if (name := _literal_callee(expression)) is not None:
         names.add(name)
     for child in _children(expression):
         names.update(_called_functions(child))
@@ -234,7 +249,7 @@ def _literal_event_fields(expression: Expression) -> set[str]:
     """The field names that `'event_field'` is called with as a literal anywhere in the expression."""
     fields: Final = set[str]()
     if (
-        isinstance(expression, CallOperationExpression)
+        isinstance(expression, CallOperationExpression | BuiltinCallExpression)
         and _literal_callee(expression) == "event_field"
         and len(expression.arguments) == 1
         and isinstance(argument := expression.arguments[0], StringLiteralExpression)
@@ -258,7 +273,7 @@ def _count_decisions(expression: Expression) -> _DecisionCount:
             return _count_decisions(left).then(_DecisionCount(0, 0).either(_count_decisions(right)))
         case TernaryOperationExpression(condition=condition, true_expression=true_expr, false_expression=false_expr):
             return _count_decisions(condition).then(_count_decisions(true_expr).either(_count_decisions(false_expr)))
-        case CallOperationExpression():
+        case CallOperationExpression() | BuiltinCallExpression():
             count = _NONE
             for child in _children(expression):
                 count = count.then(_count_decisions(child))

@@ -30,6 +30,7 @@ class TokenType(Enum):
     RIGHT_PARENTHESIS = auto()
     LEFT_SQUARE_BRACKET = auto()
     RIGHT_SQUARE_BRACKET = auto()
+    DOT = auto()
 
     PERMISSION = auto()
     STORE = auto()

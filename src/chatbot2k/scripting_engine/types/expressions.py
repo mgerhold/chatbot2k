@@ -47,6 +47,7 @@ class ExpressionType(StrEnum):
     BINARY_OPERATION = "binary_operation"
     TERNARY_OPERATION = "ternary_operation"
     CALL_OPERATION = "call_operation"
+    BUILTIN_CALL = "builtin_call"
     EMPTY_LIST_LITERAL = "empty_list_literal"
     LIST_OF_EMPTY_LISTS_LITERAL = "list_of_empty_lists_literal"
     LIST_LITERAL = "list_literal"
@@ -708,6 +709,59 @@ class CallOperationExpression(BaseExpression):
 
 
 @final
+class BuiltinCallExpression(BaseExpression):
+    """
+    A typed call of a built-in function (language v2, #329): bare (`length(names)`, `chat_send('hi')`) or namespaced
+    (`chat.send('hi')`). Unlike the quoted v1 form (`CallOperationExpression`), the parser checked the arguments against
+    the function's signature (see `builtin_signatures`), and the result has the function's type. A function without a
+    result (e.g. `chat_send`) can only be called as a statement.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    expression_type: Literal[ExpressionType.BUILTIN_CALL] = ExpressionType.BUILTIN_CALL
+    # The v1 name of the function in `BUILTIN_FUNCTIONS`, e.g. "chat_send" for `chat.send`.
+    function_name: str
+    # The name as written, for messages, e.g. "chat.send".
+    written_name: str
+    arguments: "list[Expression]"
+    # `None`: the function returns nothing.
+    result_type: Optional[DataType]
+
+    @property
+    def returns_nothing(self) -> bool:
+        return self.result_type is None
+
+    @override
+    def get_data_type(self) -> DataType:
+        if self.result_type is None:
+            msg: Final = f"'{self.written_name}' doesn't return a value, so it can only be called as a statement."
+            raise TypeError(msg)
+        return self.result_type
+
+    @override
+    async def evaluate(
+        self,
+        context: ExecutionContext,
+    ) -> Value:
+        builtin_function: Final = BUILTIN_FUNCTIONS.get(self.function_name)
+        if builtin_function is None:
+            msg: Final = f"Unknown built-in function '{self.written_name}'."
+            raise ExecutionError(msg)
+        # The function returns its result as text, as the quoted form does.
+        result: Final = await builtin_function(*self.arguments, context=context)
+        match self.result_type:
+            case None | StringType():
+                return StringValue(value=result)
+            case NumberType():
+                return NumberValue(value=float(result))
+            case BoolType():
+                return BoolValue(value=result == "true")
+            case ListType():
+                raise AssertionError("No built-in function returns a list.")
+
+
+@final
 class ListOfEmptyListsLiteralExpression(BaseExpression):
     """
     Helper type to represent a list literal containing only empty lists during parsing.
@@ -1167,6 +1221,7 @@ type Expression = Annotated[
     | BinaryOperationExpression
     | TernaryOperationExpression
     | CallOperationExpression
+    | BuiltinCallExpression
     | ListOfEmptyListsLiteralExpression
     | ListLiteralExpression
     | SubscriptOperationExpression
@@ -1190,6 +1245,7 @@ UnaryOperationExpression.model_rebuild()
 BinaryOperationExpression.model_rebuild()
 TernaryOperationExpression.model_rebuild()
 CallOperationExpression.model_rebuild()
+BuiltinCallExpression.model_rebuild()
 SubscriptOperationExpression.model_rebuild()
 ListOfEmptyListsLiteralExpression.model_rebuild()
 ListComprehensionExpression.model_rebuild()
