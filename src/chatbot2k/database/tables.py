@@ -81,6 +81,11 @@ class SoundboardCommand(SQLModel, table=True):
     uploader_twitch_id: Optional[str] = Field(default=None)
     uploader_twitch_login: Optional[str] = Field(default=None)
     uploader_twitch_display_name: Optional[str] = Field(default=None)
+    # Where the clip's video shows on the overlay (`chatbot2k.types.clip_placement`; all `None`: the whole canvas).
+    placement_x: Optional[int] = Field(default=None)
+    placement_y: Optional[int] = Field(default=None)
+    placement_width: Optional[int] = Field(default=None)
+    placement_height: Optional[int] = Field(default=None)
 
     @property
     def regular_expression(self) -> Pattern:
@@ -315,6 +320,11 @@ class EntranceSound(SQLModel, table=True):
 
     twitch_user_id: str = Field(primary_key=True)
     filename: str
+    # Where the clip's video shows on the overlay (`chatbot2k.types.clip_placement`; all `None`: the whole canvas).
+    placement_x: Optional[int] = Field(default=None)
+    placement_y: Optional[int] = Field(default=None)
+    placement_width: Optional[int] = Field(default=None)
+    placement_height: Optional[int] = Field(default=None)
 
 
 @final

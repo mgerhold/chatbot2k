@@ -665,8 +665,36 @@
         el.play();
       }
 
-      function playClip(url, volume, kind) {
+      // A clip (soundboard clip or entrance sound). A video shows on the layer its kind is routed to, in its placement
+      // (#432): the renderer draws it, the mixer plays its sound. Without a renderer, it plays as a video element on
+      // top of the page (as before #432). The Stage page's preview shows videos silently and plays no audio clips.
+      function playClip(url, volume, kind, placement = null) {
+        const isAudio = AUDIO_EXT.test(url) && !VIDEO_EXT.test(url);
+        if (!isAudio) {
+          stageReady.then((started) => {
+            if (started.renderer) {
+              started.showClip({ id: canonicalKey(url), src: url, volume, kind, layerId: routeOf(kind), placement });
+            } else if (!IS_PREVIEW) {
+              playMediaElement(url, volume, kind, placement);
+            }
+          }).catch((error) => console.warn("Overlay:", error));
+          return;
+        }
         if (IS_PREVIEW) return;
+        playMediaElement(url, volume, kind, null);
+      }
+
+      // Shows a video without its sound where the editor's box is, with a frame around the box (#432).
+      function previewClip(preview) {
+        withStage((started) => started.previewClip({
+          src: preview.clip_url,
+          layerId: routeOf(preview.sound_kind),
+          placement: preview.placement || null,
+          label: preview.label || "",
+        }));
+      }
+
+      function playMediaElement(url, volume, kind, placement) {
         const key = canonicalKey(url);
         const existing = playing.get(key);
 
@@ -694,6 +722,16 @@
           el.playsInline = true;
           el.muted = false;
           el.controls = false;
+          if (placement) {
+            // The box on the 1920×1080 canvas, in parts of the page (the browser source is 16:9).
+            Object.assign(el.style, {
+              inset: "auto",
+              left: `${(placement.x / 1920) * 100}vw`,
+              top: `${(placement.y / 1080) * 100}vh`,
+              width: `${(placement.width / 1920) * 100}vw`,
+              height: `${(placement.height / 1080) * 100}vh`,
+            });
+          }
         } else {
           el.className = "overlay-audio";
           el.style.display = "none"; // audio is invisible
@@ -835,14 +873,14 @@
           return started;
         });
 
-      // The sound of a video element: through the strip of the element's layer (without one, straight to the master).
-      // The preview stays silent.
-      function connectVideo(video, volume, layerId) {
+      // The sound of a video (of an element, or a clip of `kind`): through the strip of its layer (without one,
+      // straight to the master). The preview stays silent.
+      function connectVideo(video, volume, layerId, kind = "overlay") {
         if (IS_PREVIEW) {
           video.muted = true;
           return null;
         }
-        return connectToMixer(video, "overlay", volume, layerId);
+        return connectToMixer(video, kind, volume, layerId);
       }
 
       function withStage(apply) {
@@ -913,7 +951,9 @@
             } else if (data && typeof data.clip_url === "string" && data.clip_url.length) {
               const volume = typeof data.volume === "number" ? data.volume : 1.0;
               const kind = typeof data.sound_kind === "string" ? data.sound_kind : "soundboard";
-              playClip(data.clip_url, volume, kind);
+              playClip(data.clip_url, volume, kind, data.placement && typeof data.placement === "object" ? data.placement : null);
+            } else if (data && data.clip_preview && typeof data.clip_preview === "object") {
+              previewClip(data.clip_preview);
             }
           } catch {}
         };

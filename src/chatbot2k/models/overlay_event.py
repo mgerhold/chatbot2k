@@ -1,5 +1,6 @@
 from chatbot2k.mixer import MixerEvent
 from chatbot2k.mixer import MixerTestEvent
+from chatbot2k.models.soundboard_event import ClipPreviewEvent
 from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.models.tts_event import TtsEvent
 from chatbot2k.models.tts_event import TtsStopEvent
@@ -14,6 +15,7 @@ from chatbot2k.stage.protocol import OverlayClientEvent
 # `chatbot2k.stage.protocol` for the order of the events when an overlay connects.
 type OverlayEvent = (
     SoundboardEvent
+    | ClipPreviewEvent
     | TtsEvent
     | TtsStopEvent
     | MixerEvent

@@ -9,11 +9,16 @@ import "pixi.js/gif";
 import { Assets, Container, Graphics, Sprite, Text, Texture, VideoSource } from "pixi.js";
 import { GifSprite } from "pixi.js/gif";
 import { animate } from "./animations.js";
+import { STAGE_HEIGHT, STAGE_WIDTH } from "./stage.js";
 
 const RELEASE_DELAY_MS = 60_000;
 // How long a video may take to load before the element shows without it.
 const VIDEO_LOAD_TIMEOUT_MS = 8_000;
 const FONT_FAMILIES = { sans: "Inter Variable, Inter, sans-serif", mono: "IBM Plex Mono, monospace" };
+
+// The frame around a clip preview's box (#432).
+const PREVIEW_COLOR = 0x38bdf8;
+const PREVIEW_ID = "clip-preview";
 
 const color = (hex) => Number.parseInt(String(hex || "#000000").slice(1), 16);
 const radians = (degrees) => ((degrees || 0) * Math.PI) / 180;
@@ -94,6 +99,14 @@ function loadVideo(src, node) {
             reject(new Error(`video ${src} failed to load`));
         }, { once: true });
     });
+}
+
+/** Fits a video (its size) into a box, keeping its aspect ratio, centered (like `object-fit: contain`). */
+function fitInto(sprite, width, height, box) {
+    const scale = width && height ? Math.min(box.width / width, box.height / height) : 1;
+    sprite.width = (width || box.width) * scale;
+    sprite.height = (height || box.height) * scale;
+    sprite.position.set(box.x + (box.width - sprite.width) / 2, box.y + (box.height - sprite.height) / 2);
 }
 
 /** Builds the display objects of a node. `cleanups` collects what to undo when the element is removed. */
@@ -181,9 +194,9 @@ async function build(node, context, cleanups) {
 }
 
 /**
- * The elements on the overlay. `layers` (main.js) gives the container of a layer; `tweener` runs the animations;
- * `connectMedia(video, volume, layerId)` routes a video's sound through the mixer (overlay.html) and returns a function
- * that disconnects it.
+ * The elements on the overlay, and the video clips (#432). `layers` (main.js) gives the container of a layer; `tweener`
+ * runs the animations; `connectMedia(video, volume, layerId, kind)` routes a video's sound through the mixer
+ * (overlay.html) and returns a function that disconnects it.
  */
 export class Elements {
     constructor({ layers, tweener, connectMedia, startMedia, loadFont }) {
@@ -258,10 +271,109 @@ export class Elements {
         this.teardown(entry);
     }
 
+    /**
+     * A video clip (soundboard clip or entrance sound, #432) on the layer its kind is routed to (`layerId`; `null`:
+     * above every layer), fitted into `placement` (`null`: the whole canvas); its sound goes through the mixer. The
+     * same clip again restarts it. It's removed when it ends.
+     */
+    async showClip({ id, src, volume = 1, kind, layerId = null, placement = null }) {
+        const key = `clip:${id}`;
+        const existing = this.byId.get(key);
+        if (existing) {
+            if (existing.video) {
+                existing.video.currentTime = 0;
+                this.startMedia(existing.video);
+            }
+            return; // (still loading: it starts once it's there)
+        }
+        await this.buildClip({ id: key, template: "clip", src, layerId, placement, muted: false, volume, kind });
+    }
+
+    /** A clip without its sound and with a frame around its box, while its placement is edited. Replaces the last. */
+    async previewClip({ src, layerId = null, placement = null, label = "" }) {
+        const existing = this.byId.get(PREVIEW_ID);
+        if (existing) {
+            this.byId.delete(PREVIEW_ID);
+            existing.hidden = { preset: "none", duration_ms: 0 };
+            this.teardown(existing);
+        }
+        await this.buildClip({ id: PREVIEW_ID, template: "clip-preview", src, layerId, placement, muted: true, label });
+    }
+
+    async buildClip({ id, template, src, layerId, placement, muted, volume = 1, kind = "soundboard", label = null }) {
+        const entry = {
+            id,
+            element: { template, layer_id: layerId },
+            isClip: true,
+            wrapper: null,
+            video: null,
+            sprite: null,
+            cleanups: [],
+            hidden: null,
+            ready: null,
+        };
+        this.byId.set(id, entry);
+        let video;
+        try {
+            video = await loadVideo(src, { loop: false });
+        } catch (error) {
+            console.warn(`Clip ${src} couldn't be shown:`, error);
+            if (this.byId.get(id) === entry) this.byId.delete(id);
+            return;
+        }
+        if (entry.hidden || this.byId.get(id) !== entry) {
+            video.removeAttribute("src");
+            video.load();
+            return;
+        }
+        video.muted = muted;
+        const texture = new Texture({ source: new VideoSource({ resource: video, autoPlay: false }) });
+        const sprite = new Sprite(texture);
+        const box = placement || { x: 0, y: 0, width: STAGE_WIDTH, height: STAGE_HEIGHT };
+        fitInto(sprite, video.videoWidth, video.videoHeight, box);
+        const disconnect = muted ? null : this.connectMedia(video, volume, layerId, kind);
+        entry.cleanups.push(() => {
+            video.pause();
+            disconnect?.();
+            video.removeAttribute("src");
+            video.load();
+            sprite.removeFromParent();
+            sprite.destroy();
+            texture.destroy(true);
+        });
+        const wrapper = new Container({ label: `${template} ${id}` });
+        wrapper.addChild(sprite);
+        if (label != null) {
+            const frame = new Graphics().rect(box.x, box.y, box.width, box.height).stroke({ color: PREVIEW_COLOR, width: 4 });
+            const text = new Text({
+                text: label,
+                style: { fontFamily: FONT_FAMILIES.sans, fontSize: 28, fontWeight: "700", fill: 0x0b1220 },
+            });
+            const tag = new Graphics().rect(0, 0, text.width + 16, text.height + 8).fill({ color: PREVIEW_COLOR });
+            tag.position.set(box.x, box.y);
+            text.position.set(box.x + 8, box.y + 4);
+            wrapper.addChild(frame, tag, text);
+        }
+        entry.wrapper = wrapper;
+        entry.video = video;
+        entry.sprite = sprite;
+        entry.base = { x: 0, y: 0 };
+        this.layers.container(layerId).addChild(wrapper);
+        const finish = () => {
+            if (this.byId.get(id) !== entry) return;
+            this.byId.delete(id);
+            this.teardown(entry);
+        };
+        video.addEventListener("ended", finish, { once: true });
+        video.addEventListener("error", finish, { once: true });
+        this.startMedia(video);
+    }
+
     /** `stage_elements`: the persistent elements, after a (re)connect. Others that showed before are removed. */
     async replace(elements) {
         const wanted = new Set(elements.map((element) => element.id));
         for (const [id, entry] of [...this.byId]) {
+            if (entry.isClip) continue; // (clips aren't elements)
             if (!wanted.has(id)) {
                 this.byId.delete(id);
                 entry.hidden = { preset: "none", duration_ms: 0 };
@@ -295,6 +407,17 @@ export class Elements {
             y: entry.wrapper ? Math.round(entry.wrapper.y) : null,
             scale: entry.wrapper ? Math.round(entry.wrapper.scale.x * 1000) / 1000 : null,
             visible: entry.wrapper ? entry.wrapper.parent?.visible !== false : false,
+            // Clips (#432): the container they are in, where the video is drawn (fitted into its box), and whether it's
+            // muted.
+            ...(entry.isClip
+                ? {
+                      container: entry.wrapper?.parent?.label ?? null,
+                      bounds: entry.sprite
+                          ? ["x", "y", "width", "height"].map((side) => Math.round(entry.sprite[side]))
+                          : null,
+                      muted: entry.video ? entry.video.muted : null,
+                  }
+                : {}),
         }));
     }
 }

@@ -1,0 +1,57 @@
+{% from "components/buttons.html" import button %}
+
+{#- Where a video clip shows on the overlay (#432): a 16:9 frame for the 1920×1080 canvas with the video's box (drag
+    it to move it, drag a corner to resize it), number fields, "keep aspect ratio", center and fill helpers, saving, and
+    a preview on the connected overlay (`frontend/components/placement-editor.js`).
+
+    id:          prefix of the element ids
+    clip_url:    the video (shown in the box)
+    placement:   ClipPlacement as a dict, or none (the whole canvas)
+    save_url:    POST x, y, width, height: saves
+    preview_url: POST x, y, width, height: shows the video there on the overlay, without sound -#}
+{% macro placement_editor(id, clip_url, placement, save_url, preview_url) -%}
+{%- set box = placement if placement else {"x": 0, "y": 0, "width": 1920, "height": 1080} -%}
+<section class="placement-editor flex flex-col gap-3 border-t border-divider pt-4" aria-labelledby="{{ id }}-title"
+         data-placement-editor data-testid="placement-editor">
+    <div>
+        <h3 class="text-h3" id="{{ id }}-title">Placement on the overlay</h3>
+        <p class="field-help">Where the video shows on the overlay (1920×1080), on the layer its sound is routed to.
+            The video fits into the box. Without a placement it fills the screen.</p>
+    </div>
+    <div class="placement-canvas" data-placement-canvas aria-hidden="true">
+        <div class="placement-box" data-placement-box tabindex="-1">
+            <video class="placement-video" src="{{ clip_url }}" muted playsinline preload="metadata"
+                   data-placement-video></video>
+            <span class="placement-handle placement-handle-nw" data-placement-handle="nw"></span>
+            <span class="placement-handle placement-handle-ne" data-placement-handle="ne"></span>
+            <span class="placement-handle placement-handle-sw" data-placement-handle="sw"></span>
+            <span class="placement-handle placement-handle-se" data-placement-handle="se"></span>
+        </div>
+    </div>
+    <form method="post" action="{{ save_url }}" hx-post="{{ save_url }}" hx-swap="none" class="flex flex-col gap-3"
+          data-placement-form>
+        <div class="placement-fields">
+            {%- for name, label, value, max in [("x", "X", box.x, 1888), ("y", "Y", box.y, 1062),
+                                                ("width", "Width", box.width, 1920), ("height", "Height", box.height, 1080)] %}
+            <div class="field">
+                <label class="field-label" for="{{ id }}-{{ name }}">{{ label }}</label>
+                <input class="input tabular-nums" type="number" id="{{ id }}-{{ name }}" name="{{ name }}"
+                       value="{{ value }}" min="{{ 32 if name == 'width' else 18 if name == 'height' else 0 }}"
+                       max="{{ max }}" step="1" required inputmode="numeric" data-placement-field="{{ name }}">
+            </div>
+            {%- endfor %}
+        </div>
+        <label class="check" for="{{ id }}-keep-aspect">
+            <input type="checkbox" id="{{ id }}-keep-aspect" checked data-placement-keep-aspect>
+            <span>Keep aspect ratio</span>
+        </label>
+        <div class="flex flex-wrap gap-2">
+            {{ button("Center", attrs={"data-placement-center": ""}) }}
+            {{ button("Fill screen", attrs={"data-placement-fill": ""}) }}
+            {{ button("Show on overlay", icon="play", attrs={"hx-post": preview_url, "hx-include": "closest form",
+                                                           "hx-swap": "none", "data-placement-preview": ""}) }}
+            {{ button("Save placement", variant="primary", type="submit", class="ml-auto") }}
+        </div>
+    </form>
+</section>
+{%- endmacro %}

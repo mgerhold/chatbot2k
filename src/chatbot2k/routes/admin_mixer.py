@@ -36,6 +36,7 @@ from starlette.templating import Jinja2Templates
 from chatbot2k.app_state import AppState
 from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import Database
+from chatbot2k.database.engine import placement_of
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
@@ -426,7 +427,9 @@ async def _kind_test_sound(kind: SoundKind, key: str, label: str, app_state: App
                 return _test_tone(key, label, "There are no soundboard clips yet.")
             clip: Final = random.choice(clips)  # noqa: S311 # Not security-sensitive.
             return _TestSound(
-                events=[SoundboardEvent(clip_url=_clip_url(clip.filename), volume=clip.volume)],
+                events=[
+                    SoundboardEvent(clip_url=_clip_url(clip.filename), volume=clip.volume, placement=placement_of(clip))
+                ],
                 description=f"the soundboard clip !{clip.name}",
             )
         case SoundKind.ENTRANCE_SOUND:
@@ -437,7 +440,10 @@ async def _kind_test_sound(kind: SoundKind, key: str, label: str, app_state: App
             return _TestSound(
                 events=[
                     SoundboardEvent(
-                        clip_url=_clip_url(entrance_sound.filename), volume=1.0, sound_kind=SoundKind.ENTRANCE_SOUND
+                        clip_url=_clip_url(entrance_sound.filename),
+                        volume=1.0,
+                        sound_kind=SoundKind.ENTRANCE_SOUND,
+                        placement=placement_of(entrance_sound),
                     )
                 ],
                 description="a random entrance sound",

@@ -1,8 +1,11 @@
+from typing import Optional
 from typing import final
 
-from pydantic.main import BaseModel
+from pydantic import BaseModel
+from pydantic import ConfigDict
 
 from chatbot2k.mixer import SoundKind
+from chatbot2k.types.clip_placement import ClipPlacement
 
 
 @final
@@ -11,5 +14,27 @@ class SoundboardEvent(BaseModel):
 
     clip_url: str
     volume: float
-    # The mixer channel the clip plays through.
+    # The kind of sound: the overlay plays it on the layer this kind is routed to (#435), and shows a video there
+    # (#432); without a route, straight into the master and above every layer.
     sound_kind: SoundKind = SoundKind.SOUNDBOARD
+    # Where a video shows (`None`: the whole canvas).
+    placement: Optional[ClipPlacement] = None
+
+
+@final
+class ClipPreview(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    clip_url: str
+    sound_kind: SoundKind
+    placement: Optional[ClipPlacement] = None
+    # Shown on the frame, e.g. "!bonk".
+    label: str
+
+
+@final
+class ClipPreviewEvent(BaseModel):
+    """Shows a video clip on the overlay without its sound, with a frame around its box, while its placement is
+    edited (#432)."""
+
+    clip_preview: ClipPreview
