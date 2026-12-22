@@ -5,6 +5,7 @@ from typing import Optional
 from typing import final
 
 from greenery import Pattern  # type: ignore[reportMissingTypeStubs]
+from sqlalchemy import BigInteger
 from sqlalchemy import Column
 from sqlalchemy import Float
 from sqlalchemy import ForeignKey
@@ -643,3 +644,18 @@ class StageElement(SQLModel, table=True):
     # The element as the overlay gets it (`chatbot2k.stage.elements.ElementShow`, JSON).
     data: str
     created_at: datetime
+
+
+@final
+class DiscordScriptChannel(SQLModel, table=True):
+    """A Discord channel that scripts post to with 'discord_send' (#367), by a name configured in the admin area, so
+    that scripts never contain Discord channel IDs."""
+
+    # Lowercase letters, digits, '-' and '_' (see `chatbot2k.discord_messages.channel_name_error`).
+    name: str = Field(primary_key=True)
+    # Discord's channel ID (a snowflake: up to 64 bits).
+    discord_channel_id: int = Field(sa_column=Column(BigInteger, nullable=False))
+    # The channel's name on Discord when it was chosen, to show it while Discord isn't reachable.
+    discord_channel_name: str
+    # Whether @everyone, @here and role mentions ping (opt-in). Mentions of users never do.
+    allow_pings: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})

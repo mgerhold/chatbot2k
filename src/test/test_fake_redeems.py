@@ -48,6 +48,7 @@ from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.effects import PreviewEffects
 from chatbot2k.scripting_engine.effects import RecordedEffect
+from chatbot2k.scripting_engine.environment import DiscordMessage
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
 from chatbot2k.stage.animations import AnimationPhase
@@ -348,8 +349,10 @@ async def test_every_effect_has_a_preview_and_a_timeline_entry(setup: _Setup) ->
         "say": lambda: effects.say("hi", None),
         "skip_say": lambda: effects.skip_say("hi", None, TtsSayOutcome.BLOCKED, "“hi”"),
         "request_review": lambda: effects.request_review("hi"),
+        "send_discord_message": lambda: effects.send_discord_message(DiscordMessage.of("news", 1, "hi")),
     }
-    assert set(calls) == set(Effects.__abstractmethods__)
+    # `send_discord_message` isn't abstract (effects without Discord needn't implement it), but previews record it.
+    assert set(calls) == set(Effects.__abstractmethods__) | {"send_discord_message"}
     template: Final = require_template("alert")
     request: Final = ElementRequest(
         template=template,
@@ -460,3 +463,17 @@ def test_the_text_is_ignored_if_the_reward_takes_none(client: TestClient) -> Non
 
     kinds: Final = [entry["data-kind"] for entry in find_all_by_test_id(response.text, "fake-redeem-entry")]
     assert kinds == ["redeemed", "fulfilled"]
+
+
+@pytest.mark.asyncio
+async def test_a_fake_redeem_shows_what_would_be_posted_to_discord(setup: _Setup, database: Database) -> None:
+    database.add_discord_script_channel(name="log", discord_channel_id=123456789012345678, discord_channel_name="log")
+
+    timeline: Final = await setup.redeem(
+        "PRINT 'discord_send'('log', 'redeem_user'() + ': ' + 'redeem_input'()); PRINT 'redeem_fulfill'();"
+    )
+
+    entry: Final = _only(timeline, EntryKind.DISCORD_MESSAGE)
+    assert entry.title == "Would post to Discord #log"
+    assert entry.text == "Alice: Hello stream!"
+    assert _kinds(timeline)[-1] == EntryKind.FULFILLED

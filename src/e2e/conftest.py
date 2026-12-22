@@ -21,7 +21,9 @@ from sqlmodel import SQLModel
 from chatbot2k import main
 from chatbot2k import personal_data
 from chatbot2k.database.engine import Database
+from chatbot2k.discord_messages import DiscordTextChannelOption
 from chatbot2k.routes import admin
+from chatbot2k.routes import admin_discord_channels
 from chatbot2k.routes import privacy
 from chatbot2k.routes import viewer
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
@@ -29,6 +31,7 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.utils import soundboard as soundboard_utils
 from chatbot2k.utils.twitch import TwitchUserInfo
 from e2e.helpers import DESKTOP
+from e2e.helpers import E2E_DISCORD_CHANNEL_ID_BASE
 from e2e.helpers import PHONE
 from e2e.helpers import REPOSITORY_ROOT
 from e2e.helpers import SENT_EMAILS
@@ -71,6 +74,16 @@ async def _discord_channels(app_state: E2EAppState) -> Optional[list[str]]:
     return app_state.discord_text_channels
 
 
+async def _discord_channel_options(app_state: E2EAppState) -> Optional[list[DiscordTextChannelOption]]:
+    """The writable text channels, with made-up IDs (`E2E_DISCORD_CHANNEL_ID_BASE` + their index)."""
+    if app_state.discord_text_channels is None:
+        return None
+    return [
+        DiscordTextChannelOption(id=E2E_DISCORD_CHANNEL_ID_BASE + index, name=name, guild_name="Community")
+        for index, name in enumerate(app_state.discord_text_channels)
+    ]
+
+
 async def _no_broadcaster_id(app_state: object, user_id: str) -> None:
     return None
 
@@ -103,6 +116,7 @@ def e2e_server(e2e_state: E2EAppState, e2e_clips_directory: Path) -> Iterator[Ba
         patch.setattr(admin, "get_twitch_user_info_by_logins", _twitch_users_by_logins)
         patch.setattr(admin, "get_twitch_user_by_login", _twitch_user_by_login)
         patch.setattr(admin, "get_available_discord_text_channels", _discord_channels)
+        patch.setattr(admin_discord_channels, "get_discord_text_channel_options", _discord_channel_options)
         server.start()
         yield server
         e2e_state.is_shutting_down.set()

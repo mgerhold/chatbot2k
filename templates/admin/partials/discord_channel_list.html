@@ -1,0 +1,14 @@
+{% from "components/lists.html" import record %}
+{#- The Discord channels for 'discord_send' as record cards. `oob`: replaces the list's content out of band (after a
+    change). -#}
+<div id="discord-channel-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
+    {%- for channel in channels %}
+    {%- set target = "#" ~ channel.discord_channel_name if channel.discord_channel_name else "Channel ID " ~ channel.discord_channel_id %}
+    {% call record(request.app.url_path_for("discord_channel_editor", name=channel.name), "Edit the Discord channel " ~ channel.name,
+                   search=channel.name ~ " " ~ channel.discord_channel_name ~ " " ~ channel.discord_channel_id,
+                   testid="discord-channel") %}
+    <code class="command-chip">{{ channel.name }}</code>
+    <p class="mt-2 truncate text-small text-fg-secondary">to {{ target }}{% if channel.allow_pings %} · pings allowed{% endif %}</p>
+    {% endcall %}
+    {%- endfor %}
+</div>

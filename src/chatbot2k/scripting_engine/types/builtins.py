@@ -21,6 +21,7 @@ from chatbot2k.moderation.checks import Verdict
 from chatbot2k.moderation.cleaning import clean_text
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.moderation.text_moderation import check_texts
+from chatbot2k.scripting_engine.environment import DiscordMessage
 from chatbot2k.scripting_engine.environment import Redemption
 from chatbot2k.scripting_engine.environment import RedemptionContext
 from chatbot2k.scripting_engine.environment import RedemptionDecision
@@ -897,6 +898,44 @@ class _ChatSendFunction(BuiltinFunction):
 
 
 @final
+class _DiscordSendFunction(BuiltinFunction):
+    """
+    Posts a message to a Discord channel right away. The channel is a name configured in the admin area (Discord
+    Channels), never a Discord channel ID. Returns 'sent', 'unknown_channel' (no channel has that name) or 'failed'
+    (Discord isn't connected, the bot can't post there, or the text is empty) instead of failing the script. Texts
+    longer than Discord allows are cut. Counts against the same limit as 'chat_send' (together). Mentions only ping if
+    the channel allows it (@everyone, @here and roles; never users). Only available in reward and event scripts, so
+    that viewers can't post to Discord with a chat command.
+    """
+
+    @property
+    @override
+    def name(self) -> str:
+        return "discord_send"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 2
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        if context.environment.redemption is None and context.environment.event is None:
+            raise ExecutionError(f"'{self.name}' is only available in reward scripts and event scripts.")
+        channel: Final = (await _evaluate_string(self.name, args[0], context)).strip().lower()
+        text: Final = await _evaluate_string(self.name, args[1], context)
+        configured: Final = context.app_state.database.get_discord_script_channel(channel) if channel else None
+        message: Final = DiscordMessage.of(
+            channel,
+            None if configured is None else configured.discord_channel_id,
+            text,
+            allow_pings=configured is not None and configured.allow_pings,
+        )
+        outcome: Final = await context.environment.effects.send_discord_message(message)
+        return outcome.value
+
+
+@final
 class _TtsSayFunction(BuiltinFunction):
     """
     Reads a text out on the overlay and waits until it has been played. Returns 'played', 'failed',
@@ -1387,6 +1426,7 @@ _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _TriggerFunction(),
     _ReadFileFunction(),
     _ChatSendFunction(),
+    _DiscordSendFunction(),
     _TtsSayFunction(),
     _TextCheckFunction(),
     _TextCleanFunction(),
@@ -1435,6 +1475,8 @@ FUNCTION_TRIGGER_KINDS: Final[dict[str, frozenset[TriggerKind]]] = {
     **{name: frozenset({TriggerKind.EVENT}) for name in EVENT_SCRIPT_ONLY_FUNCTIONS},
     # Viewers start TTS with channel points, or with subs, bits and the like, but not with a chat command.
     "tts_say": frozenset({TriggerKind.REWARD, TriggerKind.EVENT}),
+    # Likewise, viewers can't post to Discord with a chat command.
+    "discord_send": frozenset({TriggerKind.REWARD, TriggerKind.EVENT}),
 }
 # A reward script must call exactly one of these, exactly once, on every path.
 REDEMPTION_DECISION_FUNCTIONS: Final = frozenset({"redeem_fulfill", "redeem_refund"})

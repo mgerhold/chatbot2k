@@ -42,7 +42,13 @@ def _trigger(source_code: str) -> TriggerKind:
     """The kind of trigger an example is written for."""
     if "redeem_" in source_code or "redeem." in source_code:
         return TriggerKind.REWARD
-    if "event_" in source_code or "event()" in source_code:
+    # Posting to Discord isn't allowed in chat command scripts (#367).
+    if (
+        "event_" in source_code
+        or "event()" in source_code
+        or "discord." in source_code
+        or "discord_send" in source_code
+    ):
         return TriggerKind.EVENT
     return TriggerKind.COMMAND
 

@@ -83,6 +83,8 @@ TWITCH_USERS: Final = {
 
 # (address, template context) of the emails the routes sent, oldest first. Cleared before every test.
 SENT_EMAILS: Final[list[tuple[str, object]]] = []
+# The made-up ID of the first of Discord's text channels (`E2EAppState.discord_text_channels`); the others follow.
+E2E_DISCORD_CHANNEL_ID_BASE: Final = 100_000_000_000_000_000
 
 
 @final

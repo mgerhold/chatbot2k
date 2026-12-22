@@ -9,6 +9,8 @@ from typing import final
 from typing import override
 
 from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.scripting_engine.environment import DiscordMessage
+from chatbot2k.scripting_engine.environment import DiscordSendOutcome
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
 from chatbot2k.scripting_engine.environment import check_chat_message_limit
@@ -29,7 +31,7 @@ from chatbot2k.tts.types import TtsOutcome
 
 @final
 class LiveEffects(Effects):
-    """Executes the effects: sends chat messages and reads texts out on the overlay."""
+    """Executes the effects: sends chat messages, posts to Discord and reads texts out on the overlay."""
 
     def __init__(
         self,
@@ -43,12 +45,17 @@ class LiveEffects(Effects):
         # The overlay (`chatbot2k.stage.script_effects.LiveStageEffects`, one per run). Without it, the overlay
         # functions aren't available.
         stage: Optional[StageEffects] = None,
+        # Posts a text to a Discord channel (by ID; whether mentions may ping) and returns whether it worked (see
+        # `chatbot2k.discord_messages.discord_sender`). `None`: posting to Discord always fails.
+        send_discord_message: Optional[Callable[[int, str, bool], Awaitable[bool]]] = None,
     ) -> None:
         self._send_chat_message: Final = send_chat_message
         self._tts_player: Final = tts_player
         self._request_review: Final = request_review
         self._tts_info: Final = tts_info
         self._stage: Final = stage
+        self._send_discord_message: Final = send_discord_message
+        # Chat and Discord messages share the limit.
         self._messages_sent = 0
 
     @property
@@ -61,6 +68,18 @@ class LiveEffects(Effects):
         check_chat_message_limit(self._messages_sent)
         self._messages_sent += 1
         await self._send_chat_message(text)
+
+    @override
+    async def send_discord_message(self, message: DiscordMessage) -> DiscordSendOutcome:
+        check_chat_message_limit(self._messages_sent)
+        self._messages_sent += 1
+        problem: Final = message.problem()
+        if problem is not None:
+            return problem
+        if self._send_discord_message is None or message.channel_id is None:
+            return DiscordSendOutcome.FAILED
+        sent: Final = await self._send_discord_message(message.channel_id, message.text, message.allow_pings)
+        return DiscordSendOutcome.SENT if sent else DiscordSendOutcome.FAILED
 
     @override
     async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
@@ -96,6 +115,14 @@ class ChatMessageEffect:
 
 @final
 @dataclass(frozen=True)
+class DiscordMessageEffect:
+    message: DiscordMessage
+    # What `discord_send()` returned to the script.
+    outcome: DiscordSendOutcome
+
+
+@final
+@dataclass(frozen=True)
 class TtsEffect:
     text: str
     # The language the script asked for (`None`: detected).
@@ -116,7 +143,7 @@ class ReviewEffect:
     decision: ReviewDecision
 
 
-type RecordedEffect = ChatMessageEffect | TtsEffect | ReviewEffect | StageEffect
+type RecordedEffect = ChatMessageEffect | DiscordMessageEffect | TtsEffect | ReviewEffect | StageEffect
 
 
 @final
@@ -130,6 +157,9 @@ class PreviewEffects(Effects):
 
     The overlay functions record what would show and play (`chatbot2k.stage.script_effects.PreviewStageEffects`), and
     `'overlay_connected'()` returns `is_overlay_connected`.
+
+    `discord_send()` returns 'sent' for a configured channel without posting anything (or 'unknown_channel', or
+    'failed' for an empty text).
     """
 
     def __init__(
@@ -154,10 +184,20 @@ class PreviewEffects(Effects):
     def stage(self) -> StageEffects:
         return self._stage
 
+    def _messages_sent(self) -> int:
+        return sum(isinstance(effect, ChatMessageEffect | DiscordMessageEffect) for effect in self.recorded)
+
     @override
     async def send_chat_message(self, text: str) -> None:
-        check_chat_message_limit(sum(isinstance(effect, ChatMessageEffect) for effect in self.recorded))
+        check_chat_message_limit(self._messages_sent())
         self.recorded.append(ChatMessageEffect(text=text))
+
+    @override
+    async def send_discord_message(self, message: DiscordMessage) -> DiscordSendOutcome:
+        check_chat_message_limit(self._messages_sent())
+        outcome: Final = message.problem() or DiscordSendOutcome.SENT
+        self.recorded.append(DiscordMessageEffect(message=message, outcome=outcome))
+        return outcome
 
     @override
     async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:

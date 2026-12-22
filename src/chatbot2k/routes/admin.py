@@ -43,6 +43,7 @@ from chatbot2k.dependencies import get_templates
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.routes import admin_components
+from chatbot2k.routes import admin_discord_channels
 from chatbot2k.routes import admin_event_log
 from chatbot2k.routes import admin_mixer
 from chatbot2k.routes import admin_reward_scripts
@@ -196,6 +197,14 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
             len(database.get_live_notification_channels()),
             "rule",
             "rules",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.DISCORD_CHANNELS,
+            "Discord Channels",
+            "admin_discord_channels",
+            len(database.get_discord_script_channels()),
+            "channel",
+            "channels",
         ),
         _section_summary(
             AdminDashboardActivePage.SOUNDBOARD,
@@ -2734,3 +2743,4 @@ router.include_router(admin_reward_scripts.router)
 router.include_router(admin_scripts.router)
 router.include_router(admin_text_moderation.router)
 router.include_router(admin_event_log.router)
+router.include_router(admin_discord_channels.router)

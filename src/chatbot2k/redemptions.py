@@ -39,6 +39,7 @@ from chatbot2k.command_handlers.script_command_handler import script_timeout_sec
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
+from chatbot2k.discord_messages import discord_sender
 from chatbot2k.moderation.input_check import InputVerdict
 from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.moderation.input_check import ask_automod
@@ -546,6 +547,7 @@ def create_redemption_handler(
             send_chat_message=send_chat_message,
             tts_player=app_state.tts_player,
             request_review=request_review,
+            send_discord_message=discord_sender(app_state),
             tts_info=TtsRequestInfo(
                 redemption_id=record.id,
                 user_display_name=record.user_display_name,

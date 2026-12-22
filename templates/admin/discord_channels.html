@@ -1,0 +1,47 @@
+{% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import empty_state %}
+{% from "components/overlays.html" import record_editor %}
+
+{% block title %}{{ bot_name }} — Discord Channels{% endblock %}
+
+{% block dashboard_content %}
+{%- set add_attrs = {"hx-get": request.app.url_path_for("new_discord_channel_editor"), "hx-target": "#record-editor-panel",
+                     "hx-swap": "innerHTML", "data-dialog-open": "record-editor", "aria-haspopup": "dialog"} -%}
+<div class="flex flex-col gap-6" data-library data-noun="channel">
+    <header class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div class="flex flex-col gap-2">
+            <p class="eyebrow">Broadcaster / Community</p>
+            <h1 class="text-h1 lg:text-display">Discord Channels</h1>
+            <p class="text-fg-secondary">The Discord channels scripts post to with <code class="text-accent">'discord_send'(channel, text)</code>, by name.</p>
+        </div>
+        {{ button("Add channel", variant="primary", icon="plus", attrs=add_attrs) }}
+    </header>
+
+    <section class="flex flex-col gap-4" aria-labelledby="discord-channels-heading">
+        <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-h2" id="discord-channels-heading">Channels</h2>
+            <span class="pill" data-library-count>{{ channels | length }} channel{{ "" if channels | length == 1 else "s" }}</span>
+        </div>
+        <div class="relative" data-library-controls{% if not channels %} hidden{% endif %}>
+            {{ icon("search", class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-muted") }}
+            <label class="sr-only" for="discord-channel-search">Search channels</label>
+            <input class="input pl-10" type="search" id="discord-channel-search" placeholder="Search channels" autocomplete="off"
+                   data-library-search>
+        </div>
+
+        {% include "admin/partials/discord_channel_list.html" %}
+
+        <div data-library-empty{% if channels %} hidden{% endif %}>
+            {{ empty_state("No Discord channels yet", "Add a channel and give it a name, e.g. announcements, so scripts can post to it.",
+                           icon_name="link", action_label="Add channel", action_attrs=add_attrs) }}
+        </div>
+        <div data-library-no-results hidden>
+            {{ empty_state("No matching channels", "No channel matches your search.", icon_name="search") }}
+        </div>
+    </section>
+</div>
+
+{{ record_editor() }}
+{% endblock %}

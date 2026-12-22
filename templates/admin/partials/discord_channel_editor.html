@@ -1,0 +1,76 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import checkbox, text_field %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- Content of the Discord channel sheet (#record-editor-panel): adding (`channel` is none) or editing (renaming, or
+    another Discord channel). The Discord channel is chosen from the ones the bot can post in (`options`); without
+    Discord, its ID is typed in. -#}
+{%- set editing = channel is not none -%}
+{%- set action = request.app.url_path_for("update_discord_channel", old_name=channel.name) if editing
+                 else request.app.url_path_for("add_discord_channel") -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title break-all" id="record-editor-title">{{ "Edit " ~ channel.name if editing else "Add Discord channel" }}</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="discord-channel-editor">
+    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
+        <p class="text-fg-secondary">Scripts post to the channel by this name, e.g. <code>'discord_send'('{{ values.name or "announcements" }}', 'Thanks for watching!')</code>.</p>
+        {{ text_field("channel_name", "Name", value=values.name, id="discord-channel-name", mono=True, required=True,
+                      help="Lowercase letters, digits, '-' and '_'.", error=errors.get("name"), placeholder="e.g. announcements",
+                      attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false", "maxlength": "50"}) }}
+
+        <div class="field">
+            <label class="field-label" for="discord-channel-target">Discord channel</label>
+            {%- set target_error = errors.get("discord_channel_id") %}
+            {%- if options is not none %}
+            {%- set known = options | map(attribute="id") | list %}
+            <div class="select-wrapper">
+                <select class="input" id="discord-channel-target" name="discord_channel_id" required
+                        aria-describedby="discord-channel-target-help{% if target_error %} discord-channel-target-message{% endif %}"
+                        {%- if target_error %} aria-invalid="true"{% endif %}>
+                    <option value=""{% if not values.discord_channel_id %} selected{% endif %}>Choose a channel</option>
+                    {%- if editing and channel.discord_channel_id not in known %}
+                    <option value="{{ channel.discord_channel_id }}"{% if values.discord_channel_id == channel.discord_channel_id %} selected{% endif %}>
+                        {{- "#" ~ channel.discord_channel_name if channel.discord_channel_name else channel.discord_channel_id }} (the bot can't post there right now)</option>
+                    {%- endif %}
+                    {%- for option in options %}
+                    <option value="{{ option.id }}"{% if option.id == values.discord_channel_id %} selected{% endif %}>{{ option.label }}</option>
+                    {%- endfor %}
+                </select>
+                {{ icon("chevron", size="sm") }}
+            </div>
+            <p class="field-help" id="discord-channel-target-help">The text channels the bot can see and post in.</p>
+            {%- else %}
+            <input class="input input-mono" type="text" id="discord-channel-target" name="discord_channel_id" value="{{ values.discord_channel_id }}"
+                   required autocomplete="off" inputmode="numeric" placeholder="e.g. 123456789012345678"
+                   aria-describedby="discord-channel-target-help{% if target_error %} discord-channel-target-message{% endif %}"
+                   {%- if target_error %} aria-invalid="true"{% endif %}>
+            <p class="field-help" id="discord-channel-target-help">Discord isn't reachable right now, so enter the channel's ID
+                (in Discord, with developer mode on: right-click the channel, "Copy Channel ID").</p>
+            {%- endif %}
+            {%- if target_error %}
+            <p class="field-message field-message-error" id="discord-channel-target-message">{{ icon("alert", size="sm") }}<span>{{ target_error }}</span></p>
+            {%- endif %}
+        </div>
+
+        {{ checkbox("allow_pings", "Allow @everyone/@here and role pings", checked=values.allow_pings == "on",
+                    id="discord-channel-pings",
+                    help="Off: mentions in scripts' messages notify no one. On: @everyone, @here and role mentions notify; mentions of users never do.") }}
+
+        <div class="dialog-actions">
+            {%- if editing %}
+            {{ button("Delete", variant="danger", class="mr-auto", attrs={"data-dialog-open": "discord-channel-delete", "aria-haspopup": "dialog"}) }}
+            {%- endif %}
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {{ button("Save channel" if editing else "Add channel", variant="primary", type="submit") }}
+        </div>
+    </form>
+</div>
+{%- if editing %}
+{{ confirm_dialog("discord-channel-delete", "Delete %s?" % channel.name,
+                  "Scripts that post to '%s' get 'unknown_channel' and post nothing." % channel.name,
+                  request.app.url_path_for("delete_discord_channel", name=channel.name), "Delete",
+                  hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}
+{%- endif %}

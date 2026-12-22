@@ -302,6 +302,37 @@ class DiscordChat(Chat):
         )
         return int(value)
 
+    def list_writable_text_channels(self) -> list[discord.TextChannel]:
+        """The text channels the bot can see and post in, in all its guilds (fresh from the client's cache)."""
+        return [
+            channel
+            for channel in self._client.get_all_channels()
+            if isinstance(channel, discord.TextChannel) and _can_post(channel)
+        ]
+
+    async def send_to_channel(self, channel_id: int, text: str, *, allow_pings: bool = False) -> bool:
+        """Posts the text to the text channel with the ID (for 'discord_send'). Mentions don't ping anyone, except
+        @everyone, @here and roles with `allow_pings`. Returns whether it worked: not if the bot isn't connected, can't
+        see the channel or isn't allowed to post there."""
+        if not self._client.is_ready():
+            logger.warning(f"Unable to post to the Discord channel {channel_id}: not connected to Discord.")
+            return False
+        channel: Final = self._client.get_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            logger.warning(f"Unable to post to the Discord channel {channel_id}: no such text channel.")
+            return False
+        try:
+            mentions = (
+                discord.AllowedMentions(everyone=True, roles=True, users=False)
+                if allow_pings
+                else discord.AllowedMentions.none()
+            )
+            await channel.send(text, allowed_mentions=mentions)
+        except discord.DiscordException:
+            logger.exception(f"Unable to post to the Discord channel #{channel.name} ({channel_id}).")
+            return False
+        return True
+
     def get_writable_text_channels(self, *, force_refresh: bool) -> dict[str, discord.TextChannel]:
         if not self._text_channels_by_name or force_refresh:
             self._refresh_writable_text_channels()
@@ -315,11 +346,7 @@ class DiscordChat(Chat):
     def _refresh_writable_text_channels(self) -> None:
         text_channels_by_name: Final[dict[str, discord.TextChannel]] = {}
         for channel in self._client.get_all_channels():
-            if not isinstance(channel, discord.TextChannel):
-                continue
-            me = channel.guild.me
-            permissions = channel.permissions_for(me)
-            if not permissions.view_channel or not permissions.send_messages:
+            if not isinstance(channel, discord.TextChannel) or not _can_post(channel):
                 continue
             if channel.name in text_channels_by_name:
                 logging.warning(
@@ -327,3 +354,8 @@ class DiscordChat(Chat):
                 )
             text_channels_by_name[channel.name] = channel
         self._text_channels_by_name = text_channels_by_name
+
+
+def _can_post(channel: discord.TextChannel) -> bool:
+    permissions: Final = channel.permissions_for(channel.guild.me)
+    return permissions.view_channel and permissions.send_messages

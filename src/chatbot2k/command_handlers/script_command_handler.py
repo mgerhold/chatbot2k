@@ -8,6 +8,7 @@ from typing import override
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.database.engine import Database
+from chatbot2k.discord_messages import discord_sender
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import LiveEffects
 from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
@@ -96,6 +97,7 @@ class ScriptCommandHandler(CommandHandler):
                 send_chat_message=send_chat_message,
                 tts_player=self._app_state.tts_player,
                 stage=LiveStageEffects(self._app_state),
+                send_discord_message=discord_sender(self._app_state),
             ),
             budget=ExecutionBudget(max_steps=script_max_steps(self._app_state.database)),
             trigger=TriggerKind.COMMAND,
