@@ -1744,6 +1744,23 @@
         gap: 8px;
     }
 
+    /* No layers yet (#435): what the channels' place says instead. */
+    .desk-empty {
+        display: flex;
+        flex: none;
+        flex-direction: column;
+        justify-content: center;
+        gap: 8px;
+        width: 320px;
+        max-width: 70vw;
+        padding: 16px;
+        border: 1px dashed var(--cb-divider);
+        border-radius: var(--radius-md);
+        font-size: var(--text-small);
+        line-height: var(--text-small--line-height);
+        color: var(--cb-fg-secondary);
+    }
+
     .desk-master {
         display: flex;
         margin-left: 8px;
@@ -2244,6 +2261,99 @@
         letter-spacing: 0.06em;
         text-transform: uppercase;
         color: var(--cb-accent);
+    }
+
+    /* Where a strip goes (#435): a layer's group selector, or a fixed destination. */
+    .strip-section-compact {
+        min-height: 0;
+    }
+
+    .strip-output .input {
+        width: 100%;
+        min-width: 0;
+        font-size: var(--text-small);
+    }
+
+    .strip-output-fixed {
+        display: flex;
+        align-items: center;
+        min-height: 44px;
+        font-size: var(--text-small);
+        color: var(--cb-fg-muted);
+    }
+
+    .strip-group .strip-nameplate {
+        background: color-mix(in oklab, var(--cb-info) 12%, transparent);
+    }
+
+    /* The icon of a layer or group opens the icon picker (#435). */
+    .strip-icon-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        margin: -10px 0 -8px;
+        border: 1px solid transparent;
+        border-radius: var(--radius-md);
+        background: transparent;
+        cursor: pointer;
+    }
+
+    .strip-icon-button:hover {
+        border-color: var(--cb-border);
+    }
+
+    .strip-icon-button:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 1px;
+    }
+
+    .icon-picker-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, 44px);
+        gap: 6px;
+    }
+
+    .icon-picker-choice {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-md);
+        background: var(--cb-background);
+        color: var(--cb-fg-secondary);
+        cursor: pointer;
+    }
+
+    .icon-picker-choice[aria-pressed="true"] {
+        border-color: var(--cb-accent);
+        color: var(--cb-accent);
+    }
+
+    .icon-picker-choice:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 1px;
+    }
+
+    .strip-sources {
+        max-width: 100%;
+        overflow: hidden;
+        font-size: 11px;
+        line-height: 1.3;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        color: var(--cb-fg-muted);
+    }
+
+    /* A hidden layer is muted (#433): the mute key shows it, grayed out, but stays clickable. */
+    .strip[data-muted-while-hidden="true"] .strip-key-mute[aria-pressed="true"] {
+        opacity: 0.6;
+        border-color: var(--cb-divider);
+        background: transparent;
+        color: var(--cb-fg-muted);
     }
 
     /* A muted strip, or one that a solo silences: the fader and the meter dim. */

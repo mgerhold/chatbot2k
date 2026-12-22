@@ -6,18 +6,20 @@ A layer shows the elements put on it (alerts, later widgets) and plays the sound
 - its place in the order (z-order),
 - whether it's visible: a hidden layer shows nothing and mutes its sounds, unless the broadcaster unmuted it while it
   was hidden (`plays_while_hidden`, #433: e.g. background music on a layer that shows nothing),
-- a volume (linear gain, 0.0 to 1.0) and a mute for its sounds. They apply to each sound before the mixer channel of
-  the sound's kind: clip x layer -> channel strip -> group (#399) -> master (decided in #345).
+- a strip in the audio mixer (#435): the layers are the mixer's input channels. The layer's volume (linear gain, up
+  to +6 dB) and mute are the strip's fader and mute; the strip also has an input gain, effects, solo, an icon, and
+  feeds the master or a group (see `chatbot2k.mixer`): clip x clip volume -> layer strip -> (group) -> master.
 
-Which layer a sound plays on depends on its kind (`StageSoundRoute`, set on the Stage page): e.g. TTS on a layer
-"Alerts". A kind without a route plays on no layer, straight into its channel. Elements from scripts (#347) show on the
-layer of the overlay's own sounds (`SoundKind.OVERLAY`) unless the script names one; without a route, above every
-layer.
+Which layer a sound plays on depends on its kind (`StageSoundRoute`, the mixer's routing table, set on the mixer page
+or the Stage page): e.g. TTS on a layer "Alerts". A kind without a route plays on no layer, straight into the master.
+Elements from scripts (#347) show on the layer of the overlay's own sounds (`SoundKind.OVERLAY`) unless the script
+names one; without a route, above every layer.
 
-Every change is saved and sent to the connected overlays at once (`StageLayersEvent`, the whole state: it's small).
-An overlay that connects gets it after the mixer settings.
+Every change is saved and sent to the connected overlays at once (`StageLayersEvent` for the renderer and `MixerEvent`
+for the sound, each the whole state: they're small). An overlay that connects gets them after the mixer settings.
 """
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 from typing import Final
 from typing import Optional
@@ -27,7 +29,13 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
 
+from chatbot2k.mixer import MAX_VOLUME
+from chatbot2k.mixer import MixerError
 from chatbot2k.mixer import SoundKind
+from chatbot2k.mixer import check_icon
+from chatbot2k.mixer import load_mixer_state
+from chatbot2k.mixer import publish_mixer
+from chatbot2k.mixer import validated_strip
 
 if TYPE_CHECKING:
     from chatbot2k.app_state import AppState
@@ -52,7 +60,8 @@ class LayerState(BaseModel):
     # 0 at the bottom.
     position: int
     is_visible: bool
-    volume: float = Field(ge=0.0, le=1.0)
+    # The fader of its strip in the mixer (#435), as linear gain: up to +6 dB.
+    volume: float = Field(ge=0.0, le=MAX_VOLUME)
     # The broadcaster's own mute.
     is_muted: bool
     # Whether its sounds stay audible while it's hidden (set by unmuting it while it's hidden, #433).
@@ -102,7 +111,7 @@ def load_stage_layers(database: "Database") -> StageLayersState:
             name=layer.name,
             position=position,
             is_visible=layer.is_visible,
-            volume=min(1.0, max(0.0, layer.volume)),
+            volume=min(MAX_VOLUME, max(0.0, layer.volume)),
             is_muted=layer.is_muted,
             plays_while_hidden=layer.plays_while_hidden,
         )
@@ -125,6 +134,8 @@ def load_stage_layers(database: "Database") -> StageLayersState:
 async def _publish(app_state: "AppState") -> StageLayersState:
     state: Final = load_stage_layers(app_state.database)
     await app_state.publish_overlay_event(StageLayersEvent(stage_layers=state))
+    # The layers are the mixer's strips (#435).
+    await publish_mixer(app_state)
     return state
 
 
@@ -187,10 +198,11 @@ async def update_layer(
     volume: Optional[float] = None,
     is_muted: Optional[bool] = None,
 ) -> StageLayersState:
-    """Shows or hides a layer, or changes its volume (0.0 to 1.0) or mute."""
+    """Shows or hides a layer, or changes its volume (0.0 to +6 dB as linear gain) or its own mute (the mute button
+    goes through `set_layer_muted`)."""
     _require_layer(app_state.database, layer_id)
-    if volume is not None and not 0.0 <= volume <= 1.0:
-        raise LayerError("A layer's volume goes from 0.0 (off) to 1.0 (0 dB).")
+    if volume is not None and not 0.0 <= volume <= MAX_VOLUME:
+        raise LayerError("A layer's volume goes from 0.0 (off) to +6 dB.")
     app_state.database.update_stage_layer(layer_id, is_visible=is_visible, volume=volume, is_muted=is_muted)
     return await _publish(app_state)
 
@@ -211,15 +223,54 @@ async def set_layer_muted(app_state: "AppState", layer_id: int, *, is_muted: boo
     return await _publish(app_state)
 
 
+async def update_layer_strip(app_state: "AppState", layer_id: int, changes: Mapping[str, object]) -> StageLayersState:
+    """Changes the input gain, fader (volume), mute or solo of a layer's strip in the mixer (#435; validated: raises
+    `ValidationError`). The mute works like the layer's mute button (`set_layer_muted`)."""
+    layer: Final = load_mixer_state(app_state.database).layer(layer_id)
+    if layer is None:
+        raise LayerError("This layer doesn't exist (any more).")
+    updated: Final = validated_strip(layer.strip, {key: value for key, value in changes.items() if key != "is_muted"})
+    app_state.database.update_stage_layer(
+        layer_id, input_gain_db=updated.input_gain_db, volume=updated.volume, is_soloed=updated.is_soloed
+    )
+    muted: Final = changes.get("is_muted")
+    if isinstance(muted, bool):
+        return await set_layer_muted(app_state, layer_id, is_muted=muted)
+    return await _publish(app_state)
+
+
+async def set_layer_icon(app_state: "AppState", layer_id: int, icon: str) -> StageLayersState:
+    """The icon of the layer's strip in the mixer (#435)."""
+    _require_layer(app_state.database, layer_id)
+    try:
+        checked: Final = check_icon(icon)
+    except MixerError as error:
+        raise LayerError(str(error)) from None
+    app_state.database.update_stage_layer(layer_id, icon=checked)
+    return await _publish(app_state)
+
+
+async def set_layer_output(app_state: "AppState", layer_id: int, group_id: Optional[int]) -> StageLayersState:
+    """Where the layer's strip goes: a group, or (`None`) the master (#435)."""
+    _require_layer(app_state.database, layer_id)
+    if group_id is None:
+        app_state.database.update_stage_layer(layer_id, clear_group=True)
+    else:
+        if load_mixer_state(app_state.database).group(group_id) is None:
+            raise LayerError("This group doesn't exist (any more).")
+        app_state.database.update_stage_layer(layer_id, group_id=group_id)
+    return await _publish(app_state)
+
+
 async def delete_layer(app_state: "AppState", layer_id: int) -> StageLayersState:
-    """Deletes a layer. The kinds of sound routed to it play on no layer again."""
+    """Deletes a layer (and its strip). The kinds of sound routed to it go straight to the master again."""
     if not app_state.database.delete_stage_layer(layer_id):
         raise LayerError("This layer doesn't exist (any more).")
     return await _publish(app_state)
 
 
 async def route_sound(app_state: "AppState", kind: SoundKind, layer_id: Optional[int]) -> StageLayersState:
-    """Routes a kind of sound to a layer (`None`: to no layer)."""
+    """Routes a kind of sound to a layer (`None`: to no layer, straight to the master)."""
     if layer_id is not None:
         _require_layer(app_state.database, layer_id)
     app_state.database.set_stage_sound_route(kind.value, layer_id)

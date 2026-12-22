@@ -25,11 +25,18 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
 
-from chatbot2k.mixer import MixerChannel
+from chatbot2k.mixer import MAX_GROUPS
+from chatbot2k.mixer import STRIP_KEY_PATTERN
+from chatbot2k.stage.layers import MAX_LAYERS
 from chatbot2k.utils.changes import ChangeSignal
 
 # A frame older than this counts as "the overlay doesn't send meters" (e.g. it can't, without a secure context).
 METERING_TIMEOUT_SECONDS: Final = 1.0
+
+# A strip of the mixer (#435): "master", "layer-<id>" or "group-<id>".
+type StripKey = Annotated[str, Field(pattern=STRIP_KEY_PATTERN)]
+# At most one reading per strip.
+_MAX_STRIPS: Final = 1 + MAX_LAYERS + MAX_GROUPS
 
 # Levels in dBFS; anything below the meters' scale is as good as silence. (None: silence.)
 type Level = Optional[Annotated[float, Field(ge=-200.0, le=24.0)]]
@@ -64,14 +71,14 @@ class LimiterReading(BaseModel):
 
 @final
 class MeterFrame(BaseModel):
-    """What the overlay sends: the levels of each channel ("master" too), after its gain and limiter; and the meters
-    of the limiters that are on (a limiter that is on but missing here can't run on the overlay)."""
+    """What the overlay sends: the levels of each strip (by key, "master" too), after its gain and limiter; and the
+    meters of the limiters that are on (a limiter that is on but missing here can't run on the overlay)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    channels: dict[MixerChannel, MeterReading] = Field(max_length=len(MixerChannel))
-    limiters: dict[MixerChannel, LimiterReading] = Field(
-        default_factory=dict[MixerChannel, LimiterReading], max_length=len(MixerChannel)
+    channels: dict[StripKey, MeterReading] = Field(max_length=_MAX_STRIPS)
+    limiters: dict[StripKey, LimiterReading] = Field(
+        default_factory=dict[StripKey, LimiterReading], max_length=_MAX_STRIPS
     )
 
 
@@ -86,8 +93,8 @@ class MeterSnapshot(BaseModel):
     # Whether an overlay sent levels recently. With an overlay but no levels, it can't measure: no secure context
     # (AudioWorklet needs https or localhost), or the WebSocket doesn't get through a proxy.
     is_metering: bool
-    channels: Optional[dict[MixerChannel, MeterReading]] = None
-    limiters: Optional[dict[MixerChannel, LimiterReading]] = None
+    channels: Optional[dict[StripKey, MeterReading]] = None
+    limiters: Optional[dict[StripKey, LimiterReading]] = None
 
 
 @final

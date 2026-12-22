@@ -27,9 +27,8 @@ from chatbot2k.app_state import AppState
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
-from chatbot2k.mixer import MixerChannel
 from chatbot2k.mixer import SoundKind
-from chatbot2k.mixer import channel_label
+from chatbot2k.mixer import kind_label
 from chatbot2k.stage.animations import AnimationPhase
 from chatbot2k.stage.animations import UnknownAnimationError
 from chatbot2k.stage.animations import animation_names
@@ -100,11 +99,7 @@ def layer_rows(state: StageLayersState) -> list[StageLayerRow]:
             is_muted_while_hidden=not layer.is_visible and layer.is_effectively_muted,
             is_top=layer.position == count - 1,
             is_bottom=layer.position == 0,
-            routed_kinds=[
-                channel_label(MixerChannel(kind.value))
-                for kind, layer_id in state.sound_routes.items()
-                if layer_id == layer.id
-            ],
+            routed_kinds=[kind_label(kind) for kind, layer_id in state.sound_routes.items() if layer_id == layer.id],
         )
         for layer in reversed(state.layers)
     ]
@@ -114,7 +109,7 @@ def sound_route_rows(state: StageLayersState) -> list[StageSoundRouteRow]:
     return [
         StageSoundRouteRow(
             kind=kind.value,
-            label=channel_label(MixerChannel(kind.value)),
+            label=kind_label(kind),
             layer_id=state.sound_routes.get(kind),
             help=(
                 "Sounds of scripts ('sound_play') and of videos in elements. Elements from scripts show on this layer, "
@@ -343,7 +338,7 @@ async def set_stage_layer_mute(
 class _SetVolumeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Linear gain, 0.0 (off) to 1.0 (0 dB).
+    # Linear gain, 0.0 (off) to +6 dB (the fader of the layer's strip in the mixer, #435).
     volume: float
 
 

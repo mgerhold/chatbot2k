@@ -309,25 +309,58 @@ class AdminDiscordChannelsContext(AdminContext):
 
 @final
 class MixerChannelControl(BaseModel):
-    """One channel of the audio mixer on the admin overview (see `chatbot2k.mixer`)."""
+    """A strip of the audio mixer (#435: a layer, a group or the master; see `chatbot2k.mixer`), on the mixer page and
+    the admin overview."""
 
     model_config = ConfigDict(frozen=True)
 
-    # A `MixerChannel` value, e.g. "tts".
+    # The strip's key: "master", "layer-<id>" or "group-<id>".
     channel: str
+    # "master", "layer" or "group".
+    kind: str
     label: str
     # The name of its icon in static/icons.svg.
     icon: str
     input_gain_db: float
     # The fader, as linear gain.
     volume: float
+    # Whether its mute button shows it muted (for a layer also while it's hidden, #433).
     is_muted: bool
+    # A hidden layer (#433).
+    is_hidden: bool = False
+    # A hidden, silent layer: the mute button is grayed out (unmuting plays it while hidden).
+    is_muted_while_hidden: bool = False
     is_soloed: bool
     limiter: LimiterSettings
     # For the strips of the mixer page (see `chatbot2k.utils.desk_fader`).
     fader_position: float
     fader_label: str
     input_gain_label: str
+    # A layer: the group it feeds (`None`: the master).
+    group_id: Optional[int] = None
+    # A layer: the kinds of sound routed to it (their names).
+    sources: list[str] = []
+
+
+@final
+class MixerRouteRow(BaseModel):
+    """A row of the mixer's routing table (#435): where a kind of sound goes."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: str
+    label: str
+    icon: str
+    # `None`: straight to the master.
+    layer_id: Optional[int]
+
+
+@final
+class MixerGroupRow(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    name: str
 
 
 @final
@@ -722,11 +755,18 @@ class AdminOverviewContext(AdminContext):
 
 @final
 class AdminMixerContext(AdminContext):
-    """The mixer page (#392): a channel strip per channel, the master last."""
+    """The mixer page (#392, #435): a strip per layer (the top one first), then the groups, then the master."""
 
     model_config = ConfigDict(frozen=True)
 
     mixer_channels: list[MixerChannelControl]
+    routes: list[MixerRouteRow]
+    groups: list[MixerGroupRow]
+    # (layer id, name), the top one first.
+    layer_choices: list[tuple[int, str]]
+    # The icons a strip can have.
+    strip_icons: list[str]
+    max_group_name_length: int
     # The dB scale beside the faders: (label, position in % of the travel, whether it's 0 dB).
     fader_scale: list[tuple[str, float, bool]]
 

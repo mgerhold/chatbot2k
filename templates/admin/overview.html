@@ -76,8 +76,8 @@
                 </h3>
                 <p class="text-fg-secondary">
                     {%- if muted %}Muted: {{ muted | join(", ") }}.{% endif %}
-                    {%- if soloed %} Soloed: {{ soloed | join(", ") }} (the other channels are silent).{% endif %}
-                    {%- if not muted and not soloed %}Every channel is on.{% endif -%}
+                    {%- if soloed %} Soloed: {{ soloed | join(", ") }} (the others are silent).{% endif %}
+                    {%- if not muted and not soloed %}Every strip is on.{% endif -%}
                 </p>
                 <div>{{ button("Open the Audio Mixer", icon="sliders", href=request.app.url_path_for("admin_mixer")) }}</div>
             </section>

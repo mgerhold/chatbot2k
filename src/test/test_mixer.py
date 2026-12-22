@@ -1,4 +1,5 @@
-"""Tests for the audio mixer (#318): saving the channels, the routes of the mixer card and the overlay events."""
+"""Tests for the audio mixer (#318, #392, #435): the strips (layers, groups, master), saving them, the routing of the
+kinds of sound, the mixer page and the overlay events."""
 
 import asyncio
 import json
@@ -26,18 +27,21 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.entrance_sounds import EntranceSoundHandler
+from chatbot2k.mixer import MASTER_ICON
 from chatbot2k.mixer import MAX_VOLUME
+from chatbot2k.mixer import STRIP_ICONS
+from chatbot2k.mixer import GroupStrip
+from chatbot2k.mixer import LayerStrip
 from chatbot2k.mixer import LimiterSettings
-from chatbot2k.mixer import MixerChannel
 from chatbot2k.mixer import MixerChannelState
 from chatbot2k.mixer import MixerEvent
 from chatbot2k.mixer import MixerState
 from chatbot2k.mixer import MixerTestEvent
 from chatbot2k.mixer import SoundKind
-from chatbot2k.mixer import channel_icon
-from chatbot2k.mixer import desk_channels
+from chatbot2k.mixer import kind_icon
 from chatbot2k.mixer import load_mixer_state
-from chatbot2k.mixer import update_mixer_channel
+from chatbot2k.mixer import parse_strip_key
+from chatbot2k.mixer import update_master
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.models.tts_event import TtsEvent
@@ -50,6 +54,7 @@ from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
 from chatbot2k.routes.admin_mixer import TTS_TEST_SENTENCES
 from chatbot2k.stage.hub import StageHub
+from chatbot2k.stage.layers import StageLayersEvent
 from chatbot2k.stage.overlay_key import get_overlay_key
 from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.engine import TtsEngine
@@ -155,49 +160,49 @@ def _drain(queue: asyncio.Queue[OverlayEvent]) -> list[OverlayEvent]:
     return events
 
 
-# --- Saving ---------------------------------------------------------------------------------------------------------
+# --- Model ----------------------------------------------------------------------------------------------------------
 
 
-def test_channels_that_were_never_changed_are_at_0_db_with_their_effects_bypassed(app_state: _AppState) -> None:
+def _layer(layer_id: int, **strip: object) -> LayerStrip:
+    return LayerStrip(id=layer_id, name=f"L{layer_id}", strip=MixerChannelState.model_validate(strip))
+
+
+def _group(group_id: int, **strip: object) -> GroupStrip:
+    return GroupStrip(id=group_id, name=f"G{group_id}", strip=MixerChannelState.model_validate(strip))
+
+
+def test_a_fresh_install_has_only_the_master(app_state: _AppState) -> None:
     state: Final = load_mixer_state(app_state.database)
 
-    assert set(state.channels) == set(MixerChannel)
-    for channel in MixerChannel:
-        assert state.channel(channel) == MixerChannelState(
-            input_gain_db=0.0, volume=1.0, is_muted=False, is_soloed=False, effects=(LimiterSettings(),)
-        )
-        assert state.channel(channel).limiter.is_bypassed
+    assert state.master == MixerChannelState()
+    assert state.master.limiter.is_bypassed
+    assert (state.layers, state.groups, state.sound_routes) == ((), (), {})
 
 
-def test_a_saved_channel_is_loaded_again(app_state: _AppState) -> None:
-    app_state.database.store_mixer_channel_setting(channel="tts", volume=0.4, is_muted=True)
-    app_state.database.store_mixer_channel_setting(
-        channel="tts", volume=1.5, is_muted=True, input_gain_db=-3.0, is_soloed=True
+def test_every_layer_has_a_strip_with_its_volume_and_mute(app_state: _AppState) -> None:
+    layer: Final = app_state.database.add_stage_layer("Alerts")
+    assert layer.id is not None
+    app_state.database.update_stage_layer(layer.id, volume=0.5, is_muted=True, input_gain_db=-3.0, icon="bell")
+
+    state: Final = load_mixer_state(app_state.database)
+
+    assert state.layers == (
+        LayerStrip(
+            id=layer.id,
+            name="Alerts",
+            icon="bell",
+            strip=MixerChannelState(input_gain_db=-3.0, volume=0.5, is_muted=True),
+        ),
     )
 
-    state: Final = load_mixer_state(app_state.database)
 
-    assert state.channel(MixerChannel.TTS) == MixerChannelState(
-        input_gain_db=-3.0, volume=1.5, is_muted=True, is_soloed=True
-    )
-    assert state.channel(MixerChannel.SOUNDBOARD) == MixerChannelState()
-    assert state.channel(MixerChannel.MASTER) == MixerChannelState()
-
-
-def test_changing_the_volume_keeps_the_other_settings_and_tells_the_overlays(app_state: _AppState) -> None:
-    queue: Final = app_state.connect_overlay()
-
-    async def _change() -> None:
-        await update_mixer_channel(app_state, MixerChannel.TTS, {"is_muted": True, "input_gain_db": 6.0})  # type: ignore[arg-type]
-        await update_mixer_channel(app_state, MixerChannel.TTS, {"volume": 0.5})  # type: ignore[arg-type]
-
-    asyncio.run(_change())
-
-    state: Final = load_mixer_state(app_state.database)
-    assert state.channel(MixerChannel.TTS) == MixerChannelState(input_gain_db=6.0, volume=0.5, is_muted=True)
-    events: Final = _drain(queue)
-    assert len(events) == 2
-    assert events[-1] == MixerEvent(mixer=state)
+def test_the_strip_keys() -> None:
+    assert parse_strip_key("master") == ("master", None)
+    assert parse_strip_key("layer-12") == ("layer", 12)
+    assert parse_strip_key("group-3") == ("group", 3)
+    for invalid in ("tts", "layer-0", "layer-", "group-x", "Master", "layer-1-2"):
+        with pytest.raises(ValueError, match="Not a mixer strip"):
+            parse_strip_key(invalid)
 
 
 def test_the_fader_goes_up_to_6_db() -> None:
@@ -211,35 +216,68 @@ def test_the_effects_must_fill_the_slots() -> None:
         MixerChannelState(effects=())
 
 
-@pytest.mark.parametrize("changes", [{"input_gain_db": 3.0}, {"is_soloed": True}])
-def test_the_master_has_no_input_gain_and_no_solo(app_state: _AppState, changes: dict[str, object]) -> None:
-    with pytest.raises(ValueError, match="no input gain and no solo"):
-        asyncio.run(update_mixer_channel(app_state, MixerChannel.MASTER, changes))  # type: ignore[arg-type]
+def test_a_hidden_layer_is_silent_unless_it_plays_while_hidden() -> None:
+    hidden: Final = _layer(1).model_copy(update={"is_visible": False})
+    state: Final = MixerState(layers=(hidden,))
+
+    assert state.is_silenced("layer-1")
+    assert hidden.is_muted_while_hidden
+    playing: Final = hidden.model_copy(update={"plays_while_hidden": True})
+    assert not MixerState(layers=(playing,)).is_silenced("layer-1")
+    assert not playing.is_muted_while_hidden
 
 
-def test_solo_silences_the_other_channels_but_not_the_master() -> None:
+def test_solo_in_place_with_groups() -> None:
+    """A soloed layer is heard (and its group, so it can be heard through it); the layers of a soloed group are heard;
+    everything else, and sounds without a layer, are silent. The master never is."""
     state: Final = MixerState(
-        channels={
-            MixerChannel.MASTER: MixerChannelState(),
-            MixerChannel.SOUNDBOARD: MixerChannelState(is_soloed=True),
-            MixerChannel.ENTRANCE_SOUND: MixerChannelState(),
-            MixerChannel.TTS: MixerChannelState(is_soloed=True, is_muted=True),
-        }
+        layers=(
+            _layer(1, is_soloed=True).model_copy(update={"group_id": 1}),
+            _layer(2).model_copy(update={"group_id": 1}),
+            _layer(3).model_copy(update={"group_id": 2}),
+            _layer(4),
+        ),
+        groups=(_group(1), _group(2, is_soloed=True), _group(3)),
+        sound_routes={SoundKind.TTS: 4},
     )
 
     assert state.is_any_soloed
-    assert not state.is_silenced(MixerChannel.MASTER)
-    assert not state.is_silenced(MixerChannel.SOUNDBOARD)
-    assert state.is_silenced(MixerChannel.ENTRANCE_SOUND)
-    # Mute wins over solo.
-    assert state.is_silenced(MixerChannel.TTS)
+    heard: Final = {"master", *(f"layer-{i}" for i in range(1, 5)), "group-1", "group-2", "group-3"}
+    assert {key for key in heard if not state.is_silenced(key)} == {
+        "master",
+        "layer-1",
+        "group-1",
+        "layer-3",
+        "group-2",
+    }
+    assert state.is_kind_silenced(SoundKind.TTS)
+    # Without a route: silent while something is soloed.
+    assert state.is_kind_silenced(SoundKind.SOUNDBOARD)
+    assert not MixerState().is_kind_silenced(SoundKind.SOUNDBOARD)
+
+
+def test_mute_wins_and_a_muted_group_silences_its_layers() -> None:
+    state: Final = MixerState(
+        layers=(_layer(1, is_soloed=True, is_muted=True), _layer(2).model_copy(update={"group_id": 1})),
+        groups=(_group(1, is_muted=True),),
+    )
+
+    assert state.is_silenced("layer-1")
+    assert state.is_silenced("layer-2")
+    assert state.is_silenced("group-1")
 
 
 def test_a_muted_master_silences_everything() -> None:
-    state: Final = MixerState(channels={MixerChannel.MASTER: MixerChannelState(is_muted=True)})
+    state: Final = MixerState(master=MixerChannelState(is_muted=True), layers=(_layer(1),), groups=(_group(1),))
 
-    assert all(state.is_silenced(channel) for channel in MixerChannel)
-    assert not MixerState().is_any_soloed
+    assert all(state.is_silenced(key) for key in ("master", "layer-1", "group-1"))
+    assert state.is_kind_silenced(SoundKind.TTS)
+
+
+@pytest.mark.parametrize("changes", [{"input_gain_db": 3.0}, {"is_soloed": True}])
+def test_the_master_has_no_input_gain_and_no_solo(app_state: _AppState, changes: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="no input gain and no solo"):
+        asyncio.run(update_master(app_state, changes))  # type: ignore[arg-type]
 
 
 # --- Overlay events -------------------------------------------------------------------------------------------------
@@ -247,10 +285,20 @@ def test_a_muted_master_silences_everything() -> None:
 
 def test_the_mixer_event_is_what_the_overlay_reads() -> None:
     state: Final = MixerState(
-        channels={
-            MixerChannel.MASTER: MixerChannelState(volume=0.8),
-            MixerChannel.TTS: MixerChannelState(input_gain_db=-6.0, volume=0.25, is_muted=True, is_soloed=True),
-        }
+        master=MixerChannelState(volume=0.8),
+        layers=(
+            LayerStrip(
+                id=3,
+                name="Alerts",
+                icon="bell",
+                group_id=1,
+                is_visible=False,
+                plays_while_hidden=True,
+                strip=MixerChannelState(input_gain_db=-6.0, volume=0.25, is_soloed=True),
+            ),
+        ),
+        groups=(GroupStrip(id=1, name="Effects", strip=MixerChannelState(is_muted=True)),),
+        sound_routes={SoundKind.TTS: 3},
     )
     data: Final = json.loads(MixerEvent(mixer=state).model_dump_json())
 
@@ -262,30 +310,40 @@ def test_the_mixer_event_is_what_the_overlay_reads() -> None:
         "release_ms": 100.0,
         "lookahead_ms": 5.0,
     }
+
+    def strip(**changes: object) -> dict[str, object]:
+        return {
+            "input_gain_db": 0.0,
+            "volume": 1.0,
+            "is_muted": False,
+            "is_soloed": False,
+            "effects": [limiter],
+            **changes,
+        }
+
     assert data == {
         "mixer": {
-            "channels": {
-                "master": {
-                    "input_gain_db": 0.0,
-                    "volume": 0.8,
-                    "is_muted": False,
-                    "is_soloed": False,
-                    "effects": [limiter],
-                },
-                "tts": {
-                    "input_gain_db": -6.0,
-                    "volume": 0.25,
-                    "is_muted": True,
-                    "is_soloed": True,
-                    "effects": [limiter],
-                },
-            }
+            "master": strip(volume=0.8),
+            "layers": [
+                {
+                    "id": 3,
+                    "name": "Alerts",
+                    "icon": "bell",
+                    "position": 0,
+                    "group_id": 1,
+                    "is_visible": False,
+                    "plays_while_hidden": True,
+                    "strip": strip(input_gain_db=-6.0, volume=0.25, is_soloed=True),
+                }
+            ],
+            "groups": [{"id": 1, "name": "Effects", "icon": "queue", "position": 0, "strip": strip(is_muted=True)}],
+            "sound_routes": {"tts": 3},
         }
     }
-    assert json.loads(MixerTestEvent(mixer_test=MixerChannel.TTS).model_dump_json()) == {"mixer_test": "tts"}
+    assert json.loads(MixerTestEvent(mixer_test="layer-3").model_dump_json()) == {"mixer_test": "layer-3"}
 
 
-def test_soundboard_clips_and_entrance_sounds_play_through_their_own_channels() -> None:
+def test_soundboard_clips_and_entrance_sounds_say_their_kind() -> None:
     assert json.loads(SoundboardEvent(clip_url="/a.mp3", volume=0.5).model_dump_json())["sound_kind"] == "soundboard"
 
     published: Final[list[OverlayEvent]] = []
@@ -311,7 +369,7 @@ def test_soundboard_clips_and_entrance_sounds_play_through_their_own_channels() 
 
 
 def test_an_overlay_that_connects_gets_the_version_and_then_the_current_mixer_state(app_state: _AppState) -> None:
-    app_state.database.store_mixer_channel_setting(channel="soundboard", volume=0.6, is_muted=False)
+    app_state.database.store_mixer_channel_setting(channel="master", volume=0.6, is_muted=False)
     # The stream ends after the first event (as when the bot shuts down), so the test can read it completely.
     app_state.is_shutting_down.set()
 
@@ -325,56 +383,165 @@ def test_an_overlay_that_connects_gets_the_version_and_then_the_current_mixer_st
     assert app_state.overlay_event_queues == {}
 
 
-# --- Routes of the mixer card ---------------------------------------------------------------------------------------
+# --- Routes of the mixer page ---------------------------------------------------------------------------------------
 
 
-def test_setting_a_volume_saves_it_and_tells_the_overlays(app_state: _AppState) -> None:
-    queue: Final = app_state.connect_overlay()
-
-    response: Final = _make_client(app_state).post("/admin/mixer/tts", json={"volume": 1.5})
-
-    assert response.status_code == 200
-    state: Final = load_mixer_state(app_state.database)
-    assert state.channel(MixerChannel.TTS) == MixerChannelState(volume=1.5)
-    assert _drain(queue) == [MixerEvent(mixer=state)]
+def _add_layer(app_state: _AppState, name: str) -> int:
+    layer: Final = app_state.database.add_stage_layer(name)
+    assert layer.id is not None
+    return layer.id
 
 
-def test_changing_a_channel_saves_it_and_tells_the_overlays(app_state: _AppState) -> None:
+def test_changing_the_master_saves_it_and_tells_the_overlays(app_state: _AppState) -> None:
     queue: Final = app_state.connect_overlay()
     client: Final = _make_client(app_state)
 
     assert client.post("/admin/mixer/master", json={"volume": 0.7}).status_code == 200
     assert client.post("/admin/mixer/master", json={"is_muted": True}).status_code == 200
-    assert client.post("/admin/mixer/tts", json={"input_gain_db": -4.5, "is_soloed": True}).status_code == 200
 
     state: Final = load_mixer_state(app_state.database)
-    assert state.channel(MixerChannel.MASTER) == MixerChannelState(volume=0.7, is_muted=True)
-    assert state.channel(MixerChannel.TTS) == MixerChannelState(input_gain_db=-4.5, is_soloed=True)
+    assert state.master == MixerChannelState(volume=0.7, is_muted=True)
     assert _drain(queue)[-1] == MixerEvent(mixer=state)
+
+
+def test_a_layers_strip_is_the_layer(app_state: _AppState) -> None:
+    """The fader and mute of a layer's strip are the layer's volume and mute on the Stage page (#435)."""
+    layer_id: Final = _add_layer(app_state, "Alerts")
+    queue: Final = app_state.connect_overlay()
+    client: Final = _make_client(app_state)
+
+    assert client.post(
+        f"/admin/mixer/layer-{layer_id}", json={"input_gain_db": -4.5, "is_soloed": True, "volume": 1.5}
+    ).is_success
+    assert client.post(f"/admin/mixer/layer-{layer_id}", json={"is_muted": True}).is_success
+
+    stage_layer: Final = app_state.database.get_stage_layer(layer_id)
+    assert stage_layer is not None
+    assert (stage_layer.volume, stage_layer.is_muted, stage_layer.input_gain_db, stage_layer.is_soloed) == (
+        1.5,
+        True,
+        -4.5,
+        True,
+    )
+    events: Final = _drain(queue)
+    # The renderer's layers and the mixer, for each change.
+    assert [type(event) for event in events] == [StageLayersEvent, MixerEvent] * 2
+    assert events[-1] == MixerEvent(mixer=load_mixer_state(app_state.database))
+
+
+def test_unmuting_a_hidden_layers_strip_plays_it_while_hidden(app_state: _AppState) -> None:
+    layer_id: Final = _add_layer(app_state, "Music")
+    app_state.database.update_stage_layer(layer_id, is_visible=False)
+    client: Final = _make_client(app_state)
+
+    page: Final = client.get("/admin/mixer").text
+    strip: Final = find_all_by_test_id(page, "mixer-strip")[0]
+    assert (strip["data-muted"], strip["data-muted-while-hidden"], strip["data-hidden"]) == ("true", "true", "true")
+
+    assert client.post(f"/admin/mixer/layer-{layer_id}", json={"is_muted": False}).is_success
+
+    layer: Final = load_mixer_state(app_state.database).layer(layer_id)
+    assert layer is not None
+    assert layer.plays_while_hidden
+    assert not load_mixer_state(app_state.database).is_silenced(f"layer-{layer_id}")
 
 
 @pytest.mark.parametrize(
     ("path", "body"),
     [
-        ("/admin/mixer/tts", {"volume": 2.0}),
-        ("/admin/mixer/tts", {"volume": -0.1}),
-        ("/admin/mixer/alerts", {"volume": 0.5}),
-        ("/admin/mixer/tts", {"is_muted": "maybe"}),
-        ("/admin/mixer/tts", {"input_gain_db": 24.5}),
-        ("/admin/mixer/tts", {"input_gain_db": -24.5}),
-        ("/admin/mixer/tts", {"pan": 0.5}),
+        ("/admin/mixer/layer-1", {"volume": 2.0}),
+        ("/admin/mixer/layer-1", {"volume": -0.1}),
+        ("/admin/mixer/layer-1", {"is_muted": "maybe"}),
+        ("/admin/mixer/layer-1", {"input_gain_db": 24.5}),
+        ("/admin/mixer/layer-1", {"input_gain_db": -24.5}),
+        ("/admin/mixer/layer-1", {"pan": 0.5}),
         ("/admin/mixer/master", {"is_soloed": True}),
         ("/admin/mixer/master", {"input_gain_db": 1.0}),
     ],
 )
 def test_invalid_changes_are_refused(app_state: _AppState, path: str, body: dict[str, object]) -> None:
+    assert _add_layer(app_state, "Alerts") == 1
+    before: Final = load_mixer_state(app_state.database)
     queue: Final = app_state.connect_overlay()
 
     response: Final = _make_client(app_state).post(path, json=body)
 
     assert response.status_code == 422
-    assert app_state.database.get_mixer_channel_settings() == []
+    assert load_mixer_state(app_state.database) == before
     assert queue.empty()
+
+
+@pytest.mark.parametrize("path", ["/admin/mixer/tts", "/admin/mixer/layer-7", "/admin/mixer/group-1"])
+def test_strips_that_dont_exist_are_not_found(app_state: _AppState, path: str) -> None:
+    assert _make_client(app_state).post(path, json={"volume": 0.5}).status_code == 404
+
+
+def test_groups_can_be_added_renamed_fed_and_deleted(app_state: _AppState) -> None:
+    layer_id: Final = _add_layer(app_state, "Alerts")
+    client: Final = _make_client(app_state)
+    queue: Final = app_state.connect_overlay()
+
+    response = client.post("/admin/mixer/groups", data={"name": " Effects "}, headers=_HTMX)
+    assert response.headers["HX-Refresh"] == "true"
+    group = load_mixer_state(app_state.database).groups[0]
+    assert (group.name, group.icon) == ("Effects", "queue")
+    assert client.post("/admin/mixer/groups", data={"name": "effects"}, headers=_HTMX).status_code == 422
+
+    assert client.post(f"/admin/mixer/groups/{group.id}/rename", data={"name": "FX"}, headers=_HTMX).is_success
+    assert client.post(f"/admin/mixer/group-{group.id}", json={"volume": 0.5, "is_soloed": True}).is_success
+    assert client.post(
+        f"/admin/mixer/layer-{layer_id}/output", data={"group_id": str(group.id)}, headers=_HTMX
+    ).is_success
+    state = load_mixer_state(app_state.database)
+    assert state.groups[0].name == "FX"
+    assert state.groups[0].strip == MixerChannelState(volume=0.5, is_soloed=True)
+    assert state.layers[0].group_id == group.id
+    assert isinstance(_drain(queue)[-1], MixerEvent)
+
+    # Only a layer feeds a group.
+    assert client.post("/admin/mixer/master/output", data={"group_id": str(group.id)}, headers=_HTMX).status_code == 422
+
+    assert client.post(f"/admin/mixer/groups/{group.id}/delete", headers=_HTMX).is_success
+    state = load_mixer_state(app_state.database)
+    assert state.groups == ()
+    assert state.layers[0].group_id is None
+
+
+def test_the_routing_table_sends_a_kind_to_a_layer_or_the_master(app_state: _AppState) -> None:
+    layer_id: Final = _add_layer(app_state, "Voices")
+    client: Final = _make_client(app_state)
+    queue: Final = app_state.connect_overlay()
+
+    response: Final = client.post("/admin/mixer/routes/tts", data={"layer_id": str(layer_id)}, headers=_HTMX)
+
+    assert response.is_success
+    assert "the layer Voices" in _toast(response.headers)["message"]
+    assert load_mixer_state(app_state.database).sound_routes == {SoundKind.TTS: layer_id}
+    assert isinstance(_drain(queue)[-1], MixerEvent)
+    assert client.post("/admin/mixer/routes/tts", data={"layer_id": ""}, headers=_HTMX).is_success
+    assert load_mixer_state(app_state.database).sound_routes == {}
+    assert client.post("/admin/mixer/routes/tts", data={"layer_id": "99"}, headers=_HTMX).status_code == 422
+
+
+def test_icons_can_be_chosen_from_the_set(app_state: _AppState) -> None:
+    layer_id: Final = _add_layer(app_state, "Voices")
+    client: Final = _make_client(app_state)
+
+    assert client.post(f"/admin/mixer/layer-{layer_id}/icon", data={"icon": "mic"}, headers=_HTMX).status_code == 204
+    assert client.post(f"/admin/mixer/layer-{layer_id}/icon", data={"icon": "rocket"}, headers=_HTMX).status_code == 422
+    assert client.post("/admin/mixer/master/icon", data={"icon": "mic"}, headers=_HTMX).status_code == 422
+
+    assert load_mixer_state(app_state.database).layers[0].icon == "mic"
+
+
+def test_deleting_a_layer_deletes_its_limiter(app_state: _AppState) -> None:
+    layer_id: Final = _add_layer(app_state, "Voices")
+    client: Final = _make_client(app_state)
+    client.post(f"/admin/mixer/layer-{layer_id}/limiter", json={"is_bypassed": False})
+
+    client.post(f"/admin/stage/layers/{layer_id}/delete", headers=_HTMX)
+
+    assert app_state.database.get_limiter_settings() == []
 
 
 def _add_clip(app_state: _AppState, name: str) -> None:
@@ -391,11 +558,18 @@ def _toast(headers: Mapping[str, str]) -> dict[str, str]:
     return json.loads(headers["HX-Trigger"])["toast"]
 
 
-def test_the_soundboard_test_button_plays_a_random_clip(app_state: _AppState) -> None:
+def _layer_for(app_state: _AppState, kind: SoundKind) -> int:
+    layer_id: Final = _add_layer(app_state, kind.value)
+    app_state.database.set_stage_sound_route(kind.value, layer_id)
+    return layer_id
+
+
+def test_a_layers_test_button_plays_a_random_clip_of_its_soundboard(app_state: _AppState) -> None:
     _add_clip(app_state, "boing")
+    layer_id: Final = _layer_for(app_state, SoundKind.SOUNDBOARD)
     queue: Final = app_state.connect_overlay()
 
-    response: Final = _make_client(app_state).post("/admin/mixer/soundboard/test", headers=_HTMX)
+    response: Final = _make_client(app_state).post(f"/admin/mixer/layer-{layer_id}/test", headers=_HTMX)
 
     assert response.status_code == 200
     assert _drain(queue) == [SoundboardEvent(clip_url="/static/soundboard/boing.mp3", volume=1.0)]
@@ -404,11 +578,12 @@ def test_the_soundboard_test_button_plays_a_random_clip(app_state: _AppState) ->
     assert "!boing" in toast["message"]
 
 
-def test_the_entrance_sound_test_button_plays_a_random_entrance_sound(app_state: _AppState) -> None:
+def test_a_layers_test_button_plays_an_entrance_sound(app_state: _AppState) -> None:
     app_state.database.add_entrance_sound(twitch_user_id="42", filename="hello.mp3")
+    layer_id: Final = _layer_for(app_state, SoundKind.ENTRANCE_SOUND)
     queue: Final = app_state.connect_overlay()
 
-    response: Final = _make_client(app_state).post("/admin/mixer/entrance_sound/test", headers=_HTMX)
+    response: Final = _make_client(app_state).post(f"/admin/mixer/layer-{layer_id}/test", headers=_HTMX)
 
     assert _drain(queue) == [
         SoundboardEvent(clip_url="/static/soundboard/hello.mp3", volume=1.0, sound_kind=SoundKind.ENTRANCE_SOUND)
@@ -416,10 +591,11 @@ def test_the_entrance_sound_test_button_plays_a_random_entrance_sound(app_state:
     assert "entrance sound" in _toast(response.headers)["message"]
 
 
-def test_the_tts_test_button_reads_out_a_test_sentence(app_state: _AppState) -> None:
+def test_a_layers_test_button_reads_out_a_test_sentence(app_state: _AppState) -> None:
+    layer_id: Final = _layer_for(app_state, SoundKind.TTS)
     queue: Final = app_state.connect_overlay()
 
-    response: Final = _make_client(app_state).post("/admin/mixer/tts/test", headers=_HTMX)
+    response: Final = _make_client(app_state).post(f"/admin/mixer/layer-{layer_id}/test", headers=_HTMX)
 
     events: Final = _drain(queue)
     assert len(events) >= 1
@@ -432,83 +608,87 @@ def test_the_tts_test_button_reads_out_a_test_sentence(app_state: _AppState) -> 
 
 
 @pytest.mark.parametrize(
-    ("channel", "reason"),
+    ("kind", "reason"),
     [
-        (MixerChannel.SOUNDBOARD, "no soundboard clips"),
-        (MixerChannel.ENTRANCE_SOUND, "no entrance sounds"),
-        (MixerChannel.TTS, "couldn't synthesize"),
+        (SoundKind.SOUNDBOARD, "no soundboard clips"),
+        (SoundKind.ENTRANCE_SOUND, "no entrance sounds"),
+        (SoundKind.TTS, "couldn't synthesize"),
     ],
 )
 def test_the_test_button_plays_a_tone_if_there_is_nothing_to_play(
-    app_state: _AppState, channel: MixerChannel, reason: str
+    app_state: _AppState, kind: SoundKind, reason: str
 ) -> None:
     app_state.tts_engine.fails = True
+    layer_id: Final = _layer_for(app_state, kind)
     queue: Final = app_state.connect_overlay()
 
-    response: Final = _make_client(app_state).post(f"/admin/mixer/{channel.value}/test", headers=_HTMX)
+    response: Final = _make_client(app_state).post(f"/admin/mixer/layer-{layer_id}/test", headers=_HTMX)
 
-    assert _drain(queue) == [MixerTestEvent(mixer_test=channel)]
+    assert _drain(queue) == [MixerTestEvent(mixer_test=f"layer-{layer_id}")]
     toast: Final = _toast(response.headers)
     assert toast["kind"] == "info"
     assert reason in toast["message"]
     assert "test tone" in toast["message"]
 
 
-def test_the_master_test_button_plays_a_tone(app_state: _AppState) -> None:
+@pytest.mark.parametrize("key", ["master", "layer-1", "group-1"])
+def test_the_master_groups_and_layers_without_sounds_play_a_tone(app_state: _AppState, key: str) -> None:
     _add_clip(app_state, "boing")
+    _add_layer(app_state, "Empty")
+    app_state.database.add_mixer_group("Effects", icon="queue")
     queue: Final = app_state.connect_overlay()
 
-    response: Final = _make_client(app_state).post("/admin/mixer/master/test", headers=_HTMX)
+    response: Final = _make_client(app_state).post(f"/admin/mixer/{key}/test", headers=_HTMX)
 
-    assert _drain(queue) == [MixerTestEvent(mixer_test=MixerChannel.MASTER)]
-    assert "Master" in _toast(response.headers)["message"]
+    assert _drain(queue) == [MixerTestEvent(mixer_test=key)]
+    assert "test tone" in _toast(response.headers)["message"]
 
 
-def test_the_test_button_says_when_the_channel_is_muted(app_state: _AppState) -> None:
+def test_the_test_button_says_when_the_strip_is_muted(app_state: _AppState) -> None:
     app_state.connect_overlay()
     app_state.database.store_mixer_channel_setting(channel="master", volume=1.0, is_muted=True)
 
-    response: Final = _make_client(app_state).post("/admin/mixer/tts/test", headers=_HTMX)
+    response: Final = _make_client(app_state).post("/admin/mixer/master/test", headers=_HTMX)
 
-    toast: Final = json.loads(response.headers["HX-Trigger"])["toast"]
+    toast: Final = _toast(response.headers)
     assert toast["kind"] == "warning"
     assert "muted" in toast["message"]
 
 
-def test_the_test_button_says_when_another_channel_is_soloed(app_state: _AppState) -> None:
+def test_the_test_button_says_when_another_strip_is_soloed(app_state: _AppState) -> None:
     app_state.connect_overlay()
-    app_state.database.store_mixer_channel_setting(channel="soundboard", volume=1.0, is_muted=False, is_soloed=True)
+    first: Final = _add_layer(app_state, "A")
+    _add_layer(app_state, "B")
+    app_state.database.update_stage_layer(first, is_soloed=True)
 
-    response: Final = _make_client(app_state).post("/admin/mixer/tts/test", headers=_HTMX)
+    response: Final = _make_client(app_state).post("/admin/mixer/layer-2/test", headers=_HTMX)
 
-    toast: Final = json.loads(response.headers["HX-Trigger"])["toast"]
+    toast: Final = _toast(response.headers)
     assert toast["kind"] == "warning"
     assert "soloed" in toast["message"]
 
 
 def test_the_test_button_says_when_no_overlay_is_connected(app_state: _AppState) -> None:
-    response: Final = _make_client(app_state).post("/admin/mixer/soundboard/test", headers=_HTMX)
+    response: Final = _make_client(app_state).post("/admin/mixer/master/test", headers=_HTMX)
 
     assert response.status_code == 200
-    toast: Final = json.loads(response.headers["HX-Trigger"])["toast"]
-    assert toast["title"] == "No overlay connected"
+    assert _toast(response.headers)["title"] == "No overlay connected"
 
 
 @pytest.mark.parametrize(
-    ("settings", "text"),
+    ("muted_master", "soloed_layer", "text"),
     [
-        ([], "Every channel is on."),
-        ([("tts", True, False), ("master", True, False)], "Muted: TTS, Master."),
-        ([("soundboard", False, True)], "Soloed: Soundboard (the other channels are silent)."),
+        (False, False, "Every strip is on."),
+        (True, False, "Muted: Master."),
+        (False, True, "Soloed: Alerts (the others are silent)."),
     ],
 )
 def test_the_overview_says_whats_muted_or_soloed_and_links_to_the_mixer(
-    app_state: _AppState, settings: list[tuple[str, bool, bool]], text: str
+    app_state: _AppState, muted_master: bool, soloed_layer: bool, text: str
 ) -> None:
-    for channel, is_muted, is_soloed in settings:
-        app_state.database.store_mixer_channel_setting(
-            channel=channel, volume=1.0, is_muted=is_muted, is_soloed=is_soloed
-        )
+    layer_id: Final = _add_layer(app_state, "Alerts")
+    app_state.database.update_stage_layer(layer_id, is_soloed=soloed_layer)
+    app_state.database.store_mixer_channel_setting(channel="master", volume=1.0, is_muted=muted_master)
 
     response: Final = _make_client(app_state).get("/admin/")
 
@@ -523,29 +703,26 @@ def test_the_overview_says_whats_muted_or_soloed_and_links_to_the_mixer(
 # --- Limiters (#386) ------------------------------------------------------------------------------------------------
 
 
-def test_limiters_are_bypassed_until_changed(app_state: _AppState) -> None:
-    state: Final = load_mixer_state(app_state.database)
-
-    assert all(state.channel(channel).limiter == LimiterSettings(is_bypassed=True) for channel in MixerChannel)
-
-
 def test_changing_a_limiter_saves_it_and_tells_the_overlays(app_state: _AppState) -> None:
+    layer_id: Final = _add_layer(app_state, "Voices")
     queue: Final = app_state.connect_overlay()
     client: Final = _make_client(app_state)
 
-    response: Final = client.post("/admin/mixer/tts/limiter", json={"is_bypassed": False, "ceiling_db": -6.0})
+    response: Final = client.post(
+        f"/admin/mixer/layer-{layer_id}/limiter", json={"is_bypassed": False, "ceiling_db": -6.0}
+    )
     assert response.status_code == 200
     # Only the changed settings change.
-    client.post("/admin/mixer/tts/limiter", json={"release_ms": 250.0, "output_gain_db": 3.0})
+    client.post(f"/admin/mixer/layer-{layer_id}/limiter", json={"release_ms": 250.0, "output_gain_db": 3.0})
 
     expected: Final = LimiterSettings(is_bypassed=False, ceiling_db=-6.0, release_ms=250.0, output_gain_db=3.0)
     state: Final = load_mixer_state(app_state.database)
-    assert state.channel(MixerChannel.TTS).limiter == expected
-    assert state.channel(MixerChannel.MASTER).limiter == LimiterSettings()
+    assert state.layers[0].strip.limiter == expected
+    assert state.master.limiter == LimiterSettings()
     events: Final = _drain(queue)
     assert len(events) == 2
     assert isinstance(events[-1], MixerEvent)
-    assert events[-1].mixer.channel(MixerChannel.TTS).limiter == expected
+    assert events[-1].mixer.layers[0].strip.limiter == expected
 
 
 @pytest.mark.parametrize(
@@ -568,14 +745,36 @@ def test_changing_a_limiter_saves_it_and_tells_the_overlays(app_state: _AppState
 def test_invalid_limiter_settings_are_refused(app_state: _AppState, body: dict[str, object]) -> None:
     queue: Final = app_state.connect_overlay()
 
-    response: Final = _make_client(app_state).post("/admin/mixer/tts/limiter", json=body)
+    response: Final = _make_client(app_state).post("/admin/mixer/master/limiter", json=body)
 
     assert response.status_code == 422
-    assert load_mixer_state(app_state.database).channel(MixerChannel.TTS).limiter == LimiterSettings()
+    assert load_mixer_state(app_state.database).master.limiter == LimiterSettings()
     assert _drain(queue) == []
 
 
-def test_the_mixer_page_shows_a_limiter_per_channel(app_state: _AppState) -> None:
+# --- Mixer page (#392, #435) ----------------------------------------------------------------------------------------
+
+
+def test_a_fresh_mixer_page_shows_the_master_and_explains_layers(app_state: _AppState) -> None:
+    response: Final = _make_client(app_state).get("/admin/mixer")
+
+    assert response.status_code == 200
+    strips: Final = find_all_by_test_id(response.text, "mixer-strip")
+    assert [strip["data-strip-channel"] for strip in strips] == ["master"]
+    assert len(find_all_by_test_id(response.text, "mixer-no-layers")) == 1
+    assert 'href="/admin/stage"' in response.text
+    # Every kind of sound is in the routing table, going to the master.
+    assert len(find_all_by_test_id(response.text, "mixer-route")) == len(SoundKind)
+
+
+def test_the_mixer_page_shows_the_layers_top_first_then_the_groups_then_the_master(app_state: _AppState) -> None:
+    bottom: Final = _add_layer(app_state, "Background")
+    top: Final = _add_layer(app_state, "Alerts")
+    group: Final = app_state.database.add_mixer_group("Effects", icon="star")
+    app_state.database.update_stage_layer(
+        top, volume=0.5, is_muted=True, input_gain_db=6.0, is_soloed=True, icon="bell", group_id=group.id
+    )
+    app_state.database.set_stage_sound_route("tts", top)
     app_state.database.store_limiter_setting(
         LimiterSetting(
             channel="master", is_bypassed=False, ceiling_db=-3.0, output_gain_db=2.0, release_ms=200.0, lookahead_ms=4.0
@@ -584,74 +783,49 @@ def test_the_mixer_page_shows_a_limiter_per_channel(app_state: _AppState) -> Non
 
     response: Final = _make_client(app_state).get("/admin/mixer")
 
-    limiters: Final = find_all_by_test_id(response.text, "limiter")
-    assert [limiter["data-limiter-channel"] for limiter in limiters] == [
-        "soundboard",
-        "entrance_sound",
-        "tts",
-        "overlay",
-        "master",
-    ]
-    assert [limiter["data-enabled"] for limiter in limiters] == ["false", "false", "false", "false", "true"]
-    assert 'data-url="/admin/mixer/master/limiter"' in response.text
-    assert 'id="strip-master-limiter-bypass" name="is_bypassed" checked' not in response.text
-    assert 'id="strip-tts-limiter-bypass" name="is_bypassed" checked' in response.text
-    assert "−3.0 dBFS" in response.text
-    assert "2.0 dB" in response.text
-    assert "200 ms" in response.text
-    assert 'hx-post="/admin/mixer/master/test"' in response.text
-
-
-# --- Mixer page (#392) ----------------------------------------------------------------------------------------------
-
-
-def test_the_mixer_page_shows_a_strip_per_channel(app_state: _AppState) -> None:
-    app_state.database.store_mixer_channel_setting(
-        channel="tts", volume=0.5, is_muted=True, input_gain_db=6.0, is_soloed=True
-    )
-
-    response: Final = _make_client(app_state).get("/admin/mixer")
-
-    assert response.status_code == 200
     strips: Final = find_all_by_test_id(response.text, "mixer-strip")
     assert [strip["data-strip-channel"] for strip in strips] == [
-        "soundboard",
-        "entrance_sound",
-        "tts",
-        "overlay",
+        f"layer-{top}",
+        f"layer-{bottom}",
+        f"group-{group.id}",
         "master",
     ]
-    tts: Final = strips[2]
-    assert tts["data-url"] == "/admin/mixer/tts"
-    assert tts["data-muted"] == "true"
-    assert tts["data-soloed"] == "true"
+    alerts: Final = strips[0]
+    assert alerts["data-url"] == f"/admin/mixer/layer-{top}"
+    assert (alerts["data-muted"], alerts["data-soloed"], alerts["data-group-id"]) == ("true", "true", str(group.id))
     # 0.5 is −6.0 dB: 70 % of the fader's travel.
-    fader: Final = re.search(r'<input[^>]*id="strip-tts-fader"[^>]*>', response.text)
+    fader: Final = re.search(rf'<input[^>]*id="strip-layer-{top}-fader"[^>]*>', response.text)
     assert fader is not None
     assert 'value="70.0"' in fader.group()
     assert 'aria-valuetext="−6.0 dB"' in fader.group()
-    gain: Final = re.search(r'<input[^>]*id="strip-tts-gain"[^>]*>', response.text)
+    gain: Final = re.search(rf'<input[^>]*id="strip-layer-{top}-gain"[^>]*>', response.text)
     assert gain is not None
     assert 'aria-valuetext="+6.0 dB"' in gain.group()
-    # The master has no input gain and no solo.
+    # The master has no input gain, no solo and no icon picker.
     assert "Master input gain" not in response.text
     assert 'aria-label="Solo Master"' not in response.text
-    assert 'aria-label="Solo TTS"' in response.text
-    assert 'popovertarget="strip-tts-limiter"' in response.text
-    # Each strip shows its channel's icon on the nameplate.
+    assert 'aria-label="Solo Alerts"' in response.text
+    assert 'aria-label="Solo Effects"' in response.text
+    assert len(find_all_by_test_id(response.text, "strip-icon-button")) == 3
+    # The icons on the nameplates.
     icons: Final = re.findall(r'strip-icon"[^>]*><use href="/static/icons\.svg#([\w-]+)"', response.text)
-    assert icons == ["pads", "entrance", "speaking-head", "layers", "sliders"]
+    assert icons == ["bell", "layers", "star", MASTER_ICON]
+    # What's routed to a layer, and where a layer goes.
+    assert [element.get("data-testid") for element in find_all_by_test_id(response.text, "strip-sources")] == [
+        "strip-sources"
+    ] * 2
+    assert ">TTS</span>" in response.text
+    assert len(find_all_by_test_id(response.text, "strip-output")) == 2
+    # The limiters.
+    limiters: Final = find_all_by_test_id(response.text, "limiter")
+    assert [limiter["data-enabled"] for limiter in limiters] == ["false", "false", "false", "true"]
+    assert 'data-url="/admin/mixer/master/limiter"' in response.text
+    assert "−3.0 dBFS" in response.text
+    assert 'hx-post="/admin/mixer/master/test"' in response.text
+    assert len(find_all_by_test_id(response.text, "mixer-group")) == 1
 
 
-def test_every_mixer_channel_has_an_icon_in_the_sprite() -> None:
+def test_every_icon_is_in_the_sprite() -> None:
     sprite: Final = (Path(__file__).parents[2] / "static" / "icons.svg").read_text()
-    for channel in MixerChannel:
-        assert f'<symbol id="{channel_icon(channel)}"' in sprite
-
-
-def test_the_desk_shows_every_channel_with_the_master_last() -> None:
-    # Regression: the page listed its strips by hand, and the Overlay channel (#347) was missing.
-    channels: Final = desk_channels()
-    assert set(channels) == set(MixerChannel)
-    assert len(channels) == len(MixerChannel)
-    assert channels[-1] is MixerChannel.MASTER
+    for icon in (*STRIP_ICONS, MASTER_ICON, *(kind_icon(kind) for kind in SoundKind)):
+        assert f'<symbol id="{icon}"' in sprite

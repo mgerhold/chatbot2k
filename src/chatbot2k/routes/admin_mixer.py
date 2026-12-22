@@ -1,9 +1,10 @@
-"""The audio mixer (#318, #392): its page (channel strips like on a mixing desk), the routes that change it, the test
-buttons and the level meters. (The admin overview shows what's muted or soloed, and links to the page.)
+"""The audio mixer (#318, #392, #435): its page (strips like on a mixing desk: a strip per Stage layer, then the groups,
+then the master; the routing table of the kinds of sound; the groups), the routes that change it, the test buttons and
+the level meters. (The admin overview shows what's muted or soloed, and links to the page.)
 
-The test buttons play something real where they can: a random soundboard clip, a random entrance sound, or a test
-sentence synthesized by the TTS engine. The master channel, and a channel with nothing to play (or a failed
-synthesis), play a short test tone instead.
+The test buttons play something real where they can: a layer's button plays a sound of the first kind routed to it (a
+random soundboard clip, a random entrance sound, a test sentence synthesized by the TTS engine, or an overlay sound).
+A layer without routed sounds, a group, the master, or a failed synthesis play a short test tone through the strip.
 
 Included in the admin router, so only the broadcaster can use it. Every change is saved and reaches the connected
 overlays at once (see `chatbot2k.mixer`). The level meters (#385) come from the overlay (see `chatbot2k.meters`).
@@ -21,11 +22,13 @@ from typing import final
 
 from fastapi import APIRouter
 from fastapi import Depends
+from fastapi import Form
 from fastapi import HTTPException
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import ValidationError
 from starlette.requests import Request
+from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.responses import StreamingResponse
 from starlette.templating import Jinja2Templates
@@ -36,31 +39,53 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
-from chatbot2k.mixer import MixerChannel
+from chatbot2k.mixer import MASTER
+from chatbot2k.mixer import MASTER_ICON
+from chatbot2k.mixer import MASTER_LABEL
+from chatbot2k.mixer import MAX_GROUP_NAME_LENGTH
+from chatbot2k.mixer import STRIP_ICONS
+from chatbot2k.mixer import MixerChannelState
+from chatbot2k.mixer import MixerError
+from chatbot2k.mixer import MixerState
 from chatbot2k.mixer import MixerTestEvent
 from chatbot2k.mixer import SoundKind
-from chatbot2k.mixer import channel_icon
-from chatbot2k.mixer import channel_label
-from chatbot2k.mixer import desk_channels
+from chatbot2k.mixer import StripKind
+from chatbot2k.mixer import add_group
+from chatbot2k.mixer import delete_group
+from chatbot2k.mixer import kind_icon
+from chatbot2k.mixer import kind_label
 from chatbot2k.mixer import load_mixer_state
+from chatbot2k.mixer import parse_strip_key
+from chatbot2k.mixer import rename_group
+from chatbot2k.mixer import set_group_icon
+from chatbot2k.mixer import update_group
 from chatbot2k.mixer import update_limiter
-from chatbot2k.mixer import update_mixer_channel
+from chatbot2k.mixer import update_master
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.models.tts_event import TtsEvent
 from chatbot2k.stage.assets import default_asset_resolver
+from chatbot2k.stage.layers import LayerError
+from chatbot2k.stage.layers import route_sound
+from chatbot2k.stage.layers import set_layer_icon
+from chatbot2k.stage.layers import set_layer_output
+from chatbot2k.stage.layers import update_layer_strip
 from chatbot2k.tts.player import TtsError
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminMixerContext
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import MixerChannelControl
+from chatbot2k.types.template_contexts import MixerGroupRow
+from chatbot2k.types.template_contexts import MixerRouteRow
 from chatbot2k.utils.desk_fader import SCALE
 from chatbot2k.utils.desk_fader import db_position
 from chatbot2k.utils.desk_fader import format_db
 from chatbot2k.utils.desk_fader import gain_db
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import htmx_error_response
+from chatbot2k.utils.htmx import is_htmx_request
 from chatbot2k.utils.htmx import trigger_toast
 from chatbot2k.utils.sse import sse_encode
 
@@ -76,24 +101,58 @@ TTS_TEST_SENTENCES: Final[tuple[tuple[str, TtsLanguage], ...]] = (
 )
 
 
+def _control(
+    key: str, kind: StripKind, label: str, icon: str, strip: MixerChannelState, **extra: object
+) -> MixerChannelControl:
+    return MixerChannelControl.model_validate(
+        {
+            "channel": key,
+            "kind": kind.value,
+            "label": label,
+            "icon": icon,
+            "input_gain_db": strip.input_gain_db,
+            "volume": strip.volume,
+            "is_muted": strip.is_muted,
+            "is_soloed": strip.is_soloed,
+            "limiter": strip.limiter,
+            "fader_position": db_position(gain_db(strip.volume)),
+            "fader_label": format_db(gain_db(strip.volume)),
+            "input_gain_label": format_db(strip.input_gain_db),
+            **extra,
+        }
+    )
+
+
 def mixer_channel_controls(database: Database) -> list[MixerChannelControl]:
-    """The channels in the order the mixer card shows them."""
+    """The strips in the order the mixer page shows them: the layers (the top one first), the groups, the master."""
     state: Final = load_mixer_state(database)
-    return [
-        MixerChannelControl(
-            channel=channel.value,
-            label=channel_label(channel),
-            icon=channel_icon(channel),
-            input_gain_db=state.channel(channel).input_gain_db,
-            volume=state.channel(channel).volume,
-            is_muted=state.channel(channel).is_muted,
-            is_soloed=state.channel(channel).is_soloed,
-            limiter=state.channel(channel).limiter,
-            fader_position=db_position(gain_db(state.channel(channel).volume)),
-            fader_label=format_db(gain_db(state.channel(channel).volume)),
-            input_gain_label=format_db(state.channel(channel).input_gain_db),
+    layers: Final = [
+        _control(
+            layer.key,
+            StripKind.LAYER,
+            layer.name,
+            layer.icon,
+            layer.strip,
+            is_muted=layer.strip.is_muted or layer.is_muted_while_hidden,
+            is_hidden=not layer.is_visible,
+            is_muted_while_hidden=layer.is_muted_while_hidden,
+            group_id=layer.group_id,
+            sources=[kind_label(kind) for kind in SoundKind if state.sound_routes.get(kind) == layer.id],
         )
-        for channel in desk_channels()
+        for layer in reversed(state.layers)
+    ]
+    groups: Final = [
+        _control(group.key, StripKind.GROUP, group.name, group.icon, group.strip) for group in state.groups
+    ]
+    return [*layers, *groups, _control(MASTER, StripKind.MASTER, MASTER_LABEL, MASTER_ICON, state.master)]
+
+
+def mixer_route_rows(state: MixerState) -> list[MixerRouteRow]:
+    return [
+        MixerRouteRow(
+            kind=kind.value, label=kind_label(kind), icon=kind_icon(kind), layer_id=state.sound_routes.get(kind)
+        )
+        for kind in SoundKind
     ]
 
 
@@ -103,6 +162,22 @@ def _unprocessable(error: ValidationError | ValueError) -> HTTPException:
     return HTTPException(status_code=422, detail=str(error))
 
 
+def _strip_key(key: str) -> tuple[StripKind, Optional[int]]:
+    """The strip of a URL: 404 if it isn't one, or the layer or group doesn't exist (any more)."""
+    try:
+        parsed: Final = parse_strip_key(key)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="No such mixer strip") from None
+    return parsed
+
+
+def _require_strip(database: Database, key: str) -> tuple[StripKind, Optional[int]]:
+    kind, number = _strip_key(key)
+    if load_mixer_state(database).strip(key) is None:
+        raise HTTPException(status_code=404, detail="This strip doesn't exist (any more).")
+    return kind, number
+
+
 @router.get("", name="admin_mixer")
 async def admin_mixer(
     request: Request,
@@ -110,19 +185,107 @@ async def admin_mixer(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
-    """The mixer page (#392): channel strips like on a mixing desk, with the master on the right."""
+    """The mixer page (#392, #435): strips like on a mixing desk, with the master on the right."""
+    state: Final = load_mixer_state(app_state.database)
     context: Final = AdminMixerContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.MIXER,
         mixer_channels=mixer_channel_controls(app_state.database),
         fader_scale=[(tick.label, tick.position, tick.is_zero) for tick in SCALE],
+        routes=mixer_route_rows(state),
+        groups=[MixerGroupRow(id=group.id, name=group.name) for group in state.groups],
+        layer_choices=[(layer.id, layer.name) for layer in reversed(state.layers)],
+        strip_icons=list(STRIP_ICONS),
+        max_group_name_length=MAX_GROUP_NAME_LENGTH,
     )
     return templates.TemplateResponse(request=request, name="admin/mixer.html", context=context.model_dump())
 
 
+def _mixer_error(request: Request, error: ValueError) -> Response:
+    if not is_htmx_request(request):
+        raise HTTPException(status_code=422, detail=str(error))
+    return htmx_error_response(str(error), status_code=422)
+
+
+def _reload_page(request: Request) -> Response:
+    """After adding or deleting a group (the desk gets or loses a strip): the page again."""
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_mixer"), status_code=303)
+    return Response(status_code=200, headers={"HX-Refresh": "true"})
+
+
+# (The routes with fixed paths come before those of a strip: "/groups" isn't a strip.)
+
+
+@router.post("/groups", name="add_mixer_group")
+async def add_mixer_group(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    name: Annotated[str, Form()] = "",
+) -> Response:
+    try:
+        await add_group(app_state, name)
+    except MixerError as error:
+        return _mixer_error(request, error)
+    return _reload_page(request)
+
+
+@router.post("/groups/{group_id}/rename", name="rename_mixer_group")
+async def rename_mixer_group(
+    group_id: int,
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    name: Annotated[str, Form()] = "",
+) -> Response:
+    try:
+        await rename_group(app_state, group_id, name)
+    except MixerError as error:
+        return _mixer_error(request, error)
+    return _reload_page(request)
+
+
+@router.post("/groups/{group_id}/delete", name="delete_mixer_group")
+async def delete_mixer_group(
+    group_id: int,
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> Response:
+    try:
+        await delete_group(app_state, group_id)
+    except MixerError as error:
+        return _mixer_error(request, error)
+    return _reload_page(request)
+
+
+@router.post("/routes/{kind}", name="set_mixer_route")
+async def set_mixer_route(
+    kind: SoundKind,
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    layer_id: Annotated[str, Form()] = "",
+) -> Response:
+    """The routing table: sends a kind of sound to a layer (an empty `layer_id`: straight to the master)."""
+    try:
+        await route_sound(app_state, kind, int(layer_id) if layer_id.strip() else None)
+    except ValueError as error:
+        return _mixer_error(request, error if isinstance(error, LayerError) else LayerError("Choose a layer."))
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_mixer"), status_code=303)
+    target: Final = load_mixer_state(app_state.database).route(kind)
+    return trigger_toast(
+        Response(status_code=200),
+        Toast(
+            kind=ToastKind.SUCCESS,
+            message=f"{kind_label(kind)} goes to "
+            + (f"the layer {target.name}." if target is not None else "the master.")
+            + " (The strips show it after a reload.)",
+        ),
+    )
+
+
 @final
 class _SetChannelRequest(BaseModel):
-    """The settings of a channel strip to change (the others stay). The ranges are those of `MixerChannelState`."""
+    """The settings of a strip to change (the others stay). The ranges are those of `MixerChannelState`."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -135,13 +298,21 @@ class _SetChannelRequest(BaseModel):
 
 @router.post("/{channel}", name="set_mixer_channel")
 async def set_mixer_channel(
-    channel: MixerChannel,
+    channel: str,
     request_data: _SetChannelRequest,
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> Response:
-    """Changes the input gain, fader, mute or solo of a channel (the master has no input gain and no solo)."""
+    """Changes the input gain, fader, mute or solo of a strip (the master has no input gain and no solo)."""
+    kind, number = _require_strip(app_state.database, channel)
+    changes: Final = request_data.model_dump(exclude_none=True)
     try:
-        await update_mixer_channel(app_state, channel, request_data.model_dump(exclude_none=True))
+        match kind:
+            case StripKind.MASTER:
+                await update_master(app_state, changes)
+            case StripKind.LAYER:
+                await update_layer_strip(app_state, number or 0, changes)
+            case StripKind.GROUP:
+                await update_group(app_state, number or 0, changes)
     except (ValidationError, ValueError) as error:
         raise _unprocessable(error) from error
     return Response(status_code=200)
@@ -162,17 +333,66 @@ class _SetLimiterRequest(BaseModel):
 
 @router.post("/{channel}/limiter", name="set_mixer_channel_limiter")
 async def set_mixer_channel_limiter(
-    channel: MixerChannel,
+    channel: str,
     request_data: _SetLimiterRequest,
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> Response:
-    """Changes settings of a channel's limiter (#386). Sent by the limiter's settings
-    (`frontend/components/limiter.js`)."""
+    """Changes settings of a strip's limiter (#386).
+
+    Sent by the limiter's settings (`frontend/components/limiter.js`).
+    """
+    _require_strip(app_state.database, channel)
     try:
         await update_limiter(app_state, channel, request_data.model_dump(exclude_none=True))
-    except ValidationError as error:
+    except (ValidationError, MixerError) as error:
         raise _unprocessable(error) from error
     return Response(status_code=200)
+
+
+@router.post("/{channel}/icon", name="set_mixer_channel_icon")
+async def set_mixer_channel_icon(
+    channel: str,
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    icon: Annotated[str, Form()] = "",
+) -> Response:
+    """The icon of a layer's or group's strip (the icon picker on its nameplate)."""
+    kind, number = _require_strip(app_state.database, channel)
+    try:
+        match kind:
+            case StripKind.MASTER:
+                raise MixerError("The master's icon can't be changed.")
+            case StripKind.LAYER:
+                await set_layer_icon(app_state, number or 0, icon)
+            case StripKind.GROUP:
+                await set_group_icon(app_state, number or 0, icon)
+    except ValueError as error:
+        return _mixer_error(request, error)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_mixer"), status_code=303)
+    return Response(status_code=204)
+
+
+@router.post("/{channel}/output", name="set_mixer_channel_output")
+async def set_mixer_channel_output(
+    channel: str,
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    group_id: Annotated[str, Form()] = "",
+) -> Response:
+    """Where a layer's strip goes: a group, or (empty) the master."""
+    kind, number = _require_strip(app_state.database, channel)
+    try:
+        if kind != StripKind.LAYER:
+            raise MixerError("Only a layer can feed a group.")
+        await set_layer_output(app_state, number or 0, int(group_id) if group_id.strip() else None)
+    except ValueError as error:
+        return _mixer_error(
+            request, error if isinstance(error, (LayerError, MixerError)) else MixerError("Choose a group.")
+        )
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_mixer"), status_code=303)
+    return Response(status_code=204)
 
 
 @final
@@ -189,31 +409,30 @@ def _clip_url(filename: str) -> str:
     return f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{filename}"
 
 
-def _test_tone(channel: MixerChannel, label: str, fallback_reason: str | None = None) -> _TestSound:
+def _test_tone(key: str, label: str, fallback_reason: str | None = None) -> _TestSound:
     return _TestSound(
-        events=[MixerTestEvent(mixer_test=channel)],
+        events=[MixerTestEvent(mixer_test=key)],
         description=f"a test tone for {label}",
         fallback_reason=fallback_reason,
     )
 
 
-async def _test_sound(channel: MixerChannel, app_state: AppState) -> _TestSound:
-    """What the test button of the channel plays: something real where possible, else the test tone."""
-    label: Final = channel_label(channel)
-    match channel:
-        case MixerChannel.SOUNDBOARD:
+async def _kind_test_sound(kind: SoundKind, key: str, label: str, app_state: AppState) -> _TestSound:
+    """Something real of a kind of sound (it goes where the kind is routed), or the test tone through the strip."""
+    match kind:
+        case SoundKind.SOUNDBOARD:
             clips: Final = app_state.database.get_soundboard_commands()
             if not clips:
-                return _test_tone(channel, label, "There are no soundboard clips yet.")
+                return _test_tone(key, label, "There are no soundboard clips yet.")
             clip: Final = random.choice(clips)  # noqa: S311 # Not security-sensitive.
             return _TestSound(
                 events=[SoundboardEvent(clip_url=_clip_url(clip.filename), volume=clip.volume)],
                 description=f"the soundboard clip !{clip.name}",
             )
-        case MixerChannel.ENTRANCE_SOUND:
+        case SoundKind.ENTRANCE_SOUND:
             entrance_sounds: Final = app_state.database.get_all_entry_sounds()
             if not entrance_sounds:
-                return _test_tone(channel, label, "There are no entrance sounds yet.")
+                return _test_tone(key, label, "There are no entrance sounds yet.")
             entrance_sound: Final = random.choice(entrance_sounds)  # noqa: S311 # Not security-sensitive.
             return _TestSound(
                 events=[
@@ -223,36 +442,47 @@ async def _test_sound(channel: MixerChannel, app_state: AppState) -> _TestSound:
                 ],
                 description="a random entrance sound",
             )
-        case MixerChannel.TTS:
+        case SoundKind.TTS:
             text, language = random.choice(TTS_TEST_SENTENCES)  # noqa: S311 # Not security-sensitive.
             try:
                 # Synthesized like a preview, so it doesn't go through (or show up in) the TTS queue. The overlay
                 # still plays it after the TTS audio it is playing.
                 preview: Final = await app_state.tts_player.preview(text, language=language)
             except TtsError:
-                return _test_tone(channel, label, "The TTS engine couldn't synthesize the test sentence.")
+                return _test_tone(key, label, "The TTS engine couldn't synthesize the test sentence.")
             if preview.failed or not preview.chunks:
-                return _test_tone(channel, label, "The TTS engine couldn't synthesize the test sentence.")
+                return _test_tone(key, label, "The TTS engine couldn't synthesize the test sentence.")
             return _TestSound(
                 events=[TtsEvent(tts_audio_url=chunk.audio_url, volume=1.0) for chunk in preview.chunks],
                 description=f'"{text}" (TTS)',
             )
-        case MixerChannel.OVERLAY:
+        case SoundKind.OVERLAY:
             sound: Final = random.choice(default_asset_resolver().sounds())  # noqa: S311 # Not security-sensitive.
             return _TestSound(
                 events=[SoundboardEvent(clip_url=sound.url, volume=1.0, sound_kind=SoundKind.OVERLAY)],
                 description=f"the overlay sound '{sound.name}'",
             )
-        case MixerChannel.MASTER:
-            return _test_tone(channel, label)
+
+
+async def _test_sound(key: str, kind: StripKind, number: Optional[int], app_state: AppState) -> _TestSound:
+    """What the test button of a strip plays: for a layer a sound of the first kind routed to it, else the tone."""
+    state: Final = load_mixer_state(app_state.database)
+    label: Final = state.strip_label(key)
+    if kind != StripKind.LAYER:
+        return _test_tone(key, label)
+    routed: Final = [kind for kind in SoundKind if state.sound_routes.get(kind) == number]
+    if not routed:
+        return _test_tone(key, label)
+    return await _kind_test_sound(routed[0], key, label, app_state)
 
 
 @router.post("/{channel}/test", name="test_mixer_channel")
 async def test_mixer_channel(
-    channel: MixerChannel,
+    channel: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
 ) -> Response:
-    """Plays something through the channel on the overlay (htmx; the answer only carries a toast)."""
+    """Plays something through the strip on the overlay (htmx; the answer only carries a toast)."""
+    kind, number = _require_strip(app_state.database, channel)
     response: Final = Response(status_code=200)
     if not app_state.stage.overlay_count(app_state.overlay_event_queues):
         return trigger_toast(
@@ -266,7 +496,7 @@ async def test_mixer_channel(
                 ),
             ),
         )
-    test_sound: Final = await _test_sound(channel, app_state)
+    test_sound: Final = await _test_sound(channel, kind, number, app_state)
     for event in test_sound.events:
         await app_state.publish_overlay_event(event)
     state: Final = load_mixer_state(app_state.database)
@@ -274,7 +504,7 @@ async def test_mixer_channel(
     message: Final = (
         (f"{test_sound.fallback_reason} " if test_sound.fallback_reason is not None else "")
         + f"Played {test_sound.description} on the overlay."
-        + (" It's muted (or another channel is soloed), so you won't hear it." if is_silent else "")
+        + (" It's muted (or hidden, or another strip is soloed), so you won't hear it." if is_silent else "")
     )
     return trigger_toast(
         response,

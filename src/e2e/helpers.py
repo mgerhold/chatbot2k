@@ -120,6 +120,24 @@ class E2EData:
             twitch_user_id=twitch_user_id, filename=self._clip_file(f"entrance-{twitch_user_id}", video=video)
         )
 
+    def add_layer(
+        self,
+        name: str,
+        *,
+        kinds: tuple[str, ...] = (),
+        volume: float | None = None,
+        is_muted: bool | None = None,
+        is_visible: bool | None = None,
+    ) -> int:
+        """A Stage layer on top of the others (and so a strip of the Audio Mixer, #435) that gets these kinds of
+        sounds; returns its ID."""
+        layer: Final = self.database.add_stage_layer(name)
+        assert layer.id is not None
+        self.database.update_stage_layer(layer.id, volume=volume, is_muted=is_muted, is_visible=is_visible)
+        for kind in kinds:
+            self.database.set_stage_sound_route(kind, layer.id)
+        return layer.id
+
     def add_notification(self, message: str, *, hours_ago: float = 1, read: bool = False) -> None:
         """A notification for the signed-in user (the broadcaster)."""
         self.database.add_notification(

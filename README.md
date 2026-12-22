@@ -142,21 +142,25 @@ hidden, reordered, muted and given a volume, and each kind of sound can be put o
 elements and mutes its sounds). The page shows whether an overlay is connected and what it renders with, a small live
 preview, and a form to try the templates.
 
-The overlay mixes the sound itself, so add it to OBS once and set its volume in the admin area: the **Mixer** in the
-live controls of the admin overview (broadcaster only) has a volume (0–100 %), a mute switch and a **Test** button (a
-short tone on the overlay) per channel:
+The overlay mixes the sound itself, so add it to OBS once and mix in the admin area. The **Audio Mixer** page
+(broadcaster only) has a strip per layer (input gain, a limiter, fader up to +6 dB, mute, solo, a level meter, an icon
+and a **Test** button) and the **Master** strip. A fresh install only has the master. The kinds of sounds arrive on
+the layers they are routed to (**Sources** on the mixer page, or "Sounds on layers" on the Stage page):
 
-| Channel | Plays |
+| Kind | Plays |
 |---|---|
 | Soundboard | soundboard clips, from chat commands and raid event actions |
 | Entrance sounds | entrance sounds |
 | TTS | texts read out by `'tts_say'` |
-| Overlay | sounds of scripts (`'sound_play'`) and of videos in elements |
-| Master | everything |
+| Overlay | sounds of scripts (`'sound_play'`) |
 
-A sound's volume is master × channel × layer × clip (only soundboard clips have a volume of their own, set on the
-**Soundboard** page). Changes are saved and apply right away, also to sounds that are playing. The overlay uses the Web
-Audio API. In a normal browser (not OBS), it can only play sound after you have clicked the page once.
+A kind without a route goes straight into the master. Videos in elements play on the element's layer. A layer's fader
+and mute are its volume and mute on the Stage page, and a hidden layer is muted unless you switch its mute off while
+it's hidden. For more control, add **groups**: a layer feeds a group or the master, and a group always feeds the
+master. A sound's volume is clip × layer strip × group strip × master (only soundboard clips have a volume of their
+own, set on the **Soundboard** page). Changes are saved and apply right away, also to sounds that are playing. The
+overlay uses the Web Audio API. In a normal browser (not OBS), it can only play sound after you have clicked the page
+once.
 
 ### Development Tools
 
@@ -819,7 +823,8 @@ nothing.
 - **`'overlay_persist'(handle)`** – Keeps the element after the script has ended, also when the bot restarts, until a
   script hides it or it is removed on the Stage page. Returns `'true'` or `'false'`.
 - **`'overlay_connected'()`** – `'true'` if an overlay is connected (the Stage page's preview doesn't count).
-- **`'sound_play'(sound)`** – Plays a sound (`'chime'` or `'pop'`) in the mixer channel "Overlay". Returns `''`.
+- **`'sound_play'(sound)`** – Plays a sound (`'chime'` or `'pop'`) on the layer the "Overlay" sounds are routed to
+  (or straight into the master). Returns `''`.
 
 ```
 // An event script for follows
