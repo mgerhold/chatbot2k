@@ -54,8 +54,8 @@ def test_the_blocks_tab_shows_and_edits_the_code(page: Page, viewport: Viewport)
     expect(canvas.get_by_text("send to chat", exact=True)).to_be_visible()
     expect(canvas.get_by_text("event field", exact=True)).to_be_visible()
     expect(canvas.get_by_text("user of the event", exact=True)).to_be_visible()
-    # The quoted script call has no block: it is a raw code block that keeps it as written.
-    expect(canvas.get_by_text("'!other'();", exact=True)).to_be_visible()
+    # The quoted script call is a "call" block with the script's name.
+    expect(canvas.get_by_text("!other", exact=True)).to_be_visible()
     # Opening the blocks doesn't change the code.
     expect(code).to_have_value(_SCRIPT)
     if _SCREENSHOTS:
