@@ -57,12 +57,14 @@ from chatbot2k.routes.admin_reward_scripts import get_reward_script_service
 from chatbot2k.routes.admin_reward_scripts import is_channel_connected
 from chatbot2k.routes.admin_reward_scripts import redemption_cards
 from chatbot2k.routes.admin_reward_scripts import reward_cards
+from chatbot2k.routes.script_editor_page import saved
+from chatbot2k.routes.script_editor_page import saved_and_redirected
+from chatbot2k.routes.script_editor_page import script_editor_page
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script as ScriptAst
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.types.permission_level import PermissionLevel
-from chatbot2k.types.template_contexts import AdminContext
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminScriptsContext
 from chatbot2k.types.template_contexts import CommandScriptCard
@@ -70,10 +72,8 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import EventScriptCard
 from chatbot2k.types.template_contexts import ScriptFilterTab
 from chatbot2k.utils.htmx import CHANGES_SAVED_EVENT
-from chatbot2k.utils.htmx import HX_RESWAP_HEADER
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
-from chatbot2k.utils.htmx import close_dialogs
 from chatbot2k.utils.htmx import is_htmx_request
 from chatbot2k.utils.htmx import redirect_with_toast
 from chatbot2k.utils.htmx import trigger_event
@@ -216,41 +216,49 @@ async def admin_reward_scripts(
     return await _page(request, app_state, templates, common_context, service, TriggerKind.REWARD)
 
 
-def _editor_response(
-    request: Request,
-    templates: Jinja2Templates,
+_COMMAND_EDITOR_TEMPLATE: Final = "admin/partials/command_script_editor.html"
+
+
+def _command_editor_context(
     *,
     script_name: Optional[str],
     form: CommandScriptForm,
     errors: Optional[dict[str, str]] = None,
     compile_error: Optional[str] = None,
+) -> dict[str, object]:
+    return {
+        "script_name": script_name,
+        "form": form,
+        "errors": errors or {},
+        "compile_error": compile_error,
+        "max_command_length": MAX_COMMAND_LENGTH,
+    }
+
+
+def _command_editor_errors(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    script_name: Optional[str],
+    form: CommandScriptForm,
+    errors: dict[str, str],
 ) -> Response:
-    """The edit sheet's content: adding (`script_name=None`) or editing, with inline errors (422). `compile_error`: why
-    the script is disabled (`Script.compile_error`)."""
+    """The editor's form again, with the user's input and inline errors (422); swapped into the page."""
     return templates.TemplateResponse(
         request=request,
-        name="admin/partials/command_script_editor.html",
-        context={
-            "script_name": script_name,
-            "form": form,
-            "errors": errors or {},
-            "compile_error": compile_error,
-            "max_command_length": MAX_COMMAND_LENGTH,
-        },
-        status_code=422 if errors else 200,
+        name=_COMMAND_EDITOR_TEMPLATE,
+        context=_command_editor_context(script_name=script_name, form=form, errors=errors),
+        status_code=422,
     )
 
 
-def _list_response(request: Request, templates: Jinja2Templates, app_state: AppState, toast: Toast) -> Response:
-    """After a change: the list (out of band), closing the sheet, and a toast."""
-    response: Final = templates.TemplateResponse(
-        request=request,
-        name="admin/partials/command_script_list.html",
-        context={"command_scripts": [card.model_dump() for card in command_script_cards(app_state)], "oob": True},
-    )
-    response.headers[HX_RESWAP_HEADER] = "none"
-    close_dialogs(response)
-    return trigger_toast(response, toast)
+def command_script_editor_url(request: Request, script_name: str) -> str:
+    """The path of the page that edits the chat command script."""
+    return f"{request.app.url_path_for('command_script_editor')}?{urlencode({'name': script_name})}"
+
+
+def _command_scripts_url(request: Request) -> str:
+    return f"{request.app.url_path_for('admin_scripts')}?trigger={TriggerKind.COMMAND.value}"
 
 
 def _command(app_state: AppState, script_name: str) -> str:
@@ -269,10 +277,21 @@ def _form(command: str, source_code: str, is_code_public: Optional[str]) -> Comm
 
 @router.get("/scripts/command/new", name="new_command_script_editor")
 async def new_command_script_editor(
-    request: Request, templates: Annotated[Jinja2Templates, Depends(get_templates)]
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
-    return _editor_response(
-        request, templates, script_name=None, form=CommandScriptForm(source_code=NEW_COMMAND_SCRIPT_SOURCE)
+    return script_editor_page(
+        request,
+        templates,
+        common_context,
+        app_state,
+        page_title="Add command",
+        editor_template=_COMMAND_EDITOR_TEMPLATE,
+        editor_context=_command_editor_context(
+            script_name=None, form=CommandScriptForm(source_code=NEW_COMMAND_SCRIPT_SOURCE)
+        ),
     )
 
 
@@ -281,18 +300,23 @@ async def command_script_editor(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
     name: str,
 ) -> Response:
     command: Final = _command(app_state, name)
     script: Final = app_state.database.get_script(name)
     if script is None:
         raise HTTPException(status_code=404, detail="The script doesn't exist anymore.")
-    return _editor_response(
+    return script_editor_page(
         request,
         templates,
-        script_name=name,
-        form=CommandScriptForm.of(script, command),
-        compile_error=script.compile_error,
+        common_context,
+        app_state,
+        page_title=f"Edit !{command}",
+        editor_template=_COMMAND_EDITOR_TEMPLATE,
+        editor_context=_command_editor_context(
+            script_name=name, form=CommandScriptForm.of(script, command), compile_error=script.compile_error
+        ),
     )
 
 
@@ -305,16 +329,19 @@ async def add_command_script(
     source_code: _Text = "",
     is_code_public: _Checkbox = None,
 ) -> Response:
+    """Adds the script; the editor goes on with the new script's page."""
     form: Final = _form(command, source_code, is_code_public)
     try:
         added: Final = await command_scripts.create(app_state, form)
     except CommandScriptError as e:
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return _editor_response(request, templates, script_name=None, form=form, errors=e.errors)
+        return _command_editor_errors(request, templates, script_name=None, form=form, errors=e.errors)
+    # The script is named after its command.
+    url: Final = command_script_editor_url(request, added)
     if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("admin_scripts"), status_code=303)
-    return _list_response(request, templates, app_state, Toast(kind=ToastKind.SUCCESS, message=f"!{added} added."))
+        return RedirectResponse(url, status_code=303)
+    return saved_and_redirected(url, f"!{added} added.")
 
 
 @router.post("/scripts/command/update", name="update_command_script")
@@ -326,6 +353,7 @@ async def update_command_script(
     source_code: _Text = "",
     is_code_public: _Checkbox = None,
 ) -> Response:
+    """Saves the script; the page stays as it is."""
     command: Final = _command(app_state, name)
     form: Final = _form(command, source_code, is_code_public)
     try:
@@ -333,24 +361,24 @@ async def update_command_script(
     except CommandScriptError as e:
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return _editor_response(request, templates, script_name=name, form=form, errors=e.errors)
+        return _command_editor_errors(request, templates, script_name=name, form=form, errors=e.errors)
     if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("admin_scripts"), status_code=303)
-    return _list_response(request, templates, app_state, Toast(kind=ToastKind.SUCCESS, message=f"!{command} saved."))
+        return RedirectResponse(command_script_editor_url(request, name), status_code=303)
+    return saved(f"!{command} saved.")
 
 
 @router.post("/scripts/command/delete", name="delete_command_script")
 async def delete_command_script(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     name: _Text = "",
 ) -> Response:
+    """Deletes the script and goes back to the list."""
     command: Final = _command(app_state, name)
     command_scripts.delete(app_state, name)
     if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("admin_scripts"), status_code=303)
-    return _list_response(request, templates, app_state, Toast(kind=ToastKind.SUCCESS, message=f"!{command} deleted."))
+        return RedirectResponse(_command_scripts_url(request), status_code=303)
+    return saved_and_redirected(_command_scripts_url(request), f"!{command} deleted.")
 
 
 @router.post("/scripts/command/test", name="test_command_script")
@@ -413,6 +441,7 @@ def _event_editor_page(
     request: Request,
     templates: Jinja2Templates,
     common_context: CommonContext,
+    app_state: AppState,
     *,
     script_name: Optional[str],
     form: EventScriptForm,
@@ -420,18 +449,14 @@ def _event_editor_page(
 ) -> Response:
     """The page of the event script editor (#436): adding (`script_name=None`) or editing.
     `compile_error`: why the script is disabled (`Script.compile_error`)."""
-    admin_context: Final = AdminContext.model_validate(
-        {**common_context.model_dump(), "active_page": AdminDashboardActivePage.SCRIPTS}
-    )
-    return templates.TemplateResponse(
-        request=request,
-        name="admin/script_editor.html",
-        context={
-            **admin_context.model_dump(),
-            "page_title": f"Edit {script_name}" if script_name is not None else "Add event script",
-            "editor_template": _EVENT_EDITOR_TEMPLATE,
-            **_event_editor_context(script_name=script_name, form=form, compile_error=compile_error),
-        },
+    return script_editor_page(
+        request,
+        templates,
+        common_context,
+        app_state,
+        page_title=f"Edit {script_name}" if script_name is not None else "Add event script",
+        editor_template=_EVENT_EDITOR_TEMPLATE,
+        editor_context=_event_editor_context(script_name=script_name, form=form, compile_error=compile_error),
     )
 
 
@@ -502,6 +527,7 @@ def _event_form(name: str, event_kinds: list[str], source_code: str) -> EventScr
 @router.get("/scripts/event/new", name="new_event_script_editor")
 async def new_event_script_editor(
     request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
@@ -509,6 +535,7 @@ async def new_event_script_editor(
         request,
         templates,
         common_context,
+        app_state,
         script_name=None,
         form=EventScriptForm(source_code=NEW_EVENT_SCRIPT_SOURCE),
     )
@@ -530,6 +557,7 @@ async def event_script_editor(
         request,
         templates,
         common_context,
+        app_state,
         script_name=name,
         form=EventScriptForm.of(script, kinds),
         compile_error=script.compile_error,

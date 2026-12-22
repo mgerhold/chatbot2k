@@ -357,6 +357,8 @@ class UserProfile(SQLModel, table=True):
     twitch_user_id: str = Field(primary_key=True)
     email: Optional[str] = None
     email_is_verified: bool = False
+    # The tab the script editors open with ("blocks" or "code", #436): the one used last. `None`: "code".
+    script_editor_view: Optional[str] = None
 
 
 @final

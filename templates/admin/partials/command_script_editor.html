@@ -1,80 +1,83 @@
 {% from "components/buttons.html" import button %}
-{% from "components/forms.html" import text_field, textarea_field, checkbox %}
+{% from "components/forms.html" import text_field, checkbox %}
 {% from "components/badges.html" import command_chip %}
 {% from "components/overlays.html" import confirm_dialog %}
-{#- Content of the chat command script sheet (#record-editor-panel): adding (`script_name` is none) or editing. Saving
-    loads the commands again, closes the sheet and updates the list; problems come back here with inline errors (422).
-    The trigger (the command) can only be set when adding: the script is named after it, and its stores are keyed by
-    its name. -#}
+{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help with context %}
+{#- The chat command script editor on its page (#436, admin/script_editor.html): adding (`script_name` is none) or
+    editing. The layout is the one of the event script editor: the header, the code editor ("Blocks | Code") and the
+    side panel (trigger, Commands page, test, help). Saving keeps the page (adding goes on to the new script's page);
+    problems come back here with inline errors (422). The trigger (the command) can only be set when adding: the
+    script is named after it, and its stores are keyed by its name. -#}
 {%- set editing = script_name is not none -%}
 {%- set action = request.app.url_path_for("update_command_script") if editing
                  else request.app.url_path_for("add_command_script") -%}
-<div class="dialog-handle" aria-hidden="true"></div>
-<div class="dialog-header">
-    <h2 class="dialog-title break-words" id="record-editor-title">{{ "Edit !" ~ form.command if editing else "Add command" }}</h2>
-    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
-</div>
-<div class="dialog-body" data-testid="command-script-editor">
-    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
-          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
-        {%- if editing %}<input type="hidden" name="name" value="{{ script_name }}">{% endif %}
-        {% include "admin/partials/script_compile_error.html" %}
+<form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#script-editor" hx-swap="innerHTML"
+      hx-disabled-elt="find button[type=submit]" class="script-editor" novalidate data-unsaved-warning
+      {%- if errors %} data-dirty="true"{% endif %} data-testid="command-script-editor">
+    {{ script_editor_header(request.app.url_path_for("admin_scripts") ~ "?trigger=command", "Scripts",
+                            "Edit !" ~ form.command if editing else "Add command",
+                            "Save command" if editing else "Add command",
+                            delete_dialog="command-script-delete" if editing else None) }}
 
-        <fieldset class="flex flex-col gap-4" data-testid="script-triggers">
-            <legend class="mb-2 text-h3">Trigger</legend>
-            {%- if editing %}
-            <div class="flex flex-col gap-1">
-                <p class="font-medium">Chat command</p>
-                <div class="flex flex-wrap gap-1">{{ command_chip("!" ~ form.command) }}</div>
-                <input type="hidden" name="command" value="{{ form.command }}">
-                <p class="text-small text-fg-secondary">The command can't be changed. To rename it, add a new command
-                    and delete this one.</p>
-            </div>
-            {%- else %}
-            {{ text_field("command", "Chat command", value=form.command, id="command-script-command", required=True,
-                          error=errors.get("command"), placeholder="e.g. !counter", mono=True,
-                          help="Viewers run the script with it. Its arguments are the script's PARAMS.",
-                          attrs={"maxlength": max_command_length, "autocomplete": "off", "autocapitalize": "off",
-                                 "spellcheck": "false"}) }}
-            {%- endif %}
-        </fieldset>
+    <div class="script-editor-body">
+        {{ script_code_editor("command-script", form.source_code, error=errors.get("source"), trigger="command",
+                              help_id="command-script-source-help", view=script_editor_view | default("code")) }}
 
-        {{ textarea_field("source_code", "Script", value=form.source_code, id="command-script-source", rows=8, mono=True,
-                          required=True, error=errors.get("source"),
-                          help="Or a URL to fetch the code from. Start with PERMISSION moderator; or PERMISSION broadcaster; to limit who may run it from chat (everyone, if it doesn't). Scripts that call it don't need the permission.",
-                          attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
+        <aside class="script-editor-side" aria-label="Script settings and test">
+            {%- if editing %}<input type="hidden" name="name" value="{{ script_name }}">{% endif %}
+            {% include "admin/partials/script_compile_error.html" %}
 
-        <fieldset class="flex flex-col gap-2">
-            <legend class="mb-2 text-h3">Commands page</legend>
-            {{ checkbox("is_code_public", "Show the code publicly", checked=form.is_code_public, id="command-script-public",
-                        help="On the public Commands page, for those who may run the command. Usually on for commands everyone may run, off otherwise.") }}
-        </fieldset>
+            <fieldset class="flex flex-col gap-4" data-testid="script-triggers">
+                <legend class="mb-2 text-h3">Trigger</legend>
+                {%- if editing %}
+                <div class="flex flex-col gap-1">
+                    <p class="font-medium">Chat command</p>
+                    <div class="flex flex-wrap gap-1">{{ command_chip("!" ~ form.command) }}</div>
+                    <input type="hidden" name="command" value="{{ form.command }}">
+                    <p class="text-small text-fg-secondary">The command can't be changed. To rename it, add a new
+                        command and delete this one.</p>
+                </div>
+                {%- else %}
+                {{ text_field("command", "Chat command", value=form.command, id="command-script-command", required=True,
+                              error=errors.get("command"), placeholder="e.g. !counter", mono=True,
+                              help="Viewers run the script with it. Its arguments are the script's PARAMS.",
+                              attrs={"maxlength": max_command_length, "autocomplete": "off", "autocapitalize": "off",
+                                     "spellcheck": "false"}) }}
+                {%- endif %}
+            </fieldset>
 
-        <fieldset class="flex flex-col gap-4" data-testid="command-script-test">
-            <legend class="mb-2 text-h3">Test</legend>
-            <p class="text-small text-fg-secondary">Run the script above, saved or not, as if someone sent the command.
-                Nothing is sent to the chat, and stored values stay as they are.</p>
-            {{ text_field("test_arguments", "Arguments", id="command-script-arguments", optional=True, mono=True,
-                          help="Separated by spaces, like in chat. Use quotes for an argument with spaces.",
-                          attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
-            <div>
-                {{ button("Run (test)", icon="play",
-                          attrs={"hx-post": request.app.url_path_for("test_command_script"),
-                                 "hx-target": "#command-script-test-result", "hx-swap": "innerHTML",
-                                 "hx-disabled-elt": "this", "data-testid": "command-script-test-button"}) }}
-            </div>
-            <div id="command-script-test-result" aria-live="polite"></div>
-        </fieldset>
+            <fieldset class="flex flex-col gap-2">
+                <legend class="mb-2 text-h3">Commands page</legend>
+                {{ checkbox("is_code_public", "Show the code publicly", checked=form.is_code_public, id="command-script-public",
+                            help="On the public Commands page, for those who may run the command. Usually on for commands everyone may run, off otherwise.") }}
+            </fieldset>
 
-        <div class="dialog-actions">
-            {%- if editing %}
-            {{ button("Delete", variant="danger", class="mr-auto", attrs={"data-dialog-open": "command-script-delete", "aria-haspopup": "dialog"}) }}
-            {%- endif %}
-            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
-            {{ button("Save command" if editing else "Add command", variant="primary", type="submit") }}
-        </div>
-    </form>
-</div>
+            <fieldset class="flex flex-col gap-4" data-testid="command-script-test" data-unsaved-ignore>
+                <legend class="mb-2 text-h3">Test</legend>
+                <p class="text-small text-fg-secondary">Run the script, saved or not, as if someone sent the command.
+                    Nothing is sent to the chat, and stored values stay as they are.</p>
+                {{ text_field("test_arguments", "Arguments", id="command-script-arguments", optional=True, mono=True,
+                              help="Separated by spaces, like in chat. Use quotes for an argument with spaces.",
+                              attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
+                <div>
+                    {{ button("Run (test)", icon="play",
+                              attrs={"hx-post": request.app.url_path_for("test_command_script"),
+                                     "hx-target": "#command-script-test-result", "hx-swap": "innerHTML",
+                                     "hx-disabled-elt": "this", "data-testid": "command-script-test-button"}) }}
+                </div>
+                <div id="command-script-test-result" aria-live="polite"></div>
+            </fieldset>
+
+            <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="command-script-help-heading">
+                <h2 class="text-h3 text-fg" id="command-script-help-heading">Help</h2>
+                <p id="command-script-source-help">The code, or a URL to fetch the code from. Start with PERMISSION
+                    moderator; or PERMISSION broadcaster; to limit who may run it from chat (everyone, if it doesn't).
+                    Scripts that call it don't need the permission.</p>
+                {{ blocks_help() }}
+            </section>
+        </aside>
+    </div>
+</form>
 {%- if editing %}
 {{ confirm_dialog("command-script-delete", "Delete !" ~ form.command ~ "?",
                   "The script and its stored values are deleted. This can't be undone.",

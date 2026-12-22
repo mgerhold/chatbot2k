@@ -111,7 +111,7 @@ def client(app_state: _AppState, twitch: FakeTwitchRewardsApi) -> TestClient:
 
 def _add(client: TestClient) -> None:
     response: Final = client.post("/admin/reward-scripts/add", data=_FIELDS, headers=_HTMX)
-    assert response.status_code == 200, response.text
+    assert response.status_code == 204, response.text
 
 
 def _only_id(database: Database) -> str:
@@ -154,15 +154,26 @@ def test_the_new_editor_starts_with_an_example_script(client: TestClient) -> Non
     assert 'name="is_enabled"' not in response.text
 
 
+def test_the_editor_has_a_fake_redeem_section(client: TestClient) -> None:
+    response: Final = client.get("/admin/reward-scripts/new")
+
+    assert response.status_code == 200
+    (section,) = find_all_by_test_id(response.text, "fake-redeem")
+    assert section["data-testid"] == "fake-redeem"
+    assert 'name="fake_user"' in response.text and 'value="TestViewer"' in response.text
+    assert 'hx-post="/admin/reward-scripts/fake-redeem"' in response.text
+
+
 def test_adding_creates_the_reward_hidden_on_twitch(
     client: TestClient, database: Database, twitch: FakeTwitchRewardsApi
 ) -> None:
     response: Final = client.post("/admin/reward-scripts/add", data=_FIELDS, headers=_HTMX)
 
-    assert response.status_code == 200
-    assert 'hx-swap-oob="innerHTML"' in response.text
+    assert response.status_code == 204
     assert "created on Twitch" in response.headers["HX-Trigger"]
     reward_script: Final = database.get_reward_scripts()[0]
+    # On to the new reward's editor page.
+    assert response.headers["HX-Redirect"] == f"/admin/reward-scripts/{reward_script.id}/edit"
     assert reward_script.twitch_reward_id is not None
     settings: Final = twitch.rewards[reward_script.twitch_reward_id]
     assert settings.title == "Hydrate!"
@@ -184,7 +195,7 @@ def test_the_new_editor_discloses_the_computer_voice_and_its_script_compiles(
         data=_FIELDS | {"source_code": admin_reward_scripts.NEW_REWARD_SCRIPT_SOURCE},
         headers=_HTMX,
     )
-    assert added.status_code == 200, added.text
+    assert added.status_code == 204, added.text
 
 
 def test_the_text_checks_are_saved(client: TestClient, database: Database) -> None:
@@ -194,7 +205,7 @@ def test_the_text_checks_are_saved(client: TestClient, database: Database) -> No
         headers=_HTMX,
     )
 
-    assert response.status_code == 200, response.text
+    assert response.status_code == 204, response.text
     (reward_script,) = database.get_reward_scripts()
     assert (
         reward_script.max_input_length,
@@ -256,7 +267,10 @@ def test_editing_updates_the_reward(client: TestClient, database: Database, twit
         headers=_HTMX,
     )
 
-    assert response.status_code == 200
+    # Saved: the page stays as it is.
+    assert response.status_code == 204
+    assert "changesSaved" in response.headers["HX-Trigger"]
+    assert "HX-Redirect" not in response.headers
     reward_script: Final = database.get_reward_script(reward_script_id)
     assert reward_script is not None
     assert reward_script.title == "Drink water"
@@ -277,7 +291,8 @@ def test_deleting_removes_the_reward_on_twitch(
 
     response: Final = client.post(f"/admin/reward-scripts/{_only_id(database)}/delete", headers=_HTMX)
 
-    assert response.status_code == 200
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"] == "/admin/scripts?trigger=reward"
     assert database.get_reward_scripts() == []
     assert twitch.rewards == {}
 
@@ -384,12 +399,12 @@ _TTS_SOURCE: Final = (
 
 def _add_visible_tts_reward(client: TestClient, database: Database) -> str:
     fields: Final = _FIELDS | {"title": "Read my message", "source_code": _TTS_SOURCE, "is_user_input_required": "on"}
-    assert client.post("/admin/reward-scripts/add", data=fields, headers=_HTMX).status_code == 200
+    assert client.post("/admin/reward-scripts/add", data=fields, headers=_HTMX).status_code == 204
     reward_script_id: Final = _only_id(database)
     response: Final = client.post(
         f"/admin/reward-scripts/{reward_script_id}/update", data=fields | {"is_enabled": "on"}, headers=_HTMX
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 204, response.text
     return reward_script_id
 
 

@@ -17,6 +17,7 @@ from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.routes import admin
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_DESCRIPTIONS
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
 from chatbot2k.types.user_info import UserInfo
@@ -326,6 +327,40 @@ def _toolbox_entries(value: Json) -> Iterator[dict[str, Json]]:
 
 def _workspace(*blocks: dict[str, Json]) -> dict[str, Json]:
     return {"blocks": {"languageVersion": 0, "blocks": list(blocks)}}
+
+
+def _function_names(trigger: Optional[TriggerKind]) -> set[str]:
+    types: Final = {str(entry["type"]) for entry in _toolbox_entries(toolbox(trigger))}
+    return {
+        function.function_name
+        for function in FUNCTION_BLOCKS.values()
+        if function.value_type in types or function.statement_type in types
+    }
+
+
+@pytest.mark.parametrize(
+    ("trigger", "offered", "hidden"),
+    [
+        (TriggerKind.COMMAND, {"chat_send", "random"}, {"event_user", "redeem_fulfill", "tts_say", "discord_send"}),
+        (TriggerKind.REWARD, {"redeem_fulfill", "tts_say", "discord_send"}, {"event_user"}),
+        (TriggerKind.EVENT, {"event_user", "tts_say", "discord_send"}, {"redeem_fulfill", "moderator_review"}),
+    ],
+)
+def test_the_toolbox_only_offers_the_functions_the_trigger_allows(
+    trigger: TriggerKind, offered: set[str], hidden: set[str]
+) -> None:
+    names: Final = _function_names(trigger)
+    assert offered <= names
+    assert not hidden & names
+    # Without a trigger, everything.
+    assert offered | hidden <= _function_names(None)
+
+
+def test_the_palette_route_filters_by_trigger(client: TestClient) -> None:
+    response: Final = client.get("/admin/scripts/blocks/palette", params={"trigger": "command"})
+    assert response.status_code == 200
+    assert "fn_redeem_fulfill" not in json.dumps(response.json()["toolbox"])
+    assert client.get("/admin/scripts/blocks/palette", params={"trigger": "nope"}).status_code == 422
 
 
 def test_blocks_from_the_toolbox_write_code() -> None:
