@@ -18,7 +18,7 @@ let isSetUp = false;
 // when saving finds problems).
 let mounted = null;
 
-// Pastel block colours (from the design tokens of the dark theme); the block texts are dark (see components.css).
+// Pastel block colours (from the design tokens of the dark theme); the block texts are dark (see blocks-editor.css).
 const BLOCK_COLOURS = {
     control: "#ca9bff",
     logic: "#e0bdff",
@@ -32,6 +32,25 @@ const BLOCK_COLOURS = {
     comment: "#d1c7df",
     raw: "#b4a9c4",
 };
+// The same hues, a little deeper, for the light theme: the blocks stand out from the light workspace, and the dark
+// block texts keep a contrast of at least 4.5:1.
+const LIGHT_BLOCK_COLOURS = {
+    control: "#b98cf2",
+    logic: "#d0aef6",
+    variable: "#efbb66",
+    math: "#93b5f4",
+    text: "#80d39c",
+    event: "#f6938e",
+    action: "#6dcbae",
+    function: "#adbef1",
+    list: "#e9a6d5",
+    comment: "#c3b7d3",
+    raw: "#a497b6",
+};
+
+function isLightTheme() {
+    return document.documentElement.dataset.theme === "light";
+}
 
 function token(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -40,7 +59,7 @@ function token(name) {
 function theme() {
     const blockStyles = {};
     const categoryStyles = {};
-    for (const [name, colour] of Object.entries(BLOCK_COLOURS)) {
+    for (const [name, colour] of Object.entries(isLightTheme() ? LIGHT_BLOCK_COLOURS : BLOCK_COLOURS)) {
         blockStyles[`${name}_blocks`] = { colourPrimary: colour };
         categoryStyles[`${name}_category`] = { colour };
     }
@@ -191,6 +210,91 @@ const ifBlock = {
 // Their shape is their extra state ({itemCount}); inputs are added and removed from the context menu. The palette
 // says per block type how the inputs are named and labelled (`item_blocks()` in visual_scripts/palette.py).
 let itemSpecs = {};
+
+// The fields of the blocks that define names: the variable dropdowns offer them (`field_cb_variable`).
+const DEFINING_FIELDS = {
+    cb_let: ["NAME"],
+    cb_let_typed: ["NAME"],
+    cb_store: ["NAME"],
+    cb_comprehension: ["NAME"],
+    cb_fold: ["ACC", "NAME"],
+    cb_sort: ["A", "B"],
+};
+// The fields of events, with the kinds of events that fill them (`field_cb_event_field`; from the palette).
+let eventFields = [];
+
+// The workspace a block belongs to: for a block in the toolbox, the one it would be dragged onto.
+function mainWorkspace(block) {
+    const workspace = block?.workspace;
+    return workspace?.isFlyout ? workspace.targetWorkspace : workspace;
+}
+
+// The names of the variables, parameters, stores, loop variables, … the script's blocks define. Scopes aren't
+// considered: the check of the code tells if a name isn't defined where it's used.
+function definedNames(block) {
+    const names = new Set();
+    for (const other of mainWorkspace(block)?.getAllBlocks(false) ?? []) {
+        for (const field of DEFINING_FIELDS[other.type] ?? []) {
+            names.add(other.getFieldValue(field));
+        }
+        if (other.type === "cb_params") {
+            for (const name of String(other.getFieldValue("NAMES") ?? "").split(/[\s,]+/)) {
+                names.add(name);
+            }
+        }
+    }
+    return names;
+}
+
+// The fields of the events the script's form has checked (all fields, if none is checked).
+function eventFieldNames(block) {
+    const form = mainWorkspace(block)?.getInjectionDiv()?.closest("form");
+    const kinds = new Set(
+        [...(form?.querySelectorAll('input[name="event_kinds"]:checked') ?? [])].map((input) => input.value),
+    );
+    return new Set(
+        eventFields
+            .filter((field) => kinds.size === 0 || field.kinds.some((kind) => kinds.has(kind)))
+            .map((field) => field.name),
+    );
+}
+
+// A dropdown of names (`namesOf(block)`) that keeps any name the code has, also one that isn't offered (e.g. a
+// variable that a raw code block defines, or a field of another kind of event).
+class FieldNameDropdown extends Blockly.FieldDropdown {
+    constructor(value, namesOf) {
+        let field = null;
+        super(() => field?.menu() ?? [[value, value]]);
+        field = this;
+        this.namesOf = namesOf;
+    }
+
+    menu() {
+        const value = this.getValue();
+        const names = this.namesOf(this.getSourceBlock());
+        names.delete("");
+        if (value) {
+            names.add(value);
+        }
+        return [...names].sort((a, b) => a.localeCompare(b)).map((name) => [name, name]);
+    }
+
+    doClassValidation_(newValue) {
+        return typeof newValue === "string" && newValue !== "" ? newValue : null;
+    }
+}
+
+class FieldVariable extends FieldNameDropdown {
+    static fromJson(options) {
+        return new FieldVariable(options.text ?? "name", definedNames);
+    }
+}
+
+class FieldEventField extends FieldNameDropdown {
+    static fromJson(options) {
+        return new FieldEventField(options.text ?? "user", eventFieldNames);
+    }
+}
 
 const itemsMixin = {
     spec_() {
@@ -355,6 +459,9 @@ async function setUp(paletteUrl) {
         Blockly.setLocale(English);
         registerFieldMultilineInput();
         itemSpecs = palette.items ?? {};
+        eventFields = palette.eventFields ?? [];
+        Blockly.fieldRegistry.register("field_cb_variable", FieldVariable);
+        Blockly.fieldRegistry.register("field_cb_event_field", FieldEventField);
         Blockly.Extensions.registerMutator("cb_items", itemsMixin, itemsInit);
         Blockly.common.defineBlocksWithJsonArray(palette.blocks);
         ifTexts = palette.ifBlock ?? ifTexts;
@@ -495,10 +602,14 @@ export async function mountBlocksEditor(root) {
 
     const resizeObserver = new ResizeObserver(() => Blockly.svgResize(workspace));
     resizeObserver.observe(container);
+    // The colours follow the page's theme.
+    const themeObserver = new MutationObserver(() => workspace.setTheme(theme()));
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     mounted = {
         dispose() {
             clearTimeout(timer);
             resizeObserver.disconnect();
+            themeObserver.disconnect();
             workspace.dispose();
             mounted = null;
         },
@@ -517,10 +628,13 @@ export async function mountBlocksEditor(root) {
             if (!ok) {
                 return data.error ?? "The code couldn't be opened as blocks.";
             }
+            // Large scripts load much faster without resizing the workspace after each block.
             Blockly.Events.disable();
+            workspace.setResizesEnabled(false);
             try {
                 Blockly.serialization.workspaces.load(data.workspace ?? {}, workspace);
             } finally {
+                workspace.setResizesEnabled(true);
                 Blockly.Events.enable();
             }
             syncedCode = source.value;

@@ -97,6 +97,7 @@ _VALUE_TYPES: Final = frozenset(
     {
         "cb_number",
         "cb_text",
+        "cb_event_field_name",
         "cb_bool",
         "cb_variable",
         "cb_arithmetic",
@@ -354,6 +355,8 @@ class _Writer:
                 return _number_literal(_field(block, "NUM"))
             case "cb_text":
                 return _string_literal(_text_field(block, "TEXT")), ATOM
+            case "cb_event_field_name":
+                return _string_literal(_text_field(block, "FIELD")), ATOM
             case "cb_bool":
                 return ("false" if _text_field(block, "BOOL") == "FALSE" else "true"), ATOM
             case "cb_variable":

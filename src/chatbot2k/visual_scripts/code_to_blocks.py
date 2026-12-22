@@ -15,8 +15,10 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 from typing import Final
 from typing import Optional
+from typing import cast
 from typing import final
 
+from chatbot2k.scripting_engine.event_data import EVENT_FIELDS
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
 from chatbot2k.scripting_engine.token import Token
@@ -25,6 +27,7 @@ from chatbot2k.scripting_engine.types.builtin_signatures import NAMESPACED_BUILT
 from chatbot2k.scripting_engine.types.expressions import StringLiteralExpression
 from chatbot2k.visual_scripts.palette import ARITHMETIC_OPERATORS
 from chatbot2k.visual_scripts.palette import COMPARISON_OPERATORS
+from chatbot2k.visual_scripts.palette import EVENT_FIELD_FUNCTION
 from chatbot2k.visual_scripts.palette import FUNCTION_BLOCKS
 from chatbot2k.visual_scripts.palette import LOGIC_OPERATORS
 from chatbot2k.visual_scripts.palette import Json
@@ -114,6 +117,16 @@ def code_to_blocks(source: str) -> dict[str, Json]:
     top["x"] = 24
     top["y"] = 24
     return {"blocks": {"languageVersion": 0, "blocks": [top]}}
+
+
+def _event_field_name(argument: Optional[Block]) -> Optional[Block]:
+    """The argument of `event_field`: a literal field name becomes the block with the list of the fields."""
+    if argument is None or argument.get("type") != "cb_text":
+        return argument
+    name: Final = cast(dict[str, Json], argument.get("fields", {})).get("TEXT")
+    if not isinstance(name, str) or name not in EVENT_FIELDS:
+        return argument
+    return {"type": "cb_event_field_name", "fields": {"FIELD": name}}
 
 
 def _chain(blocks: list[Block]) -> Optional[Block]:
@@ -590,7 +603,7 @@ class _Reader:
             opening = first + 1
         if self._type(opening) != TokenType.LEFT_PARENTHESIS or self._matching(opening) != end - 1:
             return None
-        arguments: Final = [
+        arguments: Final[list[Optional[Block]]] = [
             self._expression(start, stop) for start, stop in self._split_at_commas(opening + 1, end - 1)
         ]
         function: Final = FUNCTION_BLOCKS.get(function_name or "")
@@ -606,6 +619,8 @@ class _Reader:
                 },
                 {f"ARG{index}": argument for index, argument in enumerate(arguments)},
             )
+        if function.function_name == EVENT_FIELD_FUNCTION and len(arguments) == 1:
+            arguments[0] = _event_field_name(arguments[0])
         block: Final[Block] = {"type": function.statement_type if statement else function.value_type}
         if written_name != function.written_name:
             # Blocks remember how the call was written (e.g. the flat `chat_send`, or quoted), so the code stays.

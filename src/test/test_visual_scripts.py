@@ -4,10 +4,12 @@ palette is generated from the typed signatures of the built-in functions."""
 
 import json
 import re
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 from typing import Optional
+from typing import cast
 
 import pytest
 from fastapi import FastAPI
@@ -449,3 +451,38 @@ def test_unreadable_blocks_are_a_bad_request(client: TestClient) -> None:
 def test_the_templates_open_as_blocks(template: EventScriptTemplate) -> None:
     assert not _block_types(template.source_code) & _RAW_TYPES
     assert _round_trip(template.source_code) == template.source_code
+
+
+def test_large_scripts_convert_quickly() -> None:
+    source: Final = "\n".join(
+        f"LET v{index} = event_field('bits') + '{index}';\n"
+        + f"IF v{index} == 'x' {{\n    chat.send('Hi ' + v{index});\n}} ELSE {{\n    PRINT [1, 2, 3][0] * {index};\n}}"
+        for index in range(300)
+    )
+    started: Final = time.perf_counter()
+    workspace: Final = code_to_blocks(source)
+    generated: Final = blocks_to_code(workspace)
+    elapsed: Final = time.perf_counter() - started
+    assert generated.code == source
+    # About 0.3 s locally for 1800 lines.
+    assert elapsed < 3, f"{elapsed:.2f} s"
+
+
+def test_literal_event_field_names_get_the_list_of_fields() -> None:
+    types: Final = _block_types("PRINT event_field('bits') + event_field('message');")
+    assert "cb_event_field_name" in types
+    # Other texts, and names that aren't fields (they don't compile), stay texts.
+    assert "cb_event_field_name" not in _block_types("LET name = 'bits';\nPRINT event_field(name);")
+    assert _round_trip("PRINT 'event_field'('bits');") == "PRINT 'event_field'('bits');"
+    entries: Final = list(_toolbox_entries(toolbox(TriggerKind.EVENT)))
+    (event_field,) = [entry for entry in entries if entry["type"] == "fn_event_field"]
+    assert event_field["inputs"] == {"ARG0": {"shadow": {"type": "cb_event_field_name", "fields": {"FIELD": "user"}}}}
+
+
+def test_the_palette_has_the_event_fields_for_event_scripts() -> None:
+    fields: Final = {
+        str(field["name"]): field for field in cast(list[dict[str, Json]], palette(TriggerKind.EVENT)["eventFields"])
+    }
+    assert fields["bits"]["kinds"] == ["cheer"]
+    assert "follow" in cast(list[str], fields["user"]["kinds"])
+    assert palette(TriggerKind.COMMAND)["eventFields"] == []
