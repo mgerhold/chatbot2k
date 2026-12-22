@@ -13,6 +13,7 @@ from pydantic import computed_field
 from chatbot2k.mixer import LimiterSettings
 from chatbot2k.moderation.reviews import REVIEWS_PATH
 from chatbot2k.personal_data import PersonalData
+from chatbot2k.types.clip_placement import ClipPlacement
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
@@ -122,6 +123,8 @@ class SoundboardCommand(BaseModel):
     media: Literal["audio", "video"] = "audio"
     format: str = ""
     playable: bool = True
+    # Where a video shows on the overlay (`None`: the whole canvas, #432).
+    placement: Optional[ClipPlacement] = None
 
     @computed_field
     @property
@@ -924,6 +927,8 @@ class EntranceSound(BaseModel):
     media: Literal["audio", "video"] = "audio"
     format: str = ""
     playable: bool = True
+    # Where a video shows on the overlay (`None`: the whole canvas, #432).
+    placement: Optional[ClipPlacement] = None
 
 
 @final

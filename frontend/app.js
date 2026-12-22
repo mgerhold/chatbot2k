@@ -23,6 +23,7 @@ import { initMixerDeskContent } from "./components/mixer-desk.js";
 import { initMixerMetersContent } from "./components/mixer-meters.js";
 import { setNotificationCounts } from "./components/notification-counts.js";
 import { initNotificationsContent } from "./components/notifications.js";
+import { initPlacementEditorContent } from "./components/placement-editor.js";
 import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
 import { initSettingsFormContent, initSettingsForms } from "./components/settings-form.js";
 import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
@@ -110,4 +111,5 @@ htmx.onLoad((root) => {
     initSettingsFormContent(root);
     initBroadcastPreviewContent(root);
     initTwitchLookupContent(root);
+    initPlacementEditorContent(root);
 });

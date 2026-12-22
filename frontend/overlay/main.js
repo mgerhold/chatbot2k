@@ -8,9 +8,11 @@
 //   stage.showElement(element)   // `element_show` (elements.js)
 //   stage.hideElement(id, exit)  // `element_hide`
 //   stage.setElements(elements)  // `stage_elements` (the persistent elements, after connecting)
+//   stage.showClip(clip)         // a soundboard or entrance video on its layer (#432, elements.js)
+//   stage.previewClip(preview)   // `clip_preview`: a video without sound, with a frame, while it's placed
 //
-// `connectMedia(video, volume, layerId)` routes the sound of a video element through the mixer (overlay.html) and
-// returns a function that disconnects it.
+// `connectMedia(video, volume, layerId, kind)` routes the sound of a video through the mixer (overlay.html) and returns
+// a function that disconnects it.
 //
 // Rendering decisions (#403): PixiJS's default renderer selection (it can fall back to Canvas 2D); only when no
 // renderer starts at all, the overlay reports "rendering unavailable" to the Stage page. The canvas is scaled with
@@ -125,6 +127,8 @@ async function start({ host, preview = false, connectMedia = () => null } = {}) 
             showElement() {},
             hideElement() {},
             setElements() {},
+            showClip() {},
+            previewClip() {},
             elements: () => [],
         };
     }
@@ -150,6 +154,8 @@ async function start({ host, preview = false, connectMedia = () => null } = {}) 
         showElement: (element) => elements.show(element),
         hideElement: (id, exit) => elements.hide(id, exit),
         setElements: (list) => elements.replace(list),
+        showClip: (clip) => elements.showClip(clip),
+        previewClip: (preview) => elements.previewClip(preview),
         elements: () => elements.describe(),
         assetCount: () => elements.assets.size,
     };

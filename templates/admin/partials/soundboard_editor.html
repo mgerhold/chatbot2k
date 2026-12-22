@@ -3,7 +3,9 @@
 {% from "components/feedback.html" import alert %}
 {% from "components/media.html" import clip_player %}
 {% from "components/overlays.html" import confirm_dialog %}
-{#- Content of the edit sheet of a soundboard clip (#clip-editor-panel): rename, volume, delete.
+{% from "components/placement.html" import placement_editor %}
+{#- Content of the edit sheet of a soundboard clip (#clip-editor-panel): rename, volume, placement of a video (#432),
+    delete.
 
     clip:           SoundboardCommand
     name_value:     the name in the field (after a failed rename)
@@ -49,6 +51,12 @@
     {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
                    volume=clip.volume, unsupported=not clip.playable,
                    volume_save_url=request.app.url_path_for("update_soundboard_clip_volume", command_name=clip.url_name)) }}
+
+    {%- if clip.media == "video" and clip.playable %}
+    {{ placement_editor("clip-placement", clip.clip_url, clip.placement,
+                        request.app.url_path_for("update_soundboard_clip_placement", command_name=clip.url_name),
+                        request.app.url_path_for("preview_soundboard_clip_placement", command_name=clip.url_name)) }}
+    {%- endif %}
 
     <div class="flex items-center justify-between gap-2 border-t border-divider pt-4">
         {{ button("Delete clip", variant="danger", attrs={"data-dialog-open": "clip-delete", "aria-haspopup": "dialog"}) }}

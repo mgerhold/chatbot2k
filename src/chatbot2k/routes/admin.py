@@ -20,6 +20,7 @@ from fastapi import Form
 from fastapi import HTTPException
 from fastapi import UploadFile
 from pydantic import BaseModel
+from pydantic import ValidationError
 from pydantic import field_validator
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
@@ -33,6 +34,8 @@ from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import TwitchUserVariants
+from chatbot2k.database.engine import placement_of
+from chatbot2k.database.tables import EntranceSound as DbEntranceSound
 from chatbot2k.database.tables import PendingSoundboardClip
 from chatbot2k.database.tables import SoundboardCommand as DbSoundboardCommand
 from chatbot2k.dependencies import get_app_state
@@ -40,6 +43,9 @@ from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.dependencies import get_templates
+from chatbot2k.mixer import SoundKind
+from chatbot2k.models.soundboard_event import ClipPreview
+from chatbot2k.models.soundboard_event import ClipPreviewEvent
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.routes import admin_components
@@ -52,6 +58,9 @@ from chatbot2k.routes import admin_stage
 from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import admin_twitch_channel
 from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
+from chatbot2k.types.clip_placement import MIN_CLIP_HEIGHT
+from chatbot2k.types.clip_placement import MIN_CLIP_WIDTH
+from chatbot2k.types.clip_placement import ClipPlacement
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import AdminAutomaticShoutoutsContext
 from chatbot2k.types.template_contexts import AdminBroadcastsContext
@@ -1270,6 +1279,7 @@ def _to_soundboard_command(app_state: AppState, command: DbSoundboardCommand) ->
         media=clip_media.media,
         format=clip_media.format,
         playable=clip_media.playable,
+        placement=placement_of(command),
     )
 
 
@@ -1581,6 +1591,91 @@ async def update_soundboard_clip_volume(
     app_state.reload_command_handlers()
 
     return Response(status_code=200)
+
+
+def _placement_from_form(x: int, y: int, width: int, height: int) -> ClipPlacement:
+    try:
+        return ClipPlacement(x=x, y=y, width=width, height=height)
+    except ValidationError as e:
+        raise HTTPException(
+            status_code=422,
+            detail=f"The video's box must be inside the 1920×1080 canvas, at least {MIN_CLIP_WIDTH}×{MIN_CLIP_HEIGHT}.",
+        ) from e
+
+
+def _placement_saved_response() -> Response:
+    return trigger_toast(Response(status_code=200), Toast(kind=ToastKind.SUCCESS, message="Placement saved."))
+
+
+async def _preview_placement(app_state: AppState, preview: ClipPreview) -> Response:
+    """Shows the video on the overlays (and the Stage page's preview) without its sound, with a frame around its box."""
+    await app_state.publish_overlay_event(ClipPreviewEvent(clip_preview=preview))
+    if not app_state.stage.overlay_count(app_state.overlay_event_queues):
+        return trigger_toast(
+            Response(status_code=200),
+            Toast(
+                kind=ToastKind.WARNING,
+                title="No overlay connected",
+                message="Add the overlay URL from the Stage page as a browser source in OBS to see the preview there.",
+            ),
+        )
+    return trigger_toast(
+        Response(status_code=200),
+        Toast(kind=ToastKind.INFO, message=f"Showing {preview.label} on the overlay, without sound."),
+    )
+
+
+def _require_video(filename: str) -> None:
+    if get_clip_media(filename).media != "video":
+        raise HTTPException(status_code=400, detail="Only videos have a placement on the overlay.")
+
+
+def _require_soundboard_command(app_state: AppState, command_name: str) -> DbSoundboardCommand:
+    command: Final = _find_soundboard_command(app_state, command_name)
+    if command is None:
+        raise HTTPException(status_code=404, detail=f"!{command_name} doesn't exist anymore.")
+    return command
+
+
+@router.post("/soundboard/placement/{command_name}", name="update_soundboard_clip_placement")
+async def update_soundboard_clip_placement(
+    command_name: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    x: Annotated[int, Form()],
+    y: Annotated[int, Form()],
+    width: Annotated[int, Form()],
+    height: Annotated[int, Form()],
+) -> Response:
+    """Saves where the video of a soundboard clip shows on the overlay (htmx; the answer only carries a toast)."""
+    command: Final = _require_soundboard_command(app_state, command_name)
+    _require_video(command.filename)
+    app_state.database.set_soundboard_clip_placement(
+        name=command.name, placement=_placement_from_form(x, y, width, height)
+    )
+    return _placement_saved_response()
+
+
+@router.post("/soundboard/placement/{command_name}/preview", name="preview_soundboard_clip_placement")
+async def preview_soundboard_clip_placement(
+    command_name: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    x: Annotated[int, Form()],
+    y: Annotated[int, Form()],
+    width: Annotated[int, Form()],
+    height: Annotated[int, Form()],
+) -> Response:
+    """Shows the video of a soundboard clip on the overlay where the editor's (unsaved) box is."""
+    command: Final = _require_soundboard_command(app_state, command_name)
+    _require_video(command.filename)
+    return await _preview_placement(
+        app_state,
+        ClipPreview(
+            clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{command.filename}",
+            sound_kind=SoundKind.SOUNDBOARD,
+            placement=_placement_from_form(x, y, width, height),
+            label=f"!{command.name}",
+        ),
+    )
 
 
 @router.post("/soundboard/delete/{command_name}", name="delete_soundboard_clip")
@@ -1966,6 +2061,7 @@ async def _entrance_sounds(app_state: AppState) -> list[EntranceSound]:
                 media=clip_media.media,
                 format=clip_media.format,
                 playable=clip_media.playable,
+                placement=placement_of(entry),
             )
         )
     return sorted(sounds, key=lambda sound: sound.twitch_display_name.lower())
@@ -2197,6 +2293,9 @@ async def replace_entrance_sound(
     try:
         app_state.database.delete_entrance_sound(twitch_user_id=twitch_user_id)
         app_state.database.add_entrance_sound(twitch_user_id=twitch_user_id, filename=filename)
+        # The new file keeps the video's placement (#432).
+        if old_entry is not None and (placement := placement_of(old_entry)) is not None:
+            app_state.database.set_entrance_sound_placement(twitch_user_id=twitch_user_id, placement=placement)
     except (KeyError, ValueError) as e:
         _delete_clip_file(filename)
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -2204,6 +2303,54 @@ async def replace_entrance_sound(
         _delete_clip_file(old_entry.filename)
     return await _entrance_sound_list_response(
         request, app_state, templates, f"Entrance sound for {sound.twitch_display_name} replaced."
+    )
+
+
+def _require_entrance_sound_entry(app_state: AppState, twitch_user_id: str) -> DbEntranceSound:
+    entry: Final = app_state.database.get_entrance_sound_by_twitch_user_id(twitch_user_id=twitch_user_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="This entrance sound doesn't exist anymore.")
+    return entry
+
+
+@router.post("/entrance-sounds/{twitch_user_id}/placement", name="update_entrance_sound_placement")
+async def update_entrance_sound_placement(
+    twitch_user_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    x: Annotated[int, Form()],
+    y: Annotated[int, Form()],
+    width: Annotated[int, Form()],
+    height: Annotated[int, Form()],
+) -> Response:
+    """Saves where the video of an entrance sound shows on the overlay (htmx; the answer only carries a toast)."""
+    entry: Final = _require_entrance_sound_entry(app_state, twitch_user_id)
+    _require_video(entry.filename)
+    app_state.database.set_entrance_sound_placement(
+        twitch_user_id=twitch_user_id, placement=_placement_from_form(x, y, width, height)
+    )
+    return _placement_saved_response()
+
+
+@router.post("/entrance-sounds/{twitch_user_id}/placement/preview", name="preview_entrance_sound_placement")
+async def preview_entrance_sound_placement(
+    twitch_user_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    x: Annotated[int, Form()],
+    y: Annotated[int, Form()],
+    width: Annotated[int, Form()],
+    height: Annotated[int, Form()],
+) -> Response:
+    """Shows the video of an entrance sound on the overlay where the editor's (unsaved) box is."""
+    entry: Final = _require_entrance_sound_entry(app_state, twitch_user_id)
+    _require_video(entry.filename)
+    return await _preview_placement(
+        app_state,
+        ClipPreview(
+            clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{entry.filename}",
+            sound_kind=SoundKind.ENTRANCE_SOUND,
+            placement=_placement_from_form(x, y, width, height),
+            label="the entrance sound",
+        ),
     )
 
 

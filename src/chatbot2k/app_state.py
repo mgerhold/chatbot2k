@@ -4,6 +4,7 @@ import asyncio
 import re
 from abc import ABC
 from abc import abstractmethod
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from typing import Final
 from typing import Optional
@@ -110,14 +111,20 @@ class AppState(ABC):
         volume: float,
         sound_kind: SoundKind = SoundKind.SOUNDBOARD,
     ) -> None:
-        """Plays a clip on the overlay through the mixer channel of `sound_kind` (unless the soundboard is off)."""
+        """Plays a clip on the overlay on the layer `sound_kind` is routed to (unless the soundboard is off). A video
+        shows where its clip's placement says (#432)."""
         if not self.is_soundboard_enabled:
             return
 
         # Local import to avoid circular dependency at module level
         from chatbot2k.models.soundboard_event import SoundboardEvent
 
-        await self.publish_overlay_event(SoundboardEvent(clip_url=clip_url, volume=volume, sound_kind=sound_kind))
+        placement: Final = self.database.get_clip_placement(
+            PurePosixPath(clip_url).name, is_entrance_sound=sound_kind == SoundKind.ENTRANCE_SOUND
+        )
+        await self.publish_overlay_event(
+            SoundboardEvent(clip_url=clip_url, volume=volume, sound_kind=sound_kind, placement=placement)
+        )
 
     @final
     async def publish_overlay_event(self, event: OverlayEvent) -> None:

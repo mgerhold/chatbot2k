@@ -3,8 +3,9 @@
 {% from "components/forms.html" import file_upload, twitch_user_field %}
 {% from "components/media.html" import clip_player %}
 {% from "components/overlays.html" import confirm_dialog %}
+{% from "components/placement.html" import placement_editor %}
 {#- Content of the entrance sound sheet (#record-editor-panel): adding (`sound` is none: Twitch user lookup and
-    file) or editing (listen, replace the file, delete). -#}
+    file) or editing (listen, replace the file, place a video on the overlay (#432), delete). -#}
 {%- set editing = sound is not none -%}
 {%- set action = request.app.url_path_for("replace_entrance_sound", twitch_user_id=sound.twitch_user_id) if editing
                  else request.app.url_path_for("upload_entrance_sound") -%}
@@ -51,6 +52,11 @@
             {%- endif %}
         </div>
     </form>
+    {%- if editing and sound.media == "video" and sound.playable %}
+    {{ placement_editor("entrance-placement", sound.clip_url, sound.placement,
+                        request.app.url_path_for("update_entrance_sound_placement", twitch_user_id=sound.twitch_user_id),
+                        request.app.url_path_for("preview_entrance_sound_placement", twitch_user_id=sound.twitch_user_id)) }}
+    {%- endif %}
 </div>
 {%- if editing %}
 {{ confirm_dialog("entrance-sound-delete", "Delete entrance sound?",

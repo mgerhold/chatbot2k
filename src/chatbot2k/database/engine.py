@@ -71,7 +71,23 @@ from chatbot2k.database.tables import UserProfile
 from chatbot2k.models.parameterized_command import ParameterizedCommand as ParameterizedCommandModel
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.translation_key import TranslationKey
+from chatbot2k.types.clip_placement import ClipPlacement
+from chatbot2k.types.clip_placement import placement_from_columns
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
+
+
+def placement_of(clip: SoundboardCommand | EntranceSound) -> Optional[ClipPlacement]:
+    """Where a clip's video shows on the overlay (`None`: the whole canvas)."""
+    return placement_from_columns(clip.placement_x, clip.placement_y, clip.placement_width, clip.placement_height)
+
+
+def _store_placement(clip: SoundboardCommand | EntranceSound, placement: Optional[ClipPlacement]) -> None:
+    # The whole canvas is the default: stored as no placement.
+    stored: Final = None if placement is None or placement.is_full_screen else placement
+    clip.placement_x = None if stored is None else stored.x
+    clip.placement_y = None if stored is None else stored.y
+    clip.placement_width = None if stored is None else stored.width
+    clip.placement_height = None if stored is None else stored.height
 
 
 @final
@@ -401,6 +417,38 @@ class Database:
             obj.volume = volume
             s.add(obj)
             s.commit()
+
+    def set_soundboard_clip_placement(self, *, name: str, placement: Optional[ClipPlacement]) -> None:
+        """Sets where the video of a soundboard clip shows on the overlay (`None`: the whole canvas)."""
+        with self._session() as s:
+            obj: Final = s.exec(
+                select(SoundboardCommand).where(func.lower(SoundboardCommand.name) == name.lower())
+            ).one_or_none()
+            if obj is None:
+                raise KeyError(f"SoundboardCommand '{name}' not found")
+            _store_placement(obj, placement)
+            s.add(obj)
+            s.commit()
+
+    def set_entrance_sound_placement(self, *, twitch_user_id: str, placement: Optional[ClipPlacement]) -> None:
+        """Sets where the video of an entrance sound shows on the overlay (`None`: the whole canvas)."""
+        with self._session() as s:
+            obj: Final = s.get(EntranceSound, twitch_user_id)
+            if obj is None:
+                raise KeyError(f"EntranceSound for Twitch user ID '{twitch_user_id}' not found")
+            _store_placement(obj, placement)
+            s.add(obj)
+            s.commit()
+
+    def get_clip_placement(self, filename: str, *, is_entrance_sound: bool) -> Optional[ClipPlacement]:
+        """Where the video of the soundboard clip (or entrance sound) with this file shows on the overlay."""
+        with self._session() as s:
+            row: Final = (
+                s.exec(select(EntranceSound).where(EntranceSound.filename == filename)).first()
+                if is_entrance_sound
+                else s.exec(select(SoundboardCommand).where(SoundboardCommand.filename == filename)).first()
+            )
+            return None if row is None else placement_of(row)
 
     def add_broadcast(
         self,
