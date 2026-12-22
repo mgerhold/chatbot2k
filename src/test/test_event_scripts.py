@@ -512,7 +512,11 @@ async def test_the_handler_returns_before_the_scripts_finish(setup: _Setup) -> N
     setup.release.clear()
 
     await setup.handler.handle(_follow())
-    await asyncio.sleep(0.05)
+    # The quick script finishes on its own (on a slow machine, e.g. CI with coverage, it may take a moment).
+    for _ in range(100):
+        if any(run.script_name == "quick" and run.finished_at is not None for run in setup.runs("follow-1")):
+            break
+        await asyncio.sleep(0.02)
 
     assert setup.outcome("follow-1") == EventScriptsOutcome.RUNNING
     assert setup.chat("follow-1", "quick") == ["quick"]
