@@ -372,12 +372,23 @@ class AdminSectionSummary(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    page: AdminDashboardActivePage
+    # The page key of the menu entry (see `chatbot2k.admin_navigation`).
+    page: str
     label: str
     route_name: str
     # `None` for sections without entries, which show only `unit` (e.g. "connected").
     count: Optional[int]
     unit: str
+
+
+@final
+class AdminSectionGroup(BaseModel):
+    """The section tiles of one group of the admin menu, for the overview."""
+
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    sections: list[AdminSectionSummary]
 
 
 @final
@@ -749,7 +760,7 @@ class AdminTwitchChannelContext(AdminContext):
 class AdminOverviewContext(AdminContext):
     model_config = ConfigDict(frozen=True)
 
-    sections: list[AdminSectionSummary]
+    section_groups: list[AdminSectionGroup]
     is_soundboard_enabled: bool
     mixer_channels: list[MixerChannelControl]
     # The scripts disabled because they don't compile anymore (see `chatbot2k.script_versions`): (name, error).
@@ -911,7 +922,7 @@ class AdminPendingClipsContext(AdminContext):
     existing_commands: list[str]
     # The page is shown in the broadcaster's area and in the moderators' (#320).
     layout: str = "admin/base.html"
-    eyebrow: str = "Broadcaster / Clip review"
+    eyebrow: str = "Broadcaster / Live"
 
 
 @final

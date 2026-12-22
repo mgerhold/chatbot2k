@@ -15,6 +15,11 @@ Chatbot2k is a multi-platform chatbot application with an integrated web dashboa
 🔔 **Live Notifications** – Discord notifications when streams go live
 
 ### Web Dashboard
+
+The broadcaster's admin menu groups its sections, most used first: **Live**, **Automation**, **Chat & Viewers**,
+**Discord** and **Setup**. One group is open at a time (the group of the current page); the overview lists its section
+tiles under the same headings.
+
 - **General Settings** – Configure basic application settings
 - **Commands Management** – View all available commands
 - **Scripts** – All scripts and what starts them (chat commands, Twitch events, channel point rewards), filtered by

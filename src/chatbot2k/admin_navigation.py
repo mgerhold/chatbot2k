@@ -1,0 +1,88 @@
+"""The broadcaster workspace menu: Overview, then the sections in groups (sidebar, "More" sheet and overview tiles).
+
+The groups are ordered by how often a streamer needs them (live use during a stream first, setup last), and so are
+the entries inside each group. The sidebar and the phone's "More" sheet show the groups as an accordion with exactly
+one group open; the overview page lists its section tiles under the same headings.
+"""
+
+from dataclasses import dataclass
+from typing import Final
+from typing import Optional
+
+
+@dataclass(frozen=True)
+class AdminNavEntry:
+    # The page key, compared with `active_page` (the values of `AdminDashboardActivePage`, or "tts_queue").
+    page: str
+    label: str
+    route_name: str
+    icon: str
+
+
+@dataclass(frozen=True)
+class AdminNavGroup:
+    key: str
+    label: str
+    entries: tuple[AdminNavEntry, ...]
+
+
+ADMIN_NAV_OVERVIEW: Final = AdminNavEntry("overview", "Overview", "admin_overview", "wave")
+
+ADMIN_NAV_GROUPS: Final = (
+    AdminNavGroup(
+        "live",
+        "Live",
+        (
+            AdminNavEntry("pending_clips", "Pending Clips", "admin_pending_clips", "queue"),
+            # Lives in the moderator area (moderators work the queue too); linked here for the broadcaster.
+            AdminNavEntry("tts_queue", "TTS Queue", "moderation_tts", "speaking-head"),
+            AdminNavEntry("mixer", "Audio Mixer", "admin_mixer", "sliders"),
+            AdminNavEntry("soundboard", "Soundboard", "admin_soundboard", "volume"),
+            AdminNavEntry("event_log", "Event Log", "admin_event_log", "inbox"),
+            AdminNavEntry("stage", "Stage", "admin_stage", "layers"),
+        ),
+    ),
+    AdminNavGroup(
+        "automation",
+        "Automation",
+        (
+            AdminNavEntry("scripts", "Scripts", "admin_scripts", "code"),
+            AdminNavEntry("event_actions", "Event Actions", "admin_event_actions", "alert"),
+            AdminNavEntry("text_moderation", "Text Moderation", "admin_text_moderation", "shield"),
+        ),
+    ),
+    AdminNavGroup(
+        "chat",
+        "Chat & Viewers",
+        (
+            AdminNavEntry("entrance_sounds", "Entrance Sounds", "admin_entrance_sounds", "play"),
+            AdminNavEntry("automatic_shoutouts", "Automatic Shoutouts", "admin_automatic_shoutouts", "user"),
+            AdminNavEntry("broadcasts", "Broadcasts", "admin_broadcasts", "clock"),
+            AdminNavEntry("constants", "Constants", "admin_constants", "code"),
+        ),
+    ),
+    AdminNavGroup(
+        "discord",
+        "Discord",
+        (
+            AdminNavEntry("live_notifications", "Live Notifications", "admin_live_notifications", "bell"),
+            AdminNavEntry("discord_channels", "Discord Channels", "admin_discord_channels", "link"),
+        ),
+    ),
+    AdminNavGroup(
+        "setup",
+        "Setup",
+        (
+            AdminNavEntry("general_settings", "General Settings", "admin_general_settings", "settings"),
+            AdminNavEntry("twitch_channel", "Twitch Channel", "admin_twitch_channel", "shield"),
+        ),
+    ),
+)
+
+
+def admin_nav_group_of(page: Optional[str]) -> Optional[AdminNavGroup]:
+    """The group that contains `page`, or `None` (Overview and pages outside the menu)."""
+    for group in ADMIN_NAV_GROUPS:
+        if any(entry.page == page for entry in group.entries):
+            return group
+    return None

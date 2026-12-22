@@ -41,6 +41,7 @@ from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.routes import admin
 from chatbot2k.routes.admin_reward_scripts import get_rewards_api
+from chatbot2k.routes.admin_reward_scripts import held_texts_count
 from chatbot2k.routes.admin_reward_scripts import redemption_cards
 from chatbot2k.tts.player import TtsRequest
 from chatbot2k.tts.state import is_tts_enabled
@@ -67,15 +68,6 @@ router: Final = APIRouter(prefix="/moderation", dependencies=[Depends(get_modera
 # How many of the latest redemptions and activities the dashboard shows.
 _RECENT_REDEMPTIONS: Final = 10
 _RECENT_ACTIVITIES: Final = 20
-
-
-def held_texts_count(app_state: AppState) -> int:
-    """How many redemptions wait for a moderator right now."""
-    return sum(
-        1
-        for record in app_state.database.get_reward_redemptions_by_status(RedemptionStatus.HELD)
-        if app_state.review_board.is_waiting(record.id)
-    )
 
 
 def _activity_entries(app_state: AppState) -> list[ModeratorActivityEntry]:

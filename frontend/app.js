@@ -21,6 +21,7 @@ import { initLimiterContent } from "./components/limiter.js";
 import { initLiveReloads } from "./components/live-reload.js";
 import { initMixerDeskContent } from "./components/mixer-desk.js";
 import { initMixerMetersContent } from "./components/mixer-meters.js";
+import { initNavGroups } from "./components/nav-groups.js";
 import { setNotificationCounts } from "./components/notification-counts.js";
 import { initNotificationsContent } from "./components/notifications.js";
 import { initPlacementEditorContent } from "./components/placement-editor.js";
@@ -53,6 +54,7 @@ window.chatbot2k = { showToast, setNotificationCounts };
 
 document.addEventListener("DOMContentLoaded", () => {
     initDialogs();
+    initNavGroups();
     initConfirmTexts();
     initCopyButtons();
     initClipPlayers();

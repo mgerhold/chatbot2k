@@ -7,7 +7,7 @@
 {% block dashboard_content %}
 <div class="mx-auto flex w-full max-w-[820px] flex-col gap-4 lg:mx-0">
     <header class="flex flex-col gap-2">
-        <p class="eyebrow">{{ eyebrow | default("Broadcaster / Clip review") }}</p>
+        <p class="eyebrow">{{ eyebrow | default("Broadcaster / Live") }}</p>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
             <h1 class="text-h1 lg:text-display">Pending Clips</h1>
             <span class="pill pill-accent" data-pending-clips-waiting{% if not pending_clips %} hidden{% endif %}>

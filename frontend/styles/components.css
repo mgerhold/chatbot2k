@@ -1266,6 +1266,102 @@
         margin-left: auto;
     }
 
+    /* Admin menu groups (templates/admin/base.html, frontend/components/nav-groups.js): an accordion with exactly
+       one group open. The panels animate their height with a grid row (0fr to 1fr); with reduced motion the
+       durations are 0. A closed panel is `visibility: hidden`, so its links are skipped by Tab and screen readers. */
+    .nav-groups {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        margin-top: 8px;
+    }
+
+    .nav-group-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        min-height: var(--cb-target);
+        padding: 8px 12px;
+        border: 0;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        font-family: var(--font-mono);
+        font-size: var(--text-caption);
+        line-height: var(--text-caption--line-height);
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        text-align: left;
+        color: var(--cb-fg-muted);
+        cursor: pointer;
+        transition: background-color var(--cb-duration-fast) var(--cb-ease-exit);
+    }
+
+    .nav-group-header:hover {
+        background: var(--cb-raised);
+        color: var(--cb-fg);
+    }
+
+    .nav-group-header[aria-expanded="true"] {
+        color: var(--cb-accent);
+    }
+
+    .nav-group-badge {
+        margin-left: auto;
+        font-family: var(--font-sans);
+        letter-spacing: normal;
+        text-transform: none;
+    }
+
+    .nav-group-header[aria-expanded="true"] .nav-group-badge {
+        display: none;
+    }
+
+    .nav-group-chevron {
+        flex: none;
+        margin-left: auto;
+        transition: transform var(--cb-duration-standard) var(--cb-ease-exit);
+    }
+
+    .nav-group-badge + .nav-group-chevron {
+        margin-left: 0;
+    }
+
+    .nav-group-header[aria-expanded="true"] .nav-group-chevron {
+        transform: rotate(180deg);
+    }
+
+    .nav-group-panel {
+        display: grid;
+        grid-template-rows: 1fr;
+        visibility: visible;
+        transition:
+            grid-template-rows var(--cb-duration-standard) var(--cb-ease-exit),
+            visibility 0s;
+    }
+
+    .nav-group-panel[data-collapsed] {
+        grid-template-rows: 0fr;
+        visibility: hidden;
+        transition:
+            grid-template-rows var(--cb-duration-standard) var(--cb-ease-exit),
+            visibility 0s linear var(--cb-duration-standard);
+    }
+
+    .nav-group-entries {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-height: 0;
+        /* Clip while collapsing, but leave room for the focus ring of the links. */
+        overflow: clip;
+        overflow-clip-margin: 4px;
+    }
+
+    .nav-group-entries > :last-child {
+        margin-bottom: 4px;
+    }
+
     /* Admin overview: one link per section with its entry count (Figma "Admin overview / Section count"). */
     .section-tile {
         display: flex;

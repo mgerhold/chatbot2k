@@ -38,6 +38,7 @@ from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.moderation.reviews import REVIEWS_PATH
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.moderator_activity import Moderator
+from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.reward_scripts import MAX_INPUT_LENGTH
 from chatbot2k.reward_scripts import MAX_PROMPT_LENGTH
 from chatbot2k.reward_scripts import MAX_TITLE_LENGTH
@@ -83,6 +84,15 @@ IF result == 'played' {
 DEFAULT_FAKE_USER: Final = "TestViewer"
 # The description of new rewards: viewers should know that a computer voice reads their text.
 NEW_REWARD_PROMPT: Final = "Your text is read out by a computer voice."
+
+
+def held_texts_count(app_state: AppState) -> int:
+    """How many redemptions wait for a moderator right now."""
+    return sum(
+        1
+        for record in app_state.database.get_reward_redemptions_by_status(RedemptionStatus.HELD)
+        if app_state.review_board.is_waiting(record.id)
+    )
 
 
 def get_rewards_api(app_state: Annotated[AppState, Depends(get_app_state)]) -> TwitchRewardsApi:
