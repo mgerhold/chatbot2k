@@ -87,6 +87,11 @@ MIN_INPUT_GAIN_DB: Final = -24.0
 MAX_INPUT_GAIN_DB: Final = 24.0
 
 
+def desk_channels() -> tuple[MixerChannel, ...]:
+    """Every channel, in the order the mixer shows them (the master last)."""
+    return tuple(_CHANNEL_LABELS)
+
+
 def channel_label(channel: MixerChannel) -> str:
     return _CHANNEL_LABELS[channel]
 

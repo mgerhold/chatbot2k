@@ -41,6 +41,7 @@ from chatbot2k.mixer import MixerTestEvent
 from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import channel_icon
 from chatbot2k.mixer import channel_label
+from chatbot2k.mixer import desk_channels
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.mixer import update_limiter
 from chatbot2k.mixer import update_mixer_channel
@@ -92,7 +93,7 @@ def mixer_channel_controls(database: Database) -> list[MixerChannelControl]:
             fader_label=format_db(gain_db(state.channel(channel).volume)),
             input_gain_label=format_db(state.channel(channel).input_gain_db),
         )
-        for channel in (MixerChannel.SOUNDBOARD, MixerChannel.ENTRANCE_SOUND, MixerChannel.TTS, MixerChannel.MASTER)
+        for channel in desk_channels()
     ]
 
 
