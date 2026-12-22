@@ -1,0 +1,13 @@
+{#- The live preview of the overlay (#346), the full width of the Stage page (#433). Replaced out of band when the
+    overlay's key changes (the preview's URL carries it). -#}
+<section class="card flex flex-col gap-3" aria-labelledby="stage-preview-heading">
+    <div class="flex flex-col gap-1">
+        <h2 class="text-h3" id="stage-preview-heading">Preview</h2>
+        <p class="text-small text-fg-secondary">The overlay as OBS shows it, scaled down (without sound). It doesn't
+            count as a connected overlay.</p>
+    </div>
+    <div class="stage-preview">
+        <iframe src="{{ preview_url }}" title="Overlay preview" loading="lazy" referrerpolicy="no-referrer"
+                data-testid="stage-preview"></iframe>
+    </div>
+</section>

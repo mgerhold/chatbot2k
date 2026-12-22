@@ -120,7 +120,8 @@
         if (layerId == null) return 1.0;
         const layer = layerState.layers.get(layerId);
         if (!layer) return 1.0; // A deleted layer: its sounds play on no layer.
-        return layer.is_muted || !layer.is_visible ? 0.0 : clamp01(layer.volume);
+        // Hidden means muted, unless it was unmuted while hidden (#433).
+        return layer.is_muted || (!layer.is_visible && !layer.plays_while_hidden) ? 0.0 : clamp01(layer.volume);
       }
 
       function routeOf(kind) {

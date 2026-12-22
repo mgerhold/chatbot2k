@@ -3,9 +3,9 @@
 {% from "components/buttons.html" import button %}
 {% from "components/forms.html" import text_field %}
 
-{#- The Stage page (#346): the overlay URL (with its secret key) and the OBS setup, the connected overlays, a live
-    preview, and the layers with their sound routes. The mixer, and later the assets, alerts and widgets, belong here
-    too (see "More for the overlay"). -#}
+{#- The Stage page (#346): the connected overlays, a live preview, the layers with their sound routes, the elements,
+    and at the bottom the overlay URL (with its secret key) and the OBS setup (#433). The mixer, and later the assets,
+    alerts and widgets, belong here too (see "More for the overlay"). -#}
 
 {% block title %}{{ bot_name }} — Stage{% endblock %}
 
@@ -25,8 +25,8 @@
         {% include "admin/partials/stage_status.html" %}
     </div>
 
-    <div id="stage-overlay-url">
-        {% include "admin/partials/stage_overlay_url.html" %}
+    <div id="stage-preview-card">
+        {% include "admin/partials/stage_preview.html" %}
     </div>
 
     <div id="stage-layers">
@@ -68,9 +68,8 @@
             <div class="field">
                 <label for="test-layer">Layer</label>
                 <div class="select-wrapper">
-                    <select class="input" id="test-layer" name="layer_id">
-                        <option value="" selected>Where the overlay's sounds go</option>
-                        {%- for layer in layers %}<option value="{{ layer.id }}">{{ layer.name }}</option>{% endfor %}
+                    <select class="input" id="test-layer" name="layer_id" data-keep-selection>
+                        {%- include "admin/partials/stage_layer_options.html" %}
                     </select>
                     {{ icon("chevron", size="sm") }}
                 </div>
@@ -99,5 +98,10 @@
                 <span>Widgets: counters and goals on a layer (planned).</span></li>
         </ul>
     </section>
+
+    {#- Needed once, for the setup (#433): the status links here while no overlay is connected. -#}
+    <div id="stage-overlay-url">
+        {% include "admin/partials/stage_overlay_url.html" %}
+    </div>
 </div>
 {% endblock %}

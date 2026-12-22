@@ -1695,6 +1695,16 @@
         color: var(--cb-warning);
     }
 
+    /* Muted because the layer is hidden (#433): grayed out, but it stays clickable (unmuting plays it while hidden). */
+    .stage-layer-muted-hidden {
+        color: var(--cb-fg-muted);
+        opacity: 0.6;
+    }
+
+    .stage-layer-muted-hidden:hover {
+        opacity: 1;
+    }
+
     .stage-preview {
         position: relative;
         aspect-ratio: 16 / 9;

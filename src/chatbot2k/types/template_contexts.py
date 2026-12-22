@@ -742,7 +742,10 @@ class StageLayerRow(BaseModel):
     is_visible: bool
     # Linear gain, 0.0 to 1.0.
     volume: float
+    # Whether its mute button shows it as muted: the broadcaster's mute, or hidden (#433).
     is_muted: bool
+    # Hidden and silent: the mute button shows it muted and grayed out, but unmuting plays it while it stays hidden.
+    is_muted_while_hidden: bool
     is_top: bool
     is_bottom: bool
     # The kinds of sound that play on it (their names, e.g. "TTS").

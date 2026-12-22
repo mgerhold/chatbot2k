@@ -171,6 +171,114 @@ def test_a_hidden_or_muted_layer_has_no_gain() -> None:
     assert layer.model_copy(update={"is_muted": True}).gain == 0.0
 
 
+def test_a_hidden_layer_that_plays_while_hidden_keeps_its_gain_unless_muted() -> None:
+    layer: Final = LayerState(
+        id=1, name="A", position=0, is_visible=False, volume=0.5, is_muted=False, plays_while_hidden=True
+    )
+
+    assert layer.gain == 0.5
+    assert not layer.is_effectively_muted
+    assert layer.model_copy(update={"is_muted": True}).gain == 0.0
+    # (Visible, the flag changes nothing.)
+    assert layer.model_copy(update={"is_visible": True}).gain == 0.5
+
+
+def _layer(app_state: _AppState, layer_id: int) -> LayerState:
+    layer: Final = load_stage_layers(app_state.database).layer(layer_id)
+    assert layer is not None
+    return layer
+
+
+def test_unmuting_a_hidden_layer_plays_it_while_hidden_and_muting_goes_back_to_the_default(
+    app_state: _AppState,
+) -> None:
+    """#433: hiding mutes by default; the mute button of a hidden layer shows it muted (grayed out), unmuting makes its
+    sounds audible while it stays hidden, and muting it again restores "hidden means muted"."""
+    ids: Final = _add(app_state, "Music")
+    client: Final = _make_client(app_state)
+    mute_url: Final = f"/admin/stage/layers/{ids[0]}/mute"
+
+    response = client.post(f"/admin/stage/layers/{ids[0]}/visibility", data={"is_visible": "false"}, headers=_HTMX)
+    assert _layer(app_state, ids[0]).gain == 0.0
+    button = find_all_by_test_id(response.text, "layer-mute")[0]
+    assert button.get("aria-pressed") == "true"
+    assert button.get("data-muted-while-hidden") == "true"
+    assert "stage-layer-muted-hidden" in (button.get("class") or "")
+    assert ">Unmute Music</span>" in response.text
+
+    response = client.post(mute_url, data={"is_muted": "false"}, headers=_HTMX)
+    layer = _layer(app_state, ids[0])
+    assert (layer.is_visible, layer.is_muted, layer.plays_while_hidden, layer.gain) == (False, False, True, 1.0)
+    button = find_all_by_test_id(response.text, "layer-mute")[0]
+    assert button.get("aria-pressed") == "false"
+    assert button.get("data-muted-while-hidden") == "false"
+
+    response = client.post(mute_url, data={"is_muted": "true"}, headers=_HTMX)
+    layer = _layer(app_state, ids[0])
+    assert (layer.is_muted, layer.plays_while_hidden, layer.gain) == (False, False, 0.0)
+
+    # Shown again, it plays (it was only muted by hiding it).
+    client.post(f"/admin/stage/layers/{ids[0]}/visibility", data={"is_visible": "true"}, headers=_HTMX)
+    assert _layer(app_state, ids[0]).gain == 1.0
+
+
+def test_a_layer_muted_before_hiding_it_can_be_unmuted_while_hidden(app_state: _AppState) -> None:
+    ids: Final = _add(app_state, "Music")
+    client: Final = _make_client(app_state)
+    client.post(f"/admin/stage/layers/{ids[0]}/mute", data={"is_muted": "true"}, headers=_HTMX)
+    client.post(f"/admin/stage/layers/{ids[0]}/visibility", data={"is_visible": "false"}, headers=_HTMX)
+
+    client.post(f"/admin/stage/layers/{ids[0]}/mute", data={"is_muted": "false"}, headers=_HTMX)
+
+    layer: Final = _layer(app_state, ids[0])
+    assert (layer.is_muted, layer.plays_while_hidden, layer.gain) == (False, True, 1.0)
+
+
+def test_the_layer_rows_have_no_state_text_and_the_elements_layer_list_follows(app_state: _AppState) -> None:
+    """#433: no "Visible"/"Hidden" text (the toggles show it), and every change to the layers also sends the layer list
+    of the Elements card (out of band)."""
+    _add(app_state, "Background")
+    client: Final = _make_client(app_state)
+
+    response: Final = client.post("/admin/stage/layers", data={"name": "Alerts"}, headers=_HTMX)
+
+    assert "Hidden (and muted)" not in response.text
+    assert find_all_by_test_id(response.text, "layer-state") == []
+    assert len(find_all_by_test_id(response.text, "layer-sounds")) == 2
+    assert response.text.count("No sounds routed here") == 2
+    assert '<select hx-swap-oob="innerHTML:#test-layer">' in response.text
+    assert ">Alerts</option>" in response.text.split('hx-swap-oob="innerHTML:#test-layer"')[1]
+    page: Final = client.get("/admin/stage")
+    # The page itself has the list in its select, not out of band.
+    assert "hx-swap-oob" not in page.text.split('id="stage-layers"')[1].split('id="stage-overlay-url"')[0]
+
+
+def test_the_setup_is_at_the_bottom_and_linked_while_no_overlay_is_connected(app_state: _AppState) -> None:
+    """#433: the overlay URL card is the last part of the page, the preview has the full width, and the status links to
+    the setup while no overlay is connected."""
+    client: Final = _make_client(app_state)
+
+    page: Final = client.get("/admin/stage").text
+
+    assert (
+        page.index('id="stage-preview-card"') < page.index('id="stage-layers"') < page.index('id="stage-overlay-setup"')
+    )
+    link: Final = find_all_by_test_id(page, "stage-setup-link")
+    assert [element.get("href") for element in link] == ["#stage-overlay-setup"]
+
+    app_state.connect_overlay()
+    status: Final = client.get("/admin/stage/status").text
+    assert find_all_by_test_id(status, "stage-setup-link") == []
+
+
+def test_a_new_key_also_replaces_the_preview(app_state: _AppState) -> None:
+    response: Final = _make_client(app_state).post("/admin/stage/key", headers=_HTMX)
+
+    key: Final = app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.OVERLAY_KEY)
+    assert '<div id="stage-preview-card" hx-swap-oob="innerHTML">' in response.text
+    assert find_all_by_test_id(response.text, "stage-preview")[0].get("src") == f"/overlay?key={key}&preview=1"
+
+
 # --- The page and its routes ----------------------------------------------------------------------------------------
 
 
@@ -339,7 +447,15 @@ def test_the_layers_message_is_what_the_overlay_reads(app_state: _AppState) -> N
     assert data == {
         "stage_layers": {
             "layers": [
-                {"id": ids[0], "name": "Alerts", "position": 0, "is_visible": True, "volume": 1.0, "is_muted": False}
+                {
+                    "id": ids[0],
+                    "name": "Alerts",
+                    "position": 0,
+                    "is_visible": True,
+                    "volume": 1.0,
+                    "is_muted": False,
+                    "plays_while_hidden": False,
+                }
             ],
             "sound_routes": {"soundboard": ids[0]},
         }

@@ -6,6 +6,7 @@ from typing import final
 
 from greenery import Pattern  # type: ignore[reportMissingTypeStubs]
 from sqlalchemy import BigInteger
+from sqlalchemy import Boolean
 from sqlalchemy import Column
 from sqlalchemy import Float
 from sqlalchemy import ForeignKey
@@ -618,6 +619,9 @@ class StageLayer(SQLModel, table=True):
     # channel: clip x layer -> channel strip -> master.
     volume: float = 1.0
     is_muted: bool = False
+    # Whether its sounds stay audible while it's hidden (#433): a hidden layer mutes its sounds, unless the broadcaster
+    # unmuted it while it was hidden. Muting it while it's hidden sets this back.
+    plays_while_hidden: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=text("0")))
 
 
 @final

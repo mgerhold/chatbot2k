@@ -4,7 +4,8 @@ A layer shows the elements put on it (alerts, later widgets) and plays the sound
 
 - a name (unique, case-insensitively, up to `MAX_LAYER_NAME_LENGTH` characters),
 - its place in the order (z-order),
-- whether it's visible: a hidden layer shows nothing and mutes its sounds,
+- whether it's visible: a hidden layer shows nothing and mutes its sounds, unless the broadcaster unmuted it while it
+  was hidden (`plays_while_hidden`, #433: e.g. background music on a layer that shows nothing),
 - a volume (linear gain, 0.0 to 1.0) and a mute for its sounds. They apply to each sound before the mixer channel of
   the sound's kind: clip x layer -> channel strip -> group (#399) -> master (decided in #345).
 
@@ -52,12 +53,20 @@ class LayerState(BaseModel):
     position: int
     is_visible: bool
     volume: float = Field(ge=0.0, le=1.0)
+    # The broadcaster's own mute.
     is_muted: bool
+    # Whether its sounds stay audible while it's hidden (set by unmuting it while it's hidden, #433).
+    plays_while_hidden: bool = False
+
+    @property
+    def is_effectively_muted(self) -> bool:
+        """Whether its sounds are silent: muted, or hidden (unless it plays while hidden)."""
+        return self.is_muted or (not self.is_visible and not self.plays_while_hidden)
 
     @property
     def gain(self) -> float:
-        """The gain the layer applies to its sounds: off while it's muted or hidden."""
-        return 0.0 if self.is_muted or not self.is_visible else self.volume
+        """The gain the layer applies to its sounds: off while it's (effectively) muted."""
+        return 0.0 if self.is_effectively_muted else self.volume
 
 
 @final
@@ -95,6 +104,7 @@ def load_stage_layers(database: "Database") -> StageLayersState:
             is_visible=layer.is_visible,
             volume=min(1.0, max(0.0, layer.volume)),
             is_muted=layer.is_muted,
+            plays_while_hidden=layer.plays_while_hidden,
         )
         for position, layer in enumerate(database.get_stage_layers())
         if layer.id is not None
@@ -182,6 +192,22 @@ async def update_layer(
     if volume is not None and not 0.0 <= volume <= 1.0:
         raise LayerError("A layer's volume goes from 0.0 (off) to 1.0 (0 dB).")
     app_state.database.update_stage_layer(layer_id, is_visible=is_visible, volume=volume, is_muted=is_muted)
+    return await _publish(app_state)
+
+
+async def set_layer_muted(app_state: "AppState", layer_id: int, *, is_muted: bool) -> StageLayersState:
+    """The layer's mute button (#433). On a visible layer, it mutes or unmutes it. A hidden layer is muted by default:
+    unmuting it makes its sounds audible while it stays hidden (`plays_while_hidden`), and muting it again goes back
+    to that default (hidden means silent; it plays again once it's shown)."""
+    layer: Final = load_stage_layers(app_state.database).layer(layer_id)
+    if layer is None:
+        raise LayerError("This layer doesn't exist (any more).")
+    if layer.is_visible:
+        app_state.database.update_stage_layer(layer_id, is_muted=is_muted)
+    elif is_muted:
+        app_state.database.update_stage_layer(layer_id, plays_while_hidden=False)
+    else:
+        app_state.database.update_stage_layer(layer_id, is_muted=False, plays_while_hidden=True)
     return await _publish(app_state)
 
 

@@ -10,7 +10,8 @@
         <div class="flex flex-col gap-1">
             <h2 class="text-h3" id="stage-layers-heading">Layers</h2>
             <p class="text-small text-fg-secondary">The top layer is drawn over the others. A hidden layer shows
-                nothing and mutes its sounds. A layer's volume applies to its sounds before their mixer channel.</p>
+                nothing and mutes its sounds; unmute it to play its sounds while it stays hidden (e.g. background
+                music). A layer's volume applies to its sounds before their mixer channel.</p>
         </div>
 
         <form class="flex flex-wrap items-end gap-2" method="post" action="{{ request.app.url_path_for('add_stage_layer') }}"
@@ -59,14 +60,20 @@
                                       attrs={"aria-pressed": "false" if layer.is_visible else "true",
                                              "data-testid": "layer-visibility"}) }}
                         </form>
+                        {#- A hidden layer is muted (grayed out), but unmuting it plays its sounds while it stays hidden
+                            (#433). -#}
                         <form method="post" action="{{ request.app.url_path_for('set_stage_layer_mute', layer_id=layer.id) }}"
                               hx-post="{{ request.app.url_path_for('set_stage_layer_mute', layer_id=layer.id) }}" {{ swap | xmlattr }}>
                             <input type="hidden" name="is_muted" value="{{ 'false' if layer.is_muted else 'true' }}">
                             {{ button(("Unmute " if layer.is_muted else "Mute ") ~ layer.name, variant="secondary",
                                       icon="volume", icon_only=True, type="submit",
-                                      class=("stage-layer-muted" if layer.is_muted else ""),
+                                      class=("stage-layer-muted" ~ (" stage-layer-muted-hidden" if layer.is_muted_while_hidden else ""))
+                                            if layer.is_muted else "",
                                       attrs={"aria-pressed": "true" if layer.is_muted else "false",
-                                             "data-testid": "layer-mute"}) }}
+                                             "data-testid": "layer-mute",
+                                             "data-muted-while-hidden": "true" if layer.is_muted_while_hidden else "false",
+                                             "title": ("Hidden, so its sounds are muted. Unmute to play them while it stays hidden."
+                                                       if layer.is_muted_while_hidden else None)}) }}
                         </form>
                         {{ button("Delete " ~ layer.name, variant="ghost", icon="x", icon_only=True,
                                   attrs={"data-dialog-open": "delete-layer-" ~ layer.id, "aria-haspopup": "dialog"}) }}
@@ -78,9 +85,9 @@
                                           save_url=request.app.url_path_for("set_stage_layer_volume", layer_id=layer.id),
                                           label="layer " ~ layer.id, name=layer.name, save_while_dragging=True) }}
                     </div>
-                    <p class="text-small text-fg-secondary" data-testid="layer-state">
-                        {%- if not layer.is_visible %}Hidden (and muted){% elif layer.is_muted %}Muted{% else %}Visible{% endif -%}
-                        {%- if layer.routed_kinds %} · Sounds: {{ layer.routed_kinds | join(", ") }}{% endif -%}
+                    {#- Always one line (no text that comes and goes with the toggles: no layout shift, #433). -#}
+                    <p class="truncate text-small text-fg-secondary" data-testid="layer-sounds">
+                        {%- if layer.routed_kinds %}Sounds: {{ layer.routed_kinds | join(", ") }}{% else %}No sounds routed here{% endif -%}
                     </p>
                 </div>
                 {{ confirm_dialog("delete-layer-" ~ layer.id, "Delete the layer " ~ layer.name ~ "?",
@@ -123,3 +130,6 @@
         {%- endfor %}
     </section>
 </div>
+{%- if oob_layer_options is defined and oob_layer_options %}
+<select hx-swap-oob="innerHTML:#test-layer">{% include "admin/partials/stage_layer_options.html" %}</select>
+{%- endif %}
