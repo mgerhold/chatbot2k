@@ -984,6 +984,76 @@
         outline-offset: 1px;
     }
 
+    /* Script editors: the tabs "Blocks | Code" (#436), only on large screens; on small screens only the code field. */
+    .blocks-tabs {
+        display: none;
+        align-self: flex-start;
+        padding: 2px;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-sm);
+        background: var(--cb-background);
+    }
+
+    @media (width >= 64rem) {
+        .blocks-tabs {
+            display: inline-flex;
+        }
+    }
+
+    .blocks-tab {
+        display: inline-flex;
+        align-items: center;
+        min-height: 40px;
+        padding: 0 14px;
+        border-radius: calc(var(--radius-sm) - 2px);
+        color: var(--cb-fg-secondary);
+        font-size: var(--text-small);
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .blocks-tab[aria-selected="true"] {
+        background: var(--cb-raised);
+        color: var(--cb-fg);
+    }
+
+    .blocks-tab[aria-busy="true"] {
+        cursor: progress;
+    }
+
+    .blocks-tab:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 1px;
+    }
+
+    .blocks-message:empty {
+        display: none;
+    }
+
+    /* The Blockly workspace. Blockly draws the blocks; the theme (frontend/blocks_editor.js) has the colours. */
+    .blocks-workspace {
+        height: min(560px, calc(100dvh - 320px));
+        min-height: 360px;
+        overflow: hidden;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-sm);
+        font-family: var(--font-sans);
+    }
+
+    .blocks-problems {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding-left: 1.25rem;
+        color: var(--cb-warning);
+        list-style: disc;
+    }
+
+    /* The editor dialog widens while the Blocks tab is open. */
+    .dialog:has([data-blocks-editor][data-view="blocks"]) {
+        width: min(1200px, calc(100vw - 32px));
+    }
+
     /* Broadcast preview: the rendered message, as it will be posted. */
     .broadcast-preview {
         min-height: 48px;

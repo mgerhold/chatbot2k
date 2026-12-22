@@ -1,0 +1,16 @@
+/*
+ * Overrides of Blockly's styles in the block editor (#436; the colours are in the theme of frontend/blocks_editor.js).
+ *
+ * Not in a cascade layer: Blockly injects its styles without one, and those would beat any layered rule.
+ */
+
+/* Dark text on the pastel blocks. */
+.blocks-workspace .injectionDiv .blocklyBlockCanvas .blocklyText,
+.blocks-workspace .injectionDiv .blocklyFlyout .blocklyText {
+    fill: #211038;
+}
+
+.blocks-workspace .injectionDiv .blocklyToolboxCategoryLabel {
+    font-family: var(--font-sans);
+    font-size: var(--text-small);
+}

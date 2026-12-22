@@ -32,10 +32,36 @@
                               help="The script runs when one of them comes in. 'event_type'() tells which one it was.") }}
         </div>
 
-        {{ textarea_field("source_code", "Script", value=form.source_code, id="event-script-source", rows=8, mono=True,
-                          required=True, error=errors.get("source"),
-                          help="Read the event with 'event_type'(), 'event_user'() and 'event_field'(name), e.g. 'event_field'('months'). Send chat messages with 'chat_send'(text), post to Discord with 'discord_send'(channel, text) and read texts out with 'tts_say'(text): the script's output isn't sent to the chat, but shown in the Event Log.",
-                          attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
+        {#- "Blocks | Code" (#436): the blocks are another view of the code in the field; the code is what is saved
+            and tested. The tabs only show on large screens; Blockly is only loaded when the Blocks tab opens. -#}
+        <div class="flex flex-col gap-2" data-blocks-editor data-view="code" data-source="event-script-source"
+             data-bundle-url="{{ asset_url('js/blocks_editor.bundle.js') }}" data-media-url="/static/blockly-media/"
+             data-palette-url="{{ request.app.url_path_for('visual_script_palette') }}"
+             data-from-code-url="{{ request.app.url_path_for('visual_script_from_code') }}"
+             data-to-code-url="{{ request.app.url_path_for('visual_script_to_code') }}"
+             data-testid="blocks-editor">
+            <div class="blocks-tabs" role="tablist" aria-label="Edit the script as">
+                <button type="button" class="blocks-tab" role="tab" id="event-script-tab-blocks" aria-selected="false"
+                        tabindex="-1" aria-controls="event-script-blocks-panel" data-blocks-tab="blocks">Blocks</button>
+                <button type="button" class="blocks-tab" role="tab" id="event-script-tab-code" aria-selected="true"
+                        aria-controls="event-script-code-panel" data-blocks-tab="code">Code</button>
+            </div>
+            <div id="event-script-blocks-panel" class="flex flex-col gap-2" role="tabpanel"
+                 aria-labelledby="event-script-tab-blocks" hidden data-blocks-panel>
+                <div class="blocks-workspace" data-blocks-workspace data-testid="blocks-workspace"></div>
+                <div class="text-small" aria-live="polite" data-blocks-status></div>
+                <p class="field-help">Each change of the blocks updates the code. Saving and testing use the code.
+                    Code without blocks (yet) shows as "code" blocks and stays as written.</p>
+            </div>
+            <div id="event-script-code-panel" role="tabpanel" aria-labelledby="event-script-tab-code" data-code-panel>
+                {{ textarea_field("source_code", "Script", value=form.source_code, id="event-script-source", rows=8, mono=True,
+                                  required=True, error=errors.get("source"),
+                                  help="Read the event with 'event_type'(), 'event_user'() and 'event_field'(name), e.g. 'event_field'('months'). Send chat messages with 'chat_send'(text), post to Discord with 'discord_send'(channel, text) and read texts out with 'tts_say'(text): the script's output isn't sent to the chat, but shown in the Event Log.",
+                                  attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
+            </div>
+            <p class="field-message field-message-error blocks-message" role="alert" data-blocks-message></p>
+            <p class="text-small text-fg-secondary lg:hidden">On larger screens, the script can also be built from blocks.</p>
+        </div>
 
         <p class="text-small text-fg-secondary">Events that arrive more than 30 seconds late (e.g. after the bot
             restarted) don't run scripts. The <a class="link" href="{{ request.app.url_path_for('admin_event_log') }}">Event

@@ -1,0 +1,331 @@
+// The "Blocks" tab of the script editors (#436): a Blockly workspace for the script in the code field.
+// Built separately (static/js/blocks_editor.bundle.js) and only loaded when the Blocks tab is opened
+// (frontend/components/blocks-editor.js), because Blockly is large.
+//
+// The code is the truth. Opening the tab asks the server for the blocks of the code (it uses the real parser); every
+// change of the blocks asks the server for their code and puts it into the code field, which is what is saved and
+// tested. The block types and the toolbox come from the server too (generated from the typed built-in functions).
+import * as Blockly from "blockly/core";
+// The plain messages file (an alias of scripts/build-blocks-editor.mjs), not the larger ESM wrapper.
+import English from "blockly-messages-en";
+import { registerFieldMultilineInput } from "@blockly/field-multilineinput";
+
+const SYNC_DELAY_MS = 300;
+
+let palettePromise = null;
+let isSetUp = false;
+// The editor of the last mounted script editor; disposed when the next one mounts (the dialog's content is replaced).
+let mounted = null;
+
+// Pastel block colours (from the design tokens of the dark theme); the block texts are dark (see components.css).
+const BLOCK_COLOURS = {
+    control: "#ca9bff",
+    logic: "#e0bdff",
+    variable: "#f7ce8b",
+    math: "#afcbff",
+    text: "#a8e9bd",
+    event: "#ffaca7",
+    action: "#8fdcc4",
+    function: "#c9d8ff",
+    comment: "#d1c7df",
+    raw: "#b4a9c4",
+};
+
+function token(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+function theme() {
+    const blockStyles = {};
+    const categoryStyles = {};
+    for (const [name, colour] of Object.entries(BLOCK_COLOURS)) {
+        blockStyles[`${name}_blocks`] = { colourPrimary: colour };
+        categoryStyles[`${name}_category`] = { colour };
+    }
+    return Blockly.Theme.defineTheme("chatbot2k", {
+        name: "chatbot2k",
+        base: Blockly.Themes.Classic,
+        blockStyles,
+        categoryStyles,
+        componentStyles: {
+            workspaceBackgroundColour: token("--cb-background"),
+            toolboxBackgroundColour: token("--cb-surface"),
+            toolboxForegroundColour: token("--cb-fg"),
+            flyoutBackgroundColour: token("--cb-raised"),
+            flyoutForegroundColour: token("--cb-fg"),
+            flyoutOpacity: 1,
+            scrollbarColour: token("--cb-divider"),
+            scrollbarOpacity: 1,
+            insertionMarkerColour: token("--cb-fg"),
+            insertionMarkerOpacity: 0.3,
+            cursorColour: token("--cb-focus"),
+            selectedGlowColour: token("--cb-focus"),
+        },
+        fontStyle: { family: '"Inter Variable", ui-sans-serif, system-ui, sans-serif', weight: "600", size: 11 },
+        startHats: false,
+    });
+}
+
+// `IF` with any number of `ELSE IF` branches and an optional `ELSE`. Its shape is its extra state
+// ({elseIfCount, hasElse}); branches are added and removed from its context menu (also by keyboard).
+const ifBlock = {
+    init() {
+        this.elseIfCount_ = 0;
+        this.hasElse_ = false;
+        this.appendValueInput("IF0").setCheck("Boolean").appendField("if");
+        this.appendStatementInput("DO0").appendField("then");
+        this.setPreviousStatement(true);
+        this.setNextStatement(true);
+        this.setStyle("control_blocks");
+        this.setTooltip("IF: runs the blocks inside when the condition is true. More branches: context menu.");
+    },
+    saveExtraState() {
+        return { elseIfCount: this.elseIfCount_, hasElse: this.hasElse_ };
+    },
+    loadExtraState(state) {
+        this.setShape_(Math.max(0, Number(state?.elseIfCount) || 0), Boolean(state?.hasElse));
+    },
+    setShape_(elseIfCount, hasElse) {
+        // Branches that go away leave their blocks on the workspace (unplugged), so nothing is lost.
+        const unplug = (name) => this.getInput(name)?.connection?.targetBlock()?.unplug();
+        while (this.elseIfCount_ > elseIfCount) {
+            const index = this.elseIfCount_;
+            unplug(`IF${index}`);
+            unplug(`DO${index}`);
+            this.removeInput(`IF${index}`);
+            this.removeInput(`DO${index}`);
+            this.elseIfCount_ -= 1;
+        }
+        while (this.elseIfCount_ < elseIfCount) {
+            const index = this.elseIfCount_ + 1;
+            this.appendValueInput(`IF${index}`).setCheck("Boolean").appendField("else if");
+            this.appendStatementInput(`DO${index}`).appendField("then");
+            if (this.getInput("ELSE")) {
+                this.moveInputBefore(`IF${index}`, "ELSE");
+                this.moveInputBefore(`DO${index}`, "ELSE");
+            }
+            this.elseIfCount_ = index;
+        }
+        if (hasElse && !this.hasElse_) {
+            this.appendStatementInput("ELSE").appendField("else");
+        } else if (!hasElse && this.hasElse_) {
+            unplug("ELSE");
+            this.removeInput("ELSE");
+        }
+        this.hasElse_ = hasElse;
+    },
+    changeShape_(elseIfCount, hasElse) {
+        const before = JSON.stringify(this.saveExtraState());
+        Blockly.Events.setGroup(true);
+        this.setShape_(elseIfCount, hasElse);
+        const after = JSON.stringify(this.saveExtraState());
+        const BlockChange = Blockly.Events.get(Blockly.Events.BLOCK_CHANGE);
+        Blockly.Events.fire(new BlockChange(this, "mutation", null, before, after));
+        Blockly.Events.setGroup(false);
+    },
+    customContextMenu(options) {
+        if (this.isInFlyout) {
+            return;
+        }
+        options.push(
+            {
+                text: "Add “else if”",
+                enabled: true,
+                callback: () => this.changeShape_(this.elseIfCount_ + 1, this.hasElse_),
+            },
+            {
+                text: "Remove last “else if”",
+                enabled: this.elseIfCount_ > 0,
+                callback: () => this.changeShape_(this.elseIfCount_ - 1, this.hasElse_),
+            },
+            {
+                text: this.hasElse_ ? "Remove “else”" : "Add “else”",
+                enabled: true,
+                callback: () => this.changeShape_(this.elseIfCount_, !this.hasElse_),
+            },
+        );
+    },
+};
+
+async function setUp(paletteUrl) {
+    palettePromise ??= fetch(paletteUrl, { headers: { Accept: "application/json" } }).then((response) => {
+        if (!response.ok) {
+            throw new Error(`The block palette couldn't be loaded (${response.status}).`);
+        }
+        return response.json();
+    });
+    const palette = await palettePromise;
+    if (!isSetUp) {
+        Blockly.setLocale(English);
+        registerFieldMultilineInput();
+        Blockly.common.defineBlocksWithJsonArray(palette.blocks);
+        Blockly.Blocks.cb_if = ifBlock;
+        // Keyboard navigation and screen reader announcements are part of Blockly's core (and on by default) since
+        // v13; the shortcuts that jump between stacks and through the toolbox and flyout aren't.
+        Blockly.ShortcutItems.registerNavigationShortcuts();
+        isSetUp = true;
+    }
+    return palette;
+}
+
+async function postForm(url, fields) {
+    const body = new FormData();
+    for (const [key, value] of Object.entries(fields)) {
+        body.append(key, value);
+    }
+    const response = await fetch(url, { method: "POST", body, headers: { Accept: "application/json" } });
+    const data = await response.json().catch(() => ({}));
+    return { ok: response.ok, data };
+}
+
+async function postJson(url, value) {
+    const response = await fetch(url, {
+        method: "POST",
+        body: JSON.stringify(value),
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+    });
+    if (!response.ok) {
+        throw new Error(`The server answered with status ${response.status}.`);
+    }
+    return response.json();
+}
+
+/**
+ * Mounts the editor in `root` ([data-blocks-editor]). Returns a controller for the tabs:
+ * - `enter()`: shows the code as blocks; resolves to an error message if the code can't be opened as blocks.
+ * - `leave()`: writes pending block changes into the code field.
+ */
+export async function mountBlocksEditor(root) {
+    const { paletteUrl, fromCodeUrl, toCodeUrl, mediaUrl } = root.dataset;
+    const container = root.querySelector("[data-blocks-workspace]");
+    const status = root.querySelector("[data-blocks-status]");
+    const source = document.getElementById(root.dataset.source);
+    const form = source.form;
+    const palette = await setUp(paletteUrl);
+    mounted?.dispose();
+
+    // Blockly's menus and editors would otherwise go to <body>, which is inert behind the modal dialog.
+    const dialog = root.closest("dialog");
+    if (dialog) {
+        Blockly.common.setParentContainer(dialog);
+    }
+    const workspace = Blockly.inject(container, {
+        toolbox: palette.toolbox,
+        theme: theme(),
+        renderer: "thrasos",
+        media: mediaUrl,
+        sounds: false,
+        trashcan: false,
+        grid: { spacing: 24, length: 2, colour: token("--cb-divider"), snap: true },
+        zoom: { controls: true, wheel: true, startScale: 0.9 },
+        move: { scrollbars: true, drag: true, wheel: false },
+    });
+
+    // The code the blocks stand for. When the code field still has it, the blocks are up to date.
+    let syncedCode = null;
+    let timer = null;
+    let pending = null;
+
+    function showProblems(problems) {
+        status.replaceChildren();
+        if (!problems.length) {
+            return;
+        }
+        const list = document.createElement("ul");
+        list.className = "blocks-problems";
+        for (const problem of problems) {
+            const item = document.createElement("li");
+            item.textContent = problem;
+            list.append(item);
+        }
+        status.append(list);
+    }
+
+    async function writeCode() {
+        timer = null;
+        const state = Blockly.serialization.workspaces.save(workspace);
+        try {
+            const { code, problems } = await postJson(toCodeUrl, state);
+            source.value = code;
+            source.dispatchEvent(new Event("input", { bubbles: true }));
+            syncedCode = code;
+            showProblems(problems);
+        } catch (error) {
+            showProblems([error.message]);
+        }
+    }
+
+    function flush() {
+        if (timer !== null) {
+            clearTimeout(timer);
+            pending = writeCode();
+        }
+        return pending ?? Promise.resolve();
+    }
+
+    workspace.addChangeListener((event) => {
+        if (event.isUiEvent || workspace.isDragging()) {
+            return;
+        }
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+            pending = writeCode();
+        }, SYNC_DELAY_MS);
+    });
+
+    // Saving and testing send the code field: write pending block changes into it first.
+    form?.addEventListener("htmx:confirm", (event) => {
+        if (timer === null || root.dataset.view !== "blocks") {
+            return;
+        }
+        event.preventDefault();
+        flush().then(() => event.detail.issueRequest(true));
+    });
+
+    // Esc in the workspace closes Blockly's menus, not the dialog.
+    const onCancel = (event) => {
+        const isEditing =
+            container.contains(document.activeElement) ||
+            Blockly.WidgetDiv.isVisible() ||
+            Blockly.DropDownDiv.isVisible();
+        if (root.isConnected && root.dataset.view === "blocks" && isEditing) {
+            event.preventDefault();
+        }
+    };
+    dialog?.addEventListener("cancel", onCancel);
+
+    const resizeObserver = new ResizeObserver(() => Blockly.svgResize(workspace));
+    resizeObserver.observe(container);
+    mounted = {
+        dispose() {
+            clearTimeout(timer);
+            resizeObserver.disconnect();
+            dialog?.removeEventListener("cancel", onCancel);
+            workspace.dispose();
+            mounted = null;
+        },
+    };
+
+    return {
+        async enter() {
+            Blockly.svgResize(workspace);
+            if (source.value === syncedCode) {
+                return null;
+            }
+            const { ok, data } = await postForm(fromCodeUrl, { source_code: source.value });
+            if (!ok) {
+                return data.error ?? "The code couldn't be opened as blocks.";
+            }
+            Blockly.Events.disable();
+            try {
+                Blockly.serialization.workspaces.load(data.workspace ?? {}, workspace);
+            } finally {
+                Blockly.Events.enable();
+            }
+            syncedCode = source.value;
+            showProblems([]);
+            return null;
+        },
+        leave: flush,
+    };
+}
