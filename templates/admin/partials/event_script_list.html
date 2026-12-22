@@ -1,12 +1,11 @@
 {% from "components/lists.html" import record %}
 {% from "components/badges.html" import pill %}
-{#- The scripts with Twitch event triggers as record cards (#340). `oob`: replaces the list's content out of band (after
-    a change). -#}
-<div id="event-script-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
+{#- The scripts with Twitch event triggers as record cards (#340); editing opens the editor's page (#436). -#}
+<div id="event-script-list" class="grid gap-3 lg:grid-cols-2" data-library-items>
     {%- for script in event_scripts %}
     {% call record(request.app.url_path_for("event_script_editor") ~ "?name=" ~ (script.script_name | urlencode),
                    "Edit " ~ script.script_name, search=script.script_name ~ " " ~ (script.events | join(" ")),
-                   testid="event-script") %}
+                   testid="event-script", edit_page=True) %}
     <div class="flex flex-col gap-2">
         <span class="font-mono font-medium break-words">{{ script.script_name }}</span>
         <div class="flex flex-wrap gap-2">{% for event in script.events %}{{ pill(event, tone="info") }}{% endfor %}

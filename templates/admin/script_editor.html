@@ -1,0 +1,15 @@
+{% extends "admin/base.html" %}
+
+{#- The page of a script editor (#436): the whole window next to the menu, with its own URL. `editor_template` is the
+    editor's form (e.g. admin/partials/event_script_editor.html); it is swapped into #script-editor when saving finds
+    problems (422). The command and reward editors can move here the same way. -#}
+
+{% block title %}{{ bot_name }} — {{ page_title }}{% endblock %}
+{% block shell_class %}flex w-full flex-1{% endblock %}
+{% block main_class %}script-page-main flex-1 px-4 pt-4 pb-8 md:px-6 lg:flex-none lg:pb-6{% endblock %}
+
+{% block dashboard_content %}
+<div id="script-editor" class="script-page">
+    {% include editor_template %}
+</div>
+{% endblock %}

@@ -36,6 +36,11 @@ PENDING_CLIPS_CHANGED_EVENT: Final = "pendingClipsChanged"
 # Event with command names that were added or removed ({"added": ["bonk2"], "removed": ["bonk"]}, lowercase); keeps the
 # live duplicate-name checks up to date (frontend/components/command-name.js).
 COMMAND_NAMES_CHANGED_EVENT: Final = "commandNamesChanged"
+# Event after a form's changes were saved: the page stops warning about unsaved changes and clears the form's old
+# errors (frontend/components/unsaved-changes.js).
+CHANGES_SAVED_EVENT: Final = "changesSaved"
+# Event with a toast to show on the next page, after `HX-Redirect` (frontend/components/toast.js).
+TOAST_AFTER_REDIRECT_EVENT: Final = "toastAfterRedirect"
 
 
 class ToastKind(StrEnum):
@@ -86,6 +91,12 @@ def trigger_event(response: Response, event: str, detail: object = None) -> Resp
 def trigger_toast(response: Response, toast: Toast) -> Response:
     """Shows `toast` once the response arrives."""
     return trigger_event(response, "toast", toast.model_dump(mode="json", exclude_none=True))
+
+
+def redirect_with_toast(response: Response, url: str, toast: Toast) -> Response:
+    """Makes htmx load `url` as a new page once the response arrives, and shows `toast` there."""
+    response.headers[HX_REDIRECT_HEADER] = url
+    return trigger_event(response, TOAST_AFTER_REDIRECT_EVENT, toast.model_dump(mode="json", exclude_none=True))
 
 
 def close_dialogs(response: Response) -> Response:

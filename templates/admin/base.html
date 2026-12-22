@@ -51,7 +51,8 @@
 </div>
 {%- endmacro %}
 
-<div class="mx-auto flex w-full max-w-[1440px] flex-1">
+{#- `shell_class` and `main_class`: pages that use the whole window (the script editor) widen the shell. -#}
+<div class="{% block shell_class %}mx-auto flex w-full max-w-[1440px] flex-1{% endblock %}">
     <aside class="hidden w-64 flex-none border-r border-divider lg:block">
         <nav class="sticky top-[var(--cb-app-bar-height)] flex flex-col gap-1 p-3" aria-label="Admin sections">
             <p class="eyebrow px-3 pt-2 pb-3">Broadcaster workspace</p>
@@ -60,7 +61,7 @@
     </aside>
 
     <div class="flex min-w-0 flex-1 flex-col">
-        <main id="main" class="flex-1 px-4 pt-6 pb-8 md:px-6 lg:px-8 lg:pt-8 lg:pb-10">
+        <main id="main" class="{% block main_class %}flex-1 px-4 pt-6 pb-8 md:px-6 lg:px-8 lg:pt-8 lg:pb-10{% endblock %}">
             {% block dashboard_content %}{% endblock %}
         </main>
         <div class="pb-[calc(var(--cb-bottom-nav-height)+env(safe-area-inset-bottom))] lg:pb-0">

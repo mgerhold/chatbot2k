@@ -1,4 +1,5 @@
-// The "Blocks | Code" tabs of the script editors (#436; markup: templates/admin/partials/event_script_editor.html).
+// The "Blocks | Code" tabs of the script editors (#436; markup: templates/admin/partials/event_script_editor.html,
+// on the script editor page).
 //
 // The tabs only show on large screens (CSS); on small screens there is only the code field. The block editor itself
 // (Blockly, frontend/blocks_editor.js) is a separate bundle that is only loaded when the Blocks tab is opened. The
@@ -91,8 +92,6 @@ function initBlocksEditor(root) {
         if (view === "blocks") {
             if (await openBlocks()) {
                 rememberView("blocks");
-                // The dialog now takes the whole window: bring the tabs and the workspace to its top.
-                root.scrollIntoView({ block: "start" });
             }
         } else {
             await controller?.leave();

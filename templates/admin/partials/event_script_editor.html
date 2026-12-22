@@ -1,40 +1,39 @@
 {% from "components/buttons.html" import button %}
-{% from "components/forms.html" import text_field, textarea_field, checkbox_group, select_field, radio_group %}
+{% from "components/forms.html" import text_field, checkbox_group, select_field, radio_group %}
+{% from "components/icons.html" import icon %}
 {% from "components/overlays.html" import confirm_dialog %}
-{#- Content of the event script sheet (#record-editor-panel, #340): adding (`script_name` is none) or editing. Saving
-    closes the sheet and updates the list; problems come back here with inline errors (422). The name can only be set
-    when adding: the script's stores are keyed by it. The test runs the script for a fake event (#343). -#}
+{#- The event script editor (#340, #436) on its page (admin/script_editor.html): adding (`script_name` is none) or
+    editing. One layout for both tabs: the header with the back link and the actions, the editor (the tabs "Blocks |
+    Code", the editor surface and a status line) and the side panel (name, events, test, help). Switching the tabs
+    only swaps the editor surface. Saving keeps the page (adding goes on to the new script's page); problems come
+    back here with inline errors (422). The name can only be set when adding: the script's stores are keyed by it.
+    The test runs the script for a fake event (#343). -#}
 {%- set editing = script_name is not none -%}
 {%- set action = request.app.url_path_for("update_event_script") if editing
                  else request.app.url_path_for("add_event_script") -%}
-<div class="dialog-handle" aria-hidden="true"></div>
-<div class="dialog-header">
-    <h2 class="dialog-title break-words" id="record-editor-title">{{ "Edit " ~ script_name if editing else "Add event script" }}</h2>
-    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
-</div>
-<div class="dialog-body" data-testid="event-script-editor">
-    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
-          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
-        {%- if editing %}
-        <input type="hidden" name="name" value="{{ script_name }}">
-        {% include "admin/partials/script_compile_error.html" %}
-        {%- else %}
-        {{ text_field("name", "Name", value=form.name, id="event-script-name", required=True, error=errors.get("name"),
-                      placeholder="e.g. sub-alert", mono=True,
-                      help="Lowercase letters, digits, - and _. It can't be changed later: the script's stored values belong to it, and other scripts call it by it.",
-                      attrs={"maxlength": max_name_length, "autocomplete": "off", "autocapitalize": "off",
-                             "spellcheck": "false"}) }}
-        {%- endif %}
-
-        <div data-testid="script-triggers">
-            {{ checkbox_group("event_kinds", "Twitch events", event_kinds, selected=form.event_kinds, columns=True,
-                              error=errors.get("event_kinds"),
-                              help="The script runs when one of them comes in. 'event_type'() tells which one it was.") }}
+{%- set source_error = errors.get("source") -%}
+<form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#script-editor" hx-swap="innerHTML"
+      hx-disabled-elt="find button[type=submit]" class="script-editor" novalidate data-unsaved-warning
+      {%- if errors %} data-dirty="true"{% endif %} data-testid="event-script-editor">
+    <header class="script-editor-header">
+        <div class="flex min-w-0 flex-col gap-1">
+            <a class="link inline-flex items-center gap-1 self-start text-small"
+               href="{{ request.app.url_path_for('admin_scripts') }}?trigger=event" data-testid="script-editor-back">
+                {{- icon("chevron", size="sm", class="rotate-90") }}<span>Scripts</span></a>
+            <h1 class="text-h2 break-words">{{ "Edit " ~ script_name if editing else "Add event script" }}</h1>
         </div>
+        <div class="flex flex-none flex-wrap items-center gap-2">
+            {%- if editing %}
+            {{ button("Delete", variant="danger", attrs={"data-dialog-open": "event-script-delete", "aria-haspopup": "dialog"}) }}
+            {%- endif %}
+            {{ button("Save event script" if editing else "Add event script", variant="primary", type="submit") }}
+        </div>
+    </header>
 
+    <div class="script-editor-body">
         {#- "Blocks | Code" (#436): the blocks are another view of the code in the field; the code is what is saved
             and tested. The tabs only show on large screens; Blockly is only loaded when the Blocks tab opens. -#}
-        <div class="flex flex-col gap-2" data-blocks-editor data-view="code" data-source="event-script-source"
+        <div class="script-editor-main" data-blocks-editor data-view="code" data-source="event-script-source"
              data-bundle-url="{{ asset_url('js/blocks_editor.bundle.js') }}" data-media-url="/static/blockly-media/"
              data-palette-url="{{ request.app.url_path_for('visual_script_palette') }}"
              data-from-code-url="{{ request.app.url_path_for('visual_script_from_code') }}"
@@ -46,61 +45,87 @@
                 <button type="button" class="blocks-tab" role="tab" id="event-script-tab-code" aria-selected="true"
                         aria-controls="event-script-code-panel" data-blocks-tab="code">Code</button>
             </div>
-            <div id="event-script-blocks-panel" class="flex flex-col gap-2" role="tabpanel"
-                 aria-labelledby="event-script-tab-blocks" hidden data-blocks-panel>
-                <div class="blocks-workspace" data-blocks-workspace data-testid="blocks-workspace"></div>
+            <div class="script-editor-surface">
+                <div id="event-script-blocks-panel" class="script-editor-panel" role="tabpanel"
+                     aria-labelledby="event-script-tab-blocks" hidden data-blocks-panel>
+                    <div class="blocks-workspace" data-blocks-workspace data-testid="blocks-workspace"></div>
+                </div>
+                <div id="event-script-code-panel" class="script-editor-panel" role="tabpanel"
+                     aria-labelledby="event-script-tab-code" data-code-panel>
+                    <label class="sr-only" for="event-script-source">Script</label>
+                    <textarea class="input input-mono script-editor-code" id="event-script-source" name="source_code"
+                              rows="16" required autocomplete="off" autocapitalize="off" spellcheck="false"
+                              aria-describedby="event-script-source-help{% if source_error %} event-script-source-message{% endif %}"
+                              {%- if source_error %} aria-invalid="true"{% endif %}>{{ form.source_code }}</textarea>
+                </div>
+            </div>
+            {#- The same height in both tabs, so nothing moves when switching. -#}
+            <div class="script-editor-status" data-testid="script-editor-status">
+                {%- if source_error %}
+                <p class="field-message field-message-error" id="event-script-source-message">{{ icon("alert", size="sm") }}<span class="whitespace-pre-line">{{ source_error }}</span></p>
+                {%- endif %}
+                <p class="field-message field-message-error blocks-message" role="alert" data-blocks-message></p>
                 <div class="text-small" aria-live="polite" data-blocks-status></div>
-                <p class="field-help">Each change of the blocks updates the code. Saving and testing use the code.
-                    Code without blocks (yet) shows as "code" blocks and stays as written. The shapes of the
-                    connectors show the types: a point for bool, round for number, square for text; a puzzle tab fits
-                    any type. Hover over a block for its description; right-click for help and "Show in toolbox".
-                    Ctrl + mouse wheel zooms.</p>
             </div>
-            <div id="event-script-code-panel" role="tabpanel" aria-labelledby="event-script-tab-code" data-code-panel>
-                {{ textarea_field("source_code", "Script", value=form.source_code, id="event-script-source", rows=8, mono=True,
-                                  required=True, error=errors.get("source"),
-                                  help="Read the event with 'event_type'(), 'event_user'() and 'event_field'(name), e.g. 'event_field'('months'). Send chat messages with 'chat_send'(text), post to Discord with 'discord_send'(channel, text) and read texts out with 'tts_say'(text): the script's output isn't sent to the chat, but shown in the Event Log.",
-                                  attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
-            </div>
-            <p class="field-message field-message-error blocks-message" role="alert" data-blocks-message></p>
-            <p class="text-small text-fg-secondary lg:hidden">On larger screens, the script can also be built from blocks.</p>
         </div>
 
-        <p class="text-small text-fg-secondary">Events that arrive more than 30 seconds late (e.g. after the bot
-            restarted) don't run scripts. The <a class="link" href="{{ request.app.url_path_for('admin_event_log') }}">Event
-            Log</a> shows what the scripts did with each event, and can replay an event.</p>
+        <aside class="script-editor-side" aria-label="Script settings and test">
+            {%- if editing %}
+            <input type="hidden" name="name" value="{{ script_name }}">
+            {% include "admin/partials/script_compile_error.html" %}
+            {%- else %}
+            {{ text_field("name", "Name", value=form.name, id="event-script-name", required=True, error=errors.get("name"),
+                          placeholder="e.g. sub-alert", mono=True,
+                          help="Lowercase letters, digits, - and _. It can't be changed later: the script's stored values belong to it, and other scripts call it by it.",
+                          attrs={"maxlength": max_name_length, "autocomplete": "off", "autocapitalize": "off",
+                                 "spellcheck": "false"}) }}
+            {%- endif %}
 
-        <fieldset class="flex flex-col gap-4" data-testid="event-script-test">
-            <legend class="mb-2 text-h3">Test</legend>
-            <p class="text-small text-fg-secondary">Run the script above, saved or not, for a fake event. Stored values
-                stay as they are, and the fake event isn't added to the Event Log.</p>
-            <div class="sm:max-w-xs">
+            <div data-testid="script-triggers">
+                {{ checkbox_group("event_kinds", "Twitch events", event_kinds, selected=form.event_kinds, columns=True,
+                                  error=errors.get("event_kinds"),
+                                  help="The script runs when one of them comes in. 'event_type'() tells which one it was.") }}
+            </div>
+
+            <fieldset class="flex flex-col gap-4" data-testid="event-script-test" data-unsaved-ignore>
+                <legend class="mb-2 text-h3">Test</legend>
+                <p class="text-small text-fg-secondary">Run the script, saved or not, for a fake event. Stored values
+                    stay as they are, and the fake event isn't added to the Event Log.</p>
                 {{ select_field("test_kind", "Event", event_kinds, selected=test_kind, id="event-test-kind",
                                 attrs={"hx-get": request.app.url_path_for("event_script_test_fields"),
                                        "hx-trigger": "change", "hx-target": "#event-script-test-fields",
                                        "hx-swap": "outerHTML", "hx-disabled-elt": "this"}) }}
-            </div>
-            {% include "admin/partials/event_script_test_fields.html" %}
-            {{ radio_group("test_mode", "Where", test_modes, selected="preview",
-                           help="On stream, chat messages are sent, Discord messages are posted and texts are read out for real, e.g. to check an alert in OBS.") }}
-            <div>
-                {{ button("Run test", icon="play",
-                          attrs={"hx-post": request.app.url_path_for("test_event_script"),
-                                 "hx-target": "#event-script-test-result", "hx-swap": "innerHTML",
-                                 "hx-disabled-elt": "this", "data-testid": "event-script-test-button"}) }}
-            </div>
-            <div id="event-script-test-result" aria-live="polite"></div>
-        </fieldset>
+                {% include "admin/partials/event_script_test_fields.html" %}
+                {{ radio_group("test_mode", "Where", test_modes, selected="preview",
+                               help="On stream, chat messages are sent, Discord messages are posted and texts are read out for real, e.g. to check an alert in OBS.") }}
+                <div>
+                    {{ button("Run test", icon="play",
+                              attrs={"hx-post": request.app.url_path_for("test_event_script"),
+                                     "hx-target": "#event-script-test-result", "hx-swap": "innerHTML",
+                                     "hx-disabled-elt": "this", "data-testid": "event-script-test-button"}) }}
+                </div>
+                <div id="event-script-test-result" aria-live="polite"></div>
+            </fieldset>
 
-        <div class="dialog-actions">
-            {%- if editing %}
-            {{ button("Delete", variant="danger", class="mr-auto", attrs={"data-dialog-open": "event-script-delete", "aria-haspopup": "dialog"}) }}
-            {%- endif %}
-            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
-            {{ button("Save event script" if editing else "Add event script", variant="primary", type="submit") }}
-        </div>
-    </form>
-</div>
+            <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="event-script-help-heading">
+                <h2 class="text-h3 text-fg" id="event-script-help-heading">Help</h2>
+                <p id="event-script-source-help">Read the event with 'event_type'(), 'event_user'() and
+                    'event_field'(name), e.g. 'event_field'('months'). Send chat messages with 'chat_send'(text), post
+                    to Discord with 'discord_send'(channel, text) and read texts out with 'tts_say'(text): the script's
+                    output isn't sent to the chat, but shown in the Event Log.</p>
+                <p>Events that arrive more than 30 seconds late (e.g. after the bot restarted) don't run scripts. The
+                    <a class="link" href="{{ request.app.url_path_for('admin_event_log') }}">Event Log</a> shows what
+                    the scripts did with each event, and can replay an event.</p>
+                <p class="hidden lg:block">Blocks: each change of the blocks updates the code; saving and testing use
+                    the code. Code without blocks (yet) shows as "code" blocks and stays as written. The shapes of the
+                    connectors show the types: a point for bool, round for number, square for text; a puzzle tab fits
+                    any type. Hover over a block for its description; right-click for help and "Show in toolbox".
+                    Ctrl + mouse wheel zooms.</p>
+                <p class="lg:hidden">On larger screens, the script can also be built from blocks.</p>
+            </section>
+        </aside>
+    </div>
+</form>
 {%- if editing %}
 {{ confirm_dialog("event-script-delete", "Delete " ~ script_name ~ "?",
                   "The script and its stored values are deleted. This can't be undone.",

@@ -29,8 +29,9 @@ import { initPlacementEditorContent } from "./components/placement-editor.js";
 import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
 import { initSettingsFormContent, initSettingsForms } from "./components/settings-form.js";
 import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
-import { showInitialToasts, showToast } from "./components/toast.js";
+import { showInitialToasts, showToast, showToastAfterRedirect } from "./components/toast.js";
 import { initTwitchLookupContent } from "./components/twitch-lookup.js";
+import { initUnsavedChanges, initUnsavedChangesContent } from "./components/unsaved-changes.js";
 
 window.htmx = htmx;
 
@@ -63,11 +64,13 @@ document.addEventListener("DOMContentLoaded", () => {
     initReviewQueues();
     initCommandNameChecks();
     initSettingsForms();
+    initUnsavedChanges();
     initLiveReloads();
     initBusyRequests();
     initKeepSelection();
 
     document.body.addEventListener("toast", (event) => showToast(event.detail));
+    document.body.addEventListener("toastAfterRedirect", (event) => showToastAfterRedirect(event.detail));
 
     document.body.addEventListener("htmx:responseError", (event) => {
         if (!hasServerToast(event.detail.xhr)) {
@@ -115,5 +118,6 @@ htmx.onLoad((root) => {
     initBroadcastPreviewContent(root);
     initTwitchLookupContent(root);
     initPlacementEditorContent(root);
+    initUnsavedChangesContent(root);
     initBlocksEditorContent(root);
 });

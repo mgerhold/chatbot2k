@@ -1,6 +1,7 @@
 """Tests for the admin page "Scripts" (/admin/scripts, #337): the filter by trigger, and adding, editing, testing and
 deleting scripts with a chat command trigger or Twitch event triggers (#340), with tests for fake events (#343)."""
 
+import json
 import re
 from collections.abc import Iterator
 from html import unescape
@@ -291,15 +292,28 @@ def _add_event_script(
         data={"name": name, "event_kinds": list(kinds), "source_code": source_code},
         headers=_HTMX,
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 204, response.text
 
 
 def test_adding_an_event_script_adds_a_trigger_per_kind_of_event(client: TestClient, app_state: _AppState) -> None:
-    editor: Final = client.get("/admin/scripts/event/new", headers=_HTMX)
+    # The editor is a page of its own (#436), in the menu's Automation group.
+    editor: Final = client.get("/admin/scripts/event/new")
     assert editor.status_code == 200
-    assert "&#39;event_user&#39;()" in editor.text
+    assert "LET who = event_user();" in editor.text
+    assert "Add event script</title>" in editor.text
+    assert 'href="/admin/scripts?trigger=event"' in editor.text
 
-    _add_event_script(client)
+    response: Final = client.post(
+        "/admin/scripts/event/add",
+        data={"name": "alert", "event_kinds": ["follow", "cheer"], "source_code": _ALERT},
+        headers=_HTMX,
+    )
+    # The editor goes on with the new script's page, and shows the toast there.
+    assert response.status_code == 204, response.text
+    assert response.headers["HX-Redirect"] == "/admin/scripts/event/edit?name=alert"
+    trigger: Final = json.loads(response.headers["HX-Trigger"])
+    assert trigger["toastAfterRedirect"]["message"] == "alert added."
+    assert "changesSaved" in trigger
 
     (event_script,) = app_state.database.get_event_scripts()
     assert event_script.script.name == "alert"
@@ -338,6 +352,31 @@ def test_problems_with_an_event_script_come_back_in_the_editor(
 
     assert response.status_code == 422
     assert message in response.text
+    # Only the editor's form comes back (it is swapped into the page), still with unsaved changes.
+    assert "<html" not in response.text
+    assert 'data-dirty="true"' in response.text
+
+
+def test_without_htmx_saving_an_event_script_goes_to_its_page(client: TestClient) -> None:
+    added: Final = client.post(
+        "/admin/scripts/event/add",
+        data={"name": "alert", "event_kinds": ["follow"], "source_code": _ALERT},
+        follow_redirects=False,
+    )
+    assert added.status_code == 303
+    assert added.headers["location"].endswith("/admin/scripts/event/edit?name=alert")
+    deleted: Final = client.post("/admin/scripts/event/delete", data={"name": "alert"}, follow_redirects=False)
+    assert deleted.status_code == 303
+    assert deleted.headers["location"].endswith("/admin/scripts?trigger=event")
+
+
+def test_the_event_scripts_link_to_their_editor_pages(client: TestClient) -> None:
+    _add_event_script(client)
+
+    page: Final = client.get("/admin/scripts?trigger=event").text
+
+    assert 'href="/admin/scripts/event/edit?name=alert"' in page
+    assert 'href="/admin/scripts/event/new"' in page
 
 
 def test_an_event_script_name_can_only_be_used_once(client: TestClient) -> None:
@@ -381,7 +420,9 @@ def test_editing_an_event_script_changes_its_events_and_keeps_the_stored_values(
         headers=_HTMX,
     )
 
-    assert response.status_code == 200, response.text
+    # The page stays as it is: nothing is swapped.
+    assert response.status_code == 204, response.text
+    assert set(json.loads(response.headers["HX-Trigger"])) == {"toast", "changesSaved"}
     (event_script,) = app_state.database.get_event_scripts()
     assert event_script.event_kinds == ["follow", "raid"]
     assert event_script.script.source_code.endswith("PRINT count;")
@@ -409,7 +450,8 @@ def test_deleting_an_event_script_removes_it(client: TestClient, app_state: _App
 
     response: Final = client.post("/admin/scripts/event/delete", data={"name": "alert"}, headers=_HTMX)
 
-    assert response.status_code == 200
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"] == "/admin/scripts?trigger=event"
     assert app_state.database.get_scripts() == []
     assert client.get("/admin/scripts/event/edit?name=alert", headers=_HTMX).status_code == 404
     assert client.post("/admin/scripts/event/delete", data={"name": "alert"}, headers=_HTMX).status_code == 404

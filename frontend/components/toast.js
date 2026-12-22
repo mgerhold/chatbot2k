@@ -118,8 +118,38 @@ export function showToast({ kind = "info", title, message, action, onClose } = {
     return toast;
 }
 
-/** Shows the toasts that the server put into the page (e.g. after a redirect without htmx). */
+// A toast for the next page (after `HX-Redirect`, see `redirect_with_toast` in src/chatbot2k/utils/htmx.py).
+const NEXT_PAGE_KEY = "chatbot2k.toastAfterRedirect";
+
+/** Keeps `toast` for the next page: it is shown there by `showInitialToasts()`. */
+export function showToastAfterRedirect(toast) {
+    try {
+        // Only the toast's own fields (htmx adds the element that got the response to an event's detail).
+        const { kind, title, message } = toast;
+        sessionStorage.setItem(NEXT_PAGE_KEY, JSON.stringify({ kind, title, message }));
+    } catch {
+        // Private mode: the toast is shown right away instead.
+        showToast(toast);
+    }
+}
+
+function takeNextPageToast() {
+    try {
+        const stored = sessionStorage.getItem(NEXT_PAGE_KEY);
+        sessionStorage.removeItem(NEXT_PAGE_KEY);
+        return stored ? JSON.parse(stored) : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Shows the toasts that the server put into the page (e.g. after a redirect without htmx), and the one that the
+ * previous page kept for this one. */
 export function showInitialToasts() {
+    const nextPageToast = takeNextPageToast();
+    if (nextPageToast) {
+        showToast(nextPageToast);
+    }
     for (const element of document.querySelectorAll("script[data-initial-toasts]")) {
         try {
             for (const toast of JSON.parse(element.textContent || "[]")) {

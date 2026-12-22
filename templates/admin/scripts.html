@@ -18,9 +18,7 @@
 {%- set add_command_attrs = {"hx-get": request.app.url_path_for("new_command_script_editor"), "hx-target": "#record-editor-panel",
                              "hx-swap": "innerHTML", "data-dialog-open": "record-editor", "aria-haspopup": "dialog",
                              "data-testid": "add-command-script"} -%}
-{%- set add_event_attrs = {"hx-get": request.app.url_path_for("new_event_script_editor"), "hx-target": "#record-editor-panel",
-                           "hx-swap": "innerHTML", "data-dialog-open": "record-editor", "aria-haspopup": "dialog",
-                           "data-testid": "add-event-script"} -%}
+{%- set add_event_url = request.app.url_path_for("new_event_script_editor") -%}
 {%- set add_attrs = {"hx-get": request.app.url_path_for("new_reward_script_editor"), "hx-target": "#record-editor-panel",
                      "hx-swap": "innerHTML", "data-dialog-open": "record-editor", "aria-haspopup": "dialog"} -%}
 <div class="flex flex-col gap-6">
@@ -36,7 +34,7 @@
             {{ button("Add command", variant=("primary" if trigger_filter == "command" else "secondary"), icon="plus", attrs=add_command_attrs) }}
             {%- endif %}
             {%- if shows_events %}
-            {{ button("Add event script", variant=("primary" if trigger_filter == "event" else "secondary"), icon="plus", attrs=add_event_attrs) }}
+            {{ button("Add event script", variant=("primary" if trigger_filter == "event" else "secondary"), icon="plus", href=add_event_url, attrs={"data-testid": "add-event-script"}) }}
             {%- endif %}
             {%- if shows_rewards %}
             {{ button("Add reward", variant="primary", icon="plus", disabled=not is_channel_connected, attrs=add_attrs) }}
@@ -86,7 +84,7 @@
 
         <div data-library-empty{% if event_scripts %} hidden{% endif %}>
             {{ empty_state("No event scripts yet", "Add a script that thanks viewers for a follow, a sub or a cheer.",
-                           icon_name="code", action_label="Add event script", action_attrs=add_event_attrs) }}
+                           icon_name="code", action_label="Add event script", action_href=add_event_url) }}
         </div>
     </section>
     {%- endif %}

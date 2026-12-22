@@ -14,7 +14,8 @@ const SYNC_DELAY_MS = 300;
 
 let palettePromise = null;
 let isSetUp = false;
-// The editor of the last mounted script editor; disposed when the next one mounts (the dialog's content is replaced).
+// The editor of the last mounted script editor; disposed when the next one mounts (the editor's form is replaced
+// when saving finds problems).
 let mounted = null;
 
 // Pastel block colours (from the design tokens of the dark theme); the block texts are dark (see components.css).
@@ -228,6 +229,59 @@ const showInToolboxItem = {
     },
 };
 
+// Tooltips with syntax highlighting: the lines with types (signatures like "tts.say(text: string) → nothing", type
+// notes like "→ number") get the token colours of the code viewer (One Dark, see blocks-editor.css); other lines,
+// e.g. the description, stay plain text.
+const TYPE_WORDS = new Set(["string", "number", "bool", "list", "nothing", "any", "value", "T"]);
+const KEYWORDS = new Set(["and", "or", "not"]);
+const TOKEN = /('(?:[^'\\]|\\.)*'|\d+(?:\.\d+)?|[A-Za-z_][\w.]*|\s+|.)/gu;
+
+function tokenClass(text, next) {
+    if (text.startsWith("'")) {
+        return "string";
+    }
+    if (/^\d/u.test(text)) {
+        return "number";
+    }
+    if (/^[A-Za-z_]/u.test(text)) {
+        if (next === "(") {
+            return "function";
+        }
+        if (TYPE_WORDS.has(text)) {
+            return "type";
+        }
+        return KEYWORDS.has(text) ? "keyword" : "name";
+    }
+    return /^\s+$/u.test(text) ? null : "operator";
+}
+
+function highlightedLine(line) {
+    const element = document.createElement("div");
+    if (!line.includes("→")) {
+        element.textContent = line;
+        return element;
+    }
+    element.className = "blocks-tooltip-code";
+    const tokens = line.match(TOKEN) ?? [];
+    tokens.forEach((text, index) => {
+        const kind = tokenClass(text, tokens[index + 1]);
+        if (!kind) {
+            element.append(text);
+            return;
+        }
+        const span = document.createElement("span");
+        span.className = `blocks-token-${kind}`;
+        span.textContent = text;
+        element.append(span);
+    });
+    return element;
+}
+
+function renderTooltip(div, element) {
+    const text = Blockly.Tooltip.getTooltipOfObject(element);
+    div.replaceChildren(...text.split("\n").map(highlightedLine));
+}
+
 async function setUp(paletteUrl) {
     palettePromise ??= fetch(paletteUrl, { headers: { Accept: "application/json" } }).then((response) => {
         if (!response.ok) {
@@ -244,6 +298,7 @@ async function setUp(paletteUrl) {
         Blockly.Blocks.cb_if = ifBlock;
         Blockly.blockRendering.register("chatbot2k", TypedRenderer);
         Blockly.ContextMenuRegistry.registry.register(showInToolboxItem);
+        Blockly.Tooltip.setCustomTooltip(renderTooltip);
         // Keyboard navigation and screen reader announcements are part of Blockly's core (and on by default) since
         // v13; the shortcuts that jump between stacks and through the toolbox and flyout aren't.
         Blockly.ShortcutItems.registerNavigationShortcuts();
@@ -288,11 +343,6 @@ export async function mountBlocksEditor(root) {
     const palette = await setUp(paletteUrl);
     mounted?.dispose();
 
-    // Blockly's menus and editors would otherwise go to <body>, which is inert behind the modal dialog.
-    const dialog = root.closest("dialog");
-    if (dialog) {
-        Blockly.common.setParentContainer(dialog);
-    }
     const workspace = Blockly.inject(container, {
         toolbox: palette.toolbox,
         theme: theme(),
@@ -367,52 +417,12 @@ export async function mountBlocksEditor(root) {
         flush().then(() => event.detail.issueRequest(true));
     });
 
-    // Esc in the workspace closes Blockly's menus, not the dialog.
-    const onCancel = (event) => {
-        const isEditing =
-            container.contains(document.activeElement) ||
-            Blockly.WidgetDiv.isVisible() ||
-            Blockly.DropDownDiv.isVisible();
-        if (root.isConnected && root.dataset.view === "blocks" && isEditing) {
-            event.preventDefault();
-        }
-    };
-    dialog?.addEventListener("cancel", onCancel);
-
-    // While one of Blockly's menus or field editors is open (they live in the dialog, see above), and right after,
-    // the browser scrolls the dialog to its top (e.g. when a menu entry is highlighted or chosen). Undo those scrolls.
-    let stableTop = dialog?.scrollTop ?? 0;
-    let widgetSeenAt = -Infinity;
-    const isWidgetOpen = () => Blockly.WidgetDiv.isVisible() || Blockly.DropDownDiv.isVisible();
-    const noteWidget = () => {
-        if (isWidgetOpen()) {
-            widgetSeenAt = performance.now();
-        }
-    };
-    const onDialogScroll = () => {
-        noteWidget();
-        if (performance.now() - widgetSeenAt < 500) {
-            dialog.scrollTop = stableTop;
-        } else {
-            stableTop = dialog.scrollTop;
-        }
-    };
-    if (dialog) {
-        dialog.addEventListener("pointerdown", noteWidget, true);
-        dialog.addEventListener("keydown", noteWidget, true);
-        dialog.addEventListener("scroll", onDialogScroll);
-    }
-
     const resizeObserver = new ResizeObserver(() => Blockly.svgResize(workspace));
     resizeObserver.observe(container);
     mounted = {
         dispose() {
             clearTimeout(timer);
             resizeObserver.disconnect();
-            dialog?.removeEventListener("cancel", onCancel);
-            dialog?.removeEventListener("pointerdown", noteWidget, true);
-            dialog?.removeEventListener("keydown", noteWidget, true);
-            dialog?.removeEventListener("scroll", onDialogScroll);
             workspace.dispose();
             mounted = null;
         },
