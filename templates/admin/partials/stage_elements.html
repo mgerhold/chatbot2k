@@ -1,0 +1,31 @@
+{% from "components/buttons.html" import button %}
+{#- The elements on the overlay right now (#347): how many of running scripts, and the persistent ones with a button to
+    remove each. Reloaded whenever an element shows or leaves. -#}
+<div class="flex flex-col gap-3" data-testid="stage-elements" data-showing-count="{{ elements.showing_count }}">
+    <p class="text-small text-fg-secondary">
+        {%- if elements.showing_count == 0 %}Nothing from scripts or tests shows right now.
+        {%- elif elements.showing_count == 1 %}1 element from a script or test shows right now (it leaves on its own).
+        {%- else %}{{ elements.showing_count }} elements from scripts or tests show right now (they leave on their own).{% endif %}
+    </p>
+    {%- if elements.persistent %}
+    <h3 class="text-h4">Persistent</h3>
+    <ul class="flex flex-col gap-2" aria-label="Persistent elements">
+        {%- for element in elements.persistent %}
+        <li class="flex flex-wrap items-center gap-2" data-testid="stage-persistent-element" data-element-id="{{ element.id }}">
+            <span class="flex min-w-0 flex-1 flex-col">
+                <span class="font-medium break-words">{{ element.template }}{% if element.text %}: “{{ element.text }}”{% endif %}</span>
+                <span class="text-small text-fg-secondary">{{ element.id }} · {{ "on " ~ element.layer_name if element.layer_name else "above every layer" }}</span>
+            </span>
+            <form method="post" action="{{ request.app.url_path_for('remove_stage_element', element_id=element.id) }}"
+                  hx-post="{{ request.app.url_path_for('remove_stage_element', element_id=element.id) }}"
+                  hx-target="#stage-elements" hx-swap="innerHTML">
+                {{ button("Remove", type="submit", icon="x") }}
+            </form>
+        </li>
+        {%- endfor %}
+    </ul>
+    {%- else %}
+    <p class="text-small text-fg-secondary">No persistent elements. Scripts keep an element after they end with
+        <code>'overlay_persist'(handle)</code>.</p>
+    {%- endif %}
+</div>

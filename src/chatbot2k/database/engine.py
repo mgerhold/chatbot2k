@@ -55,6 +55,7 @@ from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import ScriptStore
 from chatbot2k.database.tables import ScriptTrigger
 from chatbot2k.database.tables import SoundboardCommand
+from chatbot2k.database.tables import StageElement
 from chatbot2k.database.tables import StageLayer
 from chatbot2k.database.tables import StageSoundRoute
 from chatbot2k.database.tables import StaticCommand
@@ -1974,3 +1975,22 @@ class Database:
             if layer_id is not None:
                 s.add(StageSoundRoute(sound_kind=sound_kind, layer_id=layer_id))
             s.commit()
+
+    def get_stage_elements(self) -> list[StageElement]:
+        """The persistent elements of the overlay, oldest first."""
+        with self._session() as s:
+            return list(s.exec(select(StageElement).order_by(col(StageElement.created_at), col(StageElement.id))).all())
+
+    def add_stage_element(self, element_id: str, data: str) -> None:
+        with self._session() as s:
+            s.add(StageElement(id=element_id, data=data, created_at=datetime.now(UTC)))
+            s.commit()
+
+    def delete_stage_element(self, element_id: str) -> bool:
+        with self._session() as s:
+            element: Final = s.get(StageElement, element_id)
+            if element is None:
+                return False
+            s.delete(element)
+            s.commit()
+            return True

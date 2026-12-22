@@ -50,6 +50,13 @@ from chatbot2k.scripting_engine.effects import PreviewEffects
 from chatbot2k.scripting_engine.effects import RecordedEffect
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
+from chatbot2k.stage.animations import AnimationPhase
+from chatbot2k.stage.animations import parse_animation
+from chatbot2k.stage.assets import default_asset_resolver
+from chatbot2k.stage.script_effects import ElementRequest
+from chatbot2k.stage.script_effects import StageEffect
+from chatbot2k.stage.script_effects import StageEffects
+from chatbot2k.stage.templates import require_template
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.engine import TtsEngine
@@ -343,13 +350,33 @@ async def test_every_effect_has_a_preview_and_a_timeline_entry(setup: _Setup) ->
         "request_review": lambda: effects.request_review("hi"),
     }
     assert set(calls) == set(Effects.__abstractmethods__)
-    for name, call in calls.items():
+    template: Final = require_template("alert")
+    request: Final = ElementRequest(
+        template=template,
+        root=template.root,
+        text="hi",
+        enter=parse_animation("pop", AnimationPhase.ENTER),
+        exit=parse_animation("fade", AnimationPhase.EXIT),
+        layer_id=None,
+    )
+    sound: Final = default_asset_resolver().sounds()[0]
+    # The overlay's effects (`is_overlay_connected` only answers).
+    stage_calls: Final[dict[str, Callable[[], Awaitable[object]]]] = {
+        "show": lambda: effects.stage.show(request),
+        "wait": lambda: effects.stage.wait("preview-1", None),
+        "persist": lambda: effects.stage.persist("preview-1"),
+        "hide": lambda: effects.stage.hide("preview-1", None),
+        "play_sound": lambda: effects.stage.play_sound(sound),
+    }
+    assert set(stage_calls) == set(StageEffects.__abstractmethods__) - {"is_overlay_connected"}
+    for name, call in [*calls.items(), *stage_calls.items()]:
         before = len(effects.recorded)
         await call()
         assert len(effects.recorded) == before + 1, name
 
     recorded_types: Final = {type(effect) for effect in effects.recorded}
-    assert recorded_types == set(get_args(RecordedEffect.__value__))
+    stage_types: Final = set(get_args(StageEffect.__value__))
+    assert recorded_types == (set(get_args(RecordedEffect.__value__)) - {StageEffect}) | stage_types
     for effect in effects.recorded:
         assert effect_entry(effect).title
 

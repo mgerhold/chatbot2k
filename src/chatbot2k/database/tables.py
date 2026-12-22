@@ -625,3 +625,15 @@ class StageSoundRoute(SQLModel, table=True):
             "layer_id", Integer, ForeignKey("stagelayer.id", ondelete="CASCADE"), nullable=False, index=True
         )
     )
+
+
+@final
+class StageElement(SQLModel, table=True):
+    """An element on the overlay that a script made persistent (#347): it stays after the script has ended, also when
+    the bot restarts, until a script or the Stage page removes it. See `chatbot2k.stage.elements`."""
+
+    # The element's handle, as scripts see it.
+    id: str = Field(primary_key=True)
+    # The element as the overlay gets it (`chatbot2k.stage.elements.ElementShow`, JSON).
+    data: str
+    created_at: datetime

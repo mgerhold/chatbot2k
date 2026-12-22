@@ -38,6 +38,19 @@ from chatbot2k.scripting_engine.types.value import ListValue
 from chatbot2k.scripting_engine.types.value import NumberValue
 from chatbot2k.scripting_engine.types.value import StringValue
 from chatbot2k.scripting_engine.types.value import Value
+from chatbot2k.stage.animations import Animation
+from chatbot2k.stage.animations import AnimationPhase
+from chatbot2k.stage.animations import UnknownAnimationError
+from chatbot2k.stage.animations import parse_animation
+from chatbot2k.stage.assets import AssetKind
+from chatbot2k.stage.assets import default_asset_resolver
+from chatbot2k.stage.elements import ElementError
+from chatbot2k.stage.elements import resolve_layer
+from chatbot2k.stage.script_effects import ElementRequest
+from chatbot2k.stage.templates import MAX_DURATION_MS
+from chatbot2k.stage.templates import TemplateError
+from chatbot2k.stage.templates import fill_template
+from chatbot2k.stage.templates import require_template
 from chatbot2k.tts.types import TtsLanguage
 
 if TYPE_CHECKING:
@@ -1152,6 +1165,203 @@ class _RedemptionDecisionFunction(BuiltinFunction):
         return ""
 
 
+def _stage_error(error: ValueError) -> ExecutionError:
+    return ExecutionError(str(error))
+
+
+async def _evaluate_animation(
+    function_name: str, argument: Optional["Expression"], phase: AnimationPhase, context: "ExecutionContext"
+) -> Optional[Animation]:
+    """The animation a script names (`None`: none named, or '': the template's)."""
+    if argument is None:
+        return None
+    name: Final = await _evaluate_string(function_name, argument, context)
+    if not name.strip():
+        return None
+    try:
+        return parse_animation(name, phase)
+    except UnknownAnimationError as e:
+        raise ExecutionError(f"'{function_name}': {e}") from None
+
+
+@final
+class _OverlayShowFunction(BuiltinFunction):
+    """
+    Shows an element on the overlay, made from a template, and returns its handle at once (without waiting for the
+    enter animation): `'overlay_show'(template)`, `(template, text)`, `(template, text, animation)` or
+    `(template, text, animation, layer)`. The element leaves when the script ends, unless it is made persistent.
+    """
+
+    @property
+    @override
+    def name(self) -> str:
+        return "overlay_show"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return _Variadic.with_num_arguments_between(1, 4)
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        template_name: Final = await _evaluate_string(self.name, args[0], context)
+        text: Final = await _evaluate_string(self.name, args[1], context) if len(args) > 1 else ""
+        enter: Final = await _evaluate_animation(
+            self.name, args[2] if len(args) > 2 else None, AnimationPhase.ENTER, context
+        )
+        layer_name: Final = await _evaluate_string(self.name, args[3], context) if len(args) > 3 else ""
+        try:
+            template = require_template(template_name)
+            root = fill_template(template, text, default_asset_resolver())
+            layer_id = resolve_layer(context.app_state, layer_name or None)
+            request = ElementRequest(
+                template=template,
+                root=root,
+                text=text,
+                enter=enter or parse_animation(template.enter, AnimationPhase.ENTER),
+                exit=parse_animation(template.exit, AnimationPhase.EXIT),
+                layer_id=layer_id,
+                layer_name=layer_name or None,
+            )
+            return await context.environment.effects.stage.show(request)
+        except (TemplateError, ElementError) as e:
+            raise _stage_error(e) from None
+
+
+@final
+class _OverlayHideFunction(BuiltinFunction):
+    """
+    Lets an element leave, with the template's exit animation or the one named: `'overlay_hide'(handle)` or
+    `(handle, animation)`. Returns at once: 'true', or 'false' if the element doesn't show (any more).
+    """
+
+    @property
+    @override
+    def name(self) -> str:
+        return "overlay_hide"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return _Variadic.with_num_arguments_between(1, 2)
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        handle: Final = await _evaluate_string(self.name, args[0], context)
+        exit: Final = await _evaluate_animation(
+            self.name, args[1] if len(args) > 1 else None, AnimationPhase.EXIT, context
+        )
+        return "true" if await context.environment.effects.stage.hide(handle, exit) else "false"
+
+
+@final
+class _OverlayWaitFunction(BuiltinFunction):
+    """
+    Waits until an element has entered and then shown for its template's duration, or for the milliseconds given:
+    `'overlay_wait'(handle)` or `(handle, milliseconds)`. Returns 'true', or 'false' (at once) if the element doesn't
+    show (any more). Doesn't count against the script timeout.
+    """
+
+    @property
+    @override
+    def name(self) -> str:
+        return "overlay_wait"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return _Variadic.with_num_arguments_between(1, 2)
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        handle: Final = await _evaluate_string(self.name, args[0], context)
+        duration_ms: Optional[int] = None
+        if len(args) > 1:
+            value = await args[1].evaluate(context)
+            if not isinstance(value, NumberValue):
+                raise ExecutionError(f"'{self.name}' requires a number of milliseconds, got {value.get_data_type()}")
+            if not 0 <= value.value <= MAX_DURATION_MS:
+                raise ExecutionError(f"'{self.name}' can wait between 0 and {MAX_DURATION_MS} milliseconds.")
+            duration_ms = round(value.value)
+        async with context.environment.budget.waiting():
+            found: Final = await context.environment.effects.stage.wait(handle, duration_ms)
+        return "true" if found else "false"
+
+
+@final
+class _OverlayPersistFunction(BuiltinFunction):
+    """
+    Keeps an element on the overlay after the script has ended, also when the bot restarts, until a script hides it
+    or it's removed on the Stage page. Returns 'true', or 'false' if the element doesn't show (any more).
+    """
+
+    @property
+    @override
+    def name(self) -> str:
+        return "overlay_persist"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 1
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        handle: Final = await _evaluate_string(self.name, args[0], context)
+        try:
+            return "true" if await context.environment.effects.stage.persist(handle) else "false"
+        except ElementError as e:
+            raise _stage_error(e) from None
+
+
+@final
+class _OverlayConnectedFunction(BuiltinFunction):
+    """
+    Whether an overlay (an OBS browser source with the overlay URL) is connected: 'true' or 'false'. Without one, the
+    overlay functions work, but nothing shows, so a script can e.g. post to chat instead.
+    """
+
+    @property
+    @override
+    def name(self) -> str:
+        return "overlay_connected"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 0
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        return "true" if context.environment.effects.stage.is_overlay_connected() else "false"
+
+
+@final
+class _SoundPlayFunction(BuiltinFunction):
+    """Plays a sound on the overlay (in the mixer channel "Overlay") and returns at once."""
+
+    @property
+    @override
+    def name(self) -> str:
+        return "sound_play"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 1
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        name: Final = await _evaluate_string(self.name, args[0], context)
+        assets: Final = default_asset_resolver()
+        asset: Final = assets.find(name)
+        if asset is None or asset.kind != AssetKind.SOUND:
+            sounds: Final = ", ".join(f"'{sound.name}'" for sound in assets.sounds())
+            raise ExecutionError(f"There is no sound '{name}'. Use one of: {sounds}.")
+        await context.environment.effects.stage.play_sound(asset)
+        return ""
+
+
 _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _TypeFunction(),
     _LengthFunction(),
@@ -1194,6 +1404,12 @@ _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _EventInfoFunction("event_user", "user"),
     _EventInfoFunction("event_user_login", "user_login"),
     _EventFieldFunction(),
+    _OverlayShowFunction(),
+    _OverlayHideFunction(),
+    _OverlayWaitFunction(),
+    _OverlayPersistFunction(),
+    _OverlayConnectedFunction(),
+    _SoundPlayFunction(),
 ]
 
 # Functions that only reward scripts may call (see `FUNCTION_TRIGGER_KINDS`).

@@ -58,6 +58,7 @@ from chatbot2k.scripting_engine.environment import RedemptionDecisionKind
 from chatbot2k.scripting_engine.runner import run_reward_script
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
+from chatbot2k.stage.script_effects import LiveStageEffects
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.tts.state import is_tts_enabled
@@ -542,6 +543,7 @@ def create_redemption_handler(
                 user_display_name=record.user_display_name,
                 reward_title=record.reward_title,
             ),
+            stage=LiveStageEffects(app_state),
         ),
         send_chat_message=send_chat_message,
         refund_message_template=lambda: app_state.translations_manager.get_translation(

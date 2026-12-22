@@ -104,6 +104,7 @@ class _MockAppState(AppState):
         self._tts_player: Final = tts_player
         self._review_board: Final = ReviewBoard()
         self._stage: Final = StageHub()
+        self._overlay_event_queues: Final[dict[UUID, asyncio.Queue[OverlayEvent]]] = {}
 
     @property
     @override
@@ -173,7 +174,7 @@ class _MockAppState(AppState):
     @property
     @override
     def overlay_event_queues(self) -> dict[UUID, asyncio.Queue[OverlayEvent]]:
-        raise NotImplementedError
+        return self._overlay_event_queues
 
     @property
     @override

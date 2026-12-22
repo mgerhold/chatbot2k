@@ -33,6 +33,7 @@ from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
+from chatbot2k.stage.elements import StageElementsEvent
 from chatbot2k.stage.hub import RendererKind
 from chatbot2k.stage.hub import StageHub
 from chatbot2k.stage.layers import StageLayersEvent
@@ -248,7 +249,9 @@ def test_requests_to_the_overlay_dont_log_the_key(app_state: _AppState, caplog: 
 # --- What an overlay gets when it connects, and its status -----------------------------------------------------------
 
 
-def test_an_overlay_gets_the_version_its_id_the_mixer_and_the_layers(app_state: _AppState) -> None:
+def test_an_overlay_gets_the_version_its_id_the_mixer_the_layers_and_the_persistent_elements(
+    app_state: _AppState,
+) -> None:
     key: Final = get_overlay_key(app_state.database)
     app_state.database.add_stage_layer("Alerts")
     # The stream ends after the first events (as when the bot shuts down), so the test can read it completely.
@@ -258,13 +261,14 @@ def test_an_overlay_gets_the_version_its_id_the_mixer_and_the_layers(app_state: 
 
     assert response.status_code == 200
     events: Final = response.text.split("\r\n\r\n")[:-1]
-    assert len(events) == 4
+    assert len(events) == 5
     assert events[0] + "\r\n\r\n" == sse_encode(OverlayVersionEvent(overlay_version=overlay_version()))
     client_id: Final = re.search(r'"overlay_client":"([0-9a-f-]+)"', events[1])
     assert client_id is not None
     assert events[1] + "\r\n\r\n" == sse_encode(OverlayClientEvent(overlay_client=UUID(client_id.group(1))))
     assert events[2] + "\r\n\r\n" == sse_encode(MixerEvent(mixer=load_mixer_state(app_state.database)))
     assert events[3] + "\r\n\r\n" == sse_encode(StageLayersEvent(stage_layers=load_stage_layers(app_state.database)))
+    assert events[4] + "\r\n\r\n" == sse_encode(StageElementsEvent(stage_elements=[]))
     # Gone again.
     assert app_state.overlay_event_queues == {}
     assert app_state.stage.clients == {}

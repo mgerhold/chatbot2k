@@ -43,6 +43,7 @@ from chatbot2k.scripting_engine.runner import EventScriptResult
 from chatbot2k.scripting_engine.runner import run_event_script
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
+from chatbot2k.stage.script_effects import LiveStageEffects
 from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.twitch_events.cheermotes import DEFAULT_CHEERMOTE_PREFIXES
 from chatbot2k.twitch_events.cheermotes import CheermotePrefixes
@@ -274,6 +275,7 @@ def create_event_script_handler(
                 user_display_name="Anonymous" if event.user is None else event.user.display_name,
                 reward_title=script_name,
             ),
+            stage=LiveStageEffects(app_state),
         )
 
     cheermote_prefixes: Final = CheermotePrefixes(

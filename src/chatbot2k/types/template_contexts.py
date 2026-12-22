@@ -727,6 +727,7 @@ class StageSoundRouteRow(BaseModel):
     kind: str
     label: str
     layer_id: Optional[int]
+    help: Optional[str] = None
 
 
 @final
@@ -740,6 +741,41 @@ class StageOverlayStatusView(BaseModel):
     renderers: list[str]
     is_rendering_unavailable: bool
     renderer_errors: list[str]
+
+
+@final
+class StageTemplateRow(BaseModel):
+    """A template elements are made from (#347), for the Stage page's test form."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    description: str
+    duration_seconds: float
+
+
+@final
+class StageElementRow(BaseModel):
+    """A persistent element on the overlay (#347)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    template: str
+    text: str
+    # `None`: above every layer.
+    layer_name: Optional[str]
+
+
+@final
+class StageElementsView(BaseModel):
+    """The elements on the overlay right now (#347)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    persistent: list[StageElementRow]
+    # Elements of running scripts (and tests), which leave on their own.
+    showing_count: int
 
 
 @final
@@ -757,6 +793,10 @@ class AdminStageContext(AdminContext):
     layers: list[StageLayerRow]
     sound_routes: list[StageSoundRouteRow]
     max_layer_name_length: int
+    templates: list[StageTemplateRow]
+    enter_animations: list[str]
+    max_text_length: int
+    elements: StageElementsView
 
 
 @final

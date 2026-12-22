@@ -55,6 +55,12 @@ from chatbot2k.scripting_engine.effects import TtsEffect
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
 from chatbot2k.scripting_engine.runner import run_event_script
+from chatbot2k.stage.script_effects import OverlayShowEffect
+from chatbot2k.stage.script_effects import OverlayWaitEffect
+from chatbot2k.stage.script_effects import RecordingStageEffects
+from chatbot2k.stage.script_effects import SoundEffect
+from chatbot2k.stage.script_effects import StageEffect
+from chatbot2k.stage.script_effects import StageEffects
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import FollowEvent
@@ -452,6 +458,15 @@ class RecordingEffects(Effects):
     def __init__(self, effects: Effects) -> None:
         self._effects: Final = effects
         self.recorded: Final[list[RecordedEffect]] = []
+        self._stage: Final = RecordingStageEffects(effects.stage, self._record_stage_effect)
+
+    def _record_stage_effect(self, effect: StageEffect) -> None:
+        self.recorded.append(effect)
+
+    @property
+    @override
+    def stage(self) -> StageEffects:
+        return self._stage
 
     @override
     async def send_chat_message(self, text: str) -> None:
@@ -582,6 +597,17 @@ def live_effect_entry(effect: RecordedEffect) -> TimelineEntry:
                 case _:
                     title = "Not read out"
             return TimelineEntry(EntryKind.TTS, title, text=text, detail=returned, tone=Tone.WARNING)
+        case OverlayShowEffect(handle=handle, template=template, text=text):
+            return TimelineEntry(
+                EntryKind.OVERLAY,
+                f"Shown on the overlay: the template '{template}'",
+                text=text or None,
+                detail=f"Handle: {handle}.",
+            )
+        case OverlayWaitEffect(handle=handle, seconds=seconds):
+            return TimelineEntry(EntryKind.OVERLAY, f"The script waited {seconds:.1f} s for {handle}")
+        case SoundEffect(asset=asset):
+            return TimelineEntry(EntryKind.SOUND, f"Played on the overlay: the sound '{asset}'")
         case _:
-            # Texts with (maybe) a blocked term, which aren't read out in either mode.
+            # Texts with (maybe) a blocked term, which aren't read out in either mode; elements that leave.
             return effect_entry(effect)

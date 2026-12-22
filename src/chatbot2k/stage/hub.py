@@ -1,5 +1,6 @@
-"""What the server knows about the connected overlays right now (in memory, not saved): which of them are previews
-(the Stage page's own, which don't count as an overlay on stream), and whether their renderer started."""
+"""What the server knows about the overlays right now (in memory, not saved): which of them are previews (the Stage
+page's own, which don't count as an overlay on stream), whether their renderer started, and the elements shown since
+the bot started (`chatbot2k.stage.elements`)."""
 
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from typing import Optional
 from typing import final
 from uuid import UUID
 
+from chatbot2k.stage.elements import ShownElement
 from chatbot2k.utils.changes import ChangeSignal
 
 
@@ -70,7 +72,10 @@ class StageHub:
     clients: dict[UUID, OverlayClient] = field(default_factory=dict[UUID, OverlayClient])
     # Counts the key rotations, so that open connections (the level meters) notice that their key is no longer valid.
     key_generation: int = 0
-    # Notified whenever an overlay connects, disconnects or reports its renderer (the Stage page's status).
+    # The elements that show (or were made persistent) since the bot started, by ID.
+    elements: dict[str, ShownElement] = field(default_factory=dict[str, ShownElement])
+    # Notified whenever an overlay connects, disconnects or reports its renderer, or an element shows or leaves (the
+    # Stage page's status).
     changes: ChangeSignal = field(default_factory=ChangeSignal)
 
     def register(self, client_id: UUID, *, is_preview: bool) -> None:

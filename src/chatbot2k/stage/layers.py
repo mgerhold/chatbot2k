@@ -9,8 +9,9 @@ A layer shows the elements put on it (alerts, later widgets) and plays the sound
   the sound's kind: clip x layer -> channel strip -> group (#399) -> master (decided in #345).
 
 Which layer a sound plays on depends on its kind (`StageSoundRoute`, set on the Stage page): e.g. TTS on a layer
-"Alerts". A kind without a route plays on no layer, straight into its channel. Alerts (#347) put their elements on the
-layer of the alert kind; without a route, they show above every layer.
+"Alerts". A kind without a route plays on no layer, straight into its channel. Elements from scripts (#347) show on the
+layer of the overlay's own sounds (`SoundKind.OVERLAY`) unless the script names one; without a route, above every
+layer.
 
 Every change is saved and sent to the connected overlays at once (`StageLayersEvent`, the whole state: it's small).
 An overlay that connects gets it after the mixer settings.
