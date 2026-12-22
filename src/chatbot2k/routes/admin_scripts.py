@@ -42,6 +42,8 @@ from chatbot2k.event_script_editing import EventScriptForm
 from chatbot2k.event_script_editing import default_test_kind
 from chatbot2k.event_script_editing import event_kind_choices
 from chatbot2k.event_script_editing import event_kinds_of
+from chatbot2k.event_script_templates import EVENT_SCRIPT_TEMPLATES
+from chatbot2k.event_script_templates import event_script_template
 from chatbot2k.event_scripts import EventScriptHandler
 from chatbot2k.fake_events import FAKE_EVENT_FIELDS
 from chatbot2k.fake_events import MAX_FAKE_MESSAGE_LENGTH
@@ -72,6 +74,7 @@ from chatbot2k.types.template_contexts import AdminScriptsContext
 from chatbot2k.types.template_contexts import CommandScriptCard
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import EventScriptCard
+from chatbot2k.types.template_contexts import EventScriptTemplateCard
 from chatbot2k.types.template_contexts import ScriptFilterTab
 from chatbot2k.utils.htmx import is_htmx_request
 
@@ -134,6 +137,18 @@ def event_script_cards(app_state: AppState) -> list[EventScriptCard]:
     ]
 
 
+def _template_cards() -> list[EventScriptTemplateCard]:
+    return [
+        EventScriptTemplateCard(
+            id=template.id,
+            title=template.title,
+            description=template.description,
+            events=[kind_label(kind) for kind in template.event_kinds],
+        )
+        for template in EVENT_SCRIPT_TEMPLATES
+    ]
+
+
 def _filters(app_state: AppState) -> list[ScriptFilterTab]:
     triggers: Final = app_state.database.get_script_triggers()
     return [
@@ -182,6 +197,7 @@ async def _page(
             "filters": _filters(app_state),
             "command_scripts": command_script_cards(app_state) if trigger in (None, TriggerKind.COMMAND) else [],
             "event_scripts": event_script_cards(app_state) if trigger in (None, TriggerKind.EVENT) else [],
+            "event_script_templates": _template_cards() if trigger in (None, TriggerKind.EVENT) else [],
             **reward_fields,
         }
     )
@@ -555,15 +571,21 @@ async def new_event_script_editor(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
+    template: Optional[str] = None,
 ) -> Response:
-    return _event_editor_page(
-        request,
-        templates,
-        common_context,
-        app_state,
-        script_name=None,
-        form=EventScriptForm(source_code=NEW_EVENT_SCRIPT_SOURCE),
-    )
+    """The editor of a new event script: with an example, or with a template's name, events and code ("New from
+    template", #436)."""
+    form = EventScriptForm(source_code=NEW_EVENT_SCRIPT_SOURCE)
+    if template is not None:
+        chosen = event_script_template(template)
+        if chosen is None:
+            raise HTTPException(status_code=404, detail="The template doesn't exist.")
+        form = EventScriptForm(
+            name=chosen.id,
+            event_kinds=tuple(kind.value for kind in chosen.event_kinds),
+            source_code=chosen.source_code,
+        )
+    return _event_editor_page(request, templates, common_context, app_state, script_name=None, form=form)
 
 
 @router.get("/scripts/event/edit", name="event_script_editor")

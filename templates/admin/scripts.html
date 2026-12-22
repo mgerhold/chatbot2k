@@ -3,6 +3,7 @@
 {% from "components/buttons.html" import button %}
 {% from "components/feedback.html" import alert, empty_state %}
 {% from "components/badges.html" import pill %}
+{% from "components/overlays.html" import dialog %}
 
 {#- The Scripts page (#337): every script with its triggers, filtered by the kind of trigger (`trigger_filter`, none:
     all). Each kind has its section: chat commands, Twitch events (#340), and rewards (with their sync state on Twitch,
@@ -31,6 +32,9 @@
             {%- endif %}
             {%- if shows_events %}
             {{ button("Add event script", variant=("primary" if trigger_filter == "event" else "secondary"), icon="plus", href=add_event_url, attrs={"data-testid": "add-event-script"}) }}
+            {{ button("New from template", icon="code",
+                      attrs={"data-dialog-open": "event-script-templates", "aria-haspopup": "dialog",
+                             "data-testid": "new-event-script-from-template"}) }}
             {%- endif %}
             {%- if shows_rewards %}
             {{ button("Add reward", variant="primary", icon="plus", disabled=not is_channel_connected,
@@ -80,10 +84,27 @@
         {% include "admin/partials/event_script_list.html" %}
 
         <div data-library-empty{% if event_scripts %} hidden{% endif %}>
-            {{ empty_state("No event scripts yet", "Add a script that thanks viewers for a follow, a sub or a cheer.",
+            {{ empty_state("No event scripts yet", "Add a script that thanks viewers for a follow, a sub or a cheer, or start from a template.",
                            icon_name="code", action_label="Add event script", action_href=add_event_url) }}
         </div>
     </section>
+
+    {#- "New from template" (#436): the editor opens with the template's name, events and code. -#}
+    {% call dialog("event-script-templates", "New from template", wide=True) %}
+    <ul class="grid gap-3 sm:grid-cols-2" data-testid="event-script-templates">
+        {%- for template in event_script_templates %}
+        <li class="record">
+            <div class="flex min-w-0 flex-1 flex-col gap-2">
+                <p class="font-medium">{{ template.title }}</p>
+                <p class="text-small text-fg-secondary">{{ template.description }}</p>
+                <div class="flex flex-wrap gap-1">{% for event in template.events %}{{ pill(event) }}{% endfor %}</div>
+                <div>{{ button("Use template", href=request.app.url_path_for("new_event_script_editor") ~ "?template=" ~ template.id,
+                               attrs={"aria-label": "Use template “" ~ template.title ~ "”"}) }}</div>
+            </div>
+        </li>
+        {%- endfor %}
+    </ul>
+    {% endcall %}
     {%- endif %}
 
     {%- if shows_rewards %}
