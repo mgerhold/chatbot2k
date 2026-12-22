@@ -1945,6 +1945,7 @@ class Database:
         is_visible: Optional[bool] = None,
         volume: Optional[float] = None,
         is_muted: Optional[bool] = None,
+        plays_while_hidden: Optional[bool] = None,
     ) -> Optional[StageLayer]:
         """Changes the given settings of a layer (the ranges are checked by `chatbot2k.stage.layers`). `None` if there
         is no such layer."""
@@ -1960,6 +1961,8 @@ class Database:
                 layer.volume = volume
             if is_muted is not None:
                 layer.is_muted = is_muted
+            if plays_while_hidden is not None:
+                layer.plays_while_hidden = plays_while_hidden
             s.add(layer)
             s.commit()
             s.refresh(layer)

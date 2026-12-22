@@ -2,9 +2,11 @@
 {#- The overlays connected to the server, on the Stage page (not counting its own preview). -#}
 <div data-testid="stage-status" data-overlay-count="{{ overlay_status.count }}">
 {%- if overlay_status.count == 0 %}
-{{ alert("No overlay connected",
-         "Alerts and sounds from scripts don't show anywhere until the overlay runs in OBS. Scripts keep working meanwhile.",
-         tone="warning") }}
+{#- The setup is at the bottom of the page (#433): linked only while no overlay is connected. -#}
+{% call alert("No overlay connected", tone="warning") %}
+<p>Alerts and sounds from scripts don't show anywhere until the overlay runs in OBS. Scripts keep working meanwhile.
+    <a class="link" href="#stage-overlay-setup" data-testid="stage-setup-link">Set up the overlay in OBS</a></p>
+{% endcall %}
 {%- elif overlay_status.is_rendering_unavailable %}
 {% call alert("Rendering unavailable", tone="danger") %}
 <p>The overlay is connected, but couldn't start a renderer, so it can't show anything (sounds still play). Turn on

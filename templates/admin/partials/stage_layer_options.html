@@ -1,0 +1,6 @@
+{#- The layers to choose from in the Elements card's test form (the top one first). Sent again, out of band, with every
+    change to the layers (stage_layers.html), so the list stays in step with the Layers card (#433). -#}
+<option value="">Where the overlay's sounds go</option>
+{%- for layer in layers %}
+<option value="{{ layer.id }}">{{ layer.name }}</option>
+{%- endfor %}

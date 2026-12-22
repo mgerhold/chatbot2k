@@ -50,6 +50,7 @@ from chatbot2k.stage.layers import load_stage_layers
 from chatbot2k.stage.layers import move_layer
 from chatbot2k.stage.layers import rename_layer
 from chatbot2k.stage.layers import route_sound
+from chatbot2k.stage.layers import set_layer_muted
 from chatbot2k.stage.layers import update_layer
 from chatbot2k.stage.overlay_key import OVERLAY_KEY_PARAMETER
 from chatbot2k.stage.overlay_key import get_overlay_key
@@ -95,7 +96,8 @@ def layer_rows(state: StageLayersState) -> list[StageLayerRow]:
             name=layer.name,
             is_visible=layer.is_visible,
             volume=layer.volume,
-            is_muted=layer.is_muted,
+            is_muted=layer.is_effectively_muted,
+            is_muted_while_hidden=not layer.is_visible and layer.is_effectively_muted,
             is_top=layer.position == count - 1,
             is_bottom=layer.position == 0,
             routed_kinds=[
@@ -233,6 +235,8 @@ def _layers_response(
             "layers": [row.model_dump() for row in layer_rows(state)],
             "sound_routes": [row.model_dump() for row in sound_route_rows(state)],
             "max_layer_name_length": MAX_LAYER_NAME_LENGTH,
+            # The Elements card's layer list follows (#433).
+            "oob_layer_options": True,
         },
     )
     return response if toast is None else trigger_toast(response, toast)
@@ -303,7 +307,8 @@ async def set_stage_layer_visibility(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     is_visible: Annotated[str, Form()] = "",
 ) -> Response:
-    """Shows (`is_visible=true`) or hides a layer. A hidden layer also mutes its sounds."""
+    """Shows (`is_visible=true`) or hides a layer. A hidden layer also mutes its sounds (unless it was unmuted while
+    hidden, #433)."""
     visible: Final = _parse_bool(is_visible)
     if visible is None:
         return _layer_error(request, LayerError("Say whether the layer is visible (true or false)."))
@@ -322,11 +327,13 @@ async def set_stage_layer_mute(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     is_muted: Annotated[str, Form()] = "",
 ) -> Response:
+    """Mutes or unmutes a layer. A hidden layer is muted by default; unmuting it plays its sounds while it stays hidden
+    (#433)."""
     muted: Final = _parse_bool(is_muted)
     if muted is None:
         return _layer_error(request, LayerError("Say whether the layer is muted (true or false)."))
     try:
-        state: Final = await update_layer(app_state, layer_id, is_muted=muted)
+        state: Final = await set_layer_muted(app_state, layer_id, is_muted=muted)
     except LayerError as error:
         return _layer_error(request, error)
     return _layers_response(request, templates, state)
@@ -404,6 +411,8 @@ async def rotate_stage_overlay_key(
         context={
             "overlay_url": get_public_base_url(app_state.config) + overlay_path(app_state),
             "preview_url": overlay_path(app_state, preview=True),
+            # The preview needs the new key, too.
+            "oob_preview": True,
         },
     )
     response.headers["Cache-Control"] = "no-store"

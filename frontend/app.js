@@ -15,6 +15,7 @@ import { initConfirmTexts } from "./components/confirm-text.js";
 import { initCopyButtons } from "./components/copy-text.js";
 import { initDialogContent, initDialogs } from "./components/dialog.js";
 import { initFileInputs } from "./components/file-input.js";
+import { initKeepSelection } from "./components/keep-selection.js";
 import { initLibraryContent } from "./components/library.js";
 import { initLimiterContent } from "./components/limiter.js";
 import { initLiveReloads } from "./components/live-reload.js";
@@ -60,6 +61,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initSettingsForms();
     initLiveReloads();
     initBusyRequests();
+    initKeepSelection();
 
     document.body.addEventListener("toast", (event) => showToast(event.detail));
 
