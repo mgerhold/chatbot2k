@@ -16,6 +16,9 @@ from twitchAPI.type import InvalidRefreshTokenException
 from twitchAPI.type import InvalidTokenException
 from twitchAPI.type import UnauthorizedException
 
+from chatbot2k.admin_navigation import ADMIN_NAV_GROUPS
+from chatbot2k.admin_navigation import ADMIN_NAV_OVERVIEW
+from chatbot2k.admin_navigation import admin_nav_group_of
 from chatbot2k.app_state import AppState
 from chatbot2k.globals import Globals
 from chatbot2k.moderators import is_channel_moderator
@@ -61,6 +64,10 @@ def get_templates() -> Jinja2Templates:
     templates.env.globals["asset_url"] = asset_url  # type: ignore[reportArgumentType]
     # Used by the volume controls (`volume_control` in components/media.html).
     templates.env.globals["volume_fader"] = volume_fader  # type: ignore[reportArgumentType]
+    # Used by the admin menu (admin/base.html) and the overview tiles.
+    templates.env.globals["admin_nav_overview"] = ADMIN_NAV_OVERVIEW  # type: ignore[reportArgumentType]
+    templates.env.globals["admin_nav_groups"] = ADMIN_NAV_GROUPS  # type: ignore[reportArgumentType]
+    templates.env.globals["admin_nav_group_of"] = admin_nav_group_of  # type: ignore[reportArgumentType]
     return templates
 
 

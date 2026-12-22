@@ -10,38 +10,52 @@
 {% block body_class %}has-bottom-nav{% endblock %}
 
 {% block page %}
-{% set admin_sections = [
-    ("overview", "Overview", "admin_overview", "wave"),
-    ("stage", "Stage", "admin_stage", "layers"),
-    ("mixer", "Audio Mixer", "admin_mixer", "sliders"),
-    ("pending_clips", "Pending Clips", "admin_pending_clips", "queue"),
-    ("soundboard", "Soundboard", "admin_soundboard", "volume"),
-    ("general_settings", "General Settings", "admin_general_settings", "settings"),
-    ("constants", "Constants", "admin_constants", "code"),
-    ("broadcasts", "Broadcasts", "admin_broadcasts", "clock"),
-    ("live_notifications", "Live Notifications", "admin_live_notifications", "bell"),
-    ("discord_channels", "Discord Channels", "admin_discord_channels", "link"),
-    ("entrance_sounds", "Entrance Sounds", "admin_entrance_sounds", "play"),
-    ("automatic_shoutouts", "Automatic Shoutouts", "admin_automatic_shoutouts", "user"),
-    ("event_actions", "Event Actions", "admin_event_actions", "alert"),
-    ("event_log", "Event Log", "admin_event_log", "inbox"),
-    ("scripts", "Scripts", "admin_scripts", "code"),
-    ("text_moderation", "Text Moderation", "admin_text_moderation", "shield"),
-    ("twitch_channel", "Twitch Channel", "admin_twitch_channel", "shield"),
-] %}
+{#- The menu is defined once in `chatbot2k.admin_navigation`: Overview, then the groups. The groups are an
+    accordion with exactly one group open: the group of the current page, on Overview the group opened last (kept
+    in localStorage by frontend/components/nav-groups.js), falling back to the first group. -#}
+{%- set current_group = admin_nav_group_of(active_page) %}
+{%- set open_group_key = current_group.key if current_group else admin_nav_groups[0].key %}
 
-{% macro section_links() -%}
-{%- for key, label, route, icon_name in admin_sections %}
-{{ nav_item(request.app.url_path_for(route), label, icon_name, active=(active_page == key),
-            badge_html=(pending_clips_badge(pending_clips_count) if key == "pending_clips" else None)) }}
-{%- endfor %}
+{% macro nav_entry(entry) -%}
+{{ nav_item(request.app.url_path_for(entry.route_name), entry.label, entry.icon, active=(active_page == entry.page),
+            badge_html=(pending_clips_badge(pending_clips_count) if entry.page == "pending_clips" else None)) }}
+{%- endmacro %}
+
+{#- `id_prefix` keeps the ids of the sidebar and the "More" sheet apart. -#}
+{% macro section_links(id_prefix) -%}
+{{ nav_entry(admin_nav_overview) }}
+<div class="nav-groups" data-nav-groups{% if not current_group %} data-nav-groups-remember{% endif %}>
+    {%- for group in admin_nav_groups %}
+    {%- set is_open = group.key == open_group_key %}
+    <div class="nav-group" data-nav-group="{{ group.key }}" data-testid="nav-group">
+        <button type="button" class="nav-group-header" id="{{ id_prefix }}-group-{{ group.key }}-header"
+                aria-expanded="{{ 'true' if is_open else 'false' }}" aria-controls="{{ id_prefix }}-group-{{ group.key }}"
+                data-nav-group-toggle="{{ group.key }}">
+            <span data-nav-group-label>{{ group.label }}</span>
+            {%- if group.entries | selectattr("page", "equalto", "pending_clips") | list %}
+            {#- Shown only while the group is closed, so the count of clips to review is never hidden. -#}
+            <span class="nav-group-badge" data-testid="nav-group-badge">{{ pending_clips_badge(pending_clips_count) }}</span>
+            {%- endif %}
+            {{ icon("chevron", size="sm", class="nav-group-chevron") }}
+        </button>
+        {#- No `region` role: with one landmark per group, the landmarks would only add noise. -#}
+        <div class="nav-group-panel" id="{{ id_prefix }}-group-{{ group.key }}"{% if not is_open %} data-collapsed{% endif %}>
+            <div class="nav-group-entries">
+                {%- for entry in group.entries %}
+                {{ nav_entry(entry) }}
+                {%- endfor %}
+            </div>
+        </div>
+    </div>
+    {%- endfor %}
+</div>
 {%- endmacro %}
 
 <div class="mx-auto flex w-full max-w-[1440px] flex-1">
     <aside class="hidden w-64 flex-none border-r border-divider lg:block">
         <nav class="sticky top-[var(--cb-app-bar-height)] flex flex-col gap-1 p-3" aria-label="Admin sections">
             <p class="eyebrow px-3 pt-2 pb-3">Broadcaster workspace</p>
-            {{ section_links() }}
+            {{ section_links("sidebar") }}
         </nav>
     </aside>
 
@@ -69,7 +83,7 @@
 
 {% call dialog("admin-more", "Admin menu", fullscreen=True) %}
 <nav class="flex flex-col gap-1" aria-label="All admin sections">
-    {{ section_links() }}
+    {{ section_links("more") }}
 </nav>
 <div class="border-t border-divider pt-4">
     <p class="eyebrow px-3 pb-2">Account</p>

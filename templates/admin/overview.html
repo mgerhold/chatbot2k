@@ -98,23 +98,29 @@
         </div>
     </section>
 
-    <section class="flex flex-col gap-3" aria-labelledby="sections-heading">
+    {#- The tiles follow the groups and the order of the admin menu (`chatbot2k.admin_navigation`). -#}
+    <section class="flex flex-col gap-4" aria-labelledby="sections-heading">
         <h2 class="text-h2" id="sections-heading">All sections</h2>
-        <ul class="grid gap-3 md:grid-cols-2 xl:grid-cols-3" role="list">
-            {%- for section in sections %}
-            <li>
-                <a class="section-tile" href="{{ request.app.url_path_for(section.route_name) }}" data-testid="section-tile">
-                    <span class="min-w-0 flex-1 truncate">{{ section.label }}</span>
-                    <span class="font-mono text-small text-fg-secondary">
-                        {%- if section.count is not none %}
-                        <span{% if section.page == "pending_clips" %} data-pending-clips-count{% endif %}>{{ section.count }}</span>
-                        {%- endif %} {{ section.unit }}
-                    </span>
-                    {{ icon("chevron", size="sm", class="flex-none -rotate-90 text-fg-secondary") }}
-                </a>
-            </li>
-            {%- endfor %}
-        </ul>
+        {%- for group in section_groups if group.sections %}
+        <section class="flex flex-col gap-2" aria-labelledby="sections-{{ loop.index }}-heading" data-testid="section-group">
+            <h3 class="eyebrow" id="sections-{{ loop.index }}-heading">{{ group.label }}</h3>
+            <ul class="grid gap-3 md:grid-cols-2 xl:grid-cols-3" role="list">
+                {%- for section in group.sections %}
+                <li>
+                    <a class="section-tile" href="{{ request.app.url_path_for(section.route_name) }}" data-testid="section-tile">
+                        <span class="min-w-0 flex-1 truncate">{{ section.label }}</span>
+                        <span class="font-mono text-small text-fg-secondary">
+                            {%- if section.count is not none %}
+                            <span{% if section.page == "pending_clips" %} data-pending-clips-count{% endif %}>{{ section.count }}</span>
+                            {%- endif %} {{ section.unit }}
+                        </span>
+                        {{ icon("chevron", size="sm", class="flex-none -rotate-90 text-fg-secondary") }}
+                    </a>
+                </li>
+                {%- endfor %}
+            </ul>
+        </section>
+        {%- endfor %}
     </section>
 </div>
 

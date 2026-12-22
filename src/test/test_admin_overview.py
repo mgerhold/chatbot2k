@@ -102,38 +102,50 @@ def test_admin_root_shows_the_overview(app_state: _AppState) -> None:
 def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> None:
     response = _make_client(app_state).get("/admin/")
 
+    # The tiles follow the groups and order of the admin menu (`chatbot2k.admin_navigation`).
     tiles = find_all_by_test_id(response.text, "section-tile")
     assert [tile["href"] for tile in tiles] == [
-        "/admin/general-settings",
-        "/admin/constants",
-        "/admin/broadcasts",
-        "/admin/live-notifications",
-        "/admin/discord-channels",
-        "/admin/soundboard",
         "/admin/pending-clips",
+        "/moderation/tts",
+        "/admin/mixer",
+        "/admin/soundboard",
+        "/admin/event-log",
+        "/admin/stage",
+        "/admin/scripts",
+        "/admin/event-actions",
+        "/admin/text-moderation",
         "/admin/entrance-sounds",
         "/admin/automatic-shoutouts",
-        "/admin/event-actions",
-        "/admin/event-log",
-        "/admin/scripts",
-        "/admin/text-moderation",
+        "/admin/broadcasts",
+        "/admin/constants",
+        "/admin/live-notifications",
+        "/admin/discord-channels",
+        "/admin/general-settings",
         "/admin/twitch-channel",
     ]
     all_sections: Final = _visible_text(response.text).split("All sections", 1)[1].strip()
     expected: Final = [
-        "General Settings 10 settings",
-        "Constants 2 constants",
-        "Broadcasts 1 message",
-        "Live Notifications 0 rules",
-        "Discord Channels 0 channels",
-        "Soundboard 3 clips",
+        "Live",
         "Pending Clips 4 pending",
+        "TTS Queue 0 waiting",
+        "Audio Mixer 0 muted",
+        "Soundboard 3 clips",
+        "Event Log 0 events",
+        "Stage 0 layers",
+        "Automation",
+        "Scripts 0 scripts",
+        "Event Actions 0 actions",
+        "Text Moderation 0 terms",
+        "Chat &amp; Viewers",
         "Entrance Sounds 0 sounds",
         "Automatic Shoutouts 0 users",
-        "Event Actions 0 actions",
-        "Event Log 0 events",
-        "Scripts 0 scripts",
-        "Text Moderation 0 terms",
+        "Broadcasts 1 message",
+        "Constants 2 constants",
+        "Discord",
+        "Live Notifications 0 rules",
+        "Discord Channels 0 channels",
+        "Setup",
+        "General Settings 10 settings",
         "Twitch Channel not set up",
     ]
     assert all_sections.startswith(" ".join(expected))
@@ -221,3 +233,46 @@ def test_overview_lists_disabled_scripts_with_their_error(app_state: _AppState) 
 
     assert len(find_all_by_test_id(response.text, "overview-disabled-scripts")) == 1
     assert "greet : Script parsing error: nope" in _visible_text(response.text)
+
+
+def _expanded_groups(html: str) -> list[tuple[str, str]]:
+    """(group key, aria-expanded) of every group header of the admin menus (sidebar first, then the "More" sheet)."""
+    return re.findall(
+        r'aria-expanded="(true|false)" aria-controls="[a-z]+-group-[a-z]+"\s+data-nav-group-toggle="([a-z]+)"', html
+    )
+
+
+def test_the_admin_menu_has_the_groups_in_order_with_the_first_open_on_the_overview(app_state: _AppState) -> None:
+    response = _make_client(app_state).get("/admin/")
+
+    headers: Final = _expanded_groups(response.text)
+    keys: Final = ["live", "automation", "chat", "discord", "setup"]
+    # The sidebar and the "More" sheet each have all groups; only Live is open.
+    assert headers == [("true" if key == "live" else "false", key) for key in keys] * 2
+    # On the overview (no group of its own), the browser restores the group opened last.
+    assert response.text.count("data-nav-groups data-nav-groups-remember") == 2
+    # The TTS queue lives in the moderator area and is linked from the Live group.
+    assert response.text.count('href="/moderation/tts"') >= 2
+
+
+def test_the_admin_menu_opens_the_group_of_the_current_page(app_state: _AppState) -> None:
+    response = _make_client(app_state).get("/admin/constants")
+
+    assert response.status_code == 200
+    headers: Final = _expanded_groups(response.text)
+    assert [key for expanded, key in headers if expanded == "true"] == ["chat", "chat"]
+    assert "data-nav-groups-remember" not in response.text
+    assert response.text.count('href="/admin/constants" aria-current="page"') == 2
+
+
+def test_the_mixer_tile_counts_the_muted_strips(app_state: _AppState) -> None:
+    muted = app_state.database.add_stage_layer("Alerts")
+    app_state.database.add_stage_layer("Music")
+    assert muted.id is not None
+    app_state.database.update_stage_layer(muted.id, is_muted=True)
+
+    response = _make_client(app_state).get("/admin/")
+
+    sections: Final = _visible_text(response.text).split("All sections", 1)[1]
+    assert "Audio Mixer 1 muted" in sections
+    assert "Stage 2 layers" in sections

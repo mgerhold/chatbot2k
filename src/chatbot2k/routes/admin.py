@@ -27,6 +27,7 @@ from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
+from chatbot2k.admin_navigation import ADMIN_NAV_GROUPS
 from chatbot2k.app_state import AppState
 from chatbot2k.broadcasters.utils import render_broadcast_message
 from chatbot2k.builtins import get_timezone_and_locale
@@ -72,6 +73,7 @@ from chatbot2k.types.template_contexts import AdminGeneralSettingsContext
 from chatbot2k.types.template_contexts import AdminLiveNotificationsContext
 from chatbot2k.types.template_contexts import AdminOverviewContext
 from chatbot2k.types.template_contexts import AdminPendingClipsContext
+from chatbot2k.types.template_contexts import AdminSectionGroup
 from chatbot2k.types.template_contexts import AdminSectionSummary
 from chatbot2k.types.template_contexts import AdminSoundboardContext
 from chatbot2k.types.template_contexts import AutomaticShoutout
@@ -156,7 +158,7 @@ _CHANNEL_CONNECTION_SUMMARIES: Final = {
 
 
 def _section_summary(
-    page: AdminDashboardActivePage,
+    page: str,
     label: str,
     route_name: str,
     count: int,
@@ -174,7 +176,27 @@ def _section_summary(
 
 def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> list[AdminSectionSummary]:
     database: Final = app_state.database
+    muted_channels: Final = sum(1 for channel in admin_mixer.mixer_channel_controls(database) if channel.is_muted)
     return [
+        _section_summary(
+            "tts_queue",
+            "TTS Queue",
+            "moderation_tts",
+            admin_reward_scripts.held_texts_count(app_state),
+            "waiting",
+            "waiting",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.MIXER, "Audio Mixer", "admin_mixer", muted_channels, "muted", "muted"
+        ),
+        _section_summary(
+            AdminDashboardActivePage.STAGE,
+            "Stage",
+            "admin_stage",
+            len(database.get_stage_layers()),
+            "layer",
+            "layers",
+        ),
         _section_summary(
             AdminDashboardActivePage.GENERAL_SETTINGS,
             "General Settings",
@@ -289,6 +311,18 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
     ]
 
 
+def _admin_section_groups(app_state: AppState, pending_clips_count: int) -> list[AdminSectionGroup]:
+    """The section tiles of the overview, in the groups and order of the admin menu."""
+    summaries: Final = {summary.page: summary for summary in _admin_section_summaries(app_state, pending_clips_count)}
+    return [
+        AdminSectionGroup(
+            label=group.label,
+            sections=[summaries[entry.page] for entry in group.entries if entry.page in summaries],
+        )
+        for group in ADMIN_NAV_GROUPS
+    ]
+
+
 @router.get("/", name="admin_overview")
 async def admin_overview(
     request: Request,
@@ -300,7 +334,7 @@ async def admin_overview(
     context: Final = AdminOverviewContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.OVERVIEW,
-        sections=_admin_section_summaries(app_state, common_context.pending_clips_count),
+        section_groups=_admin_section_groups(app_state, common_context.pending_clips_count),
         is_soundboard_enabled=app_state.is_soundboard_enabled,
         mixer_channels=admin_mixer.mixer_channel_controls(app_state.database),
         disabled_scripts=[
@@ -1773,7 +1807,7 @@ def _pending_clips_page(
         pending_clips=pending_clips,
         existing_commands=_existing_command_names(app_state),
         layout="moderation/base.html" if for_moderators else "admin/base.html",
-        eyebrow="Moderators / Clip review" if for_moderators else "Broadcaster / Clip review",
+        eyebrow="Moderators / Clip review" if for_moderators else "Broadcaster / Live",
     )
 
     return templates.TemplateResponse(
