@@ -263,3 +263,16 @@ def test_the_admin_menu_opens_the_group_of_the_current_page(app_state: _AppState
     assert [key for expanded, key in headers if expanded == "true"] == ["chat", "chat"]
     assert "data-nav-groups-remember" not in response.text
     assert response.text.count('href="/admin/constants" aria-current="page"') == 2
+
+
+def test_the_mixer_tile_counts_the_muted_strips(app_state: _AppState) -> None:
+    muted = app_state.database.add_stage_layer("Alerts")
+    app_state.database.add_stage_layer("Music")
+    assert muted.id is not None
+    app_state.database.update_stage_layer(muted.id, is_muted=True)
+
+    response = _make_client(app_state).get("/admin/")
+
+    sections: Final = _visible_text(response.text).split("All sections", 1)[1]
+    assert "Audio Mixer 1 muted" in sections
+    assert "Stage 2 layers" in sections
