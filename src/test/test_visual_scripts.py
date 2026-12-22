@@ -1,0 +1,349 @@
+"""Tests for the editor for visual scripting (#436): code → blocks → code gives equivalent code (the same AST, apart
+from line numbers) for everything that has blocks, raw code blocks keep everything else exactly as written, and the
+palette is generated from the typed signatures of the built-in functions."""
+
+import json
+from collections.abc import Iterator
+from typing import Final
+from typing import Optional
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.routes import admin
+from chatbot2k.scripting_engine.lexer import Lexer
+from chatbot2k.scripting_engine.parser import Parser
+from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
+from chatbot2k.types.user_info import UserInfo
+from chatbot2k.visual_scripts.blocks_to_code import blocks_to_code
+from chatbot2k.visual_scripts.code_to_blocks import NotConvertibleError
+from chatbot2k.visual_scripts.code_to_blocks import code_to_blocks
+from chatbot2k.visual_scripts.palette import FUNCTION_BLOCKS
+from chatbot2k.visual_scripts.palette import Json
+from chatbot2k.visual_scripts.palette import block_definitions
+from chatbot2k.visual_scripts.palette import toolbox
+from test.test_script_examples import _EXAMPLES  # type: ignore[reportPrivateUsage]
+
+_RAW_TYPES: Final = {"cb_raw_statement", "cb_raw_expression"}
+
+
+def _ast(source: str) -> object:
+    """The script's AST without line numbers (formatting may change them)."""
+
+    def strip_lines(value: object) -> object:
+        if isinstance(value, dict):
+            return {key: strip_lines(item) for key, item in value.items() if key != "line"}  # type: ignore[reportUnknownVariableType]
+        if isinstance(value, list):
+            return [strip_lines(item) for item in value]  # type: ignore[reportUnknownVariableType]
+        return value
+
+    return strip_lines(Parser("test", Lexer(source).tokenize()).parse().model_dump())
+
+
+def _round_trip(source: str) -> str:
+    generated: Final = blocks_to_code(code_to_blocks(source))
+    assert generated.problems == []
+    return generated.code
+
+
+def _blocks(value: Json) -> Iterator[dict[str, Json]]:
+    """Every block in a workspace (or part of it)."""
+    if isinstance(value, dict):
+        if isinstance(value.get("type"), str) and "kind" not in value:
+            yield value
+        for item in value.values():
+            yield from _blocks(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _blocks(item)
+
+
+def _fields(block: dict[str, Json]) -> dict[str, Json]:
+    fields: Final = block.get("fields")
+    return fields if isinstance(fields, dict) else {}
+
+
+def _block_types(source: str) -> set[str]:
+    return {str(block["type"]) for block in _blocks(code_to_blocks(source))}
+
+
+_SUPPORTED: Final = [
+    pytest.param("LET who = event_user();\nchat.send('Thank you, ' + who + '!');", id="the-new-event-script"),
+    pytest.param("LET x = 1;\nx = x + 2 * 3 - 4 / 5 % 6;\nPRINT x;", id="let-assignment-arithmetic"),
+    pytest.param("LET x = (1 + 2) * (3 - (4 - 5));\nPRINT x;", id="brackets-that-are-needed"),
+    pytest.param("LET x = ((1 + 2)) + (3);\nPRINT x;", id="brackets-that-are-not-needed"),
+    pytest.param("LET x = -1 - -2;\nLET b = not (x < 2) or x >= 3 and x != 4;\nPRINT b;", id="unary-and-logic"),
+    pytest.param(
+        "\n".join(
+            [
+                "LET months = event_field('months');",
+                "IF months == '1' {",
+                "    chat.send('New sub!');",
+                "} ELSE IF months == '12' {",
+                "    tts.say('A whole year, ' + event_user() + '!');",
+                "    tts.say('Danke', 'de');",
+                "} ELSE {",
+                "    chat.send(months + ' months');",
+                "}",
+            ]
+        ),
+        id="if-else-if-else",
+    ),
+    pytest.param("IF true {\n} ELSE {\n}\nPRINT 'x';", id="empty-blocks"),
+    pytest.param("LET s = 'it\\'s a \\\\ and a \\n';\nPRINT s;", id="escapes"),
+    pytest.param("chat_send('flat name');\ntts_say(upper('x'));", id="flat-names-are-kept"),
+    pytest.param(
+        "\n".join(
+            [
+                "LET i = 0;",
+                "WHILE i < 10 {",
+                "    i = i + 1;",
+                "    IF i == 2 {",
+                "        CONTINUE;",
+                "    }",
+                "    IF i > 5 {",
+                "        BREAK;",
+                "    }",
+                "}",
+            ]
+        ),
+        id="while-break-continue",
+    ),
+    pytest.param(
+        "\n".join(
+            [
+                "LET handle = overlay.show('alert', 'Hi');",
+                "LET shown = overlay.wait(handle, 3000);",
+                "overlay.hide(handle);",
+                "sound.play('bell');",
+                "LET n = round(sqrt(pow(2, 3)) + length('abc'));",
+                "PRINT n;",
+            ]
+        ),
+        id="generated-function-blocks",
+    ),
+    pytest.param("IF true { // why\n    PRINT 1; // and\n}", id="comments-after-braces-and-statements"),
+    pytest.param("// first\nPRINT 1;\n// between\nPRINT 2;\n// last", id="comments-between-statements"),
+]
+
+
+@pytest.mark.parametrize("source", _SUPPORTED)
+def test_supported_code_survives_the_round_trip(source: str) -> None:
+    code: Final = _round_trip(source)
+    assert _ast(code) == _ast(source)
+    # The written code is a fixed point: a second round trip doesn't change it.
+    assert _round_trip(code) == code
+
+
+@pytest.mark.parametrize("source", _SUPPORTED)
+def test_supported_code_has_no_raw_code_blocks(source: str) -> None:
+    assert not _block_types(source) & _RAW_TYPES
+
+
+@pytest.mark.parametrize("source", _EXAMPLES)
+def test_every_example_of_the_project_survives_the_round_trip(source: str) -> None:
+    # The README examples, the starting points of new scripts and the benchmark scenarios (with raw code blocks for
+    # what has no blocks).
+    code: Final = _round_trip(source)
+    assert _ast(code) == _ast(source)
+    assert _round_trip(code) == code
+
+
+def test_the_formatting_is_normalised() -> None:
+    source: Final = "LET x=((1+2))*3;IF x>2{PRINT  'big' ;}ELSE IF x<0 {PRINT 'neg';}  // done"
+    assert _round_trip(source) == (
+        "LET x = (1 + 2) * 3;\nIF x > 2 {\n    PRINT 'big';\n} ELSE IF x < 0 {\n    PRINT 'neg';\n}\n// done"
+    )
+
+
+_UNSUPPORTED: Final = [
+    pytest.param(
+        "PERMISSION moderator;\nSTORE count = 0;\nPARAMS name;\nPRINT name;",
+        ["PERMISSION moderator;", "STORE count = 0;", "PARAMS name;"],
+        id="declarations",
+    ),
+    pytest.param("'!greet'('Alice');", ["'!greet'('Alice');"], id="quoted-script-call"),
+    pytest.param("LET x = 'upper'('a') + 'b';\nPRINT x;", ["'upper'('a')"], id="quoted-call-inside-an-expression"),
+    pytest.param("LET n = 3;\nPRINT n > 2 ? 'many' : 'few';", ["n > 2 ? 'many' : 'few'"], id="ternary"),
+    pytest.param("LET l: list<string> = [];\nPRINT l;", ["LET l: list<string> = [];"], id="type-annotation"),
+    pytest.param("LET l = [1, 2, 3];\nPRINT l[0] + 1;", ["[1, 2, 3]", "l[0]"], id="lists-and-subscripts"),
+    pytest.param("LET n = $'4' * 2;\nPRINT #n;", ["$'4'", "#n"], id="conversions"),
+    pytest.param(
+        "LET l = [1, 2];\nLET doubled = for l as x yeet x * 2;\nPRINT doubled;",
+        ["[1, 2]", "for l as x yeet x * 2"],
+        id="list-comprehension",
+    ),
+    pytest.param(
+        "LET x = 1 + // one\n    2;\nPRINT x;", ["LET x = 1 + // one\n    2;"], id="comment-inside-a-statement"
+    ),
+    pytest.param(
+        "IF // why\n  true {\n    PRINT 1;\n}", ["IF // why\n  true {\n    PRINT 1;\n}"], id="comment-in-an-if-header"
+    ),
+    pytest.param("LET x = min(1, 2, 3);\nPRINT x;", ["min(1, 2, 3)"], id="more-arguments-than-the-block-has"),
+    pytest.param("LET f = 'upper';\nPRINT f('a');", ["f('a')"], id="a-variable-called-like-a-function-calls-a-script"),
+]
+
+
+@pytest.mark.parametrize(("source", "verbatim"), _UNSUPPORTED)
+def test_raw_code_blocks_keep_unsupported_code_exactly(source: str, verbatim: list[str]) -> None:
+    raw_code: Final = [
+        str(_fields(block).get("CODE")) for block in _blocks(code_to_blocks(source)) if block["type"] in _RAW_TYPES
+    ]
+    assert raw_code == verbatim
+    code: Final = _round_trip(source)
+    for text in verbatim:
+        assert text in code
+    assert _ast(code) == _ast(source)
+    assert _round_trip(code) == code
+
+
+def test_raw_code_inside_supported_blocks_stays_inside() -> None:
+    source: Final = "IF true {\n    '!a'();\n    LET x = [1][0] + 1;\n}"
+    code: Final = _round_trip(source)
+    assert code == "IF true {\n    '!a'();\n    LET x = [1][0] + 1;\n}"
+
+
+def test_code_that_does_not_compile_cannot_be_opened_as_blocks() -> None:
+    with pytest.raises(NotConvertibleError, match="line 1"):
+        code_to_blocks("LET x = ;")
+    with pytest.raises(NotConvertibleError, match="not defined"):
+        code_to_blocks("PRINT y;")
+
+
+def _arguments(function_name: str) -> str:
+    """Arguments of the right types for the required parameters of a function."""
+    literals: Final = {"string": "'a'", "number": "1", "bool": "true", None: "'a'"}
+    return ", ".join(
+        literals[parameter.type_name]
+        for parameter in FUNCTION_BLOCKS[function_name].parameters
+        if not parameter.optional
+    )
+
+
+@pytest.mark.parametrize("function_name", sorted(BUILTIN_SIGNATURES))
+def test_every_typed_built_in_has_generated_blocks_that_survive_the_round_trip(function_name: str) -> None:
+    function: Final = FUNCTION_BLOCKS[function_name]
+    call: Final = f"{function.written_name}({_arguments(function_name)})"
+    source: Final = f"{call};" if function.result is None else f"{call};\nLET result = {call};\nPRINT result;"
+    types: Final = _block_types(source)
+    assert function.statement_type in types
+    assert (function.value_type in types) == (function.result is not None)
+    assert not types & _RAW_TYPES
+    code: Final = _round_trip(source)
+    assert _ast(code) == _ast(source)
+
+
+def test_the_palette_has_blocks_for_every_typed_built_in() -> None:
+    definitions: Final = [definition for definition in block_definitions() if isinstance(definition, dict)]
+    types: Final = [str(definition["type"]) for definition in definitions]
+    assert len(types) == len(set(types))
+    for function in FUNCTION_BLOCKS.values():
+        assert function.statement_type in types
+        assert (function.value_type in types) == (function.result is not None)
+    overlay_show: Final = next(definition for definition in definitions if definition["type"] == "fn_overlay_show")
+    assert overlay_show["message0"] == "overlay.show template %1 text %2 animation %3 layer %4"
+    assert overlay_show["output"] == "String"
+    chat_send: Final = next(definition for definition in definitions if definition["type"] == "fn_chat_send_stmt")
+    assert chat_send["message0"] == "send to chat %1"
+    # Every block type in the toolbox has a definition (`cb_if` is defined by the frontend).
+    toolbox_types: Final = {str(entry["type"]) for entry in _toolbox_entries(toolbox())}
+    assert toolbox_types - {"cb_if"} <= set(types)
+    # Including the shadow blocks in their inputs.
+    assert {str(block["type"]) for block in _blocks(toolbox())} - {"cb_if"} <= set(types)
+
+
+def _toolbox_entries(value: Json) -> Iterator[dict[str, Json]]:
+    if isinstance(value, dict):
+        if value.get("kind") == "block":
+            yield value
+        for item in value.values():
+            yield from _toolbox_entries(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _toolbox_entries(item)
+
+
+def _workspace(*blocks: dict[str, Json]) -> dict[str, Json]:
+    return {"blocks": {"languageVersion": 0, "blocks": list(blocks)}}
+
+
+def test_blocks_from_the_toolbox_write_code() -> None:
+    # Shadow blocks (the empty texts of the toolbox) count as values; stacks are written from top to bottom.
+    workspace: Final = _workspace(
+        {"type": "cb_print", "y": 200, "inputs": {"VALUE": {"shadow": {"type": "cb_text", "fields": {"TEXT": "b"}}}}},
+        {
+            "type": "fn_chat_send_stmt",
+            "y": 10,
+            "inputs": {"ARG0": {"shadow": {"type": "cb_text", "fields": {"TEXT": "a"}}}},
+        },
+    )
+    assert blocks_to_code(workspace).code == "chat.send('a');\nPRINT 'b';"
+
+
+def test_problems_are_reported() -> None:
+    generated: Final = blocks_to_code(
+        _workspace(
+            {"type": "cb_let", "fields": {"NAME": "1x"}},
+            {"type": "fn_tts_say_stmt", "y": 50},
+            {"type": "cb_number", "y": 100, "fields": {"NUM": 1}},
+            {"type": "no_such_block", "y": 150},
+        )
+    )
+    assert generated.code == "LET 1x = ;\ntts.say();"
+    assert generated.problems == [
+        "'1x' isn't a valid name: use letters, digits and _, starting with a letter.",
+        "A block has an empty slot: drop a value into it.",
+        "'tts.say' needs a value for 'text'.",
+        "A value block that isn't connected to anything was left out.",
+        "Unknown block 'no_such_block' was left out.",
+    ]
+
+
+@pytest.mark.parametrize("workspace", [None, [], {"blocks": 3}, {"blocks": {"blocks": [1, "x", None]}}])
+def test_malformed_workspaces_do_not_crash(workspace: object) -> None:
+    assert blocks_to_code(workspace).code == ""
+
+
+# ------------------------------------------------------------------ routes
+
+
+@pytest.fixture
+def client() -> TestClient:
+    app: Final = FastAPI()
+    app.include_router(admin.router)
+    app.dependency_overrides[get_broadcaster_user] = lambda: UserInfo(id="1", login="streamer", display_name="Streamer")
+    return TestClient(app)
+
+
+def test_the_palette_route(client: TestClient) -> None:
+    response: Final = client.get("/admin/scripts/blocks/palette")
+    assert response.status_code == 200
+    assert response.json()["toolbox"]["kind"] == "categoryToolbox"
+
+
+def test_the_conversion_routes(client: TestClient) -> None:
+    source: Final = "LET who = event_user();\r\nchat.send('Hi ' + who);"
+    blocks: Final = client.post("/admin/scripts/blocks/from-code", data={"source_code": source})
+    assert blocks.status_code == 200
+    code: Final = client.post(
+        "/admin/scripts/blocks/to-code",
+        content=json.dumps(blocks.json()["workspace"]),
+        headers={"Content-Type": "application/json"},
+    )
+    assert code.json() == {"code": "LET who = event_user();\nchat.send('Hi ' + who);", "problems": []}
+
+
+def test_code_with_errors_comes_back_with_the_message(client: TestClient) -> None:
+    response: Final = client.post("/admin/scripts/blocks/from-code", data={"source_code": "PRINT ;"})
+    assert response.status_code == 422
+    error: Final[Optional[str]] = response.json()["error"]
+    assert error is not None and "Expected" in error
+
+
+def test_unreadable_blocks_are_a_bad_request(client: TestClient) -> None:
+    response: Final = client.post(
+        "/admin/scripts/blocks/to-code", content="{", headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 400

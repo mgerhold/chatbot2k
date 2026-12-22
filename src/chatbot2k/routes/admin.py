@@ -58,6 +58,7 @@ from chatbot2k.routes import admin_scripts
 from chatbot2k.routes import admin_stage
 from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import admin_twitch_channel
+from chatbot2k.routes import admin_visual_scripts
 from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
 from chatbot2k.types.clip_placement import MIN_CLIP_HEIGHT
 from chatbot2k.types.clip_placement import MIN_CLIP_WIDTH
@@ -2922,6 +2923,7 @@ router.include_router(admin_stage.router)
 router.include_router(admin_twitch_channel.router)
 router.include_router(admin_reward_scripts.router)
 router.include_router(admin_scripts.router)
+router.include_router(admin_visual_scripts.router)
 router.include_router(admin_text_moderation.router)
 router.include_router(admin_event_log.router)
 router.include_router(admin_discord_channels.router)
