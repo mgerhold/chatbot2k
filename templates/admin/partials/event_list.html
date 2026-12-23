@@ -3,7 +3,26 @@
 {% from "components/buttons.html" import button %}
 {#- The latest Twitch events on the Event Log page, with what the event scripts did with them (#340). Expects `events`
     and `kind_filter` (none: all kinds). Replaced as a whole by the kind filter and by the live reloads. Replay (#343)
-    loads its confirmation into the dialog outside the list (#replay-dialog), which the live reloads leave alone. -#}
+    loads its confirmation into the dialog outside the list (#replay-dialog), which the live reloads leave alone. The
+    runs of replays (#418) follow the first ones, marked with the time of the replay. -#}
+{#- The runs of the event scripts when the event came in, or in a replay (#418). -#}
+{%- macro script_runs(runs, label) %}
+<ul class="flex flex-col gap-1 text-small" aria-label="{{ label }}">
+    {%- for run in runs %}
+    <li class="flex flex-col gap-0.5" data-testid="event-script-run">
+        <span><span class="font-mono">{{ run.script_name }}</span>
+            {%- if run.is_running %} <span class="text-fg-secondary">is running…</span>
+            {%- elif run.error %} <span class="text-danger">failed{% if run.error_line %} in line {{ run.error_line }}{% endif %}</span>
+            {%- else %} <span class="text-fg-secondary">ran</span>{% endif %}</span>
+        {%- if run.error %}
+        <span class="break-words whitespace-pre-line text-danger">{{ run.error }}</span>
+        {%- elif run.output %}
+        <span class="break-words whitespace-pre-line text-fg-secondary">Output: {{ run.output }}</span>
+        {%- endif %}
+    </li>
+    {%- endfor %}
+</ul>
+{%- endmacro %}
 {%- set outcomes = {"skipped (late)": ("Skipped (late)", "warning"), "running": ("Scripts running", None),
                     "ran": ("Scripts ran", "success"), "failed": ("A script failed", "danger")} -%}
 <div id="event-list">
@@ -30,22 +49,17 @@
         <p class="break-words text-fg-secondary">“{{ event.message }}”</p>
         {%- endif %}
         {%- if event.runs %}
-        <ul class="flex flex-col gap-1 text-small" aria-label="Event scripts">
-            {%- for run in event.runs %}
-            <li class="flex flex-col gap-0.5" data-testid="event-script-run">
-                <span><span class="font-mono">{{ run.script_name }}</span>
-                    {%- if run.is_running %} <span class="text-fg-secondary">is running…</span>
-                    {%- elif run.error %} <span class="text-danger">failed{% if run.error_line %} in line {{ run.error_line }}{% endif %}</span>
-                    {%- else %} <span class="text-fg-secondary">ran</span>{% endif %}</span>
-                {%- if run.error %}
-                <span class="break-words whitespace-pre-line text-danger">{{ run.error }}</span>
-                {%- elif run.output %}
-                <span class="break-words whitespace-pre-line text-fg-secondary">Output: {{ run.output }}</span>
-                {%- endif %}
-            </li>
-            {%- endfor %}
-        </ul>
+        {{ script_runs(event.runs, "Event scripts") }}
         {%- endif %}
+        {%- for replay in event.replays %}
+        <div class="flex flex-col gap-1 border-l-2 border-divider pl-3" data-testid="event-replay">
+            <div class="flex flex-wrap items-center gap-2 text-small">
+                {{ pill("Replay", tone="info", icon_name="play") }}
+                <time class="text-fg-secondary" datetime="{{ replay.replayed_at_iso }}">{{ replay.replayed_at }}</time>
+            </div>
+            {{ script_runs(replay.runs, "Event scripts of the replay at " ~ replay.replayed_at) }}
+        </div>
+        {%- endfor %}
     </li>
     {%- endfor %}
 </ul>

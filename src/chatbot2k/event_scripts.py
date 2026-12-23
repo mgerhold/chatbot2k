@@ -11,7 +11,8 @@ Twitch delivers an event again if it isn't sure that it arrived, also after the 
 that was recorded before never run scripts (most of them don't even reach the dispatcher, see
 `MonitoredStreamsManager`), and a delivery of an event the bot missed carries Twitch's time of the event, so it is late.
 Late events are recorded as "skipped (late)"; they can be run again by hand (#343) with `EventScriptHandler.replay`
-(the Replay button of the Event Log), which records the new runs with the event like the first ones.
+(the Replay button of the Event Log), which records the new runs with the event like the first ones, marked with the
+time of the replay (#418).
 """
 
 import asyncio
@@ -141,14 +142,15 @@ class EventScriptHandler:
     def is_late(self, event: TwitchEvent) -> bool:
         return self._now() - event.timestamp > LATE_TOLERANCE
 
-    def start(self, event: TwitchEvent) -> bool:
+    def start(self, event: TwitchEvent, *, replayed_at: Optional[datetime] = None) -> bool:
         """Runs the scripts of the event's kind in the background, whether the event is late or not (e.g. for a replay
-        by hand, #343). The event must be recorded in the event log. Returns whether any script reacts to the event."""
+        by hand, #343, which passes when it started: its runs are marked with it). The event must be recorded in the
+        event log. Returns whether any script reacts to the event."""
         scripts: Final = self._database.get_event_scripts(event.kind.value)
         if not scripts:
             return False
         self._set_outcome(event, EventScriptsOutcome.RUNNING)
-        task: Final = asyncio.create_task(self._run_scripts(event, scripts))
+        task: Final = asyncio.create_task(self._run_scripts(event, scripts, replayed_at=replayed_at))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return True
@@ -171,7 +173,7 @@ class EventScriptHandler:
         except InvalidEventError as e:
             raise ReplayError(f"The event can't be read again: {e}") from e
         logger.info(f"Replaying the Twitch event {message_id} ({record.kind}).")
-        return self.start(event)
+        return self.start(event, replayed_at=self._now())
 
     def live_effects(self, event: TwitchEvent, script_name: str) -> Effects:
         """The real effects (chat messages, TTS) of a run of the script for the event, as the handler's runs get them
@@ -202,11 +204,13 @@ class EventScriptHandler:
             with suppress(asyncio.CancelledError):
                 await asyncio.gather(*self._tasks, return_exceptions=True)
 
-    async def _run_scripts(self, event: TwitchEvent, scripts: list[EventScript]) -> None:
+    async def _run_scripts(
+        self, event: TwitchEvent, scripts: list[EventScript], *, replayed_at: Optional[datetime]
+    ) -> None:
         cheermote_prefixes: Final = await self._get_cheermote_prefixes(event)
         # The scripts run independently (#337): one waiting for its TTS doesn't hold up the others.
         succeeded: Final = await asyncio.gather(
-            *(self._run_script(event, script, cheermote_prefixes) for script in scripts)
+            *(self._run_script(event, script, cheermote_prefixes, replayed_at=replayed_at) for script in scripts)
         )
         self._set_outcome(event, EventScriptsOutcome.RAN if all(succeeded) else EventScriptsOutcome.FAILED)
 
@@ -221,12 +225,19 @@ class EventScriptHandler:
             return DEFAULT_CHEERMOTE_PREFIXES
 
     async def _run_script(
-        self, event: TwitchEvent, event_script: EventScript, cheermote_prefixes: frozenset[str]
+        self,
+        event: TwitchEvent,
+        event_script: EventScript,
+        cheermote_prefixes: frozenset[str],
+        *,
+        replayed_at: Optional[datetime],
     ) -> bool:
         """Runs one script for the event and records how it ended. Returns whether it ran without an error."""
         name: Final = event_script.script.name
         run: Final = self._database.add_event_script_run(
-            TwitchEventScriptRun(message_id=event.message_id, script_name=name, started_at=self._now())
+            TwitchEventScriptRun(
+                message_id=event.message_id, script_name=name, started_at=self._now(), replayed_at=replayed_at
+            )
         )
         self._changes.notify()
         compile_error: Final = event_script.script.compile_error
