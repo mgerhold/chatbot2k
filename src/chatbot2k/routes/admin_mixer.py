@@ -44,6 +44,7 @@ from chatbot2k.mixer import MASTER
 from chatbot2k.mixer import MASTER_ICON
 from chatbot2k.mixer import MASTER_LABEL
 from chatbot2k.mixer import MAX_GROUP_NAME_LENGTH
+from chatbot2k.mixer import MAX_GROUPS
 from chatbot2k.mixer import STRIP_ICONS
 from chatbot2k.mixer import MixerChannelState
 from chatbot2k.mixer import MixerError
@@ -78,6 +79,7 @@ from chatbot2k.types.template_contexts import AdminMixerContext
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import MixerChannelControl
 from chatbot2k.types.template_contexts import MixerGroupRow
+from chatbot2k.types.template_contexts import MixerLayerOutputRow
 from chatbot2k.types.template_contexts import MixerRouteRow
 from chatbot2k.utils.desk_fader import SCALE
 from chatbot2k.utils.desk_fader import db_position
@@ -85,6 +87,7 @@ from chatbot2k.utils.desk_fader import format_db
 from chatbot2k.utils.desk_fader import gain_db
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import close_dialogs
 from chatbot2k.utils.htmx import htmx_error_response
 from chatbot2k.utils.htmx import is_htmx_request
 from chatbot2k.utils.htmx import trigger_toast
@@ -179,15 +182,11 @@ def _require_strip(database: Database, key: str) -> tuple[StripKind, Optional[in
     return kind, number
 
 
-@router.get("", name="admin_mixer")
-async def admin_mixer(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    common_context: Annotated[CommonContext, Depends(get_common_context)],
+def _render_page(
+    request: Request, app_state: AppState, templates: Jinja2Templates, common_context: CommonContext
 ) -> Response:
-    """The mixer page (#392, #435): strips like on a mixing desk, with the master on the right."""
     state: Final = load_mixer_state(app_state.database)
+    group_names: Final = {group.id: group.name for group in state.groups}
     context: Final = AdminMixerContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.MIXER,
@@ -196,10 +195,30 @@ async def admin_mixer(
         routes=mixer_route_rows(state),
         groups=[MixerGroupRow(id=group.id, name=group.name) for group in state.groups],
         layer_choices=[(layer.id, layer.name) for layer in reversed(state.layers)],
+        layer_outputs=[
+            MixerLayerOutputRow(
+                id=layer.id,
+                name=layer.name,
+                group_name=group_names.get(layer.group_id) if layer.group_id is not None else None,
+            )
+            for layer in reversed(state.layers)
+        ],
         strip_icons=list(STRIP_ICONS),
         max_group_name_length=MAX_GROUP_NAME_LENGTH,
+        max_groups=MAX_GROUPS,
     )
     return templates.TemplateResponse(request=request, name="admin/mixer.html", context=context.model_dump())
+
+
+@router.get("", name="admin_mixer")
+async def admin_mixer(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """The mixer page (#392, #435): strips like on a mixing desk, with the master on the right."""
+    return _render_page(request, app_state, templates, common_context)
 
 
 def _mixer_error(request: Request, error: ValueError) -> Response:
@@ -208,11 +227,26 @@ def _mixer_error(request: Request, error: ValueError) -> Response:
     return htmx_error_response(str(error), status_code=422)
 
 
-def _reload_page(request: Request) -> Response:
-    """After adding or deleting a group (the desk gets or loses a strip): the page again."""
+def _updated_page(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    common_context: CommonContext,
+    message: str,
+) -> Response:
+    """After adding, renaming or deleting a group (the desk gets, changes or loses a strip, #456): the page again.
+    htmx takes the desk and the groups card out of it (`hx-select`), so the page updates in place."""
     if not is_htmx_request(request):
         return RedirectResponse(request.url_for("admin_mixer"), status_code=303)
-    return Response(status_code=200, headers={"HX-Refresh": "true"})
+    response: Final = _render_page(request, app_state, templates, common_context)
+    return trigger_toast(close_dialogs(response), Toast(kind=ToastKind.SUCCESS, message=message))
+
+
+def _layer_ids(values: list[str]) -> list[int]:
+    try:
+        return [int(value) for value in values if value.strip()]
+    except ValueError:
+        raise MixerError("Choose layers from the list.") from None
 
 
 # (The routes with fixed paths come before those of a strip: "/groups" isn't a strip.)
@@ -222,13 +256,17 @@ def _reload_page(request: Request) -> Response:
 async def add_mixer_group(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
     name: Annotated[str, Form()] = "",
+    layer_ids: Annotated[Optional[list[str]], Form()] = None,
 ) -> Response:
+    """Adds a group (the plus on the desk, #456); the chosen layers feed it right away."""
     try:
-        await add_group(app_state, name)
+        group: Final = await add_group(app_state, name, _layer_ids(layer_ids or []))
     except MixerError as error:
         return _mixer_error(request, error)
-    return _reload_page(request)
+    return _updated_page(request, app_state, templates, common_context, f"Added the group {group.name}.")
 
 
 @router.post("/groups/{group_id}/rename", name="rename_mixer_group")
@@ -236,13 +274,18 @@ async def rename_mixer_group(
     group_id: int,
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
     name: Annotated[str, Form()] = "",
 ) -> Response:
     try:
-        await rename_group(app_state, group_id, name)
+        state: Final = await rename_group(app_state, group_id, name)
     except MixerError as error:
         return _mixer_error(request, error)
-    return _reload_page(request)
+    group: Final = state.group(group_id)
+    return _updated_page(
+        request, app_state, templates, common_context, f"Renamed the group to {group.name if group else name}."
+    )
 
 
 @router.post("/groups/{group_id}/delete", name="delete_mixer_group")
@@ -250,12 +293,22 @@ async def delete_mixer_group(
     group_id: int,
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
+    """Deletes a group (the X on its strip, #456); the layers that fed it feed the master again."""
+    group: Final = load_mixer_state(app_state.database).group(group_id)
     try:
         await delete_group(app_state, group_id)
     except MixerError as error:
         return _mixer_error(request, error)
-    return _reload_page(request)
+    return _updated_page(
+        request,
+        app_state,
+        templates,
+        common_context,
+        f"Deleted the group {group.name}." if group is not None else "Deleted the group.",
+    )
 
 
 @router.post("/routes/{kind}", name="set_mixer_route")

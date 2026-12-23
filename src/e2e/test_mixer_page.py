@@ -494,3 +494,121 @@ def test_a_layer_can_feed_a_group(page: Page, e2e_state: E2EAppState) -> None:
     expect(output).to_have_value(str(group_id))
     expect(page.locator(f'[data-strip-channel="group-{group_id}"]')).to_be_visible()
     assert_accessible(page)
+
+
+def test_a_group_is_added_on_the_desk_with_its_layers(page: Page, e2e_state: E2EAppState) -> None:
+    page.goto("/admin/mixer")
+    # (Marks this page load: the desk updates in place, without reloading the page.)
+    page.evaluate("window.__sameLoad = true")
+    # The plus doesn't widen the page (only the desk scrolls sideways).
+    assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+
+    page.get_by_role("button", name="Add group").first.click()
+    dialog = page.get_by_role("dialog", name="Add group")
+    expect(dialog).to_be_visible()
+    assert_accessible(page)
+    dialog.get_by_label("Name").fill("Talk")
+    dialog.get_by_label("TTS").check()
+    dialog.get_by_role("button", name="Add group").click()
+
+    expect(dialog).to_be_hidden()
+    group = page.locator('[data-strip-kind="group"]')
+    expect(group).to_have_count(1)
+    # (The new desk is ready: htmx has processed it and its strips are set up.)
+    expect(group).to_have_attribute("data-strip-ready", "")
+    expect(group.locator(".strip-name")).to_have_text("Talk")
+    group_key: Final = group.get_attribute("data-strip-channel")
+    assert group_key is not None
+    group_id: Final = int(group_key.removeprefix("group-"))
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
+    expect(tts).to_have_attribute("data-group-id", str(group_id))
+    expect(tts.get_by_test_id("strip-output")).to_have_value(str(group_id))
+    expect(page.locator(f'[data-strip-channel="{_SOUNDBOARD}"]').get_by_test_id("strip-output")).to_have_value("")
+    # The groups card got it, too.
+    expect(page.get_by_label("Name of the group Talk")).to_have_value("Talk")
+    assert page.evaluate("window.__sameLoad") is True
+    state: Final = load_mixer_state(e2e_state.database)
+    assert [(group.id, group.name) for group in state.groups] == [(group_id, "Talk")]
+    tts_layer: Final = state.layer(2)
+    assert tts_layer is not None
+    assert tts_layer.group_id == group_id
+
+    # The swapped desk works: its fader saves.
+    group.get_by_role("slider", name="Talk volume").focus()
+    page.keyboard.press("ArrowDown")
+    _wait_until(e2e_state, group_key, lambda strip: strip.volume < 1.0)
+
+
+def test_a_group_is_deleted_with_the_x_on_its_strip_after_a_prompt(page: Page, e2e_state: E2EAppState) -> None:
+    group_id: Final = e2e_state.database.add_mixer_group("Talk", icon="queue").id
+    e2e_state.database.update_stage_layer(2, group_id=group_id)
+    page.goto("/admin/mixer")
+    page.evaluate("window.__sameLoad = true")
+    group = page.locator(f'[data-strip-channel="group-{group_id}"]')
+
+    # Cancelled: nothing happens.
+    group.get_by_role("button", name="Delete Talk").click()
+    prompt = page.get_by_role("dialog", name="Delete the group Talk?")
+    expect(prompt).to_be_visible()
+    prompt.get_by_role("button", name="Cancel").click()
+    expect(prompt).to_be_hidden()
+    expect(group).to_have_count(1)
+    assert load_mixer_state(e2e_state.database).groups != ()
+
+    group.get_by_role("button", name="Delete Talk").click()
+    prompt.get_by_role("button", name="Delete group").click()
+
+    expect(group).to_have_count(0)
+    # Its layer goes to the master again.
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
+    expect(tts.get_by_test_id("strip-output")).to_have_value("")
+    expect(tts.get_by_test_id("strip-output").locator("option")).to_have_count(1)
+    expect(page.get_by_test_id("mixer-no-groups")).to_be_visible()
+    assert page.evaluate("window.__sameLoad") is True
+    state: Final = load_mixer_state(e2e_state.database)
+    assert state.groups == ()
+    tts_layer: Final = state.layer(2)
+    assert tts_layer is not None
+    assert tts_layer.group_id is None
+
+
+def test_the_icon_picker_follows_its_strip_when_the_page_scrolls(page: Page) -> None:
+    viewport: Final = page.viewport_size
+    if viewport is None or viewport["width"] < 768:
+        pytest.skip("On phones the icon picker is a bottom sheet.")
+    page.goto("/admin/mixer")
+    # Room to scroll.
+    page.evaluate("document.body.style.paddingBottom = '2000px'")
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
+    button = tts.get_by_role("button", name="Icon of TTS")
+    button.scroll_into_view_if_needed()
+    button.click()
+    picker = page.get_by_role("dialog", name="Icon · TTS")
+    expect(picker).to_be_visible()
+
+    def offset() -> float:
+        picker_box = picker.bounding_box()
+        nameplate_box = tts.locator(".strip-nameplate").bounding_box()
+        assert picker_box is not None
+        assert nameplate_box is not None
+        return picker_box["y"] - nameplate_box["y"]
+
+    def settled_offset() -> float:
+        # The picker is placed in an animation frame: wait until two reads agree.
+        previous = offset()
+        for _ in range(50):
+            page.wait_for_timeout(50)
+            current = offset()
+            if abs(current - previous) < 1:
+                return current
+            previous = current
+        return previous
+
+    before: Final = settled_offset()
+    page.mouse.wheel(0, 60)
+    page.wait_for_function("window.scrollY > 0")
+    assert abs(settled_offset() - before) < 2
+
+    # Scrolled out of view: it closes.
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    expect(picker).to_be_hidden()

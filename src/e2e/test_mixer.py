@@ -274,10 +274,13 @@ def test_the_overlay_follows_the_routing_and_the_groups(page: Page, e2e_state: E
     _wait_for_routed_media(overlay, [("tts", 1.0, None), ("soundboard", 0.5, voices)])
 
     # A group: the layer feeds it, it feeds the master.
-    page.get_by_label("New group").fill("Talk")
-    page.get_by_role("button", name="Add group").click()
+    page.get_by_role("button", name="Add group").first.click()
+    page.get_by_role("dialog", name="Add group").get_by_label("Name").fill("Talk")
+    page.get_by_role("dialog", name="Add group").get_by_role("button", name="Add group").click()
     group_strip = page.locator('[data-strip-kind="group"]')
     expect(group_strip).to_have_count(1)
+    # (The new desk is ready: htmx has processed it and its strips are set up.)
+    expect(group_strip).to_have_attribute("data-strip-ready", "")
     group_key: Final = group_strip.get_attribute("data-strip-channel")
     assert group_key is not None
     page.locator(f'[data-strip-channel="{voices}"]').get_by_test_id("strip-output").select_option(label="Talk")

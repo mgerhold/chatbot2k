@@ -36,6 +36,7 @@ overlay event that plays the sound. To add an effect: add its settings model to 
 """
 
 import re
+from collections.abc import Iterable
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -533,12 +534,25 @@ def _clean_group_name(database: "Database", name: str, *, group_id: Optional[int
     return cleaned
 
 
-async def add_group(app_state: "AppState", name: str) -> MixerState:
-    """Adds a group after the others (at 0 dB, its effects bypassed; no layer feeds it yet)."""
+async def add_group(app_state: "AppState", name: str, layer_ids: Iterable[int] = ()) -> GroupStrip:
+    """Adds a group after the others (at 0 dB, its effects bypassed). The layers `layer_ids` feed it right away (#456),
+    also those that fed another group so far."""
     if len(app_state.database.get_mixer_groups()) >= MAX_GROUPS:
         raise MixerError(f"There can be at most {MAX_GROUPS} groups.")
-    app_state.database.add_mixer_group(_clean_group_name(app_state.database, name), icon=DEFAULT_GROUP_ICON)
-    return await publish_mixer(app_state)
+    cleaned: Final = _clean_group_name(app_state.database, name)
+    existing_layers: Final = {layer.id for layer in load_mixer_state(app_state.database).layers}
+    fed_by: Final = sorted(set(layer_ids))
+    if any(layer_id not in existing_layers for layer_id in fed_by):
+        raise MixerError("One of the chosen layers doesn't exist (any more).")
+    group_id: Final = app_state.database.add_mixer_group(cleaned, icon=DEFAULT_GROUP_ICON).id
+    if group_id is None:
+        raise MixerError("The group couldn't be added.")
+    for layer_id in fed_by:
+        app_state.database.update_stage_layer(layer_id, group_id=group_id)
+    group: Final = (await publish_mixer(app_state)).group(group_id)
+    if group is None:
+        raise MixerError("The group couldn't be added.")
+    return group
 
 
 async def rename_group(app_state: "AppState", group_id: int, name: str) -> MixerState:

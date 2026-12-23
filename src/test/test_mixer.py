@@ -28,6 +28,7 @@ from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.entrance_sounds import EntranceSoundHandler
 from chatbot2k.mixer import MASTER_ICON
+from chatbot2k.mixer import MAX_GROUPS
 from chatbot2k.mixer import MAX_VOLUME
 from chatbot2k.mixer import STRIP_ICONS
 from chatbot2k.mixer import GroupStrip
@@ -482,7 +483,12 @@ def test_groups_can_be_added_renamed_fed_and_deleted(app_state: _AppState) -> No
     queue: Final = app_state.connect_overlay()
 
     response = client.post("/admin/mixer/groups", data={"name": " Effects "}, headers=_HTMX)
-    assert response.headers["HX-Refresh"] == "true"
+    # The page again, for htmx to take the desk and the groups card from (#456): no reload.
+    assert response.status_code == 200
+    assert "HX-Refresh" not in response.headers
+    assert 'id="mixer-desk-area"' in response.text
+    assert _toast(response.headers)["message"] == "Added the group Effects."
+    assert "closeDialogs" in response.headers["HX-Trigger"]
     group = load_mixer_state(app_state.database).groups[0]
     assert (group.name, group.icon) == ("Effects", "queue")
     assert client.post("/admin/mixer/groups", data={"name": "effects"}, headers=_HTMX).status_code == 422
@@ -505,6 +511,85 @@ def test_groups_can_be_added_renamed_fed_and_deleted(app_state: _AppState) -> No
     state = load_mixer_state(app_state.database)
     assert state.groups == ()
     assert state.layers[0].group_id is None
+
+
+def test_a_new_group_can_be_fed_by_chosen_layers_right_away(app_state: _AppState) -> None:
+    alerts: Final = _add_layer(app_state, "Alerts")
+    voices: Final = _add_layer(app_state, "Voices")
+    music: Final = _add_layer(app_state, "Music")
+    other: Final = app_state.database.add_mixer_group("Other", icon="queue")
+    app_state.database.update_stage_layer(music, group_id=other.id)
+    client: Final = _make_client(app_state)
+    queue: Final = app_state.connect_overlay()
+
+    response: Final = client.post(
+        "/admin/mixer/groups",
+        data={"name": "Talk", "layer_ids": [str(alerts), str(music)]},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 200
+    state: Final = load_mixer_state(app_state.database)
+    talk: Final = state.groups[1]
+    assert talk.name == "Talk"
+    assert {layer.id: layer.group_id for layer in state.layers} == {alerts: talk.id, voices: None, music: talk.id}
+    # One update for the overlay.
+    events: Final = _drain(queue)
+    assert len(events) == 1
+    assert isinstance(events[0], MixerEvent)
+    assert events[0].mixer == state
+
+
+@pytest.mark.parametrize("layer_ids", [["99"], ["one"]])
+def test_a_new_group_with_unknown_layers_is_refused(app_state: _AppState, layer_ids: list[str]) -> None:
+    _add_layer(app_state, "Alerts")
+    client: Final = _make_client(app_state)
+
+    response: Final = client.post("/admin/mixer/groups", data={"name": "Talk", "layer_ids": layer_ids}, headers=_HTMX)
+
+    assert response.status_code == 422
+    assert response.headers["HX-Reswap"] == "none"
+    assert load_mixer_state(app_state.database).groups == ()
+
+
+def test_groups_are_added_and_deleted_on_the_desk(app_state: _AppState) -> None:
+    alerts: Final = _add_layer(app_state, "Alerts")
+    group: Final = app_state.database.add_mixer_group("Effects", icon="queue")
+    app_state.database.update_stage_layer(alerts, group_id=group.id)
+
+    response: Final = _make_client(app_state).get("/admin/mixer")
+
+    # The plus between the last strip and the master, and its dialog with the layers to route (and where they go now).
+    assert len(find_all_by_test_id(response.text, "mixer-add-group")) == 1
+    assert response.text.index('data-testid="mixer-add-group"') < response.text.index('class="desk-master"')
+    assert response.text.index(f'data-strip-channel="group-{group.id}"') < response.text.index(
+        'data-testid="mixer-add-group"'
+    )
+    choices: Final = find_all_by_test_id(response.text, "mixer-add-group-layer")
+    assert [choice["value"] for choice in choices] == [str(alerts)]
+    assert "(now feeds Effects)" in response.text
+    # The × on the group's strip opens the prompt.
+    deletes: Final = find_all_by_test_id(response.text, "strip-delete")
+    assert [delete["data-dialog-open"] for delete in deletes] == [f"delete-group-{group.id}"]
+    assert f'id="delete-group-{group.id}"' in response.text
+
+
+def test_the_plus_is_disabled_at_the_most_groups(app_state: _AppState) -> None:
+    for number in range(MAX_GROUPS):
+        app_state.database.add_mixer_group(f"Group {number}", icon="queue")
+
+    response: Final = _make_client(app_state).get("/admin/mixer")
+
+    plus: Final = find_all_by_test_id(response.text, "mixer-add-group")
+    assert len(plus) == 1
+    assert "disabled" in plus[0]
+
+
+def test_a_group_change_without_htmx_goes_back_to_the_page(app_state: _AppState) -> None:
+    response: Final = _make_client(app_state).post("/admin/mixer/groups", data={"name": "Talk"}, follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("/admin/mixer")
 
 
 def test_the_routing_table_sends_a_kind_to_a_layer_or_the_master(app_state: _AppState) -> None:
