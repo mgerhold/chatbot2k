@@ -10,6 +10,7 @@ import htmx from "htmx.org";
 import { initBlocksEditorContent } from "./components/blocks-editor.js";
 import { initBroadcastPreviewContent } from "./components/broadcast-preview.js";
 import { initBusyRequests } from "./components/busy-request.js";
+import { initClearButtons } from "./components/clear-field.js";
 import { initClipPlayerContent, initClipPlayers } from "./components/clip-player.js";
 import { initCommandNameChecks, initCommandNameContent } from "./components/command-name.js";
 import { initConfirmTexts } from "./components/confirm-text.js";
@@ -60,6 +61,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initNavGroups();
     initConfirmTexts();
     initSecretToggles();
+    initClearButtons();
     initCopyButtons();
     initClipPlayers();
     initFileInputs();

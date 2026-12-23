@@ -1,5 +1,5 @@
 {% from "components/buttons.html" import button %}
-{% from "components/forms.html" import text_field, checkbox %}
+{% from "components/forms.html" import text_field, checkbox, radio_group %}
 {% from "components/badges.html" import command_chip %}
 {% from "components/overlays.html" import confirm_dialog %}
 {% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help with context %}
@@ -56,10 +56,12 @@
             <fieldset class="flex flex-col gap-4" data-testid="command-script-test" data-unsaved-ignore>
                 <legend class="mb-2 text-h3">Test</legend>
                 <p class="text-small text-fg-secondary">Run the script, saved or not, as if someone sent the command.
-                    Nothing is sent to the chat, and stored values stay as they are.</p>
+                    Stored values stay as they are.</p>
                 {{ text_field("test_arguments", "Arguments", id="command-script-arguments", optional=True, mono=True,
                               help="Separated by spaces, like in chat. Use quotes for an argument with spaces.",
                               attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
+                {{ radio_group("test_mode", "Where", test_modes, selected="preview",
+                               help="On stream, the answer and chat messages are sent, Discord messages are posted, texts are read out and the overlay shows and plays for real.") }}
                 <div>
                     {{ button("Run (test)", icon="play",
                               attrs={"hx-post": request.app.url_path_for("test_command_script"),

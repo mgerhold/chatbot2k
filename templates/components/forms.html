@@ -21,18 +21,29 @@
 <label class="field-label" for="{{ id }}">{{ label }}{% if optional %} <span class="field-optional">(optional)</span>{% endif %}</label>
 {%- endmacro %}
 
-{#- Single-line input: text, email, number, search, url, … -#}
+{#- Single-line input: text, email, number, search, url, … With `clear_label` (e.g. "No limit"), a button next to the
+    input empties it (clear-field.js), e.g. to switch a limit off without clearing a number input by hand (#468). -#}
 {% macro text_field(name, label, value="", type="text", id=None, help=None, error=None, warning=None, required=False,
-                    optional=False, placeholder=None, disabled=False, mono=False, class="", attrs={}) -%}
+                    optional=False, placeholder=None, disabled=False, mono=False, class="", clear_label=None,
+                    attrs={}) -%}
 {%- set id = id or "field-" ~ name -%}
 <div class="field{% if class %} {{ class }}{% endif %}">
     {{ _label(id, label, optional) }}
-    <input class="input{% if mono %} input-mono{% endif %}" type="{{ type }}" id="{{ id }}" name="{{ name }}"
+    {%- if clear_label %}
+    <div class="flex items-center gap-2">
+    {%- endif %}
+    <input class="input{% if mono %} input-mono{% endif %}{% if clear_label %} min-w-0 flex-1{% endif %}" type="{{ type }}" id="{{ id }}" name="{{ name }}"
            value="{{ value if value is not none else '' }}"
            {%- if placeholder %} placeholder="{{ placeholder }}"{% endif %}
            {%- if required %} required{% endif %}{% if disabled %} disabled{% endif %}
            {%- if error %} aria-invalid="true"{% elif warning %} data-state="warning"{% endif %}
            {{- _describedby(id, help, error, warning) }}{% if attrs %} {{ attrs | xmlattr }}{% endif %}>
+    {%- if clear_label %}
+        <button type="button" class="btn btn-ghost shrink-0" data-clear-target="{{ id }}"
+                aria-label="{{ clear_label }}: {{ label }}"
+                {%- if disabled %} disabled{% endif %}>{{ icon("x", size="sm") }}<span>{{ clear_label }}</span></button>
+    </div>
+    {%- endif %}
     {{ _messages(id, help, error, warning) }}
 </div>
 {%- endmacro %}

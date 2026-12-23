@@ -41,6 +41,7 @@ from chatbot2k.scripting_engine.effects import PreviewEffects
 from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.value import NumberValue
+from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
@@ -324,6 +325,56 @@ def test_a_test_run_reports_problems(client: TestClient) -> None:
     assert "expects 1 arguments" in response.text
 
 
+def test_a_test_run_on_stream_sends_the_messages_and_the_answer(client: TestClient, app_state: _AppState) -> None:
+    """#467: like the event scripts' test runs on stream."""
+    handler: Final = _LiveHandler()
+    client.app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: handler  # type: ignore[attr-defined]
+    _add_command(client, source_code="STORE count = 0; count = count + 1; PRINT 'chat_send'('hi'); PRINT count;")
+
+    response: Final = client.post(
+        "/admin/scripts/command/test",
+        data={
+            "name": "counter",
+            "source_code": "STORE count = 0; count = count + 1; PRINT 'chat_send'('hi'); PRINT count;",
+            "test_mode": "on_stream",
+        },
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 200, response.text
+    assert 'aria-label="What happened"' in response.text
+    # The script's own effects, then the answer (sent with effects of its own, like a real run's answer).
+    (_, script_name, script_effects), (_, _, answer_effects) = handler.effects
+    assert script_name == "!counter (test)"
+    assert script_effects.recorded == [ChatMessageEffect(text="hi")]
+    assert answer_effects.recorded == [ChatMessageEffect(text="1")]
+    entries: Final = find_all_by_test_id(response.text, "fake-redeem-entry")
+    assert [entry["data-kind"] for entry in entries] == ["command", "chat_message", "store_changes", "chat_message"]
+    assert "The script sent a chat message" in response.text
+    assert "The bot answered" in response.text
+    assert DatabasePersistentStore(app_state.database).read_values({StoreKey("counter", "count")}) == {
+        StoreKey("counter", "count"): NumberValue(value=0)
+    }
+
+
+def test_a_test_run_on_stream_needs_the_running_bot(client: TestClient) -> None:
+    client.app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: None  # type: ignore[attr-defined]
+
+    response: Final = client.post(
+        "/admin/scripts/command/test",
+        data={"command": "hello", "source_code": "PRINT 'hi';", "test_mode": "on_stream"},
+        headers=_HTMX,
+    )
+
+    assert "The bot isn&#39;t running, so nothing can happen on stream." in response.text
+
+
+def test_the_command_editor_offers_tests_on_stream(client: TestClient) -> None:
+    response: Final = client.get("/admin/scripts/command/new", headers=_HTMX)
+
+    assert 'name="test_mode" value="on_stream"' in response.text
+
+
 # --- Scripts with Twitch event triggers (#340) ---
 
 _ALERT: Final = "STORE count = 0; count = count + 1; PRINT 'chat_send'('Thanks, ' + 'event_user'() + '!');"
@@ -514,6 +565,11 @@ class _LiveHandler:
     def live_effects(self, event: TwitchEvent, script_name: str) -> Effects:
         effects: Final = PreviewEffects()
         self.effects.append((event.kind.value, script_name, effects))
+        return effects
+
+    def live_effects_for(self, info: TtsRequestInfo) -> Effects:
+        effects: Final = PreviewEffects()
+        self.effects.append((info.user_display_name, info.reward_title, effects))
         return effects
 
 

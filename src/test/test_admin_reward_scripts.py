@@ -162,6 +162,41 @@ def test_the_editor_has_a_fake_redeem_section(client: TestClient) -> None:
     assert section["data-testid"] == "fake-redeem"
     assert 'name="fake_user"' in response.text and 'value="TestViewer"' in response.text
     assert 'hx-post="/admin/reward-scripts/fake-redeem"' in response.text
+    assert 'name="test_mode" value="on_stream"' in response.text
+
+
+def test_each_limit_has_a_no_limit_button(client: TestClient) -> None:
+    """#468: switching a limit off doesn't depend on clearing a number input by hand."""
+    response: Final = client.get("/admin/reward-scripts/new")
+
+    for field_id in ("reward-cooldown", "reward-max-per-stream", "reward-max-per-user", "reward-max-input-length"):
+        assert f'data-clear-target="{field_id}"' in response.text
+
+
+def test_clearing_the_limits_switches_them_off(
+    client: TestClient, database: Database, twitch: FakeTwitchRewardsApi
+) -> None:
+    limits: Final = {"global_cooldown_seconds": "30", "max_per_stream": "10", "max_per_user_per_stream": "2"}
+    response: Final = client.post("/admin/reward-scripts/add", data=_FIELDS | limits, headers=_HTMX)
+    assert response.status_code == 204, response.text
+    reward_script_id: Final = _only_id(database)
+
+    cleared: Final = client.post(
+        f"/admin/reward-scripts/{reward_script_id}/update",
+        data=_FIELDS | dict.fromkeys(limits, ""),
+        headers=_HTMX,
+    )
+
+    assert cleared.status_code == 204, cleared.text
+    settings: Final = twitch.rewards["reward-1"]
+    assert (settings.global_cooldown_seconds, settings.max_per_stream, settings.max_per_user_per_stream) == (
+        None,
+        None,
+        None,
+    )
+    stored: Final = database.get_reward_script(reward_script_id)
+    assert stored is not None
+    assert (stored.global_cooldown_seconds, stored.max_per_stream, stored.max_per_user_per_stream) == (None, None, None)
 
 
 def test_adding_creates_the_reward_hidden_on_twitch(

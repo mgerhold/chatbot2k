@@ -102,8 +102,9 @@ class EventScriptHandler:
         app_state: AppState,
         database: Database,
         event_log: EventLog,
-        # The effects of one script run for an event: chat messages and TTS.
-        make_effects: Callable[[TwitchEvent, str], Effects],
+        # The effects of one script run: chat messages, TTS, Discord and the overlay. The info says where the texts read
+        # out come from (for the moderators' view of the TTS queue).
+        make_effects: Callable[[TtsRequestInfo], Effects],
         call_script: ScriptCaller,
         timeout_seconds: Callable[[], float],
         # How many steps an event script may take (General Settings).
@@ -188,7 +189,12 @@ class EventScriptHandler:
     def live_effects(self, event: TwitchEvent, script_name: str) -> Effects:
         """The real effects (chat messages, TTS) of a run of the script for the event, as the handler's runs get them
         (e.g. for a test run on stream, `chatbot2k.fake_events`)."""
-        return self._make_effects(event, script_name)
+        return self._make_effects(_tts_info(event, script_name))
+
+    def live_effects_for(self, info: TtsRequestInfo) -> Effects:
+        """The bot's real effects for a test run on stream of a chat command or reward script (#467): chat messages are
+        sent to the Twitch chat, like those of event scripts. `info` says where the texts read out come from."""
+        return self._make_effects(info)
 
     async def wait_until_idle(self) -> None:
         """Waits until the started scripts have finished (for tests)."""
@@ -259,7 +265,7 @@ class EventScriptHandler:
                 result = await run_event_script(
                     Script.model_validate_json(event_script.script.script_json),
                     event=event,
-                    effects=self._make_effects(event, name),
+                    effects=self._make_effects(_tts_info(event, name)),
                     persistent_store=DatabasePersistentStore(self._database),
                     call_script=self._call_script,
                     app_state=self._app_state,
@@ -288,22 +294,26 @@ class EventScriptHandler:
             self._changes.notify()
 
 
+def _tts_info(event: TwitchEvent, script_name: str) -> TtsRequestInfo:
+    """For the moderators' view of the TTS queue: who caused the event, and which script reads the text out."""
+    return TtsRequestInfo(
+        redemption_id=event.message_id,
+        user_display_name="Anonymous" if event.user is None else event.user.display_name,
+        reward_title=script_name,
+    )
+
+
 def create_event_script_handler(
     app_state: AppState, *, event_log: EventLog, send_chat_message: Callable[[str], Awaitable[None]]
 ) -> EventScriptHandler:
     """The handler as the bot uses it: real chat messages and TTS."""
 
-    def make_effects(event: TwitchEvent, script_name: str) -> Effects:
+    def make_effects(info: TtsRequestInfo) -> Effects:
         return LiveEffects(
             send_chat_message=send_chat_message,
             tts_player=app_state.tts_player,
             send_discord_message=discord_sender(app_state),
-            # For the moderators' view of the TTS queue: who caused the event, and which script reads the text out.
-            tts_info=TtsRequestInfo(
-                redemption_id=event.message_id,
-                user_display_name="Anonymous" if event.user is None else event.user.display_name,
-                reward_title=script_name,
-            ),
+            tts_info=info,
             stage=LiveStageEffects(app_state),
         )
 

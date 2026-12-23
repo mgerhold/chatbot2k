@@ -7,10 +7,12 @@ the script's stores are keyed by its name.
 
 import asyncio
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 from typing import Optional
 from typing import final
+from uuid import uuid4
 
 import requests
 
@@ -20,12 +22,16 @@ from chatbot2k.command_handlers.loader import make_script_caller
 from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
 from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.database.tables import Script
+from chatbot2k.fake_redeems import FAKE_REDEEM_MAX_WAITING_SECONDS
+from chatbot2k.fake_redeems import ON_STREAM_DETAIL
 from chatbot2k.fake_redeems import EntryKind
+from chatbot2k.fake_redeems import RecordingEffects
 from chatbot2k.fake_redeems import StartingStores
 from chatbot2k.fake_redeems import StoreChange
 from chatbot2k.fake_redeems import TimelineEntry
 from chatbot2k.fake_redeems import Tone
 from chatbot2k.fake_redeems import effect_entry
+from chatbot2k.fake_redeems import live_effect_entry
 from chatbot2k.fake_redeems import store_label
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.scripting_engine.compiler import CompiledScript
@@ -34,12 +40,14 @@ from chatbot2k.scripting_engine.compiler import carry_over_store_values
 from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.effects import PreviewEffects
 from chatbot2k.scripting_engine.effects import PreviewPersistentStore
+from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import ExecutionBudget
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.runner import ScriptTimeoutError
 from chatbot2k.scripting_engine.runner import run_script
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import ScriptPermission
+from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.types.chat_command import split_command_line
 from chatbot2k.utils.regular_expressions import parse_regular_expression
 
@@ -193,10 +201,17 @@ def split_arguments(text: str) -> list[str]:
 
 
 async def run_test(
-    app_state: AppState, *, script_name: Optional[str], form: CommandScriptForm, arguments: list[str]
+    app_state: AppState,
+    *,
+    script_name: Optional[str],
+    form: CommandScriptForm,
+    arguments: list[str],
+    live_effects: Optional[Callable[[TtsRequestInfo], Effects]] = None,
 ) -> list[TimelineEntry] | list[str]:
     """Runs the editor's script (saved or not) as if the command was sent in chat, and returns what would happen, or
-    the problems that keep it from running. Nothing is sent to the chat and stored values don't change."""
+    the problems that keep it from running. Stored values don't change. Without `live_effects`, it is a preview:
+    nothing is sent to the chat. With `live_effects` (the bot's real effects, for where the texts read out come from),
+    it runs on stream (#467): its effects happen for real, and its answer is sent to the chat."""
     name: Final = script_name or form.command.strip().removeprefix("!") or "new"
     kinds: Final = frozenset({TriggerKind.COMMAND}) if script_name is None else _trigger_kinds(app_state, script_name)
     compiled: Final = await compile_command_script(app_state, name, form.source_code, kinds)
@@ -207,7 +222,18 @@ async def run_test(
         if script_name is None
         else carry_over_store_values(app_state.database.get_script_stores(script_name), compiled)
     )
-    effects: Final = PreviewEffects(review_decision=ReviewDecision.ALLOWED, tts_player=app_state.tts_player)
+    command: Final = form.command.strip().removeprefix("!") or name
+    # For the moderators' view of the TTS queue: the broadcaster tests the command.
+    info: Final = TtsRequestInfo(
+        redemption_id=f"test-{uuid4()}",
+        user_display_name=app_state.config.twitch_channel,
+        reward_title=f"!{command} (test)",
+    )
+    effects: Final = (
+        PreviewEffects(review_decision=ReviewDecision.ALLOWED, tts_player=app_state.tts_player)
+        if live_effects is None
+        else RecordingEffects(live_effects(info))
+    )
     persistent_store: Final = PreviewPersistentStore(StartingStores(compiled, stores, app_state))
     environment: Final = ExecutionEnvironment(
         persistent_store=persistent_store,
@@ -215,14 +241,15 @@ async def run_test(
         budget=ExecutionBudget(),
         trigger=TriggerKind.COMMAND,
     )
+    on_stream: Final = live_effects is not None
     timeline: Final[list[TimelineEntry]] = []
-    command: Final = form.command.strip().removeprefix("!") or name
+    permission: Final = _permission_detail(compiled.script.permission)
     timeline.append(
         TimelineEntry(
             EntryKind.COMMAND,
             "Someone sends the command",
             text=" ".join([f"!{command}", *arguments]),
-            detail=_permission_detail(compiled.script.permission),
+            detail=f"A test. {ON_STREAM_DETAIL} {permission}" if on_stream else permission,
         )
     )
     output: Optional[str] = None
@@ -235,13 +262,14 @@ async def run_test(
             call_script=make_script_caller(app_state),
             app_state=app_state,
             timeout_seconds=script_timeout_seconds(app_state.database),
-            max_waiting_seconds=_TEST_MAX_WAITING_SECONDS,
+            # On stream, texts wait in the TTS queue and are read out.
+            max_waiting_seconds=FAKE_REDEEM_MAX_WAITING_SECONDS if on_stream else _TEST_MAX_WAITING_SECONDS,
         )
     except ScriptTimeoutError as e:
         error = f"Timed out: {e}"
     except Exception as e:
         error = str(e)
-    timeline.extend(effect_entry(effect) for effect in effects.recorded)
+    timeline.extend(live_effect_entry(effect) if on_stream else effect_entry(effect) for effect in effects.recorded)
     changes: Final = persistent_store.changes()
     if changes:
         timeline.append(
@@ -260,7 +288,20 @@ async def run_test(
             )
         )
     if error is not None:
-        timeline.append(TimelineEntry(EntryKind.ERROR, "The script failed", text=error, tone=Tone.DANGER))
+        timeline.append(
+            TimelineEntry(
+                EntryKind.ERROR,
+                "The script failed",
+                text=error,
+                detail="Not sent to the chat in this test." if on_stream else None,
+                tone=Tone.DANGER,
+            )
+        )
+    elif output is not None and live_effects is not None:
+        # Like the answer of a real run (`ScriptCommandHandler`); separate from the script's own messages, which have a
+        # limit per run.
+        await live_effects(info).send_chat_message(output)
+        timeline.append(TimelineEntry(EntryKind.CHAT_MESSAGE, "The bot answered", text=output, tone=Tone.SUCCESS))
     elif output is not None:
         timeline.append(TimelineEntry(EntryKind.CHAT_MESSAGE, "The bot answers", text=output, tone=Tone.SUCCESS))
     else:

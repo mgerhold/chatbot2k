@@ -30,6 +30,8 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.event_scripts import EventScriptHandler
+from chatbot2k.fake_events import FakeEventMode
 from chatbot2k.fake_redeems import MAX_FAKE_USER_LENGTH
 from chatbot2k.fake_redeems import FakeRedeem
 from chatbot2k.fake_redeems import FakeRedeemBusyError
@@ -49,6 +51,9 @@ from chatbot2k.reward_scripts import RewardScriptsOverview
 from chatbot2k.reward_scripts import SaveError
 from chatbot2k.reward_scripts import keep_store_values
 from chatbot2k.reward_scripts import validate_text_checks
+from chatbot2k.routes.admin_event_log import get_event_script_handler
+from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
+from chatbot2k.routes.script_editor_page import TEST_MODES
 from chatbot2k.routes.script_editor_page import form_blocks_layout
 from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
@@ -231,6 +236,7 @@ def _editor_context(
         "max_input_length": MAX_INPUT_LENGTH,
         "default_fake_user": DEFAULT_FAKE_USER,
         "max_fake_user_length": MAX_FAKE_USER_LENGTH,
+        "test_modes": TEST_MODES,
         "review_decisions": [
             (ReviewDecision.ALLOWED.value, "Allows the text"),
             (ReviewDecision.REFUSED.value, "Refuses the text"),
@@ -480,6 +486,7 @@ async def fake_redeem_reward_script(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    handler: Annotated[Optional[EventScriptHandler], Depends(get_event_script_handler)],
     reward_script_id: _Text = "",
     title: _Title = "",
     cost: _Text = "",
@@ -492,14 +499,21 @@ async def fake_redeem_reward_script(
     fake_user: _Text = "",
     fake_text: _Text = "",
     fake_review: _Text = "",
+    test_mode: _Text = "",
 ) -> Response:
-    """Runs the editor's script (saved or not) for a fake redeem and shows what would happen (#302)."""
+    """Runs the editor's script (saved or not) for a fake redeem (#302): as a preview that shows what would happen, or
+    on stream with the script's effects for real (#467). Twitch isn't involved either way."""
+    on_stream: Final = test_mode == FakeEventMode.ON_STREAM
 
     def result(*, timeline: Optional[list[TimelineEntry]] = None, errors: Optional[list[str]] = None) -> Response:
         return templates.TemplateResponse(
             request=request,
             name="admin/partials/fake_redeem_result.html",
-            context={"timeline": timeline or [], "errors": errors or []},
+            context={
+                "timeline": timeline or [],
+                "errors": errors or [],
+                "timeline_label": "What happened" if on_stream else "What would happen",
+            },
         )
 
     form: Final = RewardScriptForm(
@@ -537,6 +551,8 @@ async def fake_redeem_reward_script(
     )
     if isinstance(compiled, CompileError):
         errors.extend(f"Script: {message}" for message in compiled.messages)
+    if on_stream and handler is None:
+        errors.append(ON_STREAM_NEEDS_THE_BOT)
     if errors or isinstance(compiled, CompileError) or not isinstance(checks, TextChecks):
         return result(errors=errors)
     try:
@@ -551,6 +567,7 @@ async def fake_redeem_reward_script(
             cost=int(form.cost) if form.cost.strip().isdigit() else 0,
             twitch_reward_id=None if reward_script is None else reward_script.twitch_reward_id,
             redeem=FakeRedeem(user_display_name=user, user_input=text, review_decision=review_decision),
+            live_effects=handler.live_effects_for if on_stream and handler is not None else None,
         )
     except FakeRedeemBusyError as e:
         return result(errors=[str(e)])

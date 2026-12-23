@@ -1,6 +1,6 @@
 {% from "components/buttons.html" import button %}
 {% from "components/feedback.html" import alert %}
-{% from "components/forms.html" import text_field, textarea_field, checkbox, select_field %}
+{% from "components/forms.html" import text_field, textarea_field, checkbox, select_field, radio_group %}
 {% from "components/overlays.html" import confirm_dialog %}
 {% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help with context %}
 {#- The reward script editor on its page (#436, admin/script_editor.html): adding (`reward_script_id` is none) or
@@ -53,18 +53,20 @@
 
             <fieldset class="flex flex-col gap-4">
                 <legend class="mb-2 text-h3">Limits</legend>
-                <p class="text-small text-fg-secondary">Leave a field empty for no limit.</p>
+                <p class="text-small text-fg-secondary">An empty field means no limit: “No limit” empties it.
+                    Saving switches the limit off on Twitch too.</p>
                 <div class="grid gap-4 sm:grid-cols-3 lg:grid-cols-1">
                     {{ text_field("global_cooldown_seconds", "Cooldown", value=form.global_cooldown_seconds,
                                   id="reward-cooldown", type="number", help="Seconds between redemptions",
-                                  error=errors.get("global_cooldown_seconds"),
+                                  error=errors.get("global_cooldown_seconds"), clear_label="No limit",
                                   attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
                     {{ text_field("max_per_stream", "Per stream", value=form.max_per_stream, id="reward-max-per-stream",
                                   type="number", help="Redemptions per stream", error=errors.get("max_per_stream"),
+                                  clear_label="No limit",
                                   attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
                     {{ text_field("max_per_user_per_stream", "Per viewer", value=form.max_per_user_per_stream,
                                   id="reward-max-per-user", type="number", help="Redemptions per viewer and stream",
-                                  error=errors.get("max_per_user_per_stream"),
+                                  error=errors.get("max_per_user_per_stream"), clear_label="No limit",
                                   attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
                 </div>
             </fieldset>
@@ -82,8 +84,8 @@
                 <div class="sm:max-w-xs">
                     {{ text_field("max_input_length", "Maximum length", value=form.max_input_length,
                                   id="reward-max-input-length", type="number", optional=True,
-                                  help="Longer texts are refunded. Leave empty for no limit.",
-                                  error=errors.get("max_input_length"),
+                                  help="Longer texts are refunded. Empty: no limit.",
+                                  error=errors.get("max_input_length"), clear_label="No limit",
                                   attrs={"min": "1", "max": max_input_length, "inputmode": "numeric", "autocomplete": "off"}) }}
                 </div>
             </fieldset>
@@ -104,8 +106,8 @@
             <fieldset class="flex flex-col gap-4" data-testid="fake-redeem" data-unsaved-ignore>
                 <legend class="mb-2 text-h3">Test</legend>
                 <p class="text-small text-fg-secondary">Redeem the reward with the script above, saved or not. Nothing
-                    happens on stream or on Twitch: texts are only synthesized for you to listen to, and stored values
-                    stay as they are.</p>
+                    happens on Twitch: there is no real redemption to fulfill or refund, and no moderator is asked.
+                    Stored values stay as they are.</p>
                 {%- if editing %}<input type="hidden" name="reward_script_id" value="{{ reward_script_id }}">{% endif %}
                 <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
                     {{ text_field("fake_user", "Viewer", value=default_fake_user, id="fake-user",
@@ -115,6 +117,8 @@
                 </div>
                 {{ textarea_field("fake_text", "Viewer's text", id="fake-text", rows=2,
                                   help="Only used if viewers enter a text.", attrs={"autocomplete": "off"}) }}
+                {{ radio_group("test_mode", "Where", test_modes, selected="preview",
+                               help="In a preview, texts are only synthesized for you to listen to. On stream, chat messages are sent, Discord messages are posted, texts are read out and the overlay shows and plays for real, e.g. to check a TTS reward in OBS.") }}
                 <div>
                     {{ button("Redeem (test)", icon="play",
                               attrs={"hx-post": request.app.url_path_for("fake_redeem_reward_script"),
