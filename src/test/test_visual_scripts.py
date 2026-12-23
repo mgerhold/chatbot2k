@@ -499,16 +499,41 @@ def test_the_palette_has_blocks_for_every_typed_built_in() -> None:
     for function in FUNCTION_BLOCKS.values():
         assert function.statement_type in types
         assert (function.value_type in types) == (function.result is not None)
-    overlay_show: Final = next(definition for definition in definitions if definition["type"] == "fn_overlay_show")
-    assert overlay_show["message0"] == "overlay.show template %1 text %2 animation %3 layer %4"
-    assert overlay_show["output"] == "String"
-    chat_send: Final = next(definition for definition in definitions if definition["type"] == "fn_chat_send_stmt")
-    assert chat_send["message0"] == "send to chat %1"
+    by_type: Final = {str(definition["type"]): definition for definition in definitions}
+    # The blocks read like their code (#466): the name as written, the parameters, and `;` on statements.
+    assert _label(by_type["fn_overlay_show"]) == "overlay.show( template □ , text □ , animation □ , layer □ )"
+    assert by_type["fn_overlay_show"]["output"] == "String"
+    assert _label(by_type["fn_chat_send_stmt"]) == "chat.send( text □ );"
+    assert _label(by_type["fn_tts_say"]) == "tts.say( text □ , language □ )"
+    assert _label(by_type["fn_tts_say_stmt"]) == "tts.say( text □ , language □ );"
+    assert _label(by_type["fn_redeem_user"]) == "redeem.user()"
+    assert _label(by_type["fn_redeem_fulfill_stmt"]) == "redeem.fulfill();"
+    assert _label(by_type["fn_event_field"]) == "event_field( name □ )"
+    assert _label(by_type["fn_min"]) == "min( numbers □ )"
     # Every block type in the toolbox has a definition (`cb_if` is defined by the frontend).
     toolbox_types: Final = {str(entry["type"]) for entry in _toolbox_entries(toolbox())}
     assert toolbox_types - {"cb_if"} <= set(types)
     # Including the shadow blocks in their inputs.
     assert {str(block["type"]) for block in _blocks(toolbox())} - {"cb_if"} <= set(types)
+
+
+def _label(definition: dict[str, Json]) -> str:
+    """The text of a block as it is shown, with "□" for its value inputs."""
+    arguments: Final = definition.get("args0")
+    assert isinstance(arguments, list)
+
+    def argument(match: re.Match[str]) -> str:
+        value = arguments[int(match.group(1)) - 1]
+        assert isinstance(value, dict)
+        match value["type"]:
+            case "field_label":
+                return str(value["text"])
+            case "input_value":
+                return "□"
+            case _:
+                return ""
+
+    return re.sub(r"%(\d+)", argument, str(definition["message0"])).strip()
 
 
 def test_every_block_has_help_and_shows_its_types() -> None:
@@ -572,6 +597,22 @@ def test_the_toolbox_only_offers_the_functions_the_trigger_allows(
     assert not hidden & names
     # Without a trigger, everything.
     assert offered | hidden <= _function_names(None)
+
+
+@pytest.mark.parametrize("trigger", [None, *TriggerKind])
+def test_every_category_has_its_name_on_top(trigger: Optional[TriggerKind]) -> None:
+    contents: Final = toolbox(trigger)["contents"]
+    assert isinstance(contents, list)
+    names: Final[list[str]] = []
+    for category in contents:
+        assert isinstance(category, dict) and isinstance(category["contents"], list)
+        names.append(str(category["name"]))
+        heading = category["contents"][0]
+        assert heading == {"kind": "label", "text": category["name"], "web-class": "blocks-flyout-heading"}
+        assert all(isinstance(entry, dict) and entry["kind"] == "block" for entry in category["contents"][1:])
+    # #466: the functions without a namespace (and the calls of other scripts) are the "Utilities".
+    assert "Utilities" in names
+    assert "Functions" not in names
 
 
 def test_the_palette_route_filters_by_trigger(client: TestClient) -> None:
