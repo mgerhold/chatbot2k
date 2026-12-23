@@ -324,9 +324,30 @@ class E2EAppState:
 
     @is_soundboard_enabled.setter
     def is_soundboard_enabled(self, value: bool) -> None:
+        """Set by the routes (on the server's thread) and by the tests (on the test thread, as a chat command would)."""
         self._is_soundboard_enabled = value
-        for queue in self.soundboard_state_event_queues.values():
-            queue.put_nowait(SoundboardStateEvent(is_enabled=value))
+        event: Final = SoundboardStateEvent(is_enabled=value)
+
+        def _send() -> None:
+            for queue in self.soundboard_state_event_queues.values():
+                queue.put_nowait(event)
+
+        try:
+            on_server_thread = asyncio.get_running_loop() is self.server_loop
+        except RuntimeError:
+            on_server_thread = False
+        if on_server_thread or self.server_loop is None:
+            _send()
+        else:
+            # `asyncio.Queue` isn't thread-safe: a put from another thread wouldn't wake up the waiting stream.
+            self.server_loop.call_soon_threadsafe(_send)
+
+    def wait_for_soundboard_listener(self) -> None:
+        """Waits until a page listens to `/soundboard/events`: a change made before that wouldn't reach the page."""
+        deadline: Final = time.monotonic() + 5
+        while not self.soundboard_state_event_queues:
+            assert time.monotonic() < deadline, "No page connected to /soundboard/events"
+            time.sleep(0.05)
 
     @property
     def command_handlers(self) -> list[object]:
