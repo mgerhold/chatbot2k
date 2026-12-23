@@ -889,6 +889,8 @@ class AdminStageContext(AdminContext):
 
     # The overlay's full URL with its key (only the broadcaster sees it).
     overlay_url: str
+    # The same with the key masked: shown until "Reveal" is pressed (#430).
+    masked_overlay_url: str
     # The preview's (relative) URL.
     preview_url: str
     overlay_status: StageOverlayStatusView

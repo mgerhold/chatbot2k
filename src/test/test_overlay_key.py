@@ -166,6 +166,8 @@ def test_a_new_key_replaces_the_old_one_and_disconnects_the_overlays(app_state: 
     assert not is_overlay_key_valid(app_state.database, old_key)
     assert f"/overlay?key={new_key}" in response.text
     assert old_key not in response.text
+    # The new URL is masked, too (#430).
+    assert 'value="https://bot.example/overlay?key=' + "\u2022" * 12 + '"' in response.text
     assert "New overlay key" in response.headers["HX-Trigger"]
     assert queue.get_nowait() == OverlayReconnectEvent()
     assert _make_client(app_state).get(f"/overlay?key={old_key}").status_code == 403

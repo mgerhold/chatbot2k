@@ -294,7 +294,10 @@ def test_the_stage_page_shows_the_overlay_url_with_its_key_and_the_layers(app_st
     key: Final = app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.OVERLAY_KEY)
     assert key
     url_field: Final = find_all_by_test_id(response.text, "overlay-url")[0]
-    assert url_field.get("value") == f"https://bot.example/overlay?key={key}"
+    # Masked until "Reveal" is pressed (#430): the full URL is only in the attribute that Copy and Reveal use.
+    assert url_field.get("value") == "https://bot.example/overlay?key=" + "\u2022" * 12
+    assert key not in str(url_field.get("value"))
+    assert url_field.get("data-secret-value") == f"https://bot.example/overlay?key={key}"
     preview: Final = find_all_by_test_id(response.text, "stage-preview")[0]
     assert preview.get("src") == f"/overlay?key={key}&preview=1"
     # The top layer first.

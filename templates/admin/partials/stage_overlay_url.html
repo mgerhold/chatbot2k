@@ -1,4 +1,5 @@
 {% from "components/buttons.html" import button %}
+{% from "components/icons.html" import icon %}
 {% from "components/overlays.html" import confirm_dialog %}
 {#- The overlay URL with its secret key and the OBS setup (#346), at the bottom of the Stage page (#433: it's needed once,
     for the setup). Replaced as a whole when the key changes, and then the preview (with the new key) out of band. The
@@ -11,9 +12,23 @@
     </div>
     <div class="field">
         <label for="overlay-url">Overlay URL</label>
+        {#- Masked until "Reveal" is pressed (#430), also after a new key: the full URL is only in an attribute, which
+            Copy uses, so it doesn't show while streaming or sharing the screen. Both labels of the toggle take the
+            same space, so nothing moves when it's pressed. -#}
         <div class="flex gap-2">
-            <input class="input font-mono text-small" id="overlay-url" type="text" readonly value="{{ overlay_url }}"
-                   autocomplete="off" spellcheck="false" data-testid="overlay-url">
+            <input class="input min-w-0 font-mono text-small" id="overlay-url" type="text" readonly
+                   value="{{ masked_overlay_url }}" data-secret-value="{{ overlay_url }}"
+                   data-masked-value="{{ masked_overlay_url }}" autocomplete="off" spellcheck="false"
+                   data-testid="overlay-url">
+            <button type="button" class="btn btn-secondary" data-secret-toggle="overlay-url" aria-controls="overlay-url"
+                    data-testid="reveal-overlay-url">
+                <span class="grid">
+                    <span class="col-start-1 row-start-1 inline-flex items-center gap-2" data-secret-label="reveal">
+                        {{- icon("eye") }}<span>Reveal</span></span>
+                    <span class="invisible col-start-1 row-start-1 inline-flex items-center gap-2" data-secret-label="hide">
+                        {{- icon("eye-off") }}<span>Hide</span></span>
+                </span>
+            </button>
             {{ button("Copy", icon="link", attrs={"data-copy-target": "overlay-url", "data-testid": "copy-overlay-url"}) }}
         </div>
     </div>
