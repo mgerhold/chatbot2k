@@ -514,6 +514,8 @@ def test_a_group_is_added_on_the_desk_with_its_layers(page: Page, e2e_state: E2E
     expect(dialog).to_be_hidden()
     group = page.locator('[data-strip-kind="group"]')
     expect(group).to_have_count(1)
+    # (The new desk is ready: htmx has processed it and its strips are set up.)
+    expect(group).to_have_attribute("data-strip-ready", "")
     expect(group.locator(".strip-name")).to_have_text("Talk")
     group_key: Final = group.get_attribute("data-strip-channel")
     assert group_key is not None
