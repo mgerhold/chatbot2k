@@ -593,11 +593,21 @@ def test_the_icon_picker_follows_its_strip_when_the_page_scrolls(page: Page) -> 
         assert nameplate_box is not None
         return picker_box["y"] - nameplate_box["y"]
 
-    before: Final = offset()
+    def settled_offset() -> float:
+        # The picker is placed in an animation frame: wait until two reads agree.
+        previous = offset()
+        for _ in range(50):
+            page.wait_for_timeout(50)
+            current = offset()
+            if abs(current - previous) < 1:
+                return current
+            previous = current
+        return previous
+
+    before: Final = settled_offset()
     page.mouse.wheel(0, 60)
     page.wait_for_function("window.scrollY > 0")
-    page.wait_for_timeout(100)
-    assert abs(offset() - before) < 2
+    assert abs(settled_offset() - before) < 2
 
     # Scrolled out of view: it closes.
     page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
