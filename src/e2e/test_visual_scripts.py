@@ -4,6 +4,7 @@ screens there is only the code field."""
 
 import os
 import re
+import time
 from typing import Final
 from typing import Optional
 
@@ -415,3 +416,73 @@ def test_the_blocks_open_where_they_were_left(page: Page, viewport: Viewport, da
     editor.get_by_role("tab", name="Blocks").click()
     expect(top_blocks).to_have_count(1)
     expect(canvas.locator(".blocklyCollapsed")).to_have_count(0)
+
+
+def test_names_and_event_fields_are_chosen_from_lists(page: Page, viewport: Viewport) -> None:
+    if viewport.is_mobile:
+        return
+    page.goto("/admin/scripts/event/new")
+    editor = page.get_by_test_id("event-script-editor")
+    editor.get_by_label("Cheers").check()
+    code = editor.get_by_label("Script", exact=True)
+    code.fill("LET total = 1;\nLET bits = event_field('bits');\nPRINT total;")
+    editor.get_by_role("tab", name="Blocks").click()
+    canvas = editor.get_by_test_id("blocks-workspace").locator(".blocklyBlockCanvas")
+    menu = page.locator(".blocklyDropDownDiv")
+
+    # The variables the script defines.
+    dropdowns = canvas.locator(".blocklyDropdownText")
+    dropdowns.filter(has_text="total").click()
+    expect(menu.get_by_role("option")).to_have_text(["bits", "total"])
+    menu.get_by_role("option", name="bits").click()
+    # The fields of the chosen events (cheers): no raiders.
+    dropdowns.filter(has_text="bits").first.click()
+    options = menu.get_by_role("option")
+    expect(options.filter(has_text=re.compile(r"^message$"))).to_have_count(1)
+    expect(options.filter(has_text=re.compile(r"^viewers$"))).to_have_count(0)
+    menu.get_by_role("option", name="message", exact=True).click()
+
+    editor.get_by_role("tab", name="Code").click()
+    expect(code).to_have_value("LET total = 1;\nLET bits = event_field('message');\nPRINT bits;")
+
+
+def test_the_blocks_follow_the_light_theme(page: Page, viewport: Viewport) -> None:
+    if viewport.is_mobile:
+        return
+    workspace = _open_blocks(page, "LET who = event_user();")
+    let_block = workspace.locator(".blocklyBlockCanvas .blocklyPath").first
+    expect(let_block).to_have_attribute("fill", "#f7ce8b")
+    page.evaluate("document.documentElement.dataset.theme = 'light'")
+    expect(let_block).to_have_attribute("fill", "#efbb66")
+    if _SCREENSHOTS:
+        page.screenshot(path=f"{_SCREENSHOTS}/blocks-editor-light.png")
+
+
+def test_large_scripts_open_quickly(page: Page, viewport: Viewport) -> None:
+    if viewport.is_mobile:
+        return
+    statements = [
+        f"LET v{index} = event_field('bits') + '{index}';\n"
+        + f"IF v{index} == 'x' {{\n    chat.send('Hi ' + v{index});\n}} ELSE {{\n    PRINT [1, 2, 3][0] * {index};\n}}"
+        for index in range(150)
+    ]
+    source = "\n".join(statements)
+    page.goto("/admin/scripts/event/new")
+    editor = page.get_by_test_id("event-script-editor")
+    code = editor.get_by_label("Script", exact=True)
+    code.fill(source)
+    started = time.monotonic()
+    editor.get_by_role("tab", name="Blocks").click()
+    canvas = editor.get_by_test_id("blocks-workspace").locator(".blocklyBlockCanvas")
+    expect(canvas.get_by_text("send to chat", exact=True)).to_have_count(150, timeout=15_000)
+    opened = time.monotonic() - started
+    # About 2 s locally (most of it Blockly rendering some 2000 blocks); the limit leaves room for slower machines.
+    assert opened < 8, f"Opening {len(source.splitlines())} lines as blocks took {opened:.1f} s."
+    # A change of the blocks writes the code back.
+    canvas.get_by_text("Hi ", exact=True).first.click()
+    field_editor = page.locator(".blocklyHtmlInput")
+    field_editor.fill("Hello ")
+    field_editor.press("Enter")
+    expect(code).to_have_value(
+        re.compile(r"^LET v0 = event_field\('bits'\) \+ '0';\nIF v0 == 'x' \{\n    chat\.send\('Hello ' \+ v0\);")
+    )

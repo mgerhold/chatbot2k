@@ -14,6 +14,7 @@ from typing import Final
 from typing import Optional
 from typing import final
 
+from chatbot2k.scripting_engine.event_data import EVENT_FIELDS
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_DESCRIPTIONS
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
@@ -24,6 +25,7 @@ from chatbot2k.scripting_engine.types.data_types import BoolType
 from chatbot2k.scripting_engine.types.data_types import DataType
 from chatbot2k.scripting_engine.types.data_types import NumberType
 from chatbot2k.scripting_engine.types.data_types import StringType
+from chatbot2k.twitch_events.models import TwitchEventKind
 
 type Json = dict[str, Json] | list[Json] | str | int | float | bool | None
 
@@ -301,6 +303,9 @@ def _statement(definition: dict[str, Json]) -> dict[str, Json]:
     return {**definition, "previousStatement": None, "nextStatement": None}
 
 
+# The name of a variable that a block uses: a dropdown of the names the script defines (frontend/blocks_editor.js).
+_VARIABLE_FIELD: Final[dict[str, Json]] = {"type": "field_cb_variable", "name": "NAME", "text": "name"}
+
 _FIXED_BLOCKS: Final[list[dict[str, Json]]] = [
     _statement(
         {
@@ -320,7 +325,7 @@ _FIXED_BLOCKS: Final[list[dict[str, Json]]] = [
             "type": "cb_assign",
             "message0": "set %1 = %2",
             "args0": [
-                {"type": "field_input", "name": "NAME", "text": "name"},
+                _VARIABLE_FIELD,
                 {"type": "input_value", "name": "VALUE"},
             ],
             "inputsInline": True,
@@ -394,6 +399,15 @@ _FIXED_BLOCKS: Final[list[dict[str, Json]]] = [
         "tooltip": "A text (string).",
     },
     {
+        "type": "cb_event_field_name",
+        "message0": "‘%1’",
+        "args0": [{"type": "field_cb_event_field", "name": "FIELD", "text": "user"}],
+        "output": "String",
+        "style": "event_blocks",
+        "tooltip": "The name of a field of the event, for 'event_field'(name). The list offers the fields of the "
+        + "script's events.",
+    },
+    {
         "type": "cb_bool",
         "message0": "%1",
         "args0": [{"type": "field_dropdown", "name": "BOOL", "options": [["true", "TRUE"], ["false", "FALSE"]]}],
@@ -404,7 +418,7 @@ _FIXED_BLOCKS: Final[list[dict[str, Json]]] = [
     {
         "type": "cb_variable",
         "message0": "%1",
-        "args0": [{"type": "field_input", "name": "NAME", "text": "name"}],
+        "args0": [_VARIABLE_FIELD],
         "output": None,
         "style": "variable_blocks",
         "tooltip": "The value of a variable, parameter or store.",
@@ -738,6 +752,7 @@ _FIXED_HELP: Final = {
     "cb_raw_statement": ("Statements", None),
     "cb_number": ("Data Types", "→ number"),
     "cb_text": ("Data Types", "→ string"),
+    "cb_event_field_name": ("Event Script Functions", "→ string"),
     "cb_bool": ("Data Types", "→ bool"),
     "cb_variable": ("Identifiers", "→ the type of the variable"),
     "cb_arithmetic": ("Expressions", "number + number → number, string + string → string; - * / % → number"),
@@ -795,7 +810,11 @@ def _shadow(type_name: Optional[str]) -> Optional[dict[str, Json]]:
 def _toolbox_function(function: FunctionBlock, block_type: str) -> dict[str, Json]:
     """A function block in the toolbox, with empty literals in its required inputs."""
     inputs: Final[dict[str, Json]] = {}
+    if function.function_name == EVENT_FIELD_FUNCTION:
+        inputs["ARG0"] = {"shadow": {"type": "cb_event_field_name", "fields": {"FIELD": "user"}}}
     for index, parameter in enumerate(function.parameters):
+        if f"ARG{index}" in inputs:
+            continue
         shadow = None if parameter.optional else _shadow(parameter.type_name)
         if shadow is not None:
             inputs[f"ARG{index}"] = shadow
@@ -940,6 +959,23 @@ def toolbox(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
     return {"kind": "categoryToolbox", "contents": categories}
 
 
+# The function whose argument is the name of an event field (`cb_event_field_name`).
+EVENT_FIELD_FUNCTION: Final = "event_field"
+
+
+def event_fields() -> list[Json]:
+    """The fields of events for the dropdown of `cb_event_field_name`: the name, the kinds of events that fill it
+    (`TwitchEventKind` values) and what it means."""
+    return [
+        {
+            "name": name,
+            "kinds": [kind.value for kind in TwitchEventKind if kind in field.kinds],
+            "description": field.description,
+        }
+        for name, field in EVENT_FIELDS.items()
+    ]
+
+
 def palette(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
     """Everything the block editor needs. All blocks are defined (code that calls a function its trigger doesn't
     allow still opens, and the check says why it doesn't compile), but the toolbox only offers what `trigger` allows."""
@@ -947,6 +983,7 @@ def palette(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
         "blocks": block_definitions(),
         "toolbox": toolbox(trigger),
         "items": item_blocks(),
+        "eventFields": event_fields() if trigger in (None, TriggerKind.EVENT) else [],
         # `cb_if` is defined by the frontend; these are its texts.
         "ifBlock": {
             "tooltip": "IF: runs the blocks inside when the condition is true (a bool). "
