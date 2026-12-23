@@ -7,6 +7,7 @@ needs. These tests make sure that the scopes the bot requests (`REQUIRED_SCOPES`
 import json
 from collections.abc import AsyncIterator
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from pathlib import Path
@@ -71,11 +72,36 @@ def _reward_json(reward_id: str, settings: RewardSettings) -> dict[str, object]:
     }
 
 
+# The limits of a reward: the field in a request that turns it on or off, the field of its value, and the object
+# Twitch answers with.
+_LIMITS: Final = (
+    ("is_global_cooldown_enabled", "global_cooldown_seconds", "global_cooldown_setting"),
+    ("is_max_per_stream_enabled", "max_per_stream", "max_per_stream_setting"),
+    ("is_max_per_user_per_stream_enabled", "max_per_user_per_stream", "max_per_user_per_stream_setting"),
+)
+
+
+def _patched(reward: dict[str, object], body: dict[str, object]) -> dict[str, object]:
+    """The reward after an update, like Twitch: fields that the body leaves out stay as they are."""
+    patched: Final = reward | {key: value for key, value in body.items() if not key.startswith(("is_max", "is_global"))}
+    for is_enabled, value, setting in _LIMITS:
+        patched.pop(value, None)
+        old: dict[str, object] = dict(reward[setting])  # type: ignore[arg-type]
+        if is_enabled in body:
+            old["is_enabled"] = body[is_enabled]
+        if value in body:
+            old[value] = body[value]
+        patched[setting] = old
+    return patched
+
+
 class _FakeHelix:
     """Twitch's custom reward endpoints, with one reward that the bot manages and one that it doesn't."""
 
     def __init__(self) -> None:
         self.requests: list[tuple[str, dict[str, str]]] = []
+        # The bodies of the updates of rewards.
+        self.bodies: list[dict[str, object]] = []
         self.managed = _reward_json("managed-1", _SETTINGS)
         self.other = _reward_json("other-1", _SETTINGS)
 
@@ -99,7 +125,9 @@ class _FakeHelix:
                 return web.json_response({"data": [self.managed | body | {"id": "created-1"}]})
             case "PATCH":
                 body = json.loads(await request.text())
-                return web.json_response({"data": [self.managed | body]})
+                self.bodies.append(body)
+                self.managed = _patched(self.managed, body)
+                return web.json_response({"data": [self.managed]})
             case _:
                 return web.Response(status=204)
 
@@ -188,6 +216,28 @@ async def test_create_update_and_delete(manager: ChannelConnectionManager, helix
     assert [method for method, _ in helix.requests] == ["POST", "PATCH", "DELETE"]
     assert helix.requests[1][1]["id"] == "managed-1"
     assert manager.status().state == ChannelConnectionState.CONNECTED
+
+
+@pytest.mark.asyncio
+async def test_limits_that_are_cleared_are_switched_off_on_twitch(
+    manager: ChannelConnectionManager, helix: _FakeHelix
+) -> None:
+    """#468: twitchAPI leaves out "is_..._enabled: false" if the limit's value is `None`; Twitch kept the limit then."""
+    api: Final = LiveTwitchRewardsApi(manager)
+    limited: Final = replace(_SETTINGS, global_cooldown_seconds=90, max_per_stream=5, max_per_user_per_stream=2)
+
+    with_limits: Final = await api.update_reward("managed-1", limited)
+    without_limits: Final = await api.update_reward(
+        "managed-1", replace(_SETTINGS, global_cooldown_seconds=None, max_per_stream=None, max_per_user_per_stream=None)
+    )
+
+    assert with_limits.settings == limited
+    assert without_limits.settings == replace(
+        _SETTINGS, global_cooldown_seconds=None, max_per_stream=None, max_per_user_per_stream=None
+    )
+    for is_enabled, _, setting in _LIMITS:
+        assert helix.bodies[-1][is_enabled] is False
+        assert helix.managed[setting]["is_enabled"] is False  # type: ignore[index]
 
 
 @pytest.mark.asyncio

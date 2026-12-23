@@ -18,11 +18,11 @@ from chatbot2k.fake_events import FAKE_EVENT_FIELDS
 from chatbot2k.fake_events import FakeEventBusyError
 from chatbot2k.fake_events import FakeEventError
 from chatbot2k.fake_events import FieldInput
-from chatbot2k.fake_events import RecordingEffects
 from chatbot2k.fake_events import fake_event_defaults
 from chatbot2k.fake_events import make_fake_event
 from chatbot2k.fake_events import run_fake_event
 from chatbot2k.fake_redeems import EntryKind
+from chatbot2k.fake_redeems import RecordingEffects
 from chatbot2k.fake_redeems import TimelineEntry
 from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.compiler import CompileError

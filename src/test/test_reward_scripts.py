@@ -152,6 +152,29 @@ async def test_update(service: RewardScriptService, twitch: FakeTwitchRewardsApi
 
 
 @pytest.mark.asyncio
+async def test_clearing_the_limits_removes_them_on_twitch_and_in_the_database(
+    service: RewardScriptService, twitch: FakeTwitchRewardsApi, database: Database
+) -> None:
+    """#468: an empty field means "no limit"."""
+    created: Final = await service.create(replace(_FORM, max_per_stream="10", max_per_user_per_stream="2"))
+    assert twitch.rewards["reward-1"].max_per_stream == 10
+
+    await service.update(
+        created.id, replace(_FORM, global_cooldown_seconds="", max_per_stream=" ", max_per_user_per_stream="")
+    )
+
+    settings: Final = twitch.rewards["reward-1"]
+    assert (settings.global_cooldown_seconds, settings.max_per_stream, settings.max_per_user_per_stream) == (
+        None,
+        None,
+        None,
+    )
+    stored: Final = database.get_reward_script(created.id)
+    assert stored is not None
+    assert (stored.global_cooldown_seconds, stored.max_per_stream, stored.max_per_user_per_stream) == (None, None, None)
+
+
+@pytest.mark.asyncio
 async def test_update_of_a_reward_deleted_on_twitch(service: RewardScriptService, twitch: FakeTwitchRewardsApi) -> None:
     created: Final = await service.create(_FORM)
     twitch.rewards.clear()

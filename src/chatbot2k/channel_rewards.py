@@ -144,6 +144,16 @@ def _message(error: TwitchAPIException) -> str:
     return f"Twitch refused the request: {text}"
 
 
+# Sent with a limit that is off (#468). twitchAPI leaves "is_..._enabled: false" out of an update if the limit's value
+# is `None`, so Twitch would keep the limit on. Twitch ignores the value while the limit is off (at least 1 is valid).
+_VALUE_OF_A_LIMIT_THAT_IS_OFF: Final = 1
+
+
+def _limit_value(value: Optional[int]) -> int:
+    """The value of a limit in an update: its own, or a placeholder if it is off (`None`)."""
+    return _VALUE_OF_A_LIMIT_THAT_IS_OFF if value is None else value
+
+
 @final
 class LiveTwitchRewardsApi(TwitchRewardsApi):
     def __init__(self, channel_connection: ChannelConnectionManager) -> None:
@@ -251,11 +261,11 @@ class LiveTwitchRewardsApi(TwitchRewardsApi):
                 background_color=settings.background_color,
                 is_user_input_required=settings.is_user_input_required,
                 is_max_per_stream_enabled=settings.max_per_stream is not None,
-                max_per_stream=settings.max_per_stream,
+                max_per_stream=_limit_value(settings.max_per_stream),
                 is_max_per_user_per_stream_enabled=settings.max_per_user_per_stream is not None,
-                max_per_user_per_stream=settings.max_per_user_per_stream,
+                max_per_user_per_stream=_limit_value(settings.max_per_user_per_stream),
                 is_global_cooldown_enabled=settings.global_cooldown_seconds is not None,
-                global_cooldown_seconds=settings.global_cooldown_seconds,
+                global_cooldown_seconds=_limit_value(settings.global_cooldown_seconds),
                 is_paused=settings.is_paused,
                 should_redemptions_skip_request_queue=False,
             )

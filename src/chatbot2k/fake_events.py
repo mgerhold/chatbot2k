@@ -27,7 +27,6 @@ from enum import StrEnum
 from typing import Final
 from typing import Optional
 from typing import final
-from typing import override
 from uuid import uuid4
 
 from chatbot2k.app_state import AppState
@@ -39,33 +38,19 @@ from chatbot2k.event_log import describe
 from chatbot2k.event_log import record_of_event
 from chatbot2k.fake_redeems import FAKE_REDEEM_MAX_WAITING_SECONDS
 from chatbot2k.fake_redeems import EntryKind
+from chatbot2k.fake_redeems import RecordingEffects
 from chatbot2k.fake_redeems import StartingStores
 from chatbot2k.fake_redeems import StoreChange
 from chatbot2k.fake_redeems import TimelineEntry
 from chatbot2k.fake_redeems import Tone
-from chatbot2k.fake_redeems import discord_entry
 from chatbot2k.fake_redeems import effect_entry
+from chatbot2k.fake_redeems import live_effect_entry
 from chatbot2k.fake_redeems import store_label
-from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.scripting_engine.compiler import CompiledScript
-from chatbot2k.scripting_engine.effects import ChatMessageEffect
-from chatbot2k.scripting_engine.effects import DiscordMessageEffect
 from chatbot2k.scripting_engine.effects import PreviewEffects
 from chatbot2k.scripting_engine.effects import PreviewPersistentStore
-from chatbot2k.scripting_engine.effects import RecordedEffect
-from chatbot2k.scripting_engine.effects import TtsEffect
-from chatbot2k.scripting_engine.environment import DiscordMessage
-from chatbot2k.scripting_engine.environment import DiscordSendOutcome
 from chatbot2k.scripting_engine.environment import Effects
-from chatbot2k.scripting_engine.environment import TtsSayOutcome
 from chatbot2k.scripting_engine.runner import run_event_script
-from chatbot2k.stage.script_effects import OverlayShowEffect
-from chatbot2k.stage.script_effects import OverlayWaitEffect
-from chatbot2k.stage.script_effects import RecordingStageEffects
-from chatbot2k.stage.script_effects import SoundEffect
-from chatbot2k.stage.script_effects import StageEffect
-from chatbot2k.stage.script_effects import StageEffects
-from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import FollowEvent
 from chatbot2k.twitch_events.models import GiftSubsEvent
@@ -455,50 +440,6 @@ def make_fake_event(
     return event
 
 
-@final
-class RecordingEffects(Effects):
-    """Executes the effects with `effects` (e.g. `LiveEffects`) and records them, to list what happened on stream."""
-
-    def __init__(self, effects: Effects) -> None:
-        self._effects: Final = effects
-        self.recorded: Final[list[RecordedEffect]] = []
-        self._stage: Final = RecordingStageEffects(effects.stage, self._record_stage_effect)
-
-    def _record_stage_effect(self, effect: StageEffect) -> None:
-        self.recorded.append(effect)
-
-    @property
-    @override
-    def stage(self) -> StageEffects:
-        return self._stage
-
-    @override
-    async def send_chat_message(self, text: str) -> None:
-        await self._effects.send_chat_message(text)
-        self.recorded.append(ChatMessageEffect(text=text))
-
-    @override
-    async def send_discord_message(self, message: DiscordMessage) -> DiscordSendOutcome:
-        outcome: Final = await self._effects.send_discord_message(message)
-        self.recorded.append(DiscordMessageEffect(message=message, outcome=outcome))
-        return outcome
-
-    @override
-    async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
-        outcome: Final = await self._effects.say(text, language)
-        self.recorded.append(TtsEffect(text=text, language=language, outcome=outcome))
-        return outcome
-
-    @override
-    async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
-        await self._effects.skip_say(text, language, outcome, reason)
-        self.recorded.append(TtsEffect(text=text, language=language, outcome=outcome, reason=reason))
-
-    @override
-    async def request_review(self, text: str) -> ReviewDecision:
-        return await self._effects.request_review(text)
-
-
 async def run_fake_event(
     app_state: AppState,
     *,
@@ -587,40 +528,3 @@ async def _run(
     else:
         timeline.append(TimelineEntry(EntryKind.FINISHED, "The script finished", tone=Tone.SUCCESS))
     return timeline
-
-
-def live_effect_entry(effect: RecordedEffect) -> TimelineEntry:
-    """How an effect that happened for real shows up in the timeline."""
-    match effect:
-        case ChatMessageEffect(text=text):
-            return TimelineEntry(EntryKind.CHAT_MESSAGE, "The script sent a chat message", text=text)
-        case DiscordMessageEffect():
-            return discord_entry(effect, on_stream=True)
-        case TtsEffect(text=text, outcome=outcome, reason=None):
-            returned: Final = f"'tts_say' returned '{outcome.value}'."
-            match outcome:
-                case TtsSayOutcome.PLAYED:
-                    return TimelineEntry(EntryKind.TTS, "Read out on stream", text=text, detail=returned)
-                case TtsSayOutcome.REJECTED:
-                    title = "Not read out: empty or too long text, or too many texts waiting"
-                case TtsSayOutcome.SKIPPED:
-                    title = "Not read out completely: skipped, or TTS is off"
-                case TtsSayOutcome.FAILED:
-                    title = "Not read out completely: synthesizing failed"
-                case _:
-                    title = "Not read out"
-            return TimelineEntry(EntryKind.TTS, title, text=text, detail=returned, tone=Tone.WARNING)
-        case OverlayShowEffect(handle=handle, template=template, text=text):
-            return TimelineEntry(
-                EntryKind.OVERLAY,
-                f"Shown on the overlay: the template '{template}'",
-                text=text or None,
-                detail=f"Handle: {handle}.",
-            )
-        case OverlayWaitEffect(handle=handle, seconds=seconds):
-            return TimelineEntry(EntryKind.OVERLAY, f"The script waited {seconds:.1f} s for {handle}")
-        case SoundEffect(asset=asset):
-            return TimelineEntry(EntryKind.SOUND, f"Played on the overlay: the sound '{asset}'")
-        case _:
-            # Texts with (maybe) a blocked term, which aren't read out in either mode; elements that leave.
-            return effect_entry(effect)

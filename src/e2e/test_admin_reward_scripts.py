@@ -106,6 +106,39 @@ def test_add_edit_and_delete(page: Page, data: E2EData, e2e_state: E2EAppState) 
     assert data.database.get_reward_scripts() == []
 
 
+def test_the_limits_can_be_reset_to_no_limit(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    """#468: each limit has a "No limit" button; saving switches the limits off on Twitch too."""
+    _connect_channel(page)
+    page.goto("/admin/reward-scripts")
+    sheet = _new_reward(page)
+    sheet.get_by_label("Title").fill("Hydrate!")
+    sheet.get_by_label("Cost (channel points)").fill("100")
+    sheet.get_by_label("Script", exact=True).fill(_SCRIPT)
+    sheet.get_by_label("Cooldown", exact=True).fill("30")
+    sheet.get_by_label("Per stream", exact=True).fill("10")
+    sheet.get_by_label("Per viewer", exact=True).fill("2")
+    sheet.get_by_role("button", name="Add reward").click()
+    expect(page).to_have_url(re.compile(r"/admin/reward-scripts/[^/]+/edit$"))
+    (reward,) = e2e_state.twitch_rewards.rewards.values()
+    assert (reward.global_cooldown_seconds, reward.max_per_stream, reward.max_per_user_per_stream) == (30, 10, 2)
+
+    editor = page.get_by_test_id("reward-script-editor")
+    expect(editor).not_to_have_attribute("data-dirty", "true")
+    for label in ("Cooldown", "Per stream", "Per viewer"):
+        editor.get_by_role("button", name=f"No limit: {label}").click()
+        expect(editor.get_by_label(label, exact=True)).to_have_value("")
+    # The form has unsaved changes now.
+    expect(editor).to_have_attribute("data-dirty", "true")
+    assert_accessible(page)
+    editor.get_by_role("button", name="Save reward").click()
+    expect(page.get_by_role("status").filter(has_text="“Hydrate!” saved.")).to_be_visible()
+
+    (reward,) = e2e_state.twitch_rewards.rewards.values()
+    assert (reward.global_cooldown_seconds, reward.max_per_stream, reward.max_per_user_per_stream) == (None, None, None)
+    (stored,) = data.database.get_reward_scripts()
+    assert (stored.global_cooldown_seconds, stored.max_per_stream, stored.max_per_user_per_stream) == (None, None, None)
+
+
 def test_changes_on_twitch_can_be_taken_over(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
     _connect_channel(page)
     page.goto("/admin/reward-scripts")
@@ -194,6 +227,19 @@ def test_fake_redeem_in_the_editor(page: Page, data: E2EData, e2e_state: E2EAppS
     expect(result.get_by_text("The fake redeem can't run")).to_be_visible()
     expect(result.get_by_text("A reward script must call")).to_be_visible()
     assert e2e_state.twitch_rewards.rewards == {}
+
+    # On stream (#467): the script's chat message is sent; nothing happens on Twitch.
+    sheet.get_by_label("Script", exact=True).fill("PRINT 'chat_send'('Hi ' + redeem.user());\nredeem.fulfill();")
+    tests.get_by_label("On stream: for real").check()
+    tests.get_by_role("button", name="Redeem (test)").click()
+    expect(result).to_contain_text("The bot isn't running")
+    e2e_state.use_event_script_handler()
+    tests.get_by_role("button", name="Redeem (test)").click()
+    expect(result).to_contain_text("Would be fulfilled on Twitch")
+    expect(result).to_contain_text("The script sent a chat message")
+    assert e2e_state.sent_chat_messages == ["Hi Alice"]
+    assert e2e_state.twitch_rewards.rewards == {}
+    assert data.database.get_recent_reward_redemptions(limit=10) == []
 
 
 def test_tts_can_be_turned_off_and_on(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:

@@ -63,6 +63,8 @@ from chatbot2k.routes.admin_reward_scripts import get_rewards_api
 from chatbot2k.routes.admin_reward_scripts import is_channel_connected
 from chatbot2k.routes.admin_reward_scripts import redemption_cards
 from chatbot2k.routes.admin_reward_scripts import reward_cards
+from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
+from chatbot2k.routes.script_editor_page import TEST_MODES
 from chatbot2k.routes.script_editor_page import form_blocks_layout
 from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
@@ -257,6 +259,7 @@ def _command_editor_context(
         "compile_error": compile_error,
         "is_switched_off": is_switched_off,
         "max_command_length": MAX_COMMAND_LENGTH,
+        "test_modes": TEST_MODES,
     }
 
 
@@ -437,18 +440,27 @@ async def test_command_script(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    handler: Annotated[Optional[EventScriptHandler], Depends(get_event_script_handler)],
     name: _Text = "",
     command: _Text = "",
     source_code: _Text = "",
     test_arguments: _Text = "",
+    test_mode: _Text = "",
 ) -> Response:
-    """Runs the editor's script (saved or not) as if the command was sent in chat, and shows what would happen."""
+    """Runs the editor's script (saved or not) as if the command was sent in chat: as a preview that shows what would
+    happen, or on stream with real effects (#467)."""
+    on_stream: Final = test_mode == FakeEventMode.ON_STREAM
 
     def result(*, timeline: Optional[list[object]] = None, errors: Optional[list[str]] = None) -> Response:
         return templates.TemplateResponse(
             request=request,
             name="admin/partials/fake_redeem_result.html",
-            context={"timeline": timeline or [], "errors": errors or [], "error_title": "The test can't run"},
+            context={
+                "timeline": timeline or [],
+                "errors": errors or [],
+                "error_title": "The test can't run",
+                "timeline_label": "What happened" if on_stream else "What would happen",
+            },
         )
 
     script_name: Final = name or None
@@ -458,8 +470,14 @@ async def test_command_script(
         arguments: Final = command_scripts.split_arguments(test_arguments)
     except ValueError:
         return result(errors=["Arguments: a quote isn't closed."])
+    if on_stream and handler is None:
+        return result(errors=[ON_STREAM_NEEDS_THE_BOT])
     outcome: Final = await command_scripts.run_test(
-        app_state, script_name=script_name, form=_form(command, source_code, None), arguments=arguments
+        app_state,
+        script_name=script_name,
+        form=_form(command, source_code, None),
+        arguments=arguments,
+        live_effects=handler.live_effects_for if on_stream and handler is not None else None,
     )
     if outcome and isinstance(outcome[0], str):
         return result(errors=[str(message) for message in outcome])
@@ -482,7 +500,7 @@ def _event_editor_context(
         "is_switched_off": is_switched_off,
         "event_kinds": event_kind_choices(),
         "max_name_length": MAX_NAME_LENGTH,
-        "test_modes": _TEST_MODES,
+        "test_modes": TEST_MODES,
         **_test_fields_context(default_test_kind(form.event_kinds)),
     }
 
@@ -549,11 +567,6 @@ def _event_scripts_url(request: Request) -> str:
     return f"{request.app.url_path_for('admin_scripts')}?trigger={TriggerKind.EVENT.value}"
 
 
-# The choices of where a test runs (#343).
-_TEST_MODES: Final = [
-    (FakeEventMode.PREVIEW.value, "Preview: nothing happens on stream or in the chat"),
-    (FakeEventMode.ON_STREAM.value, "On stream: for real"),
-]
 # The prefix of the fake event's fields in the editor's form (`test_months`), next to the script's own fields.
 _TEST_FIELD_PREFIX: Final = "test_"
 

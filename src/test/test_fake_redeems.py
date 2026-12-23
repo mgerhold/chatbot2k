@@ -42,6 +42,7 @@ from chatbot2k.redemptions import REASON_NOT_REVIEWED
 from chatbot2k.redemptions import REASON_REFUSED
 from chatbot2k.redemptions import reason_too_long
 from chatbot2k.routes import admin
+from chatbot2k.routes import admin_event_log
 from chatbot2k.routes import moderation
 from chatbot2k.scripting_engine.analysis import ScriptKind
 from chatbot2k.scripting_engine.compiler import CompiledScript
@@ -63,6 +64,7 @@ from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.engine import TtsEngine
 from chatbot2k.tts.language_detection import LanguageDetector
 from chatbot2k.tts.player import TtsPlayer
+from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.tts.types import SynthesizedAudio
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
@@ -131,6 +133,7 @@ class _Setup:
         checks: TextChecks = _CHECKS,
         review_decision: ReviewDecision = ReviewDecision.ALLOWED,
         stores: Optional[list[ScriptStoreData]] = None,
+        live_effects: Optional[Callable[[TtsRequestInfo], Effects]] = None,
     ) -> list[TimelineEntry]:
         compiled: Final = await self.compile(source)
         return await run_fake_redeem(
@@ -142,6 +145,7 @@ class _Setup:
             cost=500,
             twitch_reward_id=None,
             redeem=FakeRedeem(user_display_name="Alice", user_input=text, review_decision=review_decision),
+            live_effects=live_effects,
         )
 
 
@@ -467,3 +471,125 @@ async def test_a_fake_redeem_shows_what_would_be_posted_to_discord(setup: _Setup
     assert entry.title == "Would post to Discord #log"
     assert entry.text == "Alice: Hello stream!"
     assert _kinds(timeline)[-1] == EntryKind.FULFILLED
+
+
+# --- On stream (#467) ---
+
+
+@final
+class _Live:
+    """Stands in for the bot's real effects: what the script did "on stream" is recorded."""
+
+    def __init__(self) -> None:
+        self.runs: list[tuple[TtsRequestInfo, PreviewEffects]] = []
+
+    def __call__(self, info: TtsRequestInfo) -> Effects:
+        effects: Final = PreviewEffects()
+        self.runs.append((info, effects))
+        return effects
+
+
+@pytest.mark.asyncio
+async def test_on_stream_the_effects_happen_and_nothing_happens_on_twitch(setup: _Setup) -> None:
+    live: Final = _Live()
+    source: Final = (
+        "STORE count = 0; count = count + 1; PRINT 'chat_send'('Hi ' + 'redeem_user'()); "
+        + "PRINT 'tts_say'('redeem_input'()) == 'played' ? 'redeem_fulfill'() : 'redeem_refund'('no');"
+    )
+    compiled: Final = await setup.compile(source)
+
+    timeline: Final = await setup.redeem(source, live_effects=live, stores=compiled.stores)
+
+    ((info, effects),) = live.runs
+    assert (info.user_display_name, info.reward_title) == ("Alice", "Read my message (test)")
+    assert info.redemption_id.startswith("fake-")
+    assert [type(effect).__name__ for effect in effects.recorded] == ["ChatMessageEffect", "TtsEffect"]
+    assert _kinds(timeline) == [
+        EntryKind.REDEEMED,
+        EntryKind.TEXT_CHECK,
+        EntryKind.CHAT_MESSAGE,
+        EntryKind.TTS,
+        EntryKind.STORE_CHANGES,
+        EntryKind.FULFILLED,
+    ]
+    assert "Nothing happens on Twitch" in (timeline[0].detail or "")
+    assert timeline[2].title == "The script sent a chat message"
+    assert timeline[3].title == "Read out on stream"
+    assert _only(timeline, EntryKind.FULFILLED).title == "Would be fulfilled on Twitch"
+    # Not synthesized for the browser: read out on stream instead.
+    assert setup.engine.texts == []
+
+
+@pytest.mark.asyncio
+async def test_on_stream_the_bot_does_not_tell_the_chat_about_a_refund(setup: _Setup) -> None:
+    live: Final = _Live()
+
+    timeline: Final = await setup.redeem("PRINT 'redeem_refund'('Not today.');", live_effects=live)
+
+    ((_, effects),) = live.runs
+    assert effects.recorded == []
+    assert _only(timeline, EntryKind.REFUNDED).title == "Would be refunded on Twitch"
+    told: Final = _only(timeline, EntryKind.CHAT_MESSAGE)
+    assert told.title == "The bot would tell the chat"
+    assert told.detail == "Not sent: this test isn't a real redemption."
+
+
+@pytest.mark.asyncio
+async def test_on_stream_the_text_checks_run_and_no_moderator_is_asked(setup: _Setup) -> None:
+    live: Final = _Live()
+
+    held: Final = await setup.redeem(
+        text="no spoiler please", review_decision=ReviewDecision.REFUSED, live_effects=live
+    )
+    blocked: Final = await setup.redeem(text="fuck", live_effects=live)
+    asked: Final = await setup.redeem(
+        "PRINT 'moderator_review'('redeem_input'()) == 'allowed' ? 'redeem_fulfill'() : 'redeem_refund'('no');",
+        review_decision=ReviewDecision.REFUSED,
+        live_effects=live,
+    )
+
+    assert _kinds(held) == [
+        EntryKind.REDEEMED,
+        EntryKind.HELD,
+        EntryKind.CHAT_MESSAGE,
+        EntryKind.MODERATOR_REVIEW,
+        EntryKind.REFUNDED,
+        EntryKind.CHAT_MESSAGE,
+    ]
+    assert held[1].title == "Would wait for a moderator"
+    assert _only(blocked, EntryKind.REFUNDED).text == REASON_BLOCKED
+    # The script ran only for the last redeem, and got the decision chosen for the test: the bot didn't ask.
+    ((_, effects),) = live.runs
+    assert effects.recorded == []
+    assert _only(asked, EntryKind.MODERATOR_REVIEW).title == "The script asks a moderator"
+    assert _only(asked, EntryKind.REFUNDED).text == "no"
+
+
+def test_a_fake_redeem_on_stream_needs_the_running_bot(client: TestClient) -> None:
+    response: Final = client.post(
+        "/admin/reward-scripts/fake-redeem", data=_FIELDS | {"test_mode": "on_stream"}, headers=_HTMX
+    )
+
+    assert response.status_code == 200
+    assert "The bot isn&#39;t running, so nothing can happen on stream." in response.text
+
+
+def test_a_fake_redeem_on_stream_uses_the_bots_effects(client: TestClient, setup: _Setup) -> None:
+    live: Final = _Live()
+
+    @final
+    class _Handler:
+        def live_effects_for(self, info: TtsRequestInfo) -> Effects:
+            return live(info)
+
+    client.app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: _Handler()  # type: ignore[attr-defined]
+
+    response: Final = client.post(
+        "/admin/reward-scripts/fake-redeem", data=_FIELDS | {"test_mode": "on_stream"}, headers=_HTMX
+    )
+
+    assert response.status_code == 200, response.text
+    assert 'aria-label="What happened"' in response.text
+    assert "Read out on stream" in response.text
+    assert len(live.runs) == 1
+    assert setup.overlay_events == []

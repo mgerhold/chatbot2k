@@ -10,6 +10,7 @@ from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
+from chatbot2k.fake_events import FakeEventMode
 from chatbot2k.routes.admin_visual_scripts import script_editor_view
 from chatbot2k.types.template_contexts import AdminContext
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
@@ -21,6 +22,14 @@ from chatbot2k.utils.htmx import redirect_with_toast
 from chatbot2k.utils.htmx import trigger_event
 from chatbot2k.utils.htmx import trigger_toast
 from chatbot2k.visual_scripts.layout import layout_from_form
+
+# The choices of where a test runs, in the Test section of every script editor (#343, #467).
+TEST_MODES: Final = [
+    (FakeEventMode.PREVIEW.value, "Preview: nothing happens on stream or in the chat"),
+    (FakeEventMode.ON_STREAM.value, "On stream: for real"),
+]
+# Why a test can't run on stream: the bot's chat connection and TTS queue run in its main loop.
+ON_STREAM_NEEDS_THE_BOT: Final = "The bot isn't running, so nothing can happen on stream. Try again in a moment."
 
 
 def script_editor_page(

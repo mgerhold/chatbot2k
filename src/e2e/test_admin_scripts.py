@@ -72,6 +72,28 @@ def test_add_test_edit_and_delete_a_command_script(page: Page, data: E2EData) ->
     assert data.database.get_scripts() == []
 
 
+def test_a_command_script_test_run_on_stream(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    """#467: the answer and the script's chat messages are sent; stored values stay."""
+    data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
+    page.goto("/admin/scripts/command/new")
+    editor = page.get_by_test_id("command-script-editor")
+    editor.get_by_label("Chat command").fill("!counter")
+    editor.get_by_label("Script", exact=True).fill(_COUNTER + "\nPRINT 'chat_send'('Hello!');")
+    test = editor.get_by_test_id("command-script-test")
+
+    test.get_by_label("On stream: for real").check()
+    test.get_by_role("button", name="Run (test)").click()
+    result = test.get_by_test_id("fake-redeem-result")
+    expect(result).to_contain_text("The bot isn't running")
+
+    e2e_state.use_event_script_handler()
+    test.get_by_role("button", name="Run (test)").click()
+    expect(result).to_contain_text("The bot answered")
+    expect(result).to_contain_text("The script sent a chat message")
+    assert e2e_state.sent_chat_messages == ["Hello!", "Count: 1"]
+    assert_accessible(page)
+
+
 def test_the_filter_shows_the_scripts_with_one_kind_of_trigger(page: Page, data: E2EData) -> None:
     data.database.add_script(command="hello", source_code="PRINT 'hi';", script_json="{}", stores=[])
     page.goto("/admin/scripts")

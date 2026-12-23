@@ -50,6 +50,7 @@ from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.value import NumberValue
+from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import FollowEvent
@@ -402,9 +403,9 @@ class _Setup:
         self.release = asyncio.Event()
         self.release.set()
 
-        def make_effects(event: TwitchEvent, script_name: str) -> Effects:
+        def make_effects(info: TtsRequestInfo) -> Effects:
             effects: Final = PreviewEffects()
-            self.effects[f"{event.message_id}/{script_name}"] = effects
+            self.effects[f"{info.redemption_id}/{info.reward_title}"] = effects
             return effects
 
         async def call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
