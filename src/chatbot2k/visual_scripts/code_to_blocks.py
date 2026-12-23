@@ -2,8 +2,10 @@
 
 The script must compile (the real lexer and parser check it first). Then a small reader walks the tokens: statements
 and expressions that have blocks become blocks, everything else becomes a "raw code" block that holds the exact source
-text, so nothing is lost. Comments between statements become comment blocks; a statement with a comment inside it
-becomes a raw block as a whole.
+text, so nothing is lost. So does a block that wouldn't fit where it is (#454): a function without a result in a value
+position, or a value of another type in a typed input (both only compile as calls by a quoted name, whose types the
+parser doesn't know); Blockly would refuse the whole workspace. Comments between statements become comment blocks; a
+statement with a comment inside it becomes a raw block as a whole.
 
 Expressions are split at the operator with the lowest precedence outside of brackets (the rightmost one, as the
 operators are left-associative), the same tree the parser builds. The split only needs to be right for valid code,
@@ -31,6 +33,7 @@ from chatbot2k.visual_scripts.palette import EVENT_FIELD_FUNCTION
 from chatbot2k.visual_scripts.palette import FUNCTION_BLOCKS
 from chatbot2k.visual_scripts.palette import LOGIC_OPERATORS
 from chatbot2k.visual_scripts.palette import Json
+from chatbot2k.visual_scripts.palette import block_definitions
 
 type Block = dict[str, Json]
 
@@ -100,7 +103,65 @@ _KEYWORD_CALLS: Final = {
     TokenType.JOIN: ("cb_join", "LIST"),
 }
 _COMMENT: Final = re.compile(r"//([^\n]*)")
+# The key under which a value block keeps its source text while the blocks are made (removed at the end): a block that
+# doesn't fit the input it is put into becomes raw code with that text.
+_SOURCE: Final = "_source"
 _OPERATOR_FIELDS: Final = {**ARITHMETIC_OPERATORS, **COMPARISON_OPERATORS, **LOGIC_OPERATORS}
+
+
+def _checks(value: Json) -> Optional[frozenset[str]]:
+    """The types of a connection check (`None`: any)."""
+    if value is None:
+        return None
+    return frozenset(str(item) for item in value) if isinstance(value, list) else frozenset({str(value)})
+
+
+def _connection_checks() -> tuple[dict[str, dict[str, Optional[frozenset[str]]]], dict[str, Optional[frozenset[str]]]]:
+    """The checks of the value inputs of the blocks (by block type and input name) and of their outputs."""
+    inputs: Final[dict[str, dict[str, Optional[frozenset[str]]]]] = {}
+    outputs: Final[dict[str, Optional[frozenset[str]]]] = {}
+    for definition in block_definitions():
+        if not isinstance(definition, dict):
+            continue
+        block_type = str(definition["type"])
+        outputs[block_type] = _checks(definition.get("output"))
+        inputs[block_type] = {
+            str(argument["name"]): _checks(argument.get("check"))
+            for key, arguments in definition.items()
+            if re.fullmatch(r"args\d+", key) and isinstance(arguments, list)
+            for argument in arguments
+            if isinstance(argument, dict) and argument.get("type") == "input_value"
+        }
+    return inputs, outputs
+
+
+# Blockly refuses a whole workspace with a connection whose checks don't fit (#454). The parser's types and the
+# blocks' checks agree, but for calls by a quoted name: the parser doesn't know their types (e.g. `'upper'(1)`).
+_INPUT_CHECKS, _OUTPUT_CHECKS = _connection_checks()
+# `cb_if` is defined by the frontend: its conditions are bools.
+_IF_CONDITION: Final = re.compile(r"IF\d+")
+_BOOLEAN: Final = frozenset({"Boolean"})
+
+
+def _input_check(block_type: str, input_name: str) -> Optional[frozenset[str]]:
+    if block_type == "cb_if":
+        return _BOOLEAN if _IF_CONDITION.fullmatch(input_name) else None
+    return _INPUT_CHECKS.get(block_type, {}).get(input_name)
+
+
+def _fits(block: Block, check: Optional[frozenset[str]]) -> bool:
+    output: Final = _OUTPUT_CHECKS.get(str(block.get("type")))
+    return check is None or output is None or bool(output & check)
+
+
+def _without_sources(value: Json) -> None:
+    if isinstance(value, dict):
+        value.pop(_SOURCE, None)
+        for item in value.values():
+            _without_sources(item)
+    elif isinstance(value, list):
+        for item in value:
+            _without_sources(item)
 
 
 def code_to_blocks(source: str) -> dict[str, Json]:
@@ -111,6 +172,8 @@ def code_to_blocks(source: str) -> dict[str, Json]:
     except Exception as e:  # noqa: BLE001 (like `compile_script`: type errors come as other exceptions too)
         raise NotConvertibleError(str(e)) from e
     blocks: Final = _Reader(source, tokens).script()
+    for block in blocks:
+        _without_sources(block)
     top: Final = _chain(blocks)
     if top is None:
         return {}
@@ -142,8 +205,19 @@ def _chain(blocks: list[Block]) -> Optional[Block]:
     return first
 
 
+def _fitted(block_type: str, input_name: str, value: Block) -> Block:
+    """`value` for the input, or raw code with its source text if it doesn't fit the input's check."""
+    source: Final = value.get(_SOURCE)
+    if not isinstance(source, str) or _fits(value, _input_check(block_type, input_name)):
+        return value
+    return {"type": "cb_raw_expression", "fields": {"CODE": source}, _SOURCE: source}
+
+
 def _with_inputs(block: Block, inputs: Mapping[str, Optional[Block]]) -> Block:
-    present: Final[dict[str, Json]] = {name: {"block": value} for name, value in inputs.items() if value is not None}
+    block_type: Final = str(block["type"])
+    present: Final[dict[str, Json]] = {
+        name: {"block": _fitted(block_type, name, value)} for name, value in inputs.items() if value is not None
+    }
     if present:
         block["inputs"] = present
     return block
@@ -365,11 +439,15 @@ class _Reader:
     # ------------------------------------------------------------------ expressions
 
     def _expression(self, first: int, end: int) -> Block:
-        """The expression of the tokens `first` to before `end`: as blocks, or as a raw code block."""
-        return self._supported_expression(first, end) or {
+        """The expression of the tokens `first` to before `end`: as blocks, or as a raw code block. The block keeps its
+        source text (`_SOURCE`) until the blocks are done."""
+        source: Final = self._text(first, end - 1)
+        block: Final = self._supported_expression(first, end) or {
             "type": "cb_raw_expression",
-            "fields": {"CODE": self._text(first, end - 1)},
+            "fields": {"CODE": source},
         }
+        block[_SOURCE] = source
+        return block
 
     def _supported_expression(self, first: int, end: int) -> Optional[Block]:
         if first >= end:
@@ -607,6 +685,10 @@ class _Reader:
             self._expression(start, stop) for start, stop in self._split_at_commas(opening + 1, end - 1)
         ]
         function: Final = FUNCTION_BLOCKS.get(function_name or "")
+        if function is not None and function.result is None and not statement:
+            # A function without a result only has a statement block; called by its quoted name, it compiles as a
+            # value too (e.g. `cond ? 'redeem_fulfill'() : 'redeem_refund'('…')`), so it becomes raw code (#454).
+            return None
         if function is None or (not function.variadic and len(arguments) > len(function.parameters)):
             if not quoted:
                 return None

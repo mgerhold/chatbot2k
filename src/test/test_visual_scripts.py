@@ -5,6 +5,7 @@ palette is generated from the typed signatures of the built-in functions."""
 import json
 import re
 import time
+from collections.abc import Iterable
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
@@ -78,6 +79,98 @@ def _fields(block: dict[str, Json]) -> dict[str, Json]:
 
 def _block_types(source: str) -> set[str]:
     return {str(block["type"]) for block in _blocks(code_to_blocks(source))}
+
+
+# `cb_if` is defined by the frontend: its inputs are `IF<n>` (bools), `DO<n>` and `ELSE` (statements).
+_IF_BLOCK: Final[dict[str, Json]] = {"type": "cb_if", "previousStatement": None, "nextStatement": None}
+
+
+def _arguments_of(definition: dict[str, Json]) -> dict[str, dict[str, Json]]:
+    """The inputs and fields of a block definition, by name."""
+    arguments: Final[dict[str, dict[str, Json]]] = {}
+    for key, value in definition.items():
+        if re.fullmatch(r"args\d+", key) and isinstance(value, list):
+            for argument in value:
+                if isinstance(argument, dict):
+                    arguments[str(argument["name"])] = argument
+    return arguments
+
+
+def _checks(value: Json) -> Optional[set[str]]:
+    return None if value is None else {str(check) for check in value} if isinstance(value, list) else {str(value)}
+
+
+def _mismatches(trigger: TriggerKind, workspace: dict[str, Json]) -> list[str]:
+    """What keeps Blockly from loading `workspace` in the editor of a script with `trigger` (#454): unknown blocks,
+    inputs and fields, dropdown values that aren't options, and connections that don't fit (Blockly refuses the whole
+    workspace then)."""
+    the_palette: Final = palette(trigger)
+    definitions: Final = {
+        str(definition["type"]): definition for definition in cast(list[dict[str, Json]], the_palette["blocks"])
+    }
+    definitions["cb_if"] = _IF_BLOCK
+    items: Final = cast(dict[str, dict[str, Json]], the_palette["items"])
+    found: Final[list[str]] = []
+
+    def visit(block: dict[str, Json], position: str, check: Optional[set[str]]) -> None:
+        block_type: Final = str(block["type"])
+        definition = definitions.get(block_type)
+        if definition is None:
+            found.append(f"unknown block {block_type}")
+            return
+        if position == "value":
+            if "output" not in definition:
+                found.append(f"{block_type} isn't a value block")
+            output = _checks(definition.get("output"))
+            if check is not None and output is not None and not output & check:
+                found.append(f"{block_type} ({output}) doesn't fit an input for {check}")
+        elif "previousStatement" not in definition:
+            found.append(f"{block_type} isn't a statement block")
+        arguments = _arguments_of(definition)
+        for name, value in _fields(block).items():
+            argument = arguments.get(name)
+            if argument is None or not str(argument["type"]).startswith("field_"):
+                found.append(f"{block_type} has no field {name}")
+            elif argument["type"] == "field_dropdown":
+                options = [option[1] for option in cast(list[list[str]], argument["options"])]
+                if value not in options:
+                    found.append(f"{block_type}: {value!r} isn't an option of {name}")
+        item_count = cast(dict[str, int], block.get("extraState") or {}).get("itemCount", 0)
+        spec = items.get(block_type)
+        for name, connection in cast(dict[str, dict[str, Json]], block.get("inputs") or {}).items():
+            child = cast(dict[str, Json], connection["block"])
+            if block_type == "cb_if":
+                argument = {"type": "input_value", "check": "Boolean"} if name.startswith("IF") else {}
+                argument = argument or {"type": "input_statement"}
+            elif spec is not None and re.fullmatch(rf"{spec['prefix']}\d+", name) and name not in arguments:
+                argument = {"type": "input_value"} if int(name[len(str(spec["prefix"])) :]) < item_count else {}
+            else:
+                argument = arguments.get(name, {})
+            if argument.get("type") == "input_value":
+                visit(child, "value", _checks(argument.get("check")))
+            elif argument.get("type") == "input_statement":
+                visit_chain(child)
+            else:
+                found.append(f"{block_type} has no input {name}")
+        if "next" in block:
+            if position == "value" or "nextStatement" not in definition:
+                found.append(f"{block_type} can't have a block below it")
+            visit_chain(cast(dict[str, Json], cast(dict[str, Json], block["next"])["block"]))
+
+    def visit_chain(block: dict[str, Json]) -> None:
+        visit(block, "statement", None)
+
+    for top in cast(list[dict[str, Json]], cast(dict[str, Json], workspace.get("blocks", {})).get("blocks", [])):
+        visit_chain(top)
+    return found
+
+
+def _assert_the_blocks_exist(source: str, triggers: Iterable[TriggerKind] = TriggerKind) -> None:
+    """The blocks that code → blocks makes of `source` load in the editor of each of the trigger kinds (#454): they
+    exist in its palette, with their inputs and fields, and fit together."""
+    workspace: Final = code_to_blocks(source)
+    for trigger in triggers:
+        assert _mismatches(trigger, workspace) == [], trigger
 
 
 _SUPPORTED: Final = [
@@ -184,6 +277,7 @@ _SUPPORTED: Final = [
 
 @pytest.mark.parametrize("source", _SUPPORTED)
 def test_supported_code_survives_the_round_trip(source: str) -> None:
+    _assert_the_blocks_exist(source)
     code: Final = _round_trip(source)
     assert _ast(code) == _ast(source)
     # The written code is a fixed point: a second round trip doesn't change it.
@@ -199,6 +293,7 @@ def test_supported_code_has_no_raw_code_blocks(source: str) -> None:
 def test_every_example_of_the_project_survives_the_round_trip(source: str) -> None:
     # The README examples, the starting points of new scripts and the benchmark scenarios (with raw code blocks for
     # what has no blocks).
+    _assert_the_blocks_exist(source)
     code: Final = _round_trip(source)
     assert _ast(code) == _ast(source)
     assert _round_trip(code) == code
@@ -228,6 +323,7 @@ _UNSUPPORTED: Final = [
 
 @pytest.mark.parametrize(("source", "verbatim"), _UNSUPPORTED)
 def test_raw_code_blocks_keep_unsupported_code_exactly(source: str, verbatim: list[str]) -> None:
+    _assert_the_blocks_exist(source)
     raw_code: Final = [
         str(_fields(block).get("CODE")) for block in _blocks(code_to_blocks(source)) if block["type"] in _RAW_TYPES
     ]
@@ -237,6 +333,124 @@ def test_raw_code_blocks_keep_unsupported_code_exactly(source: str, verbatim: li
         assert text in code
     assert _ast(code) == _ast(source)
     assert _round_trip(code) == code
+
+
+# Scripts with the trigger kind they are written for, and the code that has no block (#454). Functions without a
+# result only have a statement block; called by their quoted name, they compile as values too.
+_TRIGGERED: Final = [
+    pytest.param(
+        "\n".join(
+            [
+                "LET text = 'redeem_user'() + ' sagt: ' + 'redeem_input'();",
+                "LET result = 'tts_say'(text);",
+                "PRINT result == 'played'",
+                "    ? 'redeem_fulfill'()",
+                "    : 'redeem_refund'('Sorry, that did not work (' + result + ').');",
+            ]
+        ),
+        TriggerKind.REWARD,
+        ["'redeem_fulfill'()", "'redeem_refund'('Sorry, that did not work (' + result + ').')"],
+        id="the-reward-script-of-454",
+    ),
+    pytest.param(
+        "LET x: string = 'redeem_refund'('no');\nPRINT x;",
+        TriggerKind.REWARD,
+        ["'redeem_refund'('no')"],
+        id="result-less-function-as-a-typed-value",
+    ),
+    pytest.param(
+        "LET r = 'chat_send'('hi');\nPRINT r + 'sound_play'('bell') + 'redeem_fulfill'()[0];",
+        TriggerKind.COMMAND,
+        ["'chat_send'('hi')", "'sound_play'('bell')", "'redeem_fulfill'()"],
+        id="result-less-functions-as-operands",
+    ),
+    pytest.param(
+        "PRINT ['chat_send'('h')];\nPRINT 'upper'('redeem_fulfill'());",
+        TriggerKind.EVENT,
+        ["'chat_send'('h')", "'redeem_fulfill'()"],
+        id="result-less-functions-as-arguments-and-items",
+    ),
+    pytest.param(
+        "PRINT 'upper'(1) + 'event_field'(3);\n'chat_send'(1);\nPRINT split('sqrt'(4));",
+        TriggerKind.EVENT,
+        ["1", "3", "1", "'sqrt'(4)"],
+        id="quoted-calls-with-arguments-of-other-types",
+    ),
+    pytest.param(
+        "'redeem_fulfill'();\nredeem.refund('no');\nPRINT event_user() + tts.say('x');",
+        TriggerKind.COMMAND,
+        [],
+        id="functions-the-trigger-does-not-allow",
+    ),
+    pytest.param(
+        "LET who = event_user();\nredeem.fulfill();",
+        TriggerKind.REWARD,
+        [],
+        id="event-function-in-a-reward-script",
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "trigger", "verbatim"), _TRIGGERED)
+def test_every_script_opens_with_the_blocks_of_its_trigger(
+    source: str, trigger: TriggerKind, verbatim: list[str]
+) -> None:
+    _assert_the_blocks_exist(source, [trigger])
+    raw_code: Final = [
+        str(_fields(block).get("CODE")) for block in _blocks(code_to_blocks(source)) if block["type"] in _RAW_TYPES
+    ]
+    assert raw_code == verbatim
+    code: Final = _round_trip(source)
+    assert _ast(code) == _ast(source)
+    assert _round_trip(code) == code
+
+
+@pytest.mark.parametrize("function_name", sorted(BUILTIN_SIGNATURES))
+def test_every_built_in_called_by_its_quoted_name_opens_as_blocks(function_name: str) -> None:
+    # A quoted call compiles in statement and value positions, with or without a result (#454).
+    call: Final = f"'{function_name}'({_arguments(function_name)})"
+    # The parser doesn't know the types of quoted calls: arguments of other types, and the result in typed inputs.
+    other_types: Final = {"string": "1", "number": "'a'", "bool": "'a'", None: "1"}
+    wrong: Final = ", ".join(
+        other_types[parameter.type_name] for parameter in FUNCTION_BLOCKS[function_name].parameters
+    )
+    source: Final = (
+        f"{call};\nLET result = {call};\nPRINT result;\n"
+        + f"PRINT '{function_name}'({wrong});\nPRINT 'upper'({call}) + join(split({call}));"
+    )
+    _assert_the_blocks_exist(source)
+    code: Final = _round_trip(source)
+    assert _ast(code) == _ast(source)
+    assert _round_trip(code) == code
+
+
+def test_the_check_of_the_blocks_finds_what_blockly_refuses() -> None:
+    workspace: Final = _workspace(
+        {"type": "cb_print", "inputs": {"VALUE": {"block": {"type": "fn_redeem_fulfill"}}}},
+        {
+            "type": "fn_chat_send_stmt",
+            "inputs": {
+                "ARG0": {"block": {"type": "cb_number", "fields": {"NUM": 1}}},
+                "ARG1": {"block": {"type": "cb_text", "fields": {"TEXT": ""}}},
+            },
+            "next": {"block": {"type": "cb_bool", "fields": {"BOOL": "MAYBE"}}},
+        },
+    )
+    assert _mismatches(TriggerKind.REWARD, workspace) == [
+        "unknown block fn_redeem_fulfill",
+        "cb_number ({'Number'}) doesn't fit an input for {'String'}",
+        "fn_chat_send_stmt has no input ARG1",
+        "cb_bool isn't a statement block",
+        "cb_bool: 'MAYBE' isn't an option of BOOL",
+    ]
+
+
+def test_a_value_block_of_a_function_without_a_result_is_unknown() -> None:
+    # Blocks → code only accepts the blocks of the palette.
+    generated: Final = blocks_to_code(
+        _workspace({"type": "cb_print", "inputs": {"VALUE": {"block": {"type": "fn_redeem_fulfill"}}}})
+    )
+    assert "Unknown block 'fn_redeem_fulfill' was left out." in generated.problems
 
 
 def test_raw_code_inside_supported_blocks_stays_inside() -> None:

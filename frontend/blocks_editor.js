@@ -499,9 +499,27 @@ async function postJson(url, value) {
     return response.json();
 }
 
+// The block types in a workspace (as Blockly saves it) that the editor has no definition for.
+function unknownBlockTypes(value, found = new Set()) {
+    if (Array.isArray(value)) {
+        for (const item of value) {
+            unknownBlockTypes(item, found);
+        }
+    } else if (value && typeof value === "object") {
+        if (typeof value.type === "string" && !Blockly.Blocks[value.type]) {
+            found.add(value.type);
+        }
+        for (const item of Object.values(value)) {
+            unknownBlockTypes(item, found);
+        }
+    }
+    return found;
+}
+
 /**
  * Mounts the editor in `root` ([data-blocks-editor]). Returns a controller for the tabs:
- * - `enter()`: shows the code as blocks; resolves to an error message if the code can't be opened as blocks.
+ * - `enter()`: shows the code as blocks; resolves to an error message (a sentence) if the code can't be opened as
+ *   blocks. The code field is left as it is, so the Code tab stays usable.
  * - `leave()`: writes pending block changes into the code field.
  */
 export async function mountBlocksEditor(root) {
@@ -626,13 +644,31 @@ export async function mountBlocksEditor(root) {
                 layout: root.dataset.blocksLayout ?? "",
             });
             if (!ok) {
-                return data.error ?? "The code couldn't be opened as blocks.";
+                const reason = data.error ?? "it couldn't be read";
+                return `The code can't be opened as blocks until this is fixed: ${reason}`;
+            }
+            // The server makes only blocks of the palette (#454); should one be missing anyway, Blockly would refuse
+            // the whole workspace with a cryptic message.
+            const unknown = [...unknownBlockTypes(data.workspace ?? {})];
+            if (unknown.length) {
+                return (
+                    "The code can't be opened as blocks: the block editor doesn't know the block " +
+                    `${unknown.join(", ")}. The code is unchanged; edit it in the Code tab.`
+                );
             }
             // Large scripts load much faster without resizing the workspace after each block.
             Blockly.Events.disable();
             workspace.setResizesEnabled(false);
             try {
                 Blockly.serialization.workspaces.load(data.workspace ?? {}, workspace);
+            } catch (error) {
+                // Nothing half loaded stays behind; the next try starts from the code again.
+                workspace.clear();
+                syncedCode = null;
+                return (
+                    `The code can't be opened as blocks (${error.message}). ` +
+                    "The code is unchanged; edit it in the Code tab."
+                );
             } finally {
                 workspace.setResizesEnabled(true);
                 Blockly.Events.enable();
