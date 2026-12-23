@@ -137,6 +137,16 @@ def _add_everything(database: Database, clips: Path, user: UserInfo) -> None:
             output=f"Thanks, {user.login}!",
         )
     )
+    database.add_event_script_run(
+        TwitchEventScriptRun(
+            message_id=f"cheer-{user.id}",
+            script_name="cheer-alert",
+            started_at=datetime(2026, 12, 20, 14, 0, 1, tzinfo=UTC),
+            finished_at=datetime(2026, 12, 20, 14, 0, 2, tzinfo=UTC),
+            output=f"Thanks again, {user.login}!",
+            replayed_at=datetime(2026, 12, 20, 14, 0, tzinfo=UTC),
+        )
+    )
 
 
 def test_every_column_with_user_data_is_handled() -> None:
@@ -222,7 +232,14 @@ def test_collects_everything_and_only_the_users_data(database: Database, clips: 
                     started_at=datetime(2026, 12, 20, 13, 0, 1, tzinfo=UTC),
                     output="Thanks, viewer!",
                     error=None,
-                )
+                ),
+                EventScriptRunData(
+                    script="cheer-alert",
+                    started_at=datetime(2026, 12, 20, 14, 0, 1, tzinfo=UTC),
+                    replayed_at=datetime(2026, 12, 20, 14, 0, tzinfo=UTC),
+                    output="Thanks again, viewer!",
+                    error=None,
+                ),
             ],
         )
     ]

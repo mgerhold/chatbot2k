@@ -432,6 +432,17 @@ class EventScriptRunCard(BaseModel):
 
 
 @final
+class EventReplayCard(BaseModel):
+    """A replay of an event in the list of the Event Log page (#418): when it started, and the runs it started."""
+
+    model_config = ConfigDict(frozen=True)
+
+    replayed_at: str  # Formatted for the broadcaster's locale and time zone.
+    replayed_at_iso: str
+    runs: list[EventScriptRunCard]
+
+
+@final
 class TwitchEventCard(BaseModel):
     """A Twitch event in the list of the Event Log page."""
 
@@ -450,6 +461,8 @@ class TwitchEventCard(BaseModel):
     # What the event scripts did with it (#340): an `EventScriptsOutcome` value, and its runs of event scripts.
     outcome: Optional[str]
     runs: list[EventScriptRunCard] = []
+    # The replays by the broadcaster (#343, #418), after the runs when the event came in, the oldest first.
+    replays: list[EventReplayCard] = []
 
 
 @final

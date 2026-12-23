@@ -623,6 +623,9 @@ class TwitchEventScriptRun(SQLModel, table=True):
     # Why it failed or timed out, and the line of the script that ran then (if known).
     error: Optional[str] = None
     error_line: Optional[int] = None
+    # When the broadcaster replayed the event (#418): the same for all runs of one replay. `None` for the runs when the
+    # event came in.
+    replayed_at: Optional[datetime] = None
 
 
 @final

@@ -521,6 +521,37 @@ def test_the_runs_of_the_event_scripts_are_shown(database: Database) -> None:
     assert "is running…" in response.text
 
 
+def test_replayed_runs_are_marked_and_follow_the_first_runs(database: Database) -> None:
+    _record(database, _follow())
+    database.set_twitch_event_outcome("follow-1", "ran")
+    first_replay: Final = _NOW + timedelta(minutes=5)
+    second_replay: Final = _NOW + timedelta(minutes=10)
+    # Added out of order: the list sorts them by the time of the replay, after the first runs.
+    for output, replayed_at in (("second replay", second_replay), ("first", None), ("first replay", first_replay)):
+        start = replayed_at or _NOW
+        database.add_event_script_run(
+            TwitchEventScriptRun(
+                message_id="follow-1",
+                script_name="thanks",
+                started_at=start,
+                finished_at=start,
+                output=output,
+                replayed_at=replayed_at,
+            )
+        )
+
+    response: Final = _client(database).get("/admin/event-log")
+
+    replays: Final = find_all_by_test_id(response.text, "event-replay")
+    assert len(replays) == 2
+    text: Final = response.text
+    assert text.index("Output: first<") < text.index("Output: first replay") < text.index("Output: second replay")
+    first_replay_markup: Final = text[text.index('data-testid="event-replay"') :]
+    assert first_replay_markup.index("Replay") < first_replay_markup.index("Output: first replay")
+    assert f'datetime="{first_replay.isoformat()}"' in text
+    assert f'datetime="{second_replay.isoformat()}"' in text
+
+
 def test_the_retention_is_explained(database: Database) -> None:
     response: Final = _client(database).get("/admin/event-log")
 

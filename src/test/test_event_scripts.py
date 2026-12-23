@@ -751,6 +751,22 @@ async def test_a_replay_adds_runs_with_the_scripts_as_they_are_now(setup: _Setup
 
 
 @pytest.mark.asyncio
+async def test_the_runs_of_a_replay_are_marked_with_its_time(setup: _Setup) -> None:
+    await setup.add("alert", "PRINT 'hi';", TwitchEventKind.FOLLOW)
+    await setup.handler.handle(_parsed_follow())
+    await setup.handler.wait_until_idle()
+    setup.now = _LATER
+
+    assert setup.handler.replay("follow-1")
+    await setup.handler.wait_until_idle()
+
+    replayed_at: Final = [
+        None if run.replayed_at is None else run.replayed_at.replace(tzinfo=UTC) for run in setup.runs("follow-1")
+    ]
+    assert replayed_at == [None, _LATER]
+
+
+@pytest.mark.asyncio
 async def test_a_replay_without_scripts_runs_nothing(setup: _Setup) -> None:
     await setup.handler.handle(_parsed_follow())
 

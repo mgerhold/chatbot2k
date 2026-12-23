@@ -249,6 +249,8 @@ class EventScriptRunData(BaseModel):
 
     script: str
     started_at: datetime
+    # When the broadcaster replayed the event, if this run was part of a replay (#418).
+    replayed_at: Optional[datetime] = None
     # What the script printed, or why it failed.
     output: Optional[str]
     error: Optional[str]
@@ -429,7 +431,11 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
                 outcome=record.outcome,
                 script_runs=[
                     EventScriptRunData(
-                        script=run.script_name, started_at=_as_utc(run.started_at), output=run.output, error=run.error
+                        script=run.script_name,
+                        started_at=_as_utc(run.started_at),
+                        replayed_at=None if run.replayed_at is None else _as_utc(run.replayed_at),
+                        output=run.output,
+                        error=run.error,
                     )
                     for run in runs.get(record.message_id, [])
                 ],

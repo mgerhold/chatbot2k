@@ -207,3 +207,8 @@ def test_a_late_event_is_replayed_after_confirming(page: Page, e2e_state: E2EApp
     expect(event.get_by_test_id("event-outcome")).to_have_text("Scripts ran")
     expect(event.get_by_test_id("event-script-run")).to_contain_text("Output: done")
     assert e2e_state.sent_chat_messages == ["Welcome, Viewer!"]
+    # The runs are marked as a replay (#418).
+    replay = event.get_by_test_id("event-replay")
+    expect(replay).to_contain_text("Replay")
+    expect(replay.get_by_test_id("event-script-run")).to_contain_text("Output: done")
+    assert_accessible(page)
