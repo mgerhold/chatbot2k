@@ -10,6 +10,7 @@ from typing import Final
 import pytest
 
 from chatbot2k.event_script_editing import NEW_EVENT_SCRIPT_SOURCE
+from chatbot2k.event_script_templates import EVENT_SCRIPT_TEMPLATES
 from chatbot2k.routes.admin_reward_scripts import NEW_REWARD_SCRIPT_SOURCE
 from chatbot2k.routes.admin_scripts import NEW_COMMAND_SCRIPT_SOURCE
 from chatbot2k.scripting_engine.compiler import CompileError
@@ -58,6 +59,7 @@ _EXAMPLES: Final = [
     NEW_COMMAND_SCRIPT_SOURCE,
     NEW_REWARD_SCRIPT_SOURCE,
     NEW_EVENT_SCRIPT_SOURCE,
+    *(template.source_code for template in EVENT_SCRIPT_TEMPLATES),
     *_benchmark_scenarios(),
 ]
 

@@ -25,6 +25,7 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_moderator_user
+from chatbot2k.event_script_templates import EVENT_SCRIPT_TEMPLATES
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.routes import admin
@@ -713,3 +714,34 @@ def test_a_form_with_errors_keeps_where_the_blocks_are(client: TestClient) -> No
     assert response.status_code == 422
     (editor,) = find_all_by_test_id(response.text, "blocks-editor")
     assert '"statements":1' in str(editor["data-blocks-layout"])
+
+
+def test_event_scripts_can_start_from_a_template(client: TestClient, app_state: _AppState) -> None:
+    page: Final = client.get("/admin/scripts?trigger=event").text
+    (templates,) = find_all_by_test_id(page, "event-script-templates")
+    assert templates is not None
+    for template in EVENT_SCRIPT_TEMPLATES:
+        assert f'href="/admin/scripts/event/new?template={template.id}"' in page
+    assert find_all_by_test_id(client.get("/admin/scripts?trigger=command").text, "event-script-templates") == []
+
+    editor: Final = client.get("/admin/scripts/event/new?template=cheer-tiers").text
+    assert 'value="cheer-tiers"' in editor
+    assert 'value="cheer" checked' in editor
+    assert "bits &gt;= 1000" in editor
+    assert client.get("/admin/scripts/event/new?template=nope").status_code == 404
+
+    # Every template can be saved as it is.
+    for template in EVENT_SCRIPT_TEMPLATES:
+        response = client.post(
+            "/admin/scripts/event/add",
+            data={
+                "name": template.id,
+                "event_kinds": [kind.value for kind in template.event_kinds],
+                "source_code": template.source_code,
+            },
+            headers=_HTMX,
+        )
+        assert response.status_code == 204, response.text
+    assert {event_script.script.name for event_script in app_state.database.get_event_scripts()} == {
+        template.id for template in EVENT_SCRIPT_TEMPLATES
+    }

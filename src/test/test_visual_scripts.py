@@ -14,6 +14,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.event_script_templates import EVENT_SCRIPT_TEMPLATES
+from chatbot2k.event_script_templates import EventScriptTemplate
 from chatbot2k.routes import admin
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
@@ -441,3 +443,9 @@ def test_unreadable_blocks_are_a_bad_request(client: TestClient) -> None:
         "/admin/scripts/blocks/to-code", content="{", headers={"Content-Type": "application/json"}
     )
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize("template", EVENT_SCRIPT_TEMPLATES, ids=lambda template: template.id)
+def test_the_templates_open_as_blocks(template: EventScriptTemplate) -> None:
+    assert not _block_types(template.source_code) & _RAW_TYPES
+    assert _round_trip(template.source_code) == template.source_code

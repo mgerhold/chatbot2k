@@ -243,3 +243,24 @@ def test_an_event_script_is_tested_with_a_fake_event(page: Page, data: E2EData, 
     expect(result).to_contain_text("The script sent a chat message")
     assert e2e_state.sent_chat_messages == ["Alice cheered 250 bits!"]
     assert data.database.get_recent_twitch_events(limit=10) == []
+
+
+def test_an_event_script_starts_from_a_template(page: Page, data: E2EData) -> None:
+    page.goto("/admin/scripts?trigger=event")
+    page.get_by_test_id("new-event-script-from-template").click()
+    dialog = page.get_by_role("dialog", name="New from template")
+    expect(dialog.get_by_role("listitem")).to_have_count(4)
+    assert_accessible(page)
+
+    dialog.get_by_role("link", name="Use template “Welcome raiders”").click()
+    expect(page).to_have_url(re.compile(r"/admin/scripts/event/new\?template=raid-welcome$"))
+    editor = page.get_by_test_id("event-script-editor")
+    expect(editor.get_by_label("Name")).to_have_value("raid-welcome")
+    expect(editor.get_by_label("Raids")).to_be_checked()
+    expect(editor.get_by_label("Follows")).not_to_be_checked()
+    expect(editor.get_by_label("Script", exact=True)).to_have_value(re.compile(r"event_field\('viewers'\)"))
+
+    editor.get_by_role("button", name="Add event script").click()
+    expect(page.get_by_role("status").filter(has_text="raid-welcome added.")).to_be_visible()
+    (event_script,) = data.database.get_event_scripts()
+    assert event_script.event_kinds == ["raid"]

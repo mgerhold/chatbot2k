@@ -506,6 +506,19 @@ class CommandScriptCard(BaseModel):
 
 
 @final
+class EventScriptTemplateCard(BaseModel):
+    """A template for new event scripts (#436, `chatbot2k.event_script_templates`) in "New from template"."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    title: str
+    description: str
+    # The kinds of events it reacts to, as the Event Log's filter names them (e.g. "Follows").
+    events: list[str]
+
+
+@final
 class EventScriptCard(BaseModel):
     """A script with Twitch event triggers in the list of the Scripts page (#340)."""
 
@@ -542,6 +555,8 @@ class AdminScriptsContext(AdminContext):
     filters: list[ScriptFilterTab]
     command_scripts: list[CommandScriptCard] = []
     event_scripts: list[EventScriptCard] = []
+    # "New from template" (#436), when event scripts are shown.
+    event_script_templates: list[EventScriptTemplateCard] = []
     reward_scripts: list[RewardScriptCard] = []
     # The latest redemptions, the newest first.
     redemptions: list[RedemptionCard] = []
