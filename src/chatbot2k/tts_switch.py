@@ -3,7 +3,8 @@
 Turning TTS off stops the text being read out, drops the waiting ones (their scripts get 'skipped' from 'tts_say'),
 withdraws the reviews of TTS redemptions that wait for a moderator (they are refunded), and pauses the TTS rewards on
 Twitch, so viewers can't redeem them meanwhile. A TTS reward is a reward whose script calls 'tts_say'. Turning TTS on
-again resumes the rewards the bot paused; rewards the broadcaster paused stay paused.
+again resumes the rewards the bot paused; rewards the broadcaster paused stay paused, and so do the rewards whose
+script is switched off (#431).
 
 Whether TTS is on is stored in the database, so it stays off after the bot restarts. The chat command (`!tts`) and the
 Scripts page (rewards) both use `TtsSwitch`.
@@ -87,9 +88,17 @@ class TtsSwitch:
             ]
             self._withdraw_reviews({reward_script.id for reward_script in tts_rewards})
             return await self._update_rewards(tts_rewards, pause=True)
+        paused_for_tts: Final = [
+            reward_script for reward_script in self._database.get_reward_scripts() if reward_script.is_paused_for_tts
+        ]
+        for reward_script in paused_for_tts:
+            if reward_script.is_switched_off:
+                # Its script is switched off (#431): the reward stays paused until the script is switched on.
+                reward_script.is_paused_for_tts = False
+                reward_script.is_paused_while_off = True
+                self._database.update_reward_script(reward_script)
         return await self._update_rewards(
-            [reward_script for reward_script in self._database.get_reward_scripts() if reward_script.is_paused_for_tts],
-            pause=False,
+            [reward_script for reward_script in paused_for_tts if not reward_script.is_switched_off], pause=False
         )
 
     def _withdraw_reviews(self, reward_script_ids: set[str]) -> None:

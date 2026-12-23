@@ -71,6 +71,7 @@
         {%- if reward.is_switched_off %}{{ pill("Off") }}{% endif %}
         {{ pill(reward.cost ~ " points") }}
         {%- if reward.visibility == "visible" %}{{ pill("Visible", tone="success") }}
+        {%- elif reward.visibility == "paused" and reward.is_paused_while_off %}{{ pill("Paused while switched off", tone="warning") }}
         {%- elif reward.visibility == "paused" and reward.is_paused_for_tts %}{{ pill("Paused while TTS is off", tone="warning") }}
         {%- elif reward.visibility == "paused" %}{{ pill("Paused", tone="warning") }}
         {%- else %}{{ pill("Hidden") }}{% endif %}
@@ -94,7 +95,7 @@
                                                 "hx-swap": "none"}) }}</div>
     {%- endif %}
     {{ _switch(reward.dom_id, reward.script_name, reward.title, reward.is_switched_off,
-               "Off: the reward is hidden on Twitch") }}
+               "Off: the reward is paused on Twitch") }}
 </div>
 {% endcall %}
 {%- endmacro %}

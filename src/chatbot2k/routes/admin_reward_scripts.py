@@ -126,6 +126,7 @@ def _card(reward_script: RewardScript, sync: str, differences: list[str]) -> Rew
         is_paused_for_tts=reward_script.is_paused_for_tts,
         compile_error=reward_script.compile_error,
         is_switched_off=reward_script.is_switched_off,
+        is_paused_while_off=reward_script.is_paused_while_off,
         script_name=reward_script.script_name,
     )
 

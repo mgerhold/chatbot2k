@@ -134,7 +134,7 @@ _REWARD_SETTINGS: Final = (
     "remove_links",
     "remove_noise",
     "is_paused_for_tts",
-    "is_hidden_while_off",
+    "is_paused_while_off",
 )
 
 

@@ -282,8 +282,8 @@ class RedemptionHandler:
     ) -> None:
         try:
             if self._is_switched_off(reward_script):
-                # Its script is switched off (#431), so the reward should be hidden on Twitch (e.g. the broadcaster
-                # showed it again in the Twitch dashboard).
+                # Its script is switched off (#431), so the reward should be paused on Twitch (e.g. the broadcaster
+                # resumed it in the Twitch dashboard).
                 if record.status == RedemptionStatus.HELD:
                     record.review_decision = ReviewDecision.WITHDRAWN
                     record.review_deadline = None

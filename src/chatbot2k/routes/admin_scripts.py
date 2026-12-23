@@ -787,7 +787,7 @@ async def switch_script(
     name: _Text = "",
     is_on: _Checkbox = None,
 ) -> Response:
-    """Switches the script off or on (#431, the switch of its card), and hides or shows its reward on Twitch. Answers
+    """Switches the script off or on (#431, the switch of its card), and pauses or resumes its reward on Twitch. Answers
     with the script's cards (out of band) and a toast."""
     is_switched_off: Final = is_on is None
     try:
@@ -828,10 +828,10 @@ async def switch_script(
             response,
             Toast(
                 kind=ToastKind.WARNING,
-                title=f"{label} is switched {state}, but Twitch didn't {'hide' if is_switched_off else 'show'} "
+                title=f"{label} is switched {state}, but Twitch didn't {'pause' if is_switched_off else 'resume'} "
                 + "the reward",
                 message=result.twitch_error,
             ),
         )
-    hidden: Final = " Its reward is hidden on Twitch." if is_switched_off and reward_script_cards else ""
-    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"{label} is switched {state}.{hidden}"))
+    paused: Final = " Its reward is paused on Twitch." if is_switched_off and reward_script_cards else ""
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"{label} is switched {state}.{paused}"))

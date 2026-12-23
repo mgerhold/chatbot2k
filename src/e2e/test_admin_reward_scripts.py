@@ -232,7 +232,7 @@ def test_tts_can_be_turned_off_and_on(page: Page, data: E2EData, e2e_state: E2EA
     assert not e2e_state.twitch_rewards.rewards[reward_id].is_paused
 
 
-def test_switching_a_reward_script_off_hides_the_reward(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+def test_switching_a_reward_script_off_pauses_the_reward(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
     _connect_channel(page)
     page.goto("/admin/reward-scripts")
     sheet = _new_reward(page)
@@ -248,13 +248,14 @@ def test_switching_a_reward_script_off_hides_the_reward(page: Page, data: E2EDat
     expect(card).to_contain_text("Visible")
 
     card.get_by_role("switch", name="Active: Hydrate!").uncheck()
-    expect(page.get_by_role("status").filter(has_text="Its reward is hidden on Twitch.")).to_be_visible()
-    expect(card).to_contain_text("Off: the reward is hidden on Twitch")
-    expect(card).to_contain_text("Hidden")
-    assert not e2e_state.twitch_rewards.rewards[reward_id].is_enabled
+    expect(page.get_by_role("status").filter(has_text="Its reward is paused on Twitch.")).to_be_visible()
+    expect(card).to_contain_text("Off: the reward is paused on Twitch")
+    expect(card).to_contain_text("Paused while switched off")
+    assert e2e_state.twitch_rewards.rewards[reward_id].is_paused
+    assert e2e_state.twitch_rewards.rewards[reward_id].is_enabled
     assert_accessible(page)
 
     card.get_by_role("switch", name="Active: Hydrate!").check()
     expect(page.get_by_role("status").filter(has_text="“Hydrate!” is switched on.")).to_be_visible()
     expect(card).to_contain_text("Visible")
-    assert e2e_state.twitch_rewards.rewards[reward_id].is_enabled
+    assert not e2e_state.twitch_rewards.rewards[reward_id].is_paused

@@ -9,7 +9,8 @@
 {%- if is_switched_off is defined and is_switched_off %}
 <div data-testid="script-switched-off">
     {%- call alert("This script is switched off", tone="warning") %}
-    Its triggers don't fire and other scripts can't call it. The test below still works. Switch it on in the list on
+    Its triggers don't fire (a reward is paused on Twitch while the script is off) and other scripts can't call it. The
+    test below still works. Switch it on in the list on
     the <a class="link" href="{{ request.app.url_path_for('admin_scripts') }}">Scripts</a> page.
     {%- endcall %}
 </div>

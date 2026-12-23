@@ -500,6 +500,8 @@ class RewardScriptCard(BaseModel):
     compile_error: Optional[str] = None
     # Whether the script is switched off (#431, `Script.is_switched_off`).
     is_switched_off: bool = False
+    # Whether the bot paused the reward because the script is switched off.
+    is_paused_while_off: bool = False
     # The name of the reward's script (`Script.name`), for switching it off and on.
     script_name: str = ""
 

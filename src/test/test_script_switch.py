@@ -1,5 +1,5 @@
 """Tests for switching scripts off and on (#431, `chatbot2k.script_switch`): a switched-off chat command answers like an
-unknown one, a switched-off event script doesn't run, and a switched-off reward script's reward is hidden on Twitch
+unknown one, a switched-off event script doesn't run, and a switched-off reward script's reward is paused on Twitch
 (and redemptions that still come in are refunded). Other scripts can't call a switched-off script."""
 
 from collections.abc import Iterator
@@ -17,6 +17,7 @@ from chatbot2k.command_scripts import CommandScriptForm
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.event_scripts import EventScriptsOutcome
+from chatbot2k.moderator_activity import Moderator
 from chatbot2k.redemptions import REASON_SWITCHED_OFF
 from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.reward_scripts import RewardScriptForm
@@ -26,6 +27,7 @@ from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.environment import UnavailableEffects
 from chatbot2k.scripting_engine.stores import AlwaysEmptyPersistentStore
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
+from chatbot2k.tts_switch import TtsSwitch
 from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
@@ -35,9 +37,11 @@ from test.test_event_scripts import _Setup as _EventSetup  # type: ignore[report
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 from test.test_redemptions import _TTS_SCRIPT  # type: ignore[reportPrivateUsage]
 from test.test_redemptions import _Setup as _RewardSetup  # type: ignore[reportPrivateUsage]
+from test.tts_fakes import RecordingPlayer
 
 _COUNTER: Final = "STORE count = 0; count = count + 1; PRINT count;"
 _FULFILL: Final = "PRINT 'redeem_fulfill'();"
+_BY: Final = Moderator.in_chat("A_Moderator")
 
 
 class _AppState:
@@ -173,38 +177,38 @@ def _stored(setup: _RewardSetup, reward_script: RewardScript) -> RewardScript:
 
 
 @pytest.mark.asyncio
-async def test_switching_a_reward_script_off_hides_the_reward_and_on_shows_it_again(database: Database) -> None:
+async def test_switching_a_reward_script_off_pauses_the_reward_and_on_resumes_it(database: Database) -> None:
     setup: Final = _RewardSetup(database)
     reward_script: Final = await _visible_reward(setup)
-    hidden: Final = await setup.add_reward(_FULFILL, title="Hidden")
-    assert reward_script.twitch_reward_id is not None
+    already_paused: Final = await _visible_reward(setup, title="Paused by the broadcaster")
+    assert reward_script.twitch_reward_id is not None and already_paused.twitch_reward_id is not None
+    setup.twitch.change_on_twitch(already_paused.twitch_reward_id, is_paused=True)
     # A change in the Twitch dashboard isn't overwritten.
     setup.twitch.change_on_twitch(reward_script.twitch_reward_id, cost=1234)
 
     result: Final = await set_switched_off(setup.app_state, reward_script.script_name, True, setup.twitch)
-    await set_switched_off(setup.app_state, hidden.script_name, True, setup.twitch)
+    await set_switched_off(setup.app_state, already_paused.script_name, True, setup.twitch)
 
     assert result.twitch_error is None
-    assert _on_twitch(setup, reward_script) == (False, False)
+    # Still visible, but can't be redeemed.
+    assert _on_twitch(setup, reward_script) == (True, True)
     assert setup.twitch.rewards[reward_script.twitch_reward_id].cost == 1234
     assert _stored(setup, reward_script).is_switched_off
-    assert _stored(setup, reward_script).is_hidden_while_off
-    assert not _stored(setup, hidden).is_hidden_while_off
-    # The editor shows the visibility the reward gets back.
-    assert RewardScriptForm.of(_stored(setup, reward_script)).is_enabled
+    assert _stored(setup, reward_script).is_paused_while_off
+    assert not _stored(setup, already_paused).is_paused_while_off
 
     await set_switched_off(setup.app_state, reward_script.script_name, False, setup.twitch)
-    await set_switched_off(setup.app_state, hidden.script_name, False, setup.twitch)
+    await set_switched_off(setup.app_state, already_paused.script_name, False, setup.twitch)
 
     assert _on_twitch(setup, reward_script) == (True, False)
-    assert not _stored(setup, reward_script).is_hidden_while_off
+    assert not _stored(setup, reward_script).is_paused_while_off
     assert not _stored(setup, reward_script).is_switched_off
-    # Hidden before: stays hidden.
-    assert _on_twitch(setup, hidden) == (False, False)
+    # Paused by the broadcaster: stays paused.
+    assert _on_twitch(setup, already_paused) == (True, True)
 
 
 @pytest.mark.asyncio
-async def test_a_reward_twitch_does_not_hide_is_reported(database: Database) -> None:
+async def test_a_reward_twitch_does_not_pause_is_reported(database: Database) -> None:
     setup: Final = _RewardSetup(database)
     reward_script: Final = await _visible_reward(setup)
     setup.twitch.error = "Twitch can't be reached right now."
@@ -212,36 +216,43 @@ async def test_a_reward_twitch_does_not_hide_is_reported(database: Database) -> 
     result: Final = await set_switched_off(setup.app_state, reward_script.script_name, True, setup.twitch)
 
     assert result.twitch_error == "Twitch can't be reached right now."
-    # Switched off anyway (redemptions are refunded); only the reward is still visible.
+    # Switched off anyway (redemptions are refunded); only the reward isn't paused.
     assert _stored(setup, reward_script).is_switched_off
-    assert not _stored(setup, reward_script).is_hidden_while_off
+    assert not _stored(setup, reward_script).is_paused_while_off
 
-    # Switching it off again (e.g. once Twitch is back) hides the reward.
+    # Switching it off again (e.g. once Twitch is back) pauses the reward.
     setup.twitch.error = None
     assert (await set_switched_off(setup.app_state, reward_script.script_name, True, setup.twitch)).twitch_error is None
-    assert _on_twitch(setup, reward_script) == (False, False)
+    assert _on_twitch(setup, reward_script) == (True, True)
 
 
 @pytest.mark.asyncio
-async def test_saving_a_switched_off_reward_script_keeps_the_reward_hidden(database: Database) -> None:
+async def test_saving_a_switched_off_reward_script_keeps_the_reward_paused(database: Database) -> None:
     setup: Final = _RewardSetup(database)
     reward_script: Final = await _visible_reward(setup)
     await set_switched_off(setup.app_state, reward_script.script_name, True, setup.twitch)
 
+    # E.g. "Paused" unchecked in the editor: visibility is the broadcaster's, the pause stays.
     await setup.service.update(
-        reward_script.id, replace(RewardScriptForm.of(_stored(setup, reward_script)), cost="250")
+        reward_script.id, replace(RewardScriptForm.of(_stored(setup, reward_script)), cost="250", is_paused=False)
     )
 
-    assert _on_twitch(setup, reward_script) == (False, False)
+    assert _on_twitch(setup, reward_script) == (True, True)
     assert _stored(setup, reward_script).cost == 250
-    assert _stored(setup, reward_script).is_hidden_while_off
+    assert _stored(setup, reward_script).is_paused_while_off
+
+    # Hiding it in the editor while it is off is kept.
+    await setup.service.update(
+        reward_script.id, replace(RewardScriptForm.of(_stored(setup, reward_script)), is_enabled=False)
+    )
+    assert _on_twitch(setup, reward_script) == (False, True)
 
     await set_switched_off(setup.app_state, reward_script.script_name, False, setup.twitch)
-    assert _on_twitch(setup, reward_script) == (True, False)
+    assert _on_twitch(setup, reward_script) == (False, False)
 
 
 @pytest.mark.asyncio
-async def test_a_tts_reward_switched_on_while_tts_is_off_stays_paused(database: Database) -> None:
+async def test_a_tts_reward_switched_on_while_tts_is_off_stays_paused_for_tts(database: Database) -> None:
     setup: Final = _RewardSetup(database)
     reward_script: Final = await _visible_reward(setup, _TTS_SCRIPT, "Read my message")
     await set_switched_off(setup.app_state, reward_script.script_name, True, setup.twitch)
@@ -251,6 +262,54 @@ async def test_a_tts_reward_switched_on_while_tts_is_off_stays_paused(database: 
 
     assert _on_twitch(setup, reward_script) == (True, True)
     assert _stored(setup, reward_script).is_paused_for_tts
+    assert not _stored(setup, reward_script).is_paused_while_off
+
+
+@pytest.mark.asyncio
+async def test_turning_tts_on_does_not_resume_a_switched_off_reward(database: Database) -> None:
+    setup: Final = _RewardSetup(database)
+    reward_script: Final = await _visible_reward(setup, _TTS_SCRIPT, "Read my message")
+    switch: Final = TtsSwitch(
+        database=database,
+        tts_player=RecordingPlayer().player,
+        review_board=setup.review_board,
+        rewards_api=setup.twitch,
+    )
+    await switch.set_enabled(False, by=_BY)
+    assert _stored(setup, reward_script).is_paused_for_tts
+
+    # Paused for TTS first, then switched off: the pause is the switch's from now on.
+    await set_switched_off(setup.app_state, reward_script.script_name, True, setup.twitch)
+    assert _stored(setup, reward_script).is_paused_while_off
+    assert not _stored(setup, reward_script).is_paused_for_tts
+    await switch.set_enabled(True, by=_BY)
+
+    assert _on_twitch(setup, reward_script) == (True, True)
+
+    await set_switched_off(setup.app_state, reward_script.script_name, False, setup.twitch)
+    assert _on_twitch(setup, reward_script) == (True, False)
+
+
+@pytest.mark.asyncio
+async def test_turning_tts_on_keeps_a_reward_paused_whose_script_was_switched_off_meanwhile(
+    database: Database,
+) -> None:
+    setup: Final = _RewardSetup(database)
+    reward_script: Final = await _visible_reward(setup, _TTS_SCRIPT, "Read my message")
+    switch: Final = TtsSwitch(
+        database=database,
+        tts_player=RecordingPlayer().player,
+        review_board=setup.review_board,
+        rewards_api=setup.twitch,
+    )
+    await switch.set_enabled(False, by=_BY)
+    # E.g. switched off while Twitch couldn't be reached: only the flag of the script changed.
+    database.set_script_switched_off(reward_script.script_name, True)
+
+    await switch.set_enabled(True, by=_BY)
+
+    assert _on_twitch(setup, reward_script) == (True, True)
+    assert _stored(setup, reward_script).is_paused_while_off
 
 
 @pytest.mark.asyncio

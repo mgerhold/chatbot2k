@@ -686,7 +686,7 @@ def test_switching_an_event_script_off(client: TestClient, app_state: _AppState)
     assert len(find_all_by_test_id(editor, "script-switched-off")) == 1
 
 
-def test_switching_a_reward_script_off_hides_the_reward(
+def test_switching_a_reward_script_off_pauses_the_reward(
     client: TestClient, app_state: _AppState, twitch: FakeTwitchRewardsApi
 ) -> None:
     _add_reward(client)
@@ -698,16 +698,18 @@ def test_switching_a_reward_script_off_hides_the_reward(
 
     assert len(find_all_by_test_id(response.text, "reward-script")) == 1
     assert json.loads(response.headers["HX-Trigger"])["toast"]["message"] == (
-        "“Hydrate!” is switched off. Its reward is hidden on Twitch."
+        "“Hydrate!” is switched off. Its reward is paused on Twitch."
     )
-    assert not twitch.rewards[reward_script.twitch_reward_id].is_enabled
+    assert twitch.rewards[reward_script.twitch_reward_id].is_enabled
+    assert twitch.rewards[reward_script.twitch_reward_id].is_paused
+    assert "Paused while switched off" in response.text
 
     _switch(client, reward_script.script_name, on=True)
 
-    assert twitch.rewards[reward_script.twitch_reward_id].is_enabled
+    assert not twitch.rewards[reward_script.twitch_reward_id].is_paused
 
 
-def test_a_reward_twitch_does_not_hide_is_reported(
+def test_a_reward_twitch_does_not_pause_is_reported(
     client: TestClient, app_state: _AppState, twitch: FakeTwitchRewardsApi
 ) -> None:
     _add_reward(client)
@@ -720,7 +722,7 @@ def test_a_reward_twitch_does_not_hide_is_reported(
 
     toast: Final = json.loads(response.headers["HX-Trigger"])["toast"]
     assert toast["kind"] == "warning"
-    assert toast["title"] == "“Hydrate!” is switched off, but Twitch didn't hide the reward"
+    assert toast["title"] == "“Hydrate!” is switched off, but Twitch didn't pause the reward"
     assert toast["message"] == "Twitch can't be reached right now."
 
 

@@ -95,8 +95,7 @@ class RewardScriptForm:
             global_cooldown_seconds=number(reward_script.global_cooldown_seconds),
             max_per_stream=number(reward_script.max_per_stream),
             max_per_user_per_stream=number(reward_script.max_per_user_per_stream),
-            # A reward the bot hid because its script is switched off (#431) shows the visibility it gets back.
-            is_enabled=reward_script.is_enabled or reward_script.is_hidden_while_off,
+            is_enabled=reward_script.is_enabled,
             is_paused=reward_script.is_paused,
             source_code=reward_script.source_code,
             max_input_length=number(reward_script.max_input_length),
@@ -326,10 +325,13 @@ class RewardScriptService:
         )
         if is_paused_for_tts:
             settings = replace(settings, is_paused=True)
-        # While the script is switched off (#431), the reward stays hidden (and is shown when it is switched on).
-        is_hidden_while_off: Final = reward_script.is_switched_off and settings.is_enabled
-        if is_hidden_while_off:
-            settings = replace(settings, is_enabled=False)
+        # While the script is switched off (#431), the reward stays paused (and is resumed when it is switched on). That
+        # takes the place of a pause for TTS: switching the script on checks TTS again.
+        is_paused_while_off: Final = reward_script.is_switched_off and (
+            not settings.is_paused or reward_script.is_paused_while_off or is_paused_for_tts
+        )
+        if is_paused_while_off:
+            settings = replace(settings, is_paused=True)
         try:
             reward: Final = await self._rewards_api.update_reward(reward_script.twitch_reward_id, settings)
         except TwitchRewardNotFoundError as e:
@@ -338,8 +340,8 @@ class RewardScriptService:
             raise SaveError({"twitch": str(e)}) from e
         _apply(reward_script, reward.settings)
         _apply_text_checks(reward_script, checks)
-        reward_script.is_paused_for_tts = is_paused_for_tts
-        reward_script.is_hidden_while_off = is_hidden_while_off
+        reward_script.is_paused_for_tts = is_paused_for_tts and not is_paused_while_off
+        reward_script.is_paused_while_off = is_paused_while_off
         reward_script.source_code = form.source_code
         reward_script.script_json = compiled.script_json
         self._database.update_reward_script(

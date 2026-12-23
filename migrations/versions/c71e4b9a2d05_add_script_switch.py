@@ -1,5 +1,5 @@
-"""Scripts can be switched off (#431): `script.is_switched_off`, and `rewardtrigger.is_hidden_while_off` for the
-rewards the bot hid on Twitch because their script was switched off
+"""Scripts can be switched off (#431): `script.is_switched_off`, and `rewardtrigger.is_paused_while_off` for the
+rewards the bot paused on Twitch because their script was switched off
 
 Revision ID: c71e4b9a2d05
 Revises: a3f9d2c7e418
@@ -24,12 +24,12 @@ def upgrade() -> None:
     with op.batch_alter_table("script", schema=None) as batch_op:
         batch_op.add_column(sa.Column("is_switched_off", sa.Boolean(), server_default=sa.text("0"), nullable=False))
     with op.batch_alter_table("rewardtrigger", schema=None) as batch_op:
-        batch_op.add_column(sa.Column("is_hidden_while_off", sa.Boolean(), server_default=sa.text("0"), nullable=False))
+        batch_op.add_column(sa.Column("is_paused_while_off", sa.Boolean(), server_default=sa.text("0"), nullable=False))
 
 
 def downgrade() -> None:
     """Downgrade schema."""
     with op.batch_alter_table("rewardtrigger", schema=None) as batch_op:
-        batch_op.drop_column("is_hidden_while_off")
+        batch_op.drop_column("is_paused_while_off")
     with op.batch_alter_table("script", schema=None) as batch_op:
         batch_op.drop_column("is_switched_off")
