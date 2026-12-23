@@ -2036,6 +2036,43 @@
         color: var(--cb-fg-secondary);
     }
 
+    /* Adds a group (#456): a narrow column with a plus, after the last strip, before the master's divider. */
+    .desk-add {
+        display: flex;
+        flex: none;
+        align-items: stretch;
+    }
+
+    .desk-add-button {
+        /* (Positioned: its screen reader text stays inside the scrolling desk instead of widening the page.) */
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 48px;
+        border: 1px dashed var(--cb-border);
+        border-radius: var(--radius-md);
+        background: transparent;
+        color: var(--cb-fg-secondary);
+        cursor: pointer;
+    }
+
+    .desk-add-button:hover:not(:disabled) {
+        border-style: solid;
+        border-color: var(--cb-accent);
+        color: var(--cb-accent);
+    }
+
+    .desk-add-button:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 1px;
+    }
+
+    .desk-add-button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+    }
+
     .desk-master {
         display: flex;
         margin-left: 8px;
@@ -2521,6 +2558,47 @@
     .strip-name {
         font-weight: 600;
         line-height: 1.25;
+    }
+
+    /* A group's name with the × that deletes it (#456). */
+    .strip-name-row {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        max-width: 100%;
+    }
+
+    .strip-name-row .strip-name {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .strip-delete {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        margin: -6px -8px -6px 0;
+        border: 1px solid transparent;
+        border-radius: var(--radius-md);
+        background: transparent;
+        color: var(--cb-fg-muted);
+        cursor: pointer;
+    }
+
+    .strip-delete:hover {
+        border-color: var(--cb-border);
+        color: var(--cb-danger);
+    }
+
+    .strip-delete:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 1px;
     }
 
     .strip-master .strip-nameplate {

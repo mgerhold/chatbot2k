@@ -213,18 +213,28 @@ function initMeterCard(card) {
         }
     }
 
+    // The mixer page swaps the desk after adding or deleting a group (#456): the old card stops.
+    let observer = null;
+    card.addEventListener("htmx:beforeCleanupElement", (event) => {
+        if (event.target === card) {
+            observer?.disconnect();
+            disconnect();
+        }
+    });
+
     if (!("IntersectionObserver" in window)) {
         connect();
         return;
     }
-    new IntersectionObserver((entries) => {
+    observer = new IntersectionObserver((entries) => {
         const visible = entries.some((entry) => entry.isIntersecting);
         if (visible) {
             connect();
         } else {
             disconnect();
         }
-    }).observe(card);
+    });
+    observer.observe(card);
 }
 
 export function initMixerMetersContent(root) {

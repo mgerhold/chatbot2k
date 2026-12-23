@@ -300,8 +300,13 @@ function initIconPicker(strip) {
 }
 
 // On wide screens, the settings of an effect open beside its slot (right of it, or left if there's no room), and the
-// icon picker beside the strip's nameplate; on phones they are a bottom sheet (CSS).
+// icon picker beside the strip's nameplate; on phones they are a bottom sheet (CSS). Open on a wide screen, they follow
+// their strip while the page or the desk scrolls (#456), and close once the strip is scrolled out of view.
 const phone = window.matchMedia("(max-width: 47.99rem)");
+
+function anchorOf(popover) {
+    return popover.closest(".effect-slot") ?? popover.closest(".strip-nameplate");
+}
 
 function placePopover(popover) {
     if (phone.matches) {
@@ -309,15 +314,38 @@ function placePopover(popover) {
         popover.style.top = "";
         return;
     }
-    const anchor = popover.closest(".effect-slot") ?? popover.closest(".strip-nameplate");
+    const anchor = anchorOf(popover);
     if (!anchor) {
         return;
     }
     const rect = anchor.getBoundingClientRect();
+    if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
+        popover.hidePopover();
+        return;
+    }
     const width = popover.offsetWidth;
     const left = rect.right + 12 + width < window.innerWidth ? rect.right + 12 : rect.left - 12 - width;
     popover.style.left = `${Math.max(12, left)}px`;
     popover.style.top = `${Math.max(12, Math.min(rect.top - 8, window.innerHeight - popover.offsetHeight - 12))}px`;
+}
+
+const openPopovers = new Set();
+let placeFrame = null;
+
+function placeOpenPopovers() {
+    if (placeFrame !== null) {
+        return;
+    }
+    placeFrame = requestAnimationFrame(() => {
+        placeFrame = null;
+        for (const popover of openPopovers) {
+            if (popover.isConnected && popover.matches(":popover-open")) {
+                placePopover(popover);
+            } else {
+                openPopovers.delete(popover);
+            }
+        }
+    });
 }
 
 let popoversReady = false;
@@ -331,11 +359,52 @@ export function initMixerDeskContent(root) {
         document.addEventListener(
             "toggle",
             (event) => {
-                if (event.target.classList?.contains("effect-popover") && event.newState === "open") {
+                if (!event.target.classList?.contains("effect-popover")) {
+                    return;
+                }
+                if (event.newState === "open") {
+                    openPopovers.add(event.target);
                     placePopover(event.target);
+                } else {
+                    openPopovers.delete(event.target);
                 }
             },
             true,
         );
+        // (Capturing: the desk's own sideways scrolling, too.)
+        document.addEventListener(
+            "scroll",
+            (event) => {
+                // Scrolling inside a popover (its own content) doesn't move it.
+                if (openPopovers.size && !(event.target instanceof Element && event.target.closest(".effect-popover"))) {
+                    placeOpenPopovers();
+                }
+            },
+            { capture: true, passive: true },
+        );
+        window.addEventListener("resize", () => openPopovers.size && placeOpenPopovers(), { passive: true });
+        initDeskSwaps();
     }
+}
+
+// Adding, renaming or deleting a group swaps the desk (#456): keyboard focus goes back to the element that had it
+// (by id, e.g. a group's name field), else to the plus that adds a group, instead of getting lost.
+function initDeskSwaps() {
+    let focusedId = null;
+    document.body.addEventListener("htmx:beforeSwap", (event) => {
+        if (event.detail.target?.id === "mixer-desk-area") {
+            focusedId = document.activeElement?.id || null;
+        }
+    });
+    document.body.addEventListener("htmx:afterSettle", (event) => {
+        if (event.detail.target?.id !== "mixer-desk-area" && !event.detail.elt?.closest?.("#mixer-desk-area")) {
+            return;
+        }
+        if (document.activeElement && document.activeElement !== document.body) {
+            return;
+        }
+        const target = (focusedId && document.getElementById(focusedId)) || document.getElementById("mixer-add-group-button");
+        target?.focus({ preventScroll: true });
+        focusedId = null;
+    });
 }

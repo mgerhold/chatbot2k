@@ -367,6 +367,18 @@ class MixerGroupRow(BaseModel):
 
 
 @final
+class MixerLayerOutputRow(BaseModel):
+    """A layer in the "Add group" dialog of the mixer page (#456): where it goes now (`group_name`: `None` for the
+    master)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    name: str
+    group_name: Optional[str]
+
+
+@final
 class AdminSectionSummary(BaseModel):
     """One admin section on the overview: its name, link and how many entries it has (e.g. 3 "clips")."""
 
@@ -834,9 +846,12 @@ class AdminMixerContext(AdminContext):
     groups: list[MixerGroupRow]
     # (layer id, name), the top one first.
     layer_choices: list[tuple[int, str]]
+    # The layers (the top one first) and where they go, for the "Add group" dialog (#456).
+    layer_outputs: list[MixerLayerOutputRow]
     # The icons a strip can have.
     strip_icons: list[str]
     max_group_name_length: int
+    max_groups: int
     # The dB scale beside the faders: (label, position in % of the travel, whether it's 0 dB).
     fader_scale: list[tuple[str, float, bool]]
 

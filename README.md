@@ -164,8 +164,9 @@ soundboard clips and entrance sounds show on the layer their kind is routed to (
 so they hide and move with it. They fill the screen unless you place them: the edit sheet of a video clip (Soundboard
 and Entrance Sounds pages) has a placement editor with a preview on the overlay (without sound). A layer's fader
 and mute are its volume and mute on the Stage page, and a hidden layer is muted unless you switch its mute off while
-it's hidden. For more control, add **groups**: a layer feeds a group or the master, and a group always feeds the
-master. A sound's volume is clip × layer strip × group strip × master (only soundboard clips have a volume of their
+it's hidden. For more control, add **groups** with the **+** on the desk (next to the master; the dialog can route
+layers to the new group right away) and delete them with the **×** next to their name: a layer feeds a group or the
+master, and a group always feeds the master. A sound's volume is clip × layer strip × group strip × master (only soundboard clips have a volume of their
 own, set on the **Soundboard** page). Changes are saved and apply right away, also to sounds that are playing. The
 overlay uses the Web Audio API. In a normal browser (not OBS), it can only play sound after you have clicked the page
 once.

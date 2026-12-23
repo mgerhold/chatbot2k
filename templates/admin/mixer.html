@@ -2,7 +2,8 @@
 {% from "components/mixer.html" import channel_strip with context %}
 {% from "components/icons.html" import icon %}
 {% from "components/buttons.html" import button %}
-{% from "components/overlays.html" import confirm_dialog %}
+{% from "components/overlays.html" import confirm_dialog, dialog %}
+{% from "components/forms.html" import text_field %}
 
 {#- The mixer page (#392, #435): a strip per Stage layer (the input channels), then the groups (buses), then the master
     on the right, like on a mixing desk; below it the routing table of the kinds of sound and the groups. On narrow
@@ -23,6 +24,11 @@
             group to the master. Changes apply right away, also to sounds that are playing.</p>
     </header>
 
+    {#- The desk and its dialogs (#456): adding, renaming or deleting a group swaps this part (and the groups card)
+        with the server's new page, so the desk updates in place. #}
+    {%- set desk_swap = {"hx-target": "#mixer-desk-area", "hx-select": "#mixer-desk-area", "hx-swap": "outerHTML",
+                         "hx-select-oob": "#mixer-groups"} %}
+    <div id="mixer-desk-area">
     <section class="card desk" aria-label="Audio Mixer" data-testid="mixer" data-mixer-meters
              data-url="{{ request.app.url_path_for('mixer_meters') }}">
         <p class="text-small text-fg-secondary desk-status" data-meter-status data-testid="meter-status" role="status"
@@ -43,6 +49,18 @@
                 {%- for channel in group_strips %}
                 {{ channel_strip(channel, fader_scale, strip_icons=strip_icons) }}
                 {%- endfor %}
+                {#- Adds a group (#456): between the last strip and the master. #}
+                <div class="desk-add">
+                    {%- if groups | length < max_groups %}
+                    <button type="button" class="desk-add-button" id="mixer-add-group-button" data-dialog-open="mixer-add-group"
+                            aria-haspopup="dialog" data-testid="mixer-add-group" title="Add group">
+                        {{- icon("plus") }}<span class="sr-only">Add group</span></button>
+                    {%- else %}
+                    <button type="button" class="desk-add-button" id="mixer-add-group-button" disabled data-testid="mixer-add-group"
+                            title="There can be at most {{ max_groups }} groups.">
+                        {{- icon("plus") }}<span class="sr-only">Add group (there can be at most {{ max_groups }} groups)</span></button>
+                    {%- endif %}
+                </div>
             </div>
             <div class="desk-master">
                 {%- for channel in mixer_channels if channel.kind == "master" %}
@@ -51,6 +69,42 @@
             </div>
         </div>
     </section>
+
+    {% call dialog("mixer-add-group", "Add group", reset_on_close=True) %}
+    <form class="flex flex-col gap-4" method="post" action="{{ request.app.url_path_for('add_mixer_group') }}"
+          hx-post="{{ request.app.url_path_for('add_mixer_group') }}" {{ desk_swap | xmlattr }}>
+        <p class="text-fg-secondary">A group is a bus: the layers that feed it go through its strip (effects, fader,
+            mute) before the master.</p>
+        {{ text_field("name", "Name", id="mixer-add-group-name", required=True, placeholder="e.g. Effects",
+                      attrs={"maxlength": max_group_name_length, "autocomplete": "off"}) }}
+        {%- if layer_outputs %}
+        <fieldset class="field">
+            <legend class="field-label">Layers that feed it</legend>
+            <div class="flex flex-col gap-1">
+                {%- for layer in layer_outputs %}
+                <label class="check">
+                    <input type="checkbox" name="layer_ids" value="{{ layer.id }}" data-testid="mixer-add-group-layer">
+                    <span>{{ layer.name }}{% if layer.group_name is not none %}
+                        <span class="text-fg-muted">(now feeds {{ layer.group_name }})</span>{% endif %}</span>
+                </label>
+                {%- endfor %}
+            </div>
+            <p class="field-help">You can change this later under “Out” on a layer's strip.</p>
+        </fieldset>
+        {%- endif %}
+        <div class="dialog-actions">
+            {{ button("Cancel", variant="secondary", attrs={"data-dialog-close": ""}) }}
+            {{ button("Add group", variant="primary", type="submit", icon="plus") }}
+        </div>
+    </form>
+    {% endcall %}
+    {%- for group in groups %}
+    {{ confirm_dialog("delete-group-" ~ group.id, "Delete the group " ~ group.name ~ "?",
+                      "The layers that feed it go to the master again.",
+                      request.app.url_path_for("delete_mixer_group", group_id=group.id), "Delete group",
+                      hx_attrs=desk_swap) }}
+    {%- endfor %}
+    </div>
 
     <div class="grid gap-6 lg:grid-cols-2">
         <section class="card flex flex-col gap-4" aria-labelledby="mixer-routes-heading" data-testid="mixer-routes">
@@ -81,43 +135,34 @@
             {%- endfor %}
         </section>
 
-        <section class="card flex flex-col gap-4" aria-labelledby="mixer-groups-heading" data-testid="mixer-groups">
+        <section class="card flex flex-col gap-4" id="mixer-groups" aria-labelledby="mixer-groups-heading"
+                 data-testid="mixer-groups">
             <div class="flex flex-col gap-1">
                 <h2 class="text-h3" id="mixer-groups-heading">Groups</h2>
                 <p class="text-small text-fg-secondary">A group is a bus: layers feed it (choose it under “Out” on
                     their strip), and its strip applies its effects, fader and mute to all of them before the master.
-                    Groups always feed the master.</p>
+                    Groups always feed the master. Add a group with the + on the desk and delete it with the × next to
+                    its name; rename it here.</p>
             </div>
-            <form class="flex flex-wrap items-end gap-2" method="post" action="{{ request.app.url_path_for('add_mixer_group') }}"
-                  hx-post="{{ request.app.url_path_for('add_mixer_group') }}" hx-swap="none">
-                <div class="field min-w-48 flex-1">
-                    <label for="new-group-name">New group</label>
-                    <input class="input" id="new-group-name" name="name" type="text" required
-                           maxlength="{{ max_group_name_length }}" placeholder="e.g. Effects" autocomplete="off">
-                </div>
-                {{ button("Add group", variant="primary", type="submit", icon="plus") }}
-            </form>
             {%- if groups %}
             <ul class="flex flex-col gap-2" aria-label="Groups">
                 {%- for group in groups %}
-                <li class="flex flex-wrap items-center gap-2" data-testid="mixer-group">
-                    <form class="flex min-w-0 grow items-center gap-2" method="post"
+                <li data-testid="mixer-group">
+                    <form class="flex min-w-0 items-center gap-2" method="post"
                           action="{{ request.app.url_path_for('rename_mixer_group', group_id=group.id) }}"
-                          hx-post="{{ request.app.url_path_for('rename_mixer_group', group_id=group.id) }}" hx-swap="none">
+                          hx-post="{{ request.app.url_path_for('rename_mixer_group', group_id=group.id) }}"
+                          {{ desk_swap | xmlattr }}>
                         <label class="sr-only" for="group-name-{{ group.id }}">Name of the group {{ group.name }}</label>
                         <input class="input min-w-0 flex-1" id="group-name-{{ group.id }}" name="name" type="text" required
                                maxlength="{{ max_group_name_length }}" value="{{ group.name }}" autocomplete="off">
                         {{ button("Rename " ~ group.name, icon="check", icon_only=True, type="submit") }}
                     </form>
-                    {{ button("Delete " ~ group.name, variant="ghost", icon="x", icon_only=True,
-                              attrs={"data-dialog-open": "delete-group-" ~ group.id, "aria-haspopup": "dialog"}) }}
-                    {{ confirm_dialog("delete-group-" ~ group.id, "Delete the group " ~ group.name ~ "?",
-                                      "The layers that feed it go to the master again.",
-                                      request.app.url_path_for("delete_mixer_group", group_id=group.id), "Delete group",
-                                      hx_attrs={"hx-swap": "none"}) }}
                 </li>
                 {%- endfor %}
             </ul>
+            {%- else %}
+            <p class="text-small text-fg-secondary" data-testid="mixer-no-groups">No groups yet. Add one with the
+                <strong class="text-fg">+</strong> on the desk, next to the master.</p>
             {%- endif %}
         </section>
     </div>
