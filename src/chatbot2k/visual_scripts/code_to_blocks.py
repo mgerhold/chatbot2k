@@ -12,14 +12,13 @@ which the parser has checked.
 
 import re
 from collections.abc import Iterator
+from collections.abc import Mapping
 from typing import Final
 from typing import Optional
 from typing import final
 
 from chatbot2k.scripting_engine.lexer import Lexer
-from chatbot2k.scripting_engine.lexer import LexerError
 from chatbot2k.scripting_engine.parser import Parser
-from chatbot2k.scripting_engine.parser import ParserError
 from chatbot2k.scripting_engine.token import Token
 from chatbot2k.scripting_engine.token_types import TokenType
 from chatbot2k.scripting_engine.types.builtin_signatures import NAMESPACED_BUILTINS
@@ -38,33 +37,47 @@ class NotConvertibleError(RuntimeError):
     """The code doesn't compile, so it can't be opened as blocks (the message says why)."""
 
 
-# The binary operators that have blocks, with their precedence (higher binds tighter, as in `Precedence`).
+# The precedences of expressions (higher binds tighter), as in `Precedence`. `LOWEST` is for what reaches as far to
+# the right as it can (`for … yeet …`, `fold … with …`) and for raw code with an operator outside of brackets: as an
+# operand, it always gets brackets.
+LOWEST: Final = 0
+TERNARY: Final = 1
+UNARY: Final = 9
+POSTFIX: Final = 10
+ATOM: Final = 11
+# The binary operators, with their precedence.
 BINARY_PRECEDENCE: Final = {
-    TokenType.OR: 1,
-    TokenType.AND: 2,
-    TokenType.EQUALS_EQUALS: 3,
-    TokenType.EXCLAMATION_MARK_EQUALS: 3,
-    TokenType.LESS_THAN: 4,
-    TokenType.LESS_THAN_EQUALS: 4,
-    TokenType.GREATER_THAN: 4,
-    TokenType.GREATER_THAN_EQUALS: 4,
-    TokenType.PLUS: 5,
-    TokenType.MINUS: 5,
-    TokenType.ASTERISK: 6,
-    TokenType.SLASH: 6,
-    TokenType.PERCENT: 6,
+    TokenType.OR: 2,
+    TokenType.AND: 3,
+    TokenType.DOT_DOT_EQUALS: 4,
+    TokenType.DOT_DOT_LESS_THAN: 4,
+    TokenType.EQUALS_EQUALS: 5,
+    TokenType.EXCLAMATION_MARK_EQUALS: 5,
+    TokenType.LESS_THAN: 6,
+    TokenType.LESS_THAN_EQUALS: 6,
+    TokenType.GREATER_THAN: 6,
+    TokenType.GREATER_THAN_EQUALS: 6,
+    TokenType.PLUS: 7,
+    TokenType.MINUS: 7,
+    TokenType.ASTERISK: 8,
+    TokenType.SLASH: 8,
+    TokenType.PERCENT: 8,
 }
-# Infix operators without blocks: an expression with one of them outside of brackets is raw code as a whole.
-UNSUPPORTED_INFIX: Final = frozenset(
-    {
-        TokenType.QUESTION_MARK,
-        TokenType.COLON,
-        TokenType.DOT_DOT_EQUALS,
-        TokenType.DOT_DOT_LESS_THAN,
-    }
-)
+RANGE_PRECEDENCE: Final = 4
+# Infix tokens that aren't binary operators: the ternary.
+TERNARY_TOKENS: Final = frozenset({TokenType.QUESTION_MARK, TokenType.COLON})
 # Keywords of expressions that reach as far to the right as they can.
 GREEDY_KEYWORDS: Final = frozenset({TokenType.FOR, TokenType.FOLD})
+# Prefix operators, by their blocks.
+UNARY_BLOCKS: Final = {
+    TokenType.NOT: "cb_not",
+    TokenType.MINUS: "cb_negate",
+    TokenType.DOLLAR: "cb_to_number",
+    TokenType.HASH: "cb_to_text",
+    TokenType.QUESTION_MARK: "cb_to_bool",
+    TokenType.EXCLAMATION_MARK: "cb_evaluate",
+}
+UNARY_TOKENS: Final = frozenset({*UNARY_BLOCKS, TokenType.PLUS})
 # Tokens after which an operator is binary (they end an operand); after anything else, it is unary.
 OPERAND_ENDS: Final = frozenset(
     {
@@ -78,6 +91,11 @@ OPERAND_ENDS: Final = frozenset(
 )
 OPENING: Final = frozenset({TokenType.LEFT_PARENTHESIS, TokenType.LEFT_SQUARE_BRACKET})
 CLOSING: Final = frozenset({TokenType.RIGHT_PARENTHESIS, TokenType.RIGHT_SQUARE_BRACKET})
+# The keyword calls with their blocks and the names of their inputs.
+_KEYWORD_CALLS: Final = {
+    TokenType.SPLIT: ("cb_split", "TEXT"),
+    TokenType.JOIN: ("cb_join", "LIST"),
+}
 _COMMENT: Final = re.compile(r"//([^\n]*)")
 _OPERATOR_FIELDS: Final = {**ARITHMETIC_OPERATORS, **COMPARISON_OPERATORS, **LOGIC_OPERATORS}
 
@@ -87,7 +105,7 @@ def code_to_blocks(source: str) -> dict[str, Json]:
     try:
         tokens: Final = Lexer(source).tokenize()
         Parser("visual-script", tokens).parse()
-    except (LexerError, ParserError) as e:
+    except Exception as e:  # noqa: BLE001 (like `compile_script`: type errors come as other exceptions too)
         raise NotConvertibleError(str(e)) from e
     blocks: Final = _Reader(source, tokens).script()
     top: Final = _chain(blocks)
@@ -111,7 +129,7 @@ def _chain(blocks: list[Block]) -> Optional[Block]:
     return first
 
 
-def _with_inputs(block: Block, inputs: dict[str, Optional[Block]]) -> Block:
+def _with_inputs(block: Block, inputs: Mapping[str, Optional[Block]]) -> Block:
     present: Final[dict[str, Json]] = {name: {"block": value} for name, value in inputs.items() if value is not None}
     if present:
         block["inputs"] = present
@@ -256,6 +274,30 @@ class _Reader:
                     {"type": "cb_let", "fields": {"NAME": self._lexeme(index + 1)}},
                     {"VALUE": self._expression(index + 3, end)},
                 )
+            case TokenType.LET, TokenType.IDENTIFIER, TokenType.COLON:
+                equals = self._find(index + 3, TokenType.EQUALS)
+                block = _with_inputs(
+                    {
+                        "type": "cb_let_typed",
+                        "fields": {
+                            "NAME": self._lexeme(index + 1),
+                            "TYPE": "".join(self._lexeme(token) for token in range(index + 3, equals)),
+                        },
+                    },
+                    {"VALUE": self._expression(equals + 1, end)},
+                )
+            case TokenType.STORE, TokenType.IDENTIFIER, TokenType.EQUALS:
+                block = _with_inputs(
+                    {"type": "cb_store", "fields": {"NAME": self._lexeme(index + 1)}},
+                    {"VALUE": self._expression(index + 3, end)},
+                )
+            case TokenType.PARAMS, _, _:
+                names = [
+                    self._lexeme(token) for token in range(index + 1, end) if self._type(token) == TokenType.IDENTIFIER
+                ]
+                block = {"type": "cb_params", "fields": {"NAMES": ", ".join(names)}}
+            case TokenType.PERMISSION, TokenType.IDENTIFIER, _:
+                block = {"type": "cb_permission", "fields": {"LEVEL": self._lexeme(index + 1)}}
             case TokenType.IDENTIFIER, TokenType.EQUALS, _:
                 block = _with_inputs(
                     {"type": "cb_assign", "fields": {"NAME": self._lexeme(index)}},
@@ -317,39 +359,194 @@ class _Reader:
         }
 
     def _supported_expression(self, first: int, end: int) -> Optional[Block]:
+        if first >= end:
+            return None
+        ternary: Optional[int] = None
         operator: Optional[int] = None
         for index in self._depth_zero(first, end):
             token_type = self._type(index)
             if token_type in GREEDY_KEYWORDS:
-                return None
+                return self._greedy(first, end) if index == first else None
             binary_position = index > first and self._type(index - 1) in OPERAND_ENDS
             if not binary_position:
                 continue
-            if token_type in UNSUPPORTED_INFIX:
-                return None
+            if token_type == TokenType.QUESTION_MARK:
+                ternary = index
             precedence = BINARY_PRECEDENCE.get(token_type)
             if precedence is not None and (operator is None or precedence <= BINARY_PRECEDENCE[self._type(operator)]):
                 operator = index
+        if ternary is not None:
+            return self._ternary(first, ternary, end)
         if operator is not None:
             return self._binary(first, operator, end)
-        match self._type(first):
-            case TokenType.NOT:
-                return _with_inputs({"type": "cb_not"}, {"VALUE": self._expression(first + 1, end)})
-            case TokenType.MINUS:
-                return _with_inputs({"type": "cb_negate"}, {"VALUE": self._expression(first + 1, end)})
-            case TokenType.LEFT_PARENTHESIS if self._matching(first) == end - 1:
-                return self._supported_expression(first + 1, end - 1)
-            case _:
-                pass
+        first_type: Final = self._type(first)
+        if first_type in UNARY_BLOCKS:
+            return _with_inputs({"type": UNARY_BLOCKS[first_type]}, {"VALUE": self._expression(first + 1, end)})
+        if first_type in UNARY_TOKENS:
+            return None
+        last: Final = end - 1
+        if self._type(last) in CLOSING:
+            opening = self._opening(last)
+            if opening == first:
+                if first_type == TokenType.LEFT_PARENTHESIS:
+                    return self._supported_expression(first + 1, last)
+                return self._list(first, last)
+            if self._type(opening) == TokenType.LEFT_SQUARE_BRACKET:
+                return _with_inputs(
+                    {"type": "cb_subscript"},
+                    {"VALUE": self._expression(first, opening), "INDEX": self._expression(opening + 1, last)},
+                )
         if end - first == 1:
             return self._literal_or_name(first)
-        return self._call(first, end, statement=False)
+        return self._keyword_call(first, end) or self._call(first, end, statement=False)
+
+    def _ternary(self, first: int, question_mark: int, end: int) -> Optional[Block]:
+        """The last `?` outside of brackets is the outermost ternary (it is left-associative); its `:` is the next one
+        outside of brackets (the true value can't hold another ternary without brackets)."""
+        colon: Final = next(
+            (index for index in self._depth_zero(question_mark + 1, end) if self._type(index) == TokenType.COLON),
+            None,
+        )
+        if colon is None:
+            return None
+        return _with_inputs(
+            {"type": "cb_ternary"},
+            {
+                "IF": self._expression(first, question_mark),
+                "THEN": self._expression(question_mark + 1, colon),
+                "ELSE": self._expression(colon + 1, end),
+            },
+        )
+
+    def _opening(self, closing: int) -> int:
+        """The index of the bracket that `closing` closes."""
+        depth = 0
+        for index in range(closing, -1, -1):
+            if self._type(index) in CLOSING:
+                depth += 1
+            elif self._type(index) in OPENING:
+                depth -= 1
+                if depth == 0:
+                    return index
+        msg: Final = "unbalanced brackets in compiled code"
+        raise AssertionError(msg)
+
+    def _split_at_commas(self, first: int, end: int) -> list[tuple[int, int]]:
+        """The ranges between the commas outside of brackets (none for an empty range, nothing after a trailing
+        comma)."""
+        ranges: Final[list[tuple[int, int]]] = []
+        start = first
+        for index in self._depth_zero(first, end):
+            if self._type(index) == TokenType.COMMA:
+                ranges.append((start, index))
+                start = index + 1
+        if end > start:
+            ranges.append((start, end))
+        return ranges
+
+    def _next(self, token_type: TokenType, first: int, end: int) -> Optional[int]:
+        """The first `token_type` outside of brackets from `first` to before `end`."""
+        return next((index for index in self._depth_zero(first, end) if self._type(index) == token_type), None)
+
+    def _list(self, opening: int, closing: int) -> Block:
+        items: Final = [self._expression(start, stop) for start, stop in self._split_at_commas(opening + 1, closing)]
+        return _with_inputs(
+            {"type": "cb_list", "extraState": {"itemCount": len(items)}},
+            {f"ITEM{index}": item for index, item in enumerate(items)},
+        )
+
+    def _has_greedy(self, first: int, end: int) -> bool:
+        return any(self._type(index) in GREEDY_KEYWORDS for index in self._depth_zero(first, end))
+
+    def _greedy(self, first: int, end: int) -> Optional[Block]:
+        """`for … as x [if …] yeet …` or `fold … as start, acc, x with …` (from `first` to before `end`)."""
+        as_index: Final = self._next(TokenType.AS, first + 1, end)
+        if as_index is None or self._has_greedy(first + 1, as_index):
+            return None
+        if self._type(first) == TokenType.FOR:
+            return self._comprehension(first, as_index, end)
+        # `fold`: the start value ends at the first comma outside of brackets.
+        comma: Final = self._next(TokenType.COMMA, as_index, end)
+        if (
+            comma is None
+            or self._has_greedy(as_index + 1, comma)
+            or self._type(comma + 1) != TokenType.IDENTIFIER
+            or self._type(comma + 2) != TokenType.COMMA
+            or self._type(comma + 3) != TokenType.IDENTIFIER
+            or self._type(comma + 4) != TokenType.WITH
+        ):
+            return None
+        return _with_inputs(
+            {"type": "cb_fold", "fields": {"ACC": self._lexeme(comma + 1), "NAME": self._lexeme(comma + 3)}},
+            {
+                "LIST": self._expression(first + 1, as_index),
+                "START": self._expression(as_index + 1, comma),
+                "VALUE": self._expression(comma + 5, end),
+            },
+        )
+
+    def _comprehension(self, first: int, as_index: int, end: int) -> Optional[Block]:
+        yeet: Final = self._next(TokenType.YEET, as_index, end)
+        if yeet is None or self._type(as_index + 1) != TokenType.IDENTIFIER:
+            return None
+        inputs: Final[dict[str, Optional[Block]]] = {"LIST": self._expression(first + 1, as_index)}
+        if self._type(as_index + 2) == TokenType.IF:
+            if self._has_greedy(as_index + 3, yeet):
+                return None
+            inputs["IF"] = self._expression(as_index + 3, yeet)
+        elif as_index + 2 != yeet:
+            return None
+        inputs["VALUE"] = self._expression(yeet + 1, end)
+        return _with_inputs({"type": "cb_comprehension", "fields": {"NAME": self._lexeme(as_index + 1)}}, inputs)
+
+    def _keyword_call(self, first: int, end: int) -> Optional[Block]:
+        """`split(…)`, `join(…)` and `sort(…)` (from `first` to before `end`)."""
+        token_type: Final = self._type(first)
+        if (
+            token_type not in {*_KEYWORD_CALLS, TokenType.SORT}
+            or self._type(first + 1) != TokenType.LEFT_PARENTHESIS
+            or self._matching(first + 1) != end - 1
+        ):
+            return None
+        closing: Final = end - 1
+        if token_type == TokenType.SORT:
+            return self._sort(first, closing)
+        block_type, input_name = _KEYWORD_CALLS[token_type]
+        arguments: Final = self._split_at_commas(first + 2, closing)
+        if not 1 <= len(arguments) <= 2:
+            return None
+        inputs: Final[dict[str, Optional[Block]]] = {input_name: self._expression(*arguments[0])}
+        if len(arguments) == 2:
+            inputs["DELIMITER"] = self._expression(*arguments[1])
+        return _with_inputs({"type": block_type}, inputs)
+
+    def _sort(self, first: int, closing: int) -> Optional[Block]:
+        semicolon: Final = self._next(TokenType.SEMICOLON, first + 2, closing)
+        if semicolon is None:
+            return _with_inputs({"type": "cb_sort"}, {"LIST": self._expression(first + 2, closing)})
+        if (
+            self._type(semicolon + 1) != TokenType.IDENTIFIER
+            or self._type(semicolon + 2) != TokenType.COMMA
+            or self._type(semicolon + 3) != TokenType.IDENTIFIER
+            or self._type(semicolon + 4) != TokenType.YEET
+        ):
+            return None
+        return _with_inputs(
+            {"type": "cb_sort", "fields": {"A": self._lexeme(semicolon + 1), "B": self._lexeme(semicolon + 3)}},
+            {"LIST": self._expression(first + 2, semicolon), "COMPARE": self._expression(semicolon + 5, closing)},
+        )
 
     def _binary(self, first: int, operator: int, end: int) -> Block:
         token_type: Final = self._type(operator)
+        if token_type in {TokenType.DOT_DOT_EQUALS, TokenType.DOT_DOT_LESS_THAN}:
+            inclusive = token_type == TokenType.DOT_DOT_EQUALS
+            return _with_inputs(
+                {"type": "cb_range", "fields": {"OP": "INCLUSIVE" if inclusive else "EXCLUSIVE"}},
+                {"FROM": self._expression(first, operator), "TO": self._expression(operator + 1, end)},
+            )
         if token_type in {TokenType.AND, TokenType.OR}:
             block_type = "cb_logic"
-        elif BINARY_PRECEDENCE[token_type] >= 5:
+        elif BINARY_PRECEDENCE[token_type] >= 7:
             block_type = "cb_arithmetic"
         else:
             block_type = "cb_compare"
@@ -374,10 +571,16 @@ class _Reader:
                 return None
 
     def _call(self, first: int, end: int, *, statement: bool) -> Optional[Block]:
-        """A typed call of a built-in function that fits its block (`first` to before `end`), or none."""
-        if self._type(first) != TokenType.IDENTIFIER:
+        """A call of a built-in function that fits its block, or of a quoted name (another script, or a built-in
+        function by its quoted name), from `first` to before `end`; or none."""
+        quoted: Final = self._type(first) == TokenType.STRING_LITERAL
+        if quoted:
+            written_name = self._lexeme(first)
+            function_name = StringLiteralExpression.from_lexeme(written_name).value
+            opening = first + 1
+        elif self._type(first) != TokenType.IDENTIFIER:
             return None
-        if self._type(first + 1) == TokenType.DOT and self._type(first + 2) == TokenType.IDENTIFIER:
+        elif self._type(first + 1) == TokenType.DOT and self._type(first + 2) == TokenType.IDENTIFIER:
             written_name = f"{self._lexeme(first)}.{self._lexeme(first + 2)}"
             function_name = NAMESPACED_BUILTINS.get(written_name)
             opening = first + 3
@@ -385,22 +588,28 @@ class _Reader:
             written_name = self._lexeme(first)
             function_name = None if written_name in self._defined_names else written_name
             opening = first + 1
+        if self._type(opening) != TokenType.LEFT_PARENTHESIS or self._matching(opening) != end - 1:
+            return None
+        arguments: Final = [
+            self._expression(start, stop) for start, stop in self._split_at_commas(opening + 1, end - 1)
+        ]
         function: Final = FUNCTION_BLOCKS.get(function_name or "")
-        if function is None or self._type(opening) != TokenType.LEFT_PARENTHESIS or self._matching(opening) != end - 1:
-            return None
-        arguments: Final[list[Block]] = []
-        closing: Final = end - 1
-        start = opening + 1
-        for index in self._depth_zero(opening + 1, closing):
-            if self._type(index) == TokenType.COMMA:
-                arguments.append(self._expression(start, index))
-                start = index + 1
-        if closing > start:  # Not after a trailing comma.
-            arguments.append(self._expression(start, closing))
-        if len(arguments) > len(function.parameters):
-            return None
+        if function is None or (not function.variadic and len(arguments) > len(function.parameters)):
+            if not quoted:
+                return None
+            # Another script (or a call that doesn't fit the function's block): the quoted name and the arguments.
+            return _with_inputs(
+                {
+                    "type": "cb_call_script_stmt" if statement else "cb_call_script",
+                    "fields": {"NAME": function_name},
+                    "extraState": {"itemCount": len(arguments)},
+                },
+                {f"ARG{index}": argument for index, argument in enumerate(arguments)},
+            )
         block: Final[Block] = {"type": function.statement_type if statement else function.value_type}
         if written_name != function.written_name:
-            # Blocks remember how the call was written (e.g. the flat `chat_send`), so the code stays the same.
+            # Blocks remember how the call was written (e.g. the flat `chat_send`, or quoted), so the code stays.
             block["data"] = written_name
+        if function.variadic:
+            block["extraState"] = {"itemCount": max(len(arguments), len(function.parameters))}
         return _with_inputs(block, {f"ARG{index}": argument for index, argument in enumerate(arguments)})

@@ -47,6 +47,8 @@ class FunctionBlock:
     parameters: tuple[FunctionParameter, ...]
     result: Optional[DataType]
     category: str
+    # Takes any number of arguments of the last parameter's type (`min(1, 2, 3)`): the block's inputs grow (`ITEMS`).
+    variadic: bool = False
 
     @property
     def value_type(self) -> str:
@@ -57,6 +59,9 @@ class FunctionBlock:
         return f"fn_{self.function_name}_stmt"
 
     def accepts_written_name(self, name: str) -> bool:
+        """Whether a call of the function can be written this way: flat, namespaced, or quoted (`'upper'`)."""
+        if name == f"'{self.function_name}'":
+            return True
         return name == self.function_name or NAMESPACED_BUILTINS.get(name) == self.function_name
 
 
@@ -155,8 +160,10 @@ def _type_name(data_type: Optional[DataType]) -> str:
 
 def _parameters(signature: BuiltinSignature) -> tuple[FunctionParameter, ...]:
     """The parameters from the signature's description, e.g. "(text: string, language: string = detected)". Only the
-    first alternative counts ("(a: string) or (b: list<T>)"), and a variadic "..." adds no parameter."""
+    first alternative counts ("(a: string) or (b: list<T>)"), and a variadic "..." adds no parameter. A signature with
+    alternatives has no type checks on the inputs: the other alternative takes other types."""
     inner: Final = signature.parameters.split(")", 1)[0].removeprefix("(")
+    has_alternatives: Final = ") or (" in signature.parameters
     parameters: Final[list[FunctionParameter]] = []
     for piece in inner.split(","):
         text = piece.strip()
@@ -168,7 +175,7 @@ def _parameters(signature: BuiltinSignature) -> tuple[FunctionParameter, ...]:
         parameters.append(
             FunctionParameter(
                 name=name.strip(),
-                type_name=type_name if type_name in {"string", "number", "bool"} else None,
+                type_name=type_name if type_name in {"string", "number", "bool"} and not has_alternatives else None,
                 optional=bool(default.strip()),
             )
         )
@@ -188,6 +195,7 @@ def _function_blocks() -> dict[str, FunctionBlock]:
             parameters=_parameters(signature),
             result=signature.result,
             category=category,
+            variadic="..." in signature.parameters.split(")", 1)[0],
         )
     return blocks
 
@@ -242,12 +250,37 @@ def _function_definition(function: FunctionBlock, *, statement: bool) -> dict[st
         "tooltip": _function_tooltip(function, signature, statement=statement),
         "helpUrl": _help_url(function_section(function.function_name)),
     }
+    if function.variadic:
+        definition["mutator"] = "cb_items"
     if statement:
         definition["previousStatement"] = None
         definition["nextStatement"] = None
     else:
         definition["output"] = _output_check(function.result)
     return definition
+
+
+def item_blocks() -> dict[str, Json]:
+    """The blocks whose inputs grow (`cb_items` in the frontend, extra state `{"itemCount": n}`): the input names'
+    prefix, the inputs from the definition (`min`, never removed), and the labels of the first and the other inputs."""
+    arguments: Final[dict[str, Json]] = {"prefix": "ARG", "min": 0, "labels": ["with", ","], "noun": "argument"}
+    blocks: Final[dict[str, Json]] = {
+        "cb_list": {"prefix": "ITEM", "min": 0, "labels": ["", ","], "noun": "item"},
+        "cb_call_script": arguments,
+        "cb_call_script_stmt": arguments,
+    }
+    for function in FUNCTION_BLOCKS.values():
+        if function.variadic:
+            spec: dict[str, Json] = {
+                "prefix": "ARG",
+                "min": len(function.parameters),
+                "labels": [",", ","],
+                "noun": "argument",
+            }
+            blocks[function.statement_type] = spec
+            if function.result is not None:
+                blocks[function.value_type] = spec
+    return blocks
 
 
 def _function_tooltip(function: FunctionBlock, signature: BuiltinSignature, *, statement: bool) -> str:
@@ -448,6 +481,249 @@ _FIXED_BLOCKS: Final[list[dict[str, Json]]] = [
 ]
 
 
+_NAME_FIELD: Final[dict[str, Json]] = {"type": "field_input", "name": "NAME", "text": "name"}
+
+
+def _value(definition: dict[str, Json], output: Optional[str] = None) -> dict[str, Json]:
+    return {**definition, "output": output, "inputsInline": True}
+
+
+# The blocks for the rest of the language: declarations, typed variables, lists, conversions, the ternary, ranges,
+# comprehensions, folds, split/join/sort and calls of other scripts.
+_LANGUAGE_BLOCKS: Final[list[dict[str, Json]]] = [
+    {
+        "type": "cb_permission",
+        "message0": "only %1 may run this from chat",
+        "args0": [
+            {
+                "type": "field_dropdown",
+                "name": "LEVEL",
+                "options": [["viewers", "viewer"], ["moderators", "moderator"], ["the broadcaster", "broadcaster"]],
+            }
+        ],
+        "previousStatement": None,
+        "nextStatement": None,
+        "style": "variable_blocks",
+        "tooltip": "PERMISSION: who may run the script from chat (only at the very top).",
+    },
+    _statement(
+        {
+            "type": "cb_store",
+            "message0": "store %1 = %2",
+            "args0": [_NAME_FIELD, {"type": "input_value", "name": "VALUE"}],
+            "inputsInline": True,
+            "style": "variable_blocks",
+            "tooltip": "STORE: a value that is kept between runs; the value is the start value (at the top).",
+        }
+    ),
+    _statement(
+        {
+            "type": "cb_params",
+            "message0": "parameters %1",
+            "args0": [{"type": "field_input", "name": "NAMES", "text": "name"}],
+            "style": "variable_blocks",
+            "tooltip": "PARAMS: the arguments of a chat command, separated by commas (after the stores).",
+        }
+    ),
+    _statement(
+        {
+            "type": "cb_let_typed",
+            "message0": "let %1 : %2 = %3",
+            "args0": [
+                _NAME_FIELD,
+                {"type": "field_input", "name": "TYPE", "text": "list<string>"},
+                {"type": "input_value", "name": "VALUE"},
+            ],
+            "inputsInline": True,
+            "style": "variable_blocks",
+            "tooltip": "LET with a type, e.g. for an empty list: list<string>, list<number>, list<list<bool>>, …",
+        }
+    ),
+    _value(
+        {
+            "type": "cb_ternary",
+            "message0": "%1 ? %2 : %3",
+            "args0": [
+                {"type": "input_value", "name": "IF", "check": "Boolean"},
+                {"type": "input_value", "name": "THEN"},
+                {"type": "input_value", "name": "ELSE"},
+            ],
+            "style": "logic_blocks",
+            "tooltip": "The first value if the condition is true, else the second one.",
+        }
+    ),
+    _value(
+        {
+            "type": "cb_to_number",
+            "message0": "number of %1",
+            "args0": [{"type": "input_value", "name": "VALUE"}],
+            "style": "math_blocks",
+            "tooltip": "$: converts a text or bool to a number.",
+        },
+        "Number",
+    ),
+    _value(
+        {
+            "type": "cb_to_text",
+            "message0": "text of %1",
+            "args0": [{"type": "input_value", "name": "VALUE"}],
+            "style": "text_blocks",
+            "tooltip": "#: converts a value to a text.",
+        },
+        "String",
+    ),
+    _value(
+        {
+            "type": "cb_to_bool",
+            "message0": "bool of %1",
+            "args0": [{"type": "input_value", "name": "VALUE"}],
+            "style": "logic_blocks",
+            "tooltip": "?: converts a number or text to a bool.",
+        },
+        "Boolean",
+    ),
+    _value(
+        {
+            "type": "cb_evaluate",
+            "message0": "run code %1",
+            "args0": [{"type": "input_value", "name": "VALUE", "check": "String"}],
+            "style": "raw_blocks",
+            "tooltip": "!: runs the text as code; the value is its output.",
+        }
+    ),
+    _value(
+        {
+            "type": "cb_list",
+            "message0": "list",
+            "mutator": "cb_items",
+            "style": "list_blocks",
+            "tooltip": "A list. More or fewer items: context menu.",
+        }
+    ),
+    _value(
+        {
+            "type": "cb_subscript",
+            "message0": "%1 [ %2 ]",
+            "args0": [
+                {"type": "input_value", "name": "VALUE"},
+                {"type": "input_value", "name": "INDEX", "check": "Number"},
+            ],
+            "style": "list_blocks",
+            "tooltip": "The item at the index (from 0) of a list, or the character of a text.",
+        }
+    ),
+    _value(
+        {
+            "type": "cb_range",
+            "message0": "%1 %2 %3",
+            "args0": [
+                {"type": "input_value", "name": "FROM", "check": "Number"},
+                {
+                    "type": "field_dropdown",
+                    "name": "OP",
+                    "options": [["..= (up to and with)", "INCLUSIVE"], ["..< (up to, without)", "EXCLUSIVE"]],
+                },
+                {"type": "input_value", "name": "TO", "check": "Number"},
+            ],
+            "style": "list_blocks",
+            "tooltip": "The list of numbers from the first to the second one.",
+        }
+    ),
+    {
+        "type": "cb_comprehension",
+        "message0": "for each %1 in %2",
+        "args0": [_NAME_FIELD, {"type": "input_value", "name": "LIST"}],
+        "message1": "only if %1",
+        "args1": [{"type": "input_value", "name": "IF", "check": "Boolean"}],
+        "message2": "yeet %1",
+        "args2": [{"type": "input_value", "name": "VALUE"}],
+        "output": None,
+        "style": "list_blocks",
+        "tooltip": "A new list: the value for each item of the list (or each character of a text). "
+        + "'only if' is optional: items for which it is false are left out.",
+    },
+    {
+        "type": "cb_fold",
+        "message0": "fold %1 starting with %2",
+        "args0": [{"type": "input_value", "name": "LIST"}, {"type": "input_value", "name": "START"}],
+        "message1": "as %1 , %2 with %3",
+        "args1": [
+            {"type": "field_input", "name": "ACC", "text": "acc"},
+            _NAME_FIELD,
+            {"type": "input_value", "name": "VALUE"},
+        ],
+        "output": None,
+        "style": "list_blocks",
+        "tooltip": "Combines the items one by one: the value is the next result, from the result so far (first: the "
+        + "start value) and the item.",
+    },
+    _value(
+        {
+            "type": "cb_split",
+            "message0": "split %1 at %2",
+            "args0": [
+                {"type": "input_value", "name": "TEXT", "check": "String"},
+                {"type": "input_value", "name": "DELIMITER", "check": "String"},
+            ],
+            "style": "list_blocks",
+            "tooltip": "The parts of the text, split at the delimiter (empty: at spaces).",
+        }
+    ),
+    _value(
+        {
+            "type": "cb_join",
+            "message0": "join %1 with %2",
+            "args0": [
+                {"type": "input_value", "name": "LIST"},
+                {"type": "input_value", "name": "DELIMITER", "check": "String"},
+            ],
+            "style": "list_blocks",
+            "tooltip": "The texts of the list as one text, with the delimiter between them (empty: nothing).",
+        },
+        "String",
+    ),
+    {
+        "type": "cb_sort",
+        "message0": "sort %1",
+        "args0": [{"type": "input_value", "name": "LIST"}],
+        "message1": "by %1 , %2 yeet %3",
+        "args1": [
+            {"type": "field_input", "name": "A", "text": "a"},
+            {"type": "field_input", "name": "B", "text": "b"},
+            {"type": "input_value", "name": "COMPARE", "check": "Boolean"},
+        ],
+        "output": None,
+        "style": "list_blocks",
+        "tooltip": "The list, sorted. Without a comparison, numbers go from small to large; with one, a comes "
+        + "before b when it is true.",
+    },
+    _value(
+        {
+            "type": "cb_call_script",
+            "message0": "call %1",
+            "args0": [{"type": "field_input", "name": "NAME", "text": "!command"}],
+            "mutator": "cb_items",
+            "style": "function_blocks",
+            "tooltip": "Calls another script (e.g. '!greet') or a function by its quoted name, and gives its "
+            + "output. More or fewer arguments: context menu.",
+        }
+    ),
+    _statement(
+        {
+            "type": "cb_call_script_stmt",
+            "message0": "call %1",
+            "args0": [{"type": "field_input", "name": "NAME", "text": "!command"}],
+            "inputsInline": True,
+            "mutator": "cb_items",
+            "style": "function_blocks",
+            "tooltip": "Calls another script (e.g. '!greet') or a function by its quoted name; its output is "
+            + "discarded. More or fewer arguments: context menu.",
+        }
+    ),
+]
+_FIXED_BLOCKS.extend(_LANGUAGE_BLOCKS)
+
+
 # The README section and the type (of the value, or of what the inputs take) of the fixed blocks.
 _FIXED_HELP: Final = {
     "cb_let": ("Variable Definitions", "The variable gets the type of the value."),
@@ -468,6 +744,25 @@ _FIXED_HELP: Final = {
     "cb_not": ("Expressions", "not bool → bool"),
     "cb_negate": ("Expressions", "- number → number"),
     "cb_raw_expression": ("Expressions", None),
+    "cb_permission": ("Statements", None),
+    "cb_store": ("STORE Declarations", "The store gets the type of its start value."),
+    "cb_params": ("PARAMS Declarations", "Every parameter is a string."),
+    "cb_let_typed": ("Variable Definitions", "The value must have the written type."),
+    "cb_ternary": ("Operators", "bool ? value : value of the same type → that type"),
+    "cb_to_number": ("Conversion Operators", "→ number"),
+    "cb_to_text": ("Conversion Operators", "→ string"),
+    "cb_to_bool": ("Conversion Operators", "→ bool"),
+    "cb_evaluate": ("Conversion Operators", "string → string"),
+    "cb_list": ("Literals", "→ list<the type of the items>"),
+    "cb_subscript": ("Operators", "list<T>[number] → T, string[number] → string"),
+    "cb_range": ("Ranges", "number ..= number → list<number>"),
+    "cb_comprehension": ("List Comprehensions", "→ list<the type of the value>"),
+    "cb_fold": ("Fold Expressions", "→ the type of the start value"),
+    "cb_split": ("Collection Operations", "string, string → list<string>"),
+    "cb_join": ("Collection Operations", "list<string>, string → string"),
+    "cb_sort": ("Collection Operations", "list<T> → list<T>; the comparison is a bool"),
+    "cb_call_script": ("Call Statements", "→ string (the output of the script)"),
+    "cb_call_script_stmt": ("Call Statements", None),
 }
 
 
@@ -526,6 +821,8 @@ def toolbox() -> dict[str, Json]:
                 _block("cb_logic"),
                 _block("cb_not"),
                 _block("cb_bool"),
+                _block("cb_ternary"),
+                _block("cb_to_bool"),
             ],
         },
         {
@@ -538,13 +835,23 @@ def toolbox() -> dict[str, Json]:
             "kind": "category",
             "name": "Variables",
             "categorystyle": "variable_category",
-            "contents": [_block("cb_let"), _block("cb_assign"), _block("cb_variable")],
+            "contents": [
+                _block("cb_let"),
+                _block("cb_assign"),
+                _block("cb_variable"),
+                _block(
+                    "cb_let_typed", inputs={"VALUE": {"block": {"type": "cb_list", "extraState": {"itemCount": 0}}}}
+                ),
+                _block("cb_store"),
+                _block("cb_params"),
+                _block("cb_permission"),
+            ],
         },
         {
             "kind": "category",
             "name": "Math",
             "categorystyle": "math_category",
-            "contents": [_block("cb_number"), _block("cb_arithmetic"), _block("cb_negate")],
+            "contents": [_block("cb_number"), _block("cb_arithmetic"), _block("cb_negate"), _block("cb_to_number")],
         },
         {
             "kind": "category",
@@ -561,6 +868,29 @@ def toolbox() -> dict[str, Json]:
                     },
                 ),
                 _block("cb_print"),
+                _block("cb_to_text"),
+            ],
+        },
+        {
+            "kind": "category",
+            "name": "Lists",
+            "categorystyle": "list_category",
+            "contents": [
+                _block("cb_list", extraState={"itemCount": 2}),
+                _block("cb_subscript", inputs={"INDEX": {"shadow": {"type": "cb_number", "fields": {"NUM": 0}}}}),
+                _block(
+                    "cb_range",
+                    inputs={
+                        "FROM": {"shadow": {"type": "cb_number", "fields": {"NUM": 1}}},
+                        "TO": {"shadow": {"type": "cb_number", "fields": {"NUM": 10}}},
+                    },
+                ),
+                _block("cb_comprehension", fields={"NAME": "item"}),
+                _block("cb_fold", fields={"ACC": "total", "NAME": "item"}),
+                # The delimiters are optional: no shadow, so the slot can stay empty.
+                _block("cb_split"),
+                _block("cb_join"),
+                _block("cb_sort"),
             ],
         },
     ]
@@ -573,6 +903,8 @@ def toolbox() -> dict[str, Json]:
                 contents.append(_toolbox_function(function, function.statement_type))
             if function.result is not None:
                 contents.append(_toolbox_function(function, function.value_type))
+        if category == "Functions":
+            contents.extend([_block("cb_call_script_stmt"), _block("cb_call_script")])
         categories.append(
             {
                 "kind": "category",
@@ -586,7 +918,12 @@ def toolbox() -> dict[str, Json]:
             "kind": "category",
             "name": "Code",
             "categorystyle": "raw_category",
-            "contents": [_block("cb_raw_statement"), _block("cb_raw_expression"), _block("cb_comment")],
+            "contents": [
+                _block("cb_raw_statement"),
+                _block("cb_raw_expression"),
+                _block("cb_comment"),
+                _block("cb_evaluate"),
+            ],
         }
     )
     return {"kind": "categoryToolbox", "contents": categories}
@@ -596,6 +933,7 @@ def palette() -> dict[str, Json]:
     return {
         "blocks": block_definitions(),
         "toolbox": toolbox(),
+        "items": item_blocks(),
         # `cb_if` is defined by the frontend; these are its texts.
         "ifBlock": {
             "tooltip": "IF: runs the blocks inside when the condition is true (a bool). "
