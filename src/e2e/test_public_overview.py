@@ -152,6 +152,7 @@ def test_soundboard_section(page: Page, e2e_state: E2EAppState, data: E2EData) -
     expect(rows).to_contain_text("!airhorn")
 
     # Clips can still be previewed while the soundboard is off on stream; the status follows live.
+    e2e_state.wait_for_soundboard_listener()
     e2e_state.is_soundboard_enabled = False
     expect(status).to_have_text("Disabled on stream")
     expect(note).to_be_visible()

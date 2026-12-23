@@ -59,9 +59,12 @@ def test_soundboard_switch(page: Page, e2e_state: E2EAppState) -> None:
     switch.click()
     expect(status).to_contain_text("Disabled")
     expect(switch).not_to_be_checked()
+    # The switch shows the requested state right away, but ignores server-sent events until the server has answered.
+    expect(switch).to_have_attribute("aria-busy", "false")
     assert e2e_state.is_soundboard_enabled is False
 
     # A change from elsewhere (e.g. a chat command) arrives via server-sent events.
+    e2e_state.wait_for_soundboard_listener()
     e2e_state.is_soundboard_enabled = True
     expect(status).to_contain_text("Enabled")
     expect(switch).to_be_checked()

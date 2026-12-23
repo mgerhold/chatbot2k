@@ -449,6 +449,18 @@ class _Setup:
         return self.database.get_event_script_runs([message_id])
 
 
+_EVENTUALLY_TIMEOUT_SECONDS: Final = 10.0
+
+
+async def _eventually(condition: Callable[[], bool], message: str) -> None:
+    """Waits until the condition holds: the scripts run in the background, and on a slow machine (e.g. CI with
+    coverage) they can take a while."""
+    deadline: Final = asyncio.get_running_loop().time() + _EVENTUALLY_TIMEOUT_SECONDS
+    while not condition():
+        assert asyncio.get_running_loop().time() < deadline, message
+        await asyncio.sleep(0.01)
+
+
 @pytest.fixture
 def database(tmp_path: Path) -> Iterator[Database]:
     database = Database(tmp_path / "test.db")
@@ -512,11 +524,11 @@ async def test_the_handler_returns_before_the_scripts_finish(setup: _Setup) -> N
     setup.release.clear()
 
     await setup.handler.handle(_follow())
-    # The quick script finishes on its own (on a slow machine, e.g. CI with coverage, it may take a moment).
-    for _ in range(100):
-        if any(run.script_name == "quick" and run.finished_at is not None for run in setup.runs("follow-1")):
-            break
-        await asyncio.sleep(0.02)
+    # The quick script finishes on its own.
+    await _eventually(
+        lambda: any(run.script_name == "quick" and run.finished_at is not None for run in setup.runs("follow-1")),
+        "The quick script didn't finish",
+    )
 
     assert setup.outcome("follow-1") == EventScriptsOutcome.RUNNING
     assert setup.chat("follow-1", "quick") == ["quick"]
@@ -594,7 +606,7 @@ async def test_runs_interrupted_by_a_restart_are_marked_as_failed(setup: _Setup,
     setup.release.clear()
     running: Final = asyncio.create_task(setup.handler.run())
     await setup.handler.handle(_follow())
-    await asyncio.sleep(0.05)
+    await _eventually(lambda: len(setup.runs("follow-1")) == 1, "The script didn't start")
     assert setup.outcome("follow-1") == EventScriptsOutcome.RUNNING
 
     # The bot stops while the script waits: the run never finishes.
@@ -607,7 +619,10 @@ async def test_runs_interrupted_by_a_restart_are_marked_as_failed(setup: _Setup,
     restarted: Final = _Setup(database, now=_LATER)
     await restarted.handler.handle(_follow("follow-2", at=_LATER))
     restarting: Final = asyncio.create_task(restarted.handler.run())
-    await asyncio.sleep(0.05)
+    await _eventually(
+        lambda: restarted.outcome("follow-1") == EventScriptsOutcome.FAILED and len(restarted.runs("follow-2")) == 1,
+        "The interrupted run wasn't marked as failed, or the new one didn't start",
+    )
     restarting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await restarting
