@@ -53,6 +53,11 @@ class EntranceSoundHandler:
         if not isinstance(metadata, TwitchChatMessageMetadata):
             logger.error("Entrance sounds are only supported for Twitch chat messages.")
             return None
+        if metadata.is_redemption:
+            # The text input of a channel point redemption also arrives as a chat message. It is ignored
+            # entirely: it neither plays the entrance sound nor counts as the viewer having entered, so the
+            # sound plays on their first real chat message (#455).
+            return None
         sender_twitch_user_id: Final = metadata.message.user.id
         if sender_twitch_user_id in self._entrance_sounds_already_played_for:
             # This user has already had their entrance sound played during this session.
