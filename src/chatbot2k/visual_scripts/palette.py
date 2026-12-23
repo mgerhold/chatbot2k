@@ -205,10 +205,13 @@ def _function_blocks() -> dict[str, FunctionBlock]:
 
 
 FUNCTION_BLOCKS: Final = _function_blocks()
+# The function blocks by their types: only the blocks that exist (no value block for a function without a result).
 FUNCTION_BLOCKS_BY_TYPE: Final = {
     block_type: function
     for function in FUNCTION_BLOCKS.values()
-    for block_type in (function.value_type, function.statement_type)
+    for block_type in (
+        (function.value_type, function.statement_type) if function.result is not None else (function.statement_type,)
+    )
 }
 
 

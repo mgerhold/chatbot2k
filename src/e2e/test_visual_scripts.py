@@ -486,3 +486,54 @@ def test_large_scripts_open_quickly(page: Page, viewport: Viewport) -> None:
     expect(code).to_have_value(
         re.compile(r"^LET v0 = event_field\('bits'\) \+ '0';\nIF v0 == 'x' \{\n    chat\.send\('Hello ' \+ v0\);")
     )
+
+
+def test_a_reward_script_that_decides_in_a_ternary_opens_as_blocks(page: Page, viewport: Viewport) -> None:
+    # #454: functions without a result, called as values by their quoted name, have no value block; they become raw
+    # code blocks instead of keeping the whole script from opening.
+    if viewport.is_mobile:
+        return
+    source: Final = "\n".join(
+        [
+            "LET text = 'redeem_user'() + ' sagt: ' + 'redeem_input'();",
+            "LET result = 'tts_say'(text);",
+            "PRINT result == 'played'",
+            "    ? 'redeem_fulfill'()",
+            "    : 'redeem_refund'('Sorry, that did not work (' + result + ').');",
+        ]
+    )
+    page.goto("/admin/twitch-channel/connect")
+    expect(page).to_have_url("/admin/twitch-channel?result=connected")
+    page.goto("/admin/reward-scripts/new")
+    editor = page.get_by_test_id("reward-script-editor")
+    code = editor.get_by_label("Script", exact=True)
+    code.fill(source)
+    blocks_tab = editor.get_by_role("tab", name="Blocks")
+    blocks_tab.click()
+    expect(blocks_tab).to_have_attribute("aria-selected", "true")
+    canvas = editor.get_by_test_id("blocks-workspace").locator(".blocklySvg .blocklyBlockCanvas")
+    expect(canvas.get_by_text("code", exact=True)).to_have_count(2)
+    expect(editor.get_by_role("alert")).to_have_count(0)
+    editor.get_by_role("tab", name="Code").click()
+    expect(code).to_have_value(source)
+
+
+def test_an_unknown_block_leaves_the_code_tab_usable(page: Page, viewport: Viewport) -> None:
+    # Should the server ever make a block the editor doesn't know, the editor says so and keeps the code (#454).
+    if viewport.is_mobile:
+        return
+    page.route(
+        re.compile(r"/admin/scripts/blocks/from-code$"),
+        lambda route: route.fulfill(
+            json={"workspace": {"blocks": {"languageVersion": 0, "blocks": [{"type": "fn_nope_stmt"}]}}}
+        ),
+    )
+    page.goto("/admin/scripts/event/new")
+    editor = page.get_by_test_id("event-script-editor")
+    code = editor.get_by_label("Script", exact=True)
+    code.fill(_SCRIPT)
+    editor.get_by_role("tab", name="Blocks").click()
+    expect(editor.get_by_role("alert")).to_contain_text("the block editor doesn't know the block fn_nope_stmt")
+    expect(editor.get_by_role("tab", name="Code")).to_have_attribute("aria-selected", "true")
+    expect(code).to_be_visible()
+    expect(code).to_have_value(_SCRIPT)

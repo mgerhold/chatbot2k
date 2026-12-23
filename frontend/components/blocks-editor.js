@@ -65,7 +65,7 @@ function initBlocksEditor(root) {
             const error = await controller.enter();
             if (error) {
                 show("code");
-                message.textContent = `The code can't be opened as blocks until this is fixed: ${error}`;
+                message.textContent = error;
                 return false;
             }
             return true;
