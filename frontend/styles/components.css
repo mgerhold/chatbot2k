@@ -984,6 +984,185 @@
         outline-offset: 1px;
     }
 
+    /* Script editors: the tabs "Blocks | Code" (#436), only on large screens; on small screens only the code field. */
+    .blocks-tabs {
+        display: none;
+        align-self: flex-start;
+        padding: 2px;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-sm);
+        background: var(--cb-background);
+    }
+
+    @media (width >= 64rem) {
+        .blocks-tabs {
+            display: inline-flex;
+        }
+    }
+
+    .blocks-tab {
+        display: inline-flex;
+        align-items: center;
+        min-height: 40px;
+        padding: 0 14px;
+        border-radius: calc(var(--radius-sm) - 2px);
+        color: var(--cb-fg-secondary);
+        font-size: var(--text-small);
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .blocks-tab[aria-selected="true"] {
+        background: var(--cb-raised);
+        color: var(--cb-fg);
+    }
+
+    .blocks-tab[aria-busy="true"] {
+        cursor: progress;
+    }
+
+    .blocks-tab:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 1px;
+    }
+
+    .blocks-message:empty {
+        display: none;
+    }
+
+    /* The Blockly workspace. Blockly draws the blocks; the theme (frontend/blocks_editor.js) has the colours. It fills
+       the editor surface of the script editor page. */
+    .blocks-workspace {
+        height: 100%;
+        min-height: 360px;
+        overflow: hidden;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-sm);
+        font-family: var(--font-sans);
+    }
+
+    .blocks-problems {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding-left: 1.25rem;
+        color: var(--cb-warning);
+        list-style: disc;
+    }
+
+    /* The script editor page (#436, templates/admin/partials/event_script_editor.html). On large screens it fills
+       the window below the app bar: the header, then the editor next to the side panel. The editor surface has the
+       same size in both tabs ("Blocks | Code"), so switching them moves nothing. On small screens everything is
+       stacked and the page scrolls. */
+    .script-page,
+    .script-editor {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+    }
+
+    .script-editor-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 12px 24px;
+    }
+
+    .script-editor-body {
+        display: flex;
+        flex-direction: column;
+        gap: 24px;
+    }
+
+    .script-editor-main {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        min-width: 0;
+    }
+
+    .script-editor-code {
+        resize: vertical;
+    }
+
+    .script-editor-status:empty {
+        display: none;
+    }
+
+    .script-editor-side {
+        display: flex;
+        flex-direction: column;
+        gap: 24px;
+        min-width: 0;
+    }
+
+    @media (width >= 64rem) {
+        .script-page-main {
+            display: flex;
+            flex: none;
+            flex-direction: column;
+            height: calc(100dvh - var(--cb-app-bar-height));
+            min-height: 640px;
+        }
+
+        .script-page,
+        .script-editor,
+        .script-editor-body,
+        .script-editor-main,
+        .script-editor-surface {
+            flex: 1;
+            min-height: 0;
+        }
+
+        .script-editor-body {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 24rem;
+            grid-template-rows: minmax(0, 1fr);
+        }
+
+        /* The toasts go to the bottom: at the top they would cover the editor's Save button. */
+        body:has(.script-page) .toast-region {
+            top: auto;
+            bottom: 24px;
+            flex-direction: column-reverse;
+        }
+
+        .script-editor-surface {
+            position: relative;
+        }
+
+        .script-editor-panel {
+            position: absolute;
+            inset: 0;
+        }
+
+        .script-editor-code {
+            height: 100%;
+            resize: none;
+        }
+
+        .blocks-workspace {
+            min-height: 0;
+        }
+
+        /* A fixed height in both tabs; longer problem lists scroll. */
+        .script-editor-status,
+        .script-editor-status:empty {
+            display: flex;
+            flex: none;
+            flex-direction: column;
+            gap: 4px;
+            height: 3.5rem;
+            overflow-y: auto;
+        }
+
+        .script-editor-side {
+            overflow-y: auto;
+            padding-right: 4px;
+        }
+    }
+
     /* Broadcast preview: the rendered message, as it will be posted. */
     .broadcast-preview {
         min-height: 48px;

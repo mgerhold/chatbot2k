@@ -4,6 +4,7 @@ triggers (with tests for fake events, #343), and the filter by trigger."""
 import re
 from typing import Final
 
+from playwright.sync_api import Dialog
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
@@ -88,66 +89,105 @@ def test_add_edit_and_delete_an_event_script(page: Page, data: E2EData) -> None:
     page.goto("/admin/scripts?trigger=event")
     expect(page.get_by_text("No event scripts yet")).to_be_visible()
 
+    # The editor is a page of its own (#436).
     page.get_by_test_id("add-event-script").first.click()
-    sheet = page.get_by_role("dialog", name="Add event script")
+    expect(page).to_have_url(re.compile(r"/admin/scripts/event/new$"))
+    editor = page.get_by_test_id("event-script-editor")
+    expect(page.get_by_role("heading", name="Add event script")).to_be_visible()
     # A new script starts with an example that reads the event.
-    expect(sheet.get_by_label("Script", exact=True)).to_have_value(re.compile("event_user"))
-    sheet.get_by_label("Name").fill("follow-alert")
-    sheet.get_by_label("Script", exact=True).fill("PRINT 'redeem_user'();")
-    sheet.get_by_role("button", name="Add event script").click()
-    # Problems come back in the sheet: no event chosen, and a function that only reward scripts may call.
-    expect(sheet.get_by_text("Choose at least one event.")).to_be_visible()
-    expect(sheet.get_by_text("'redeem_user' can only be used in reward scripts.")).to_be_visible()
+    expect(editor.get_by_label("Script", exact=True)).to_have_value(re.compile("event_user"))
+    editor.get_by_label("Name").fill("follow-alert")
+    editor.get_by_label("Script", exact=True).fill("PRINT 'redeem_user'();")
+    editor.get_by_role("button", name="Add event script").click()
+    # Problems come back in the editor: no event chosen, and a function that only reward scripts may call.
+    expect(editor.get_by_text("Choose at least one event.")).to_be_visible()
+    expect(editor.get_by_text("'redeem_user' can only be used in reward scripts.")).to_be_visible()
     assert_accessible(page)
 
-    sheet.get_by_label("Follows").check()
-    sheet.get_by_label("Raids").check()
-    sheet.get_by_label("Script", exact=True).fill(_ALERT)
-    sheet.get_by_role("button", name="Add event script").click()
+    editor.get_by_label("Follows").check()
+    editor.get_by_label("Raids").check()
+    editor.get_by_label("Script", exact=True).fill(_ALERT)
+    editor.get_by_role("button", name="Add event script").click()
+    # Adding goes on with the script's page.
+    expect(page).to_have_url(re.compile(r"/admin/scripts/event/edit\?name=follow-alert$"))
     expect(page.get_by_role("status").filter(has_text="follow-alert added.")).to_be_visible()
-    expect(page.get_by_role("dialog")).to_have_count(0)
-    card = page.get_by_test_id("event-script")
-    expect(card).to_have_count(1)
-    expect(card).to_contain_text("follow-alert")
-    expect(card).to_contain_text("Follows")
-    expect(card).to_contain_text("Raids")
     (event_script,) = data.database.get_event_scripts()
     assert event_script.event_kinds == ["follow", "raid"]
 
-    page.get_by_role("button", name="Edit follow-alert").click()
-    editor = page.get_by_role("dialog", name="Edit follow-alert")
+    expect(page.get_by_role("heading", name="Edit follow-alert")).to_be_visible()
     expect(editor.get_by_label("Follows")).to_be_checked()
     expect(editor.get_by_label("Script", exact=True)).to_have_value(_ALERT)
     editor.get_by_label("Raids").uncheck()
     editor.get_by_label("Resubs").check()
     editor.get_by_role("button", name="Save event script").click()
     expect(page.get_by_role("status").filter(has_text="follow-alert saved.")).to_be_visible()
-    expect(card).to_contain_text("Resubs")
-    expect(card).not_to_contain_text("Raids")
+    assert data.database.get_event_scripts()[0].event_kinds == ["follow", "resub_message"]
     assert_accessible(page)
 
-    # The filter counts it (after loading the page again).
-    page.reload()
+    # Back to the list (saved: no warning).
+    page.get_by_test_id("script-editor-back").click()
+    expect(page).to_have_url(re.compile(r"/admin/scripts\?trigger=event$"))
+    card = page.get_by_test_id("event-script")
+    expect(card).to_have_count(1)
+    expect(card).to_contain_text("follow-alert")
+    expect(card).to_contain_text("Follows")
+    expect(card).to_contain_text("Resubs")
+    expect(card).not_to_contain_text("Raids")
     filters = page.get_by_role("navigation", name="Filter by trigger")
     expect(filters.get_by_role("link", name="Twitch events")).to_contain_text("1")
 
-    page.get_by_role("button", name="Edit follow-alert").click()
-    page.get_by_role("dialog", name="Edit follow-alert").get_by_role("button", name="Delete").click()
+    page.get_by_role("link", name="Edit follow-alert").click()
+    expect(page).to_have_url(re.compile(r"/admin/scripts/event/edit\?name=follow-alert$"))
+    editor.get_by_role("button", name="Delete").click()
     page.get_by_role("dialog", name="Delete follow-alert?").get_by_role("button", name="Delete").click()
+    # Deleting goes back to the list.
+    expect(page).to_have_url(re.compile(r"/admin/scripts\?trigger=event$"))
     expect(page.get_by_role("status").filter(has_text="follow-alert deleted.")).to_be_visible()
     expect(page.get_by_text("No event scripts yet")).to_be_visible()
     assert data.database.get_scripts() == []
 
 
+def test_the_event_script_editor_warns_about_unsaved_changes(page: Page, data: E2EData) -> None:
+    _add_alert(page)
+    editor = page.get_by_test_id("event-script-editor")
+    # The Automation group of the menu stays open, with Scripts as the current page.
+    if page.viewport_size and page.viewport_size["width"] >= 1024:
+        menu = page.get_by_role("navigation", name="Admin sections")
+        expect(menu.get_by_role("link", name="Scripts")).to_have_attribute("aria-current", "page")
+    editor.get_by_label("Script", exact=True).fill(_CHEER_ALERT + "\nPRINT 1;")
+    dialogs: list[str] = []
+
+    def stay(dialog: Dialog) -> None:
+        dialogs.append(dialog.type)
+        dialog.dismiss()
+
+    page.once("dialog", stay)
+    page.get_by_test_id("script-editor-back").click()
+    page.wait_for_timeout(300)
+    assert dialogs == ["beforeunload"]
+    expect(page).to_have_url(re.compile(r"/admin/scripts/event/edit\?name=cheer-alert$"))
+
+    # After saving, leaving doesn't ask.
+    editor.get_by_role("button", name="Save event script").click()
+    expect(page.get_by_role("status").filter(has_text="cheer-alert saved.")).to_be_visible()
+    page.get_by_test_id("script-editor-back").click()
+    expect(page).to_have_url(re.compile(r"/admin/scripts\?trigger=event$"))
+    assert dialogs == ["beforeunload"]
+    script = data.database.get_script("cheer-alert")
+    assert script is not None
+    assert script.source_code.endswith("PRINT 1;")
+
+
 def _add_alert(page: Page) -> None:
-    page.goto("/admin/scripts?trigger=event")
-    page.get_by_test_id("add-event-script").first.click()
-    sheet = page.get_by_role("dialog", name="Add event script")
-    sheet.get_by_label("Name").fill("cheer-alert")
-    sheet.get_by_label("Cheers").check()
-    sheet.get_by_label("Script", exact=True).fill(_CHEER_ALERT)
-    sheet.get_by_role("button", name="Add event script").click()
+    """Adds the cheer alert; the page is then the script's editor."""
+    page.goto("/admin/scripts/event/new")
+    editor = page.get_by_test_id("event-script-editor")
+    editor.get_by_label("Name").fill("cheer-alert")
+    editor.get_by_label("Cheers").check()
+    editor.get_by_label("Script", exact=True).fill(_CHEER_ALERT)
+    editor.get_by_role("button", name="Add event script").click()
     expect(page.get_by_role("status").filter(has_text="cheer-alert added.")).to_be_visible()
+    expect(page.get_by_role("heading", name="Edit cheer-alert")).to_be_visible()
 
 
 _CHEER_ALERT: Final = (
@@ -159,14 +199,12 @@ _CHEER_ALERT: Final = (
 def test_an_event_script_is_tested_with_a_fake_event(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
     data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
     _add_alert(page)
-    page.get_by_role("button", name="Edit cheer-alert").click()
-    editor = page.get_by_role("dialog", name="Edit cheer-alert")
-    test = editor.get_by_test_id("event-script-test")
+    test = page.get_by_test_id("event-script-editor").get_by_test_id("event-script-test")
 
     # The test starts with the script's event, and shows only its fields.
     expect(test.get_by_label("Event")).to_have_value("cheer")
     expect(test.get_by_label("Bits")).to_have_value("100")
-    expect_htmx_settled(page)  # The editor was just swapped in: the select only asks for the fields after that.
+    expect_htmx_settled(page)  # htmx must have processed the page: the select only asks for the fields after that.
     test.get_by_label("Event").select_option("raid")
     expect(test.get_by_label("Raiders")).to_have_value("25")
     expect(test.get_by_label("Bits")).to_have_count(0)
