@@ -48,14 +48,18 @@
         </div>
     </form>
 
-    {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
-                   volume=clip.volume, unsupported=not clip.playable,
-                   volume_save_url=request.app.url_path_for("update_soundboard_clip_volume", command_name=clip.url_name)) }}
-
+    {%- set volume_save_url = request.app.url_path_for("update_soundboard_clip_volume", command_name=clip.url_name) %}
     {%- if clip.media == "video" and clip.playable %}
-    {{ placement_editor("clip-placement", clip.clip_url, clip.placement,
-                        request.app.url_path_for("update_soundboard_clip_placement", command_name=clip.url_name),
-                        request.app.url_path_for("preview_soundboard_clip_placement", command_name=clip.url_name)) }}
+    {#- One view for the preview and the placement (#457): the player plays the video in the placement frame. #}
+    {% call placement_editor("clip-placement", clip.clip_url, clip.placement,
+                             request.app.url_path_for("update_soundboard_clip_placement", command_name=clip.url_name),
+                             request.app.url_path_for("preview_soundboard_clip_placement", command_name=clip.url_name)) %}
+    {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format, volume=clip.volume,
+                   volume_save_url=volume_save_url, video_slot="clip-placement-slot") }}
+    {% endcall %}
+    {%- else %}
+    {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
+                   volume=clip.volume, unsupported=not clip.playable, volume_save_url=volume_save_url) }}
     {%- endif %}
 
     <div class="flex items-center justify-between gap-2 border-t border-divider pt-4">

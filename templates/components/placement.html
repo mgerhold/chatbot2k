@@ -1,50 +1,127 @@
 {% from "components/buttons.html" import button %}
 
-{#- Where a video clip shows on the overlay (#432): a 16:9 frame for the 1920×1080 canvas with the video's box (drag
-    it to move it, drag a corner to resize it), number fields, "keep aspect ratio", center and fill helpers, saving, and
-    a preview on the connected overlay (`frontend/components/placement-editor.js`).
+{#- A number field that "Random" turns into a range (from / to; #457). The upper end is `<name>_max`, sent only while
+    the range is on (otherwise its field is disabled and hidden). -#}
+{% macro _ranged_field(id, name, label, value, upper, min, max, step, unit, toggle, toggle_label) -%}
+<div class="field" data-placement-range="{{ toggle }}"{% if upper is not none %} data-randomized{% endif %}>
+    <div class="flex items-center justify-between gap-2">
+        <label class="field-label" for="{{ id }}-{{ name }}">{{ label }} ({{ unit }})</label>
+        <label class="check text-small" for="{{ id }}-random-{{ toggle }}">
+            <input type="checkbox" id="{{ id }}-random-{{ toggle }}" data-placement-random="{{ toggle }}"
+                   aria-label="{{ toggle_label }}"{% if upper is not none %} checked{% endif %}>
+            <span>Random</span>
+        </label>
+    </div>
+    <div class="placement-range">
+        <input class="input tabular-nums" type="number" id="{{ id }}-{{ name }}" name="{{ name }}"
+               value="{{ value }}" min="{{ min }}" max="{{ max }}" step="{{ step }}" required
+               inputmode="{{ 'numeric' if step == 1 else 'decimal' }}" data-placement-field="{{ name }}">
+        <span class="placement-range-to" aria-hidden="true">to</span>
+        <input class="input tabular-nums placement-max" type="number" id="{{ id }}-{{ name }}-max" name="{{ name }}_max"
+               value="{{ upper if upper is not none else value }}" min="{{ min }}" max="{{ max }}" step="{{ step }}"
+               inputmode="{{ 'numeric' if step == 1 else 'decimal' }}" data-placement-field="{{ name }}_max"
+               aria-label="{{ label }}, up to"{% if upper is none %} disabled{% endif %}>
+    </div>
+</div>
+{%- endmacro %}
+
+{#- Preview and placement of a video clip on the overlay (#432, #457): a 16:9 frame for the 1920×1080 canvas with the
+    video in its box, as the overlay shows it (cropped, fitted into the box, rotated around the box's center). Drag the
+    box to move it, a corner to resize it. Below the frame: the clip's player (the caller's content; it plays the video
+    in the frame, `clip_player(..., video_slot=id ~ "-slot")`), then the number fields (X, Y, width, height, rotation,
+    crop per edge), "keep aspect ratio", center and fill helpers, saving, and a preview on the connected overlay
+    (`frontend/components/placement-editor.js`).
+
+    Randomized placement (#457): "Random" next to X, Y, the size, the rotation or the crop turns its fields into a
+    range (from / to); the frame draws the area the video can land in.
 
     id:          prefix of the element ids
     clip_url:    the video (shown in the box)
     placement:   ClipPlacement as a dict, or none (the whole canvas)
-    save_url:    POST x, y, width, height: saves
-    preview_url: POST x, y, width, height: shows the video there on the overlay, without sound -#}
+    save_url:    POST the fields: saves
+    preview_url: POST the fields: shows the video there on the overlay (random values drawn), without sound -#}
 {% macro placement_editor(id, clip_url, placement, save_url, preview_url) -%}
-{%- set box = placement if placement else {"x": 0, "y": 0, "width": 1920, "height": 1080} -%}
+{%- set p = placement if placement else {"x": 0, "y": 0, "width": 1920, "height": 1080} -%}
+{%- set crop = p.get("crop") or {"left": 0, "top": 0, "right": 0, "bottom": 0} -%}
+{%- set crop_max = p.get("crop_max") -%}
 <section class="placement-editor flex flex-col gap-3 border-t border-divider pt-4" aria-labelledby="{{ id }}-title"
          data-placement-editor data-testid="placement-editor">
     <div>
-        <h3 class="text-h3" id="{{ id }}-title">Placement on the overlay</h3>
-        <p class="field-help">Where the video shows on the overlay (1920×1080), on the layer its sound is routed to.
-            The video fits into the box. Without a placement it fills the screen.</p>
+        <h3 class="text-h3" id="{{ id }}-title">Preview and placement on the overlay</h3>
+        <p class="field-help">How the video shows on the overlay (1920×1080), on the layer its sound is routed to:
+            cropped, fitted into the box and rotated around its center. Without a placement it fills the screen.</p>
     </div>
     <div class="placement-canvas" data-placement-canvas aria-hidden="true">
+        <div class="placement-area" data-placement-area data-testid="placement-area" hidden></div>
         <div class="placement-box" data-placement-box tabindex="-1">
-            <video class="placement-video" src="{{ clip_url }}" muted playsinline preload="metadata"
-                   data-placement-video></video>
+            <div class="placement-crop" id="{{ id }}-slot" data-placement-crop>
+                <video class="placement-video" src="{{ clip_url }}" muted playsinline preload="metadata"
+                       data-placement-video></video>
+            </div>
             <span class="placement-handle placement-handle-nw" data-placement-handle="nw"></span>
             <span class="placement-handle placement-handle-ne" data-placement-handle="ne"></span>
             <span class="placement-handle placement-handle-sw" data-placement-handle="sw"></span>
             <span class="placement-handle placement-handle-se" data-placement-handle="se"></span>
         </div>
     </div>
-    <form method="post" action="{{ save_url }}" hx-post="{{ save_url }}" hx-swap="none" class="flex flex-col gap-3"
+    {%- if caller is defined %}{{ caller() }}{% endif %}
+    <form method="post" action="{{ save_url }}" hx-post="{{ save_url }}" hx-swap="none" class="flex flex-col gap-4"
           data-placement-form>
+        {#- (name, label, value, upper end or none, min, max, step, unit, the toggle's name) #}
+        {%- set rows = [
+            ("x", "X", p.x, p.get("x_max"), 0, 1888, 1, "px", "x"),
+            ("y", "Y", p.y, p.get("y_max"), 0, 1062, 1, "px", "y"),
+            ("width", "Width", p.width, p.get("width_max"), 32, 1920, 1, "px", "size"),
+        ] %}
         <div class="placement-fields">
-            {%- for name, label, value, max in [("x", "X", box.x, 1888), ("y", "Y", box.y, 1062),
-                                                ("width", "Width", box.width, 1920), ("height", "Height", box.height, 1080)] %}
-            <div class="field">
-                <label class="field-label" for="{{ id }}-{{ name }}">{{ label }}</label>
-                <input class="input tabular-nums" type="number" id="{{ id }}-{{ name }}" name="{{ name }}"
-                       value="{{ value }}" min="{{ 32 if name == 'width' else 18 if name == 'height' else 0 }}"
-                       max="{{ max }}" step="1" required inputmode="numeric" data-placement-field="{{ name }}">
-            </div>
+            {%- for name, label, value, upper, min, max, step, unit, toggle in rows %}
+            {{ _ranged_field(id, name, label, value, upper, min, max, step, unit, toggle,
+                             toggle_label="Random size" if toggle == "size" else "Random " ~ label) }}
             {%- endfor %}
+            <div class="field">
+                <label class="field-label" for="{{ id }}-height">Height (px)</label>
+                <input class="input tabular-nums" type="number" id="{{ id }}-height" name="height"
+                       value="{{ p.height }}" min="18" max="1080" step="1" required inputmode="numeric"
+                       data-placement-field="height">
+                <p class="field-help" data-placement-height-note{% if p.get("width_max") is none %} hidden{% endif %}>
+                    The smallest; grows with the width.</p>
+            </div>
+            {{ _ranged_field(id, "rotation", "Rotation", p.get("rotation", 0), p.get("rotation_max"), -180, 180, 0.1,
+                             "°", "rotation", toggle_label="Random rotation") }}
         </div>
         <label class="check" for="{{ id }}-keep-aspect">
             <input type="checkbox" id="{{ id }}-keep-aspect" checked data-placement-keep-aspect>
             <span>Keep aspect ratio</span>
         </label>
+        <fieldset class="placement-crop-fields flex flex-col gap-2" data-placement-range="crop"{% if crop_max %} data-randomized{% endif %}>
+            <legend class="sr-only">Crop</legend>
+            <div class="flex items-center justify-between gap-2">
+                <span class="field-label" aria-hidden="true">Crop (% of the video)</span>
+                <label class="check text-small" for="{{ id }}-random-crop">
+                    <input type="checkbox" id="{{ id }}-random-crop" data-placement-random="crop"
+                           aria-label="Random crop"{% if crop_max %} checked{% endif %}>
+                    <span>Random</span>
+                </label>
+            </div>
+            <div class="placement-fields">
+                {%- for edge, label in [("left", "Left"), ("top", "Top"), ("right", "Right"), ("bottom", "Bottom")] %}
+                <div class="field">
+                    <label class="field-label" for="{{ id }}-crop-{{ edge }}">{{ label }} crop</label>
+                    <div class="placement-range">
+                        <input class="input tabular-nums" type="number" id="{{ id }}-crop-{{ edge }}"
+                               name="crop_{{ edge }}" value="{{ crop[edge] }}" min="0" max="90" step="0.1"
+                               inputmode="decimal" data-placement-field="crop_{{ edge }}">
+                        <span class="placement-range-to" aria-hidden="true">to</span>
+                        <input class="input tabular-nums placement-max" type="number" id="{{ id }}-crop-{{ edge }}-max"
+                               name="crop_{{ edge }}_max" value="{{ crop_max[edge] if crop_max else crop[edge] }}"
+                               min="0" max="90" step="0.1" inputmode="decimal"
+                               data-placement-field="crop_{{ edge }}_max" aria-label="{{ label }} crop, up to"
+                               {%- if not crop_max %} disabled{% endif %}>
+                    </div>
+                </div>
+                {%- endfor %}
+            </div>
+        </fieldset>
         <div class="flex flex-wrap gap-2">
             {{ button("Center", attrs={"data-placement-center": ""}) }}
             {{ button("Fill screen", attrs={"data-placement-fill": ""}) }}

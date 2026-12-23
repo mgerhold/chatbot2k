@@ -26,6 +26,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from chatbot2k import main
+from chatbot2k.app_state import AppState
 from chatbot2k.channel_connection import REQUIRED_SCOPES
 from chatbot2k.channel_connection import ChannelConnectionManager
 from chatbot2k.channel_connection import TokenInfo
@@ -46,6 +47,7 @@ from chatbot2k.event_log import EventLog
 from chatbot2k.event_scripts import EventScriptHandler
 from chatbot2k.event_scripts import create_event_script_handler
 from chatbot2k.meters import MeterRelay
+from chatbot2k.mixer import SoundKind
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.models.tts_event import TtsOverlayEvent
@@ -317,6 +319,12 @@ class E2EAppState:
         """Sends an event to every connected overlay (from the server's own thread, like `AppState`)."""
         for queue in self.overlay_event_queues.values():
             await queue.put(event)
+
+    async def play_clip_on_overlay(
+        self, clip_url: str, volume: float, sound_kind: SoundKind = SoundKind.SOUNDBOARD
+    ) -> None:
+        """Like `AppState.play_clip_on_overlay` (the admin's "Play on stream", #457)."""
+        await AppState.play_clip_on_overlay(self, clip_url, volume, sound_kind)  # type: ignore[arg-type]
 
     @property
     def is_soundboard_enabled(self) -> bool:

@@ -2,7 +2,8 @@
 {% from "components/badges.html" import command_chip, user_chip %}
 {% from "components/media.html" import clip_player %}
 {#- One clip in a soundboard library: a table row on desktop, a two-line row on mobile.
-    Admin (default): tapping the row on mobile opens the edit sheet. `oob`: htmx out-of-band swap
+    Admin (default): tapping the row on mobile opens the edit sheet; besides the local player, a button plays the clip
+    on stream (#457). `oob`: htmx out-of-band swap
     (e.g. "outerHTML:#clip-…" after renaming).
     Public (`public` set): shows all aliases and links to the clip file instead of editing it.
     A video clip shows its picture below the play button while it plays (on mobile across the whole row). -#}
@@ -19,8 +20,21 @@
         {%- else %}{{ user_chip("", hidden=True) }}{% endif -%}
     </td>
     <td class="clip-row-preview">
+        {%- if public %}
         {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, volume=clip.volume,
                        unsupported=not clip.playable, class="clip-player-compact clip-player-row") }}
+        {%- else %}
+        {#- Admin: the local player, and "Play on stream" (#457): on the overlay, in the video's placement. #}
+        <div class="clip-row-players">
+            {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, volume=clip.volume,
+                           unsupported=not clip.playable, class="clip-player-compact clip-player-row") }}
+            <button type="button" class="btn btn-ghost btn-icon-only clip-row-stream"
+                    hx-post="{{ request.app.url_path_for('play_soundboard_clip_on_stream', command_name=clip.url_name) }}"
+                    hx-swap="none" hx-disabled-elt="this" data-testid="play-on-stream"
+                    title="Play !{{ clip.command }} on stream">
+                {{- icon("cast") }}<span class="sr-only">Play !{{ clip.command }} on stream</span></button>
+        </div>
+        {%- endif %}
     </td>
     <td class="clip-row-date">{% if clip.uploaded_at %}<time datetime="{{ clip.uploaded_at.isoformat() }}">{{ clip.uploaded_at_display }}</time>{% endif %}</td>
     <td class="clip-row-more">

@@ -2898,6 +2898,23 @@
         pointer-events: none;
     }
 
+    /* Admin rows: the local player and "Play on stream" (#457) side by side. */
+    .clip-row-players {
+        display: flex;
+        align-items: flex-start;
+        gap: 4px;
+    }
+
+    .clip-row-players > .clip-player {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .clip-row-stream {
+        position: relative;
+        flex: none;
+    }
+
     .clip-player-row .clip-player-heading {
         display: none;
     }
@@ -3203,12 +3220,69 @@
         background: color-mix(in oklab, var(--cb-accent) 22%, transparent);
     }
 
-    .placement-video {
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
+    /* The cropped video, fitted into the box (#457); the video inside is placed so that only the cropped part shows
+       (placement-editor.js sets the sizes). The clip player's video plays here too; meanwhile the still one hides. */
+    .placement-crop {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
         pointer-events: none;
     }
+
+    .placement-crop > video {
+        position: absolute;
+        top: var(--video-top, 0);
+        left: var(--video-left, 0);
+        width: var(--video-width, 100%);
+        max-width: none;
+        height: var(--video-height, 100%);
+        object-fit: fill;
+    }
+
+    .placement-crop:has(> video:not(.placement-video):not([hidden])) > .placement-video {
+        visibility: hidden;
+    }
+
+    /* Where a randomized video can land (#457). */
+    .placement-area {
+        position: absolute;
+        border: 2px dashed var(--cb-warning);
+        border-radius: 2px;
+        background: color-mix(in oklab, var(--cb-warning) 8%, transparent);
+        pointer-events: none;
+    }
+
+    .placement-area[hidden] {
+        display: none;
+    }
+
+    /* A value and, while "Random" is on, its upper end (#457). */
+    .placement-range {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .placement-range > .input {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .placement-range-to {
+        font-size: var(--text-small);
+        color: var(--cb-fg-secondary);
+    }
+
+    .placement-range > .placement-range-to,
+    .placement-range > .placement-max {
+        display: none;
+    }
+
+    [data-randomized] .placement-range > .placement-range-to,
+    [data-randomized] .placement-range > .placement-max {
+        display: initial;
+    }
+
 
     .placement-handle {
         position: absolute;
@@ -3249,8 +3323,9 @@
         gap: 8px;
     }
 
+    /* The crop's four edges side by side on wider screens, unless they are ranges (#457). */
     @media (min-width: 40rem) {
-        .placement-fields {
+        .placement-crop-fields:not([data-randomized]) .placement-fields {
             grid-template-columns: repeat(4, minmax(0, 1fr));
         }
     }

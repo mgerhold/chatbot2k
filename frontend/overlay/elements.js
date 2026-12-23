@@ -6,7 +6,7 @@
 // destroyed with `destroy(false)`: `destroy(true)` would destroy the shared source and break every other sprite of it
 // (and each GIF frame is a texture of its own, so sources are worth sharing).
 import "pixi.js/gif";
-import { Assets, Container, Graphics, Sprite, Text, Texture, VideoSource } from "pixi.js";
+import { Assets, Container, Graphics, Rectangle, Sprite, Text, Texture, VideoSource } from "pixi.js";
 import { GifSprite } from "pixi.js/gif";
 import { animate } from "./animations.js";
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./stage.js";
@@ -102,6 +102,17 @@ function loadVideo(src, node) {
 }
 
 /** Fits a video (its size) into a box, keeping its aspect ratio, centered (like `object-fit: contain`). */
+/** The part of a video that a crop (#457; percent per edge) leaves, in video pixels (`null`: all of it). */
+function cropFrame(crop, videoWidth, videoHeight) {
+    if (!crop || !videoWidth || !videoHeight) return null;
+    const percent = (edge) => Math.min(90, Math.max(0, Number(crop[edge]) || 0)) / 100;
+    const [left, top, right, bottom] = ["left", "top", "right", "bottom"].map(percent);
+    if (!left && !top && !right && !bottom) return null;
+    const width = Math.max(1, videoWidth * (1 - left - right));
+    const height = Math.max(1, videoHeight * (1 - top - bottom));
+    return new Rectangle(videoWidth * left, videoHeight * top, width, height);
+}
+
 function fitInto(sprite, width, height, box) {
     const scale = width && height ? Math.min(box.width / width, box.height / height) : 1;
     sprite.width = (width || box.width) * scale;
@@ -327,10 +338,21 @@ export class Elements {
             return;
         }
         video.muted = muted;
-        const texture = new Texture({ source: new VideoSource({ resource: video, autoPlay: false }) });
-        const sprite = new Sprite(texture);
         const box = placement || { x: 0, y: 0, width: STAGE_WIDTH, height: STAGE_HEIGHT };
-        fitInto(sprite, video.videoWidth, video.videoHeight, box);
+        // The crop (#457): the part of the video that shows, as the texture's frame.
+        const crop = cropFrame(placement?.crop, video.videoWidth, video.videoHeight);
+        const source = new VideoSource({ resource: video, autoPlay: false });
+        const texture = crop ? new Texture({ source, frame: crop }) : new Texture({ source });
+        const sprite = new Sprite(texture);
+        fitInto(sprite, crop ? crop.width : video.videoWidth, crop ? crop.height : video.videoHeight, box);
+        const bounds = [sprite.x, sprite.y, sprite.width, sprite.height];
+        // The rotation (#457): around the box's center.
+        const rotation = Number(placement?.rotation) || 0;
+        if (rotation) {
+            sprite.anchor.set(0.5);
+            sprite.position.set(box.x + box.width / 2, box.y + box.height / 2);
+            sprite.rotation = (rotation * Math.PI) / 180;
+        }
         const disconnect = muted ? null : this.connectMedia(video, volume, layerId, kind);
         entry.cleanups.push(() => {
             video.pause();
@@ -344,7 +366,11 @@ export class Elements {
         const wrapper = new Container({ label: `${template} ${id}` });
         wrapper.addChild(sprite);
         if (label != null) {
-            const frame = new Graphics().rect(box.x, box.y, box.width, box.height).stroke({ color: PREVIEW_COLOR, width: 4 });
+            const frame = new Graphics()
+                .rect(-box.width / 2, -box.height / 2, box.width, box.height)
+                .stroke({ color: PREVIEW_COLOR, width: 4 });
+            frame.position.set(box.x + box.width / 2, box.y + box.height / 2);
+            frame.rotation = (rotation * Math.PI) / 180;
             const text = new Text({
                 text: label,
                 style: { fontFamily: FONT_FAMILIES.sans, fontSize: 28, fontWeight: "700", fill: 0x0b1220 },
@@ -357,6 +383,7 @@ export class Elements {
         entry.wrapper = wrapper;
         entry.video = video;
         entry.sprite = sprite;
+        entry.clip = { bounds, rotation, crop: crop ? [crop.x, crop.y, crop.width, crop.height] : null };
         entry.base = { x: 0, y: 0 };
         this.layers.container(layerId).addChild(wrapper);
         const finish = () => {
@@ -412,9 +439,10 @@ export class Elements {
             ...(entry.isClip
                 ? {
                       container: entry.wrapper?.parent?.label ?? null,
-                      bounds: entry.sprite
-                          ? ["x", "y", "width", "height"].map((side) => Math.round(entry.sprite[side]))
-                          : null,
+                      // (Before the rotation, which is around the box's center; the crop in video pixels, #457.)
+                      bounds: entry.clip ? entry.clip.bounds.map(Math.round) : null,
+                      rotation: entry.clip ? entry.clip.rotation : null,
+                      crop: entry.clip?.crop ? entry.clip.crop.map(Math.round) : null,
                       muted: entry.video ? entry.video.muted : null,
                   }
                 : {}),
