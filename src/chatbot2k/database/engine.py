@@ -1180,6 +1180,16 @@ class Database:
         with self._session() as s:
             return s.exec(select(UserProfile).where(UserProfile.twitch_user_id == twitch_user_id)).one_or_none()
 
+    def set_script_editor_view(self, *, twitch_user_id: str, view: str) -> None:
+        """Remember the tab of the script editors ("blocks" or "code", #436) the user used last."""
+        with self._session() as s:
+            user_profile = s.exec(select(UserProfile).where(UserProfile.twitch_user_id == twitch_user_id)).one_or_none()
+            if user_profile is None:
+                user_profile = UserProfile(twitch_user_id=twitch_user_id)
+            user_profile.script_editor_view = view
+            s.add(user_profile)
+            s.commit()
+
     def delete_user_profile(self, *, twitch_user_id: str) -> None:
         """Delete a user profile by Twitch user ID."""
         with self._session() as s:

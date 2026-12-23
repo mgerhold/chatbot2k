@@ -3,10 +3,12 @@
 //
 // The tabs only show on large screens (CSS); on small screens there is only the code field. The block editor itself
 // (Blockly, frontend/blocks_editor.js) is a separate bundle that is only loaded when the Blocks tab is opened. The
-// last used tab is remembered in the browser.
+// last used tab is remembered per user on the server (`data-view-url`); the page says which one it was
+// (`data-initial-view`).
 
-const VIEW_KEY = "chatbot2k.scriptEditorView";
 const LARGE_SCREEN = "(min-width: 64rem)";
+// The tab switched to on this page (an editor form that comes back with errors opens with it).
+let lastView = null;
 
 const editorModules = new Map();
 
@@ -17,20 +19,11 @@ function loadEditorModule(url) {
     return editorModules.get(url);
 }
 
-function rememberView(view) {
-    try {
-        localStorage.setItem(VIEW_KEY, view);
-    } catch {
-        // Private mode: the view just isn't remembered.
-    }
-}
-
-function rememberedView() {
-    try {
-        return localStorage.getItem(VIEW_KEY);
-    } catch {
-        return null;
-    }
+function rememberView(root, view) {
+    const body = new FormData();
+    body.append("view", view);
+    // Only a preference: if it isn't saved, the next page opens with the other tab.
+    fetch(root.dataset.viewUrl, { method: "POST", body }).catch(() => {});
 }
 
 function initBlocksEditor(root) {
@@ -85,24 +78,32 @@ function initBlocksEditor(root) {
         }
     }
 
-    async function select(view) {
+    // `remember`: the user chose the tab (the server remembers it for the next editor page); not when the page opens
+    // with the tab used last, or when the screen got too small for the blocks.
+    async function select(view, remember) {
         if (view === root.dataset.view) {
             return;
         }
         if (view === "blocks") {
             if (await openBlocks()) {
-                rememberView("blocks");
+                lastView = "blocks";
+                if (remember) {
+                    rememberView(root, "blocks");
+                }
             }
         } else {
             await controller?.leave();
             message.textContent = "";
             show("code");
-            rememberView("code");
+            lastView = "code";
+            if (remember) {
+                rememberView(root, "code");
+            }
         }
     }
 
-    function queue(view) {
-        switching = switching.then(() => select(view));
+    function queue(view, { remember = true } = {}) {
+        switching = switching.then(() => select(view, remember));
         return switching;
     }
 
@@ -123,14 +124,15 @@ function initBlocksEditor(root) {
     const largeScreen = window.matchMedia(LARGE_SCREEN);
     largeScreen.addEventListener("change", () => {
         if (!largeScreen.matches) {
-            queue("code");
+            queue("code", { remember: false });
         }
     });
     show("code");
     // A form that came back with an error in the code (422) shows the code, where the error is.
     const hasCodeError = panels.code.querySelector('[aria-invalid="true"]') !== null;
-    if (largeScreen.matches && rememberedView() === "blocks" && !hasCodeError) {
-        queue("blocks");
+    const view = lastView ?? root.dataset.initialView;
+    if (largeScreen.matches && view === "blocks" && !hasCodeError) {
+        queue("blocks", { remember: false });
     }
 }
 

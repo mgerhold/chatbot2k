@@ -1,0 +1,80 @@
+{% from "components/buttons.html" import button %}
+{% from "components/icons.html" import icon %}
+
+{#- The parts of the script editor pages (#436; layout: admin/script_editor.html and `.script-editor-*` in
+    components.css). Each editor (event, command, reward) is a form with the header, then `.script-editor-body` with
+    the code editor and its side panel (`.script-editor-side`). -#}
+
+{#- The header: the back link, the title, and the actions (Delete opens the dialog `delete_dialog`, if given). -#}
+{% macro script_editor_header(back_url, back_label, title, save_label, delete_dialog=None) -%}
+<header class="script-editor-header">
+    <div class="flex min-w-0 flex-col gap-1">
+        <a class="link inline-flex items-center gap-1 self-start text-small" href="{{ back_url }}"
+           data-testid="script-editor-back">
+            {{- icon("chevron", size="sm", class="rotate-90") }}<span>{{ back_label }}</span></a>
+        <h1 class="text-h2 break-words">{{ title }}</h1>
+    </div>
+    <div class="flex flex-none flex-wrap items-center gap-2">
+        {%- if delete_dialog %}
+        {{ button("Delete", variant="danger", attrs={"data-dialog-open": delete_dialog, "aria-haspopup": "dialog"}) }}
+        {%- endif %}
+        {{ button(save_label, variant="primary", type="submit") }}
+    </div>
+</header>
+{%- endmacro %}
+
+{#- "Blocks | Code" (#436): the blocks are another view of the code in the field; the code is what is saved and
+    tested. The tabs only show on large screens; Blockly is only loaded when the Blocks tab opens. Both tabs fill the
+    same editor surface, so switching them moves nothing.
+    `id_prefix`: the ids of the parts (the code field is `<id_prefix>-source`). `trigger`: the kind of the script's
+    trigger ("event", "command", "reward"); the toolbox only offers the functions it may call. `help_id`: the id of
+    the help text of the code. `view`: the tab to open with ("blocks" or "code"), the one the user used last. -#}
+{% macro script_code_editor(id_prefix, source_code, error=None, trigger="event", help_id=None, view="code") -%}
+<div class="script-editor-main" data-blocks-editor data-view="code" data-initial-view="{{ view }}"
+     data-source="{{ id_prefix }}-source"
+     data-bundle-url="{{ asset_url('js/blocks_editor.bundle.js') }}" data-media-url="/static/blockly-media/"
+     data-palette-url="{{ request.app.url_path_for('visual_script_palette') }}?trigger={{ trigger }}"
+     data-from-code-url="{{ request.app.url_path_for('visual_script_from_code') }}"
+     data-to-code-url="{{ request.app.url_path_for('visual_script_to_code') }}"
+     data-view-url="{{ request.app.url_path_for('visual_script_view') }}"
+     data-testid="blocks-editor">
+    <div class="blocks-tabs" role="tablist" aria-label="Edit the script as">
+        <button type="button" class="blocks-tab" role="tab" id="{{ id_prefix }}-tab-blocks" aria-selected="false"
+                tabindex="-1" aria-controls="{{ id_prefix }}-blocks-panel" data-blocks-tab="blocks">Blocks</button>
+        <button type="button" class="blocks-tab" role="tab" id="{{ id_prefix }}-tab-code" aria-selected="true"
+                aria-controls="{{ id_prefix }}-code-panel" data-blocks-tab="code">Code</button>
+    </div>
+    <div class="script-editor-surface">
+        <div id="{{ id_prefix }}-blocks-panel" class="script-editor-panel" role="tabpanel"
+             aria-labelledby="{{ id_prefix }}-tab-blocks" hidden data-blocks-panel>
+            <div class="blocks-workspace" data-blocks-workspace data-testid="blocks-workspace"></div>
+        </div>
+        <div id="{{ id_prefix }}-code-panel" class="script-editor-panel" role="tabpanel"
+             aria-labelledby="{{ id_prefix }}-tab-code" data-code-panel>
+            <label class="sr-only" for="{{ id_prefix }}-source">Script</label>
+            <textarea class="input input-mono script-editor-code" id="{{ id_prefix }}-source" name="source_code"
+                      rows="16" required autocomplete="off" autocapitalize="off" spellcheck="false"
+                      {%- set described = ([help_id] if help_id else []) + ([id_prefix ~ "-source-message"] if error else []) %}
+                      {%- if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}
+                      {%- if error %} aria-invalid="true"{% endif %}>{{ source_code }}</textarea>
+        </div>
+    </div>
+    {#- The same height in both tabs, so nothing moves when switching. -#}
+    <div class="script-editor-status" data-testid="script-editor-status">
+        {%- if error %}
+        <p class="field-message field-message-error" id="{{ id_prefix }}-source-message">{{ icon("alert", size="sm") }}<span class="whitespace-pre-line">{{ error }}</span></p>
+        {%- endif %}
+        <p class="field-message field-message-error blocks-message" role="alert" data-blocks-message></p>
+        <div class="text-small" aria-live="polite" data-blocks-status></div>
+    </div>
+</div>
+{%- endmacro %}
+
+{#- The help on the blocks, at the end of the side panel. -#}
+{% macro blocks_help() -%}
+<p class="hidden lg:block">Blocks: each change of the blocks updates the code; saving and testing use the code. Code
+    without blocks (yet) shows as "code" blocks and stays as written. The shapes of the connectors show the types: a
+    point for bool, round for number, square for text; a puzzle tab fits any type. Hover over a block for its
+    description; right-click for help and "Show in toolbox". Ctrl + mouse wheel zooms.</p>
+<p class="lg:hidden">On larger screens, the script can also be built from blocks.</p>
+{%- endmacro %}

@@ -28,6 +28,7 @@ from chatbot2k.channel_rewards import TwitchRewardsApi
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.fake_redeems import MAX_FAKE_USER_LENGTH
 from chatbot2k.fake_redeems import FakeRedeem
@@ -48,12 +49,16 @@ from chatbot2k.reward_scripts import RewardScriptsOverview
 from chatbot2k.reward_scripts import SaveError
 from chatbot2k.reward_scripts import keep_store_values
 from chatbot2k.reward_scripts import validate_text_checks
+from chatbot2k.routes.script_editor_page import saved
+from chatbot2k.routes.script_editor_page import saved_and_redirected
+from chatbot2k.routes.script_editor_page import script_editor_page
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.tts.state import is_tts_reward
 from chatbot2k.tts_switch import TtsSwitch
+from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import RedemptionCard
 from chatbot2k.types.template_contexts import RewardScriptCard
 from chatbot2k.types.user_info import UserInfo
@@ -197,38 +202,56 @@ type _Text = Annotated[str, Form()]
 type _Checkbox = Annotated[Optional[str], Form()]
 
 
-def _editor_response(
-    request: Request,
-    templates: Jinja2Templates,
+_EDITOR_TEMPLATE: Final = "admin/partials/reward_script_editor.html"
+
+
+def _editor_context(
     *,
     reward_script_id: Optional[str],
     form: RewardScriptForm,
     errors: Optional[dict[str, str]] = None,
     compile_error: Optional[str] = None,
+) -> dict[str, object]:
+    """The editor's form: adding (`reward_script_id=None`) or editing, with inline errors. `compile_error`: why the
+    script is disabled (`Script.compile_error`)."""
+    return {
+        "reward_script_id": reward_script_id,
+        "form": form,
+        "errors": errors or {},
+        "compile_error": compile_error,
+        "max_title_length": MAX_TITLE_LENGTH,
+        "max_prompt_length": MAX_PROMPT_LENGTH,
+        "max_input_length": MAX_INPUT_LENGTH,
+        "default_fake_user": DEFAULT_FAKE_USER,
+        "max_fake_user_length": MAX_FAKE_USER_LENGTH,
+        "review_decisions": [
+            (ReviewDecision.ALLOWED.value, "Allows the text"),
+            (ReviewDecision.REFUSED.value, "Refuses the text"),
+            (ReviewDecision.TIMEOUT.value, "Doesn't decide in time"),
+        ],
+    }
+
+
+def _editor_errors(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    reward_script_id: Optional[str],
+    form: RewardScriptForm,
+    errors: dict[str, str],
 ) -> Response:
-    """The edit sheet's content: adding (`reward_script_id=None`) or editing, with inline errors (422). `compile_error`:
-    why the script is disabled (`Script.compile_error`)."""
+    """The editor's form again, with the user's input and inline errors (422); swapped into the page (the block
+    editor keeps the view it shows)."""
     return templates.TemplateResponse(
         request=request,
-        name="admin/partials/reward_script_editor.html",
-        context={
-            "reward_script_id": reward_script_id,
-            "form": form,
-            "errors": errors or {},
-            "compile_error": compile_error,
-            "max_title_length": MAX_TITLE_LENGTH,
-            "max_prompt_length": MAX_PROMPT_LENGTH,
-            "max_input_length": MAX_INPUT_LENGTH,
-            "default_fake_user": DEFAULT_FAKE_USER,
-            "max_fake_user_length": MAX_FAKE_USER_LENGTH,
-            "review_decisions": [
-                (ReviewDecision.ALLOWED.value, "Allows the text"),
-                (ReviewDecision.REFUSED.value, "Refuses the text"),
-                (ReviewDecision.TIMEOUT.value, "Doesn't decide in time"),
-            ],
-        },
-        status_code=422 if errors else 200,
+        name=_EDITOR_TEMPLATE,
+        context=_editor_context(reward_script_id=reward_script_id, form=form, errors=errors),
+        status_code=422,
     )
+
+
+def _reward_scripts_url(request: Request) -> str:
+    return f"{request.app.url_path_for('admin_scripts')}?trigger=reward"
 
 
 async def _list_response(
@@ -273,13 +296,22 @@ async def admin_redemptions(
 
 @router.get("/new", name="new_reward_script_editor")
 async def new_reward_script_editor(
-    request: Request, templates: Annotated[Jinja2Templates, Depends(get_templates)]
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
-    return _editor_response(
+    return script_editor_page(
         request,
         templates,
-        reward_script_id=None,
-        form=RewardScriptForm(prompt=NEW_REWARD_PROMPT, source_code=NEW_REWARD_SCRIPT_SOURCE),
+        common_context,
+        app_state,
+        page_title="Add reward",
+        editor_template=_EDITOR_TEMPLATE,
+        editor_context=_editor_context(
+            reward_script_id=None,
+            form=RewardScriptForm(prompt=NEW_REWARD_PROMPT, source_code=NEW_REWARD_SCRIPT_SOURCE),
+        ),
     )
 
 
@@ -289,20 +321,28 @@ async def reward_script_editor(
     reward_script_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     reward_script: Final = _get(app_state, reward_script_id)
-    return _editor_response(
+    return script_editor_page(
         request,
         templates,
-        reward_script_id=reward_script.id,
-        form=RewardScriptForm.of(reward_script),
-        compile_error=reward_script.compile_error,
+        common_context,
+        app_state,
+        page_title=f"Edit “{reward_script.title}”",
+        editor_template=_EDITOR_TEMPLATE,
+        editor_context=_editor_context(
+            reward_script_id=reward_script.id,
+            form=RewardScriptForm.of(reward_script),
+            compile_error=reward_script.compile_error,
+        ),
     )
 
 
 @router.post("/add", name="add_reward_script")
 async def add_reward_script(
     request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
     title: _Title = "",
@@ -319,7 +359,8 @@ async def add_reward_script(
     remove_links: _Checkbox = None,
     remove_noise: _Checkbox = None,
 ) -> Response:
-    """Creates the reward on Twitch (hidden) and saves the reward script. Problems come back in the sheet (422)."""
+    """Creates the reward on Twitch (hidden) and saves the reward script, then goes on to its editor page. Problems
+    come back in the form (422)."""
     form: Final = _form(
         title,
         cost,
@@ -342,17 +383,11 @@ async def add_reward_script(
     except SaveError as e:
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return _editor_response(request, templates, reward_script_id=None, form=form, errors=e.errors)
+        return _editor_errors(request, templates, reward_script_id=None, form=form, errors=e.errors)
+    url: Final = request.app.url_path_for("reward_script_editor", reward_script_id=reward_script.id)
     if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("admin_reward_scripts"), status_code=303)
-    return await _list_response(
-        request,
-        templates,
-        service,
-        Toast(
-            kind=ToastKind.SUCCESS, message=f"“{reward_script.title}” created on Twitch. It's hidden until you show it."
-        ),
-    )
+        return RedirectResponse(url, status_code=303)
+    return saved_and_redirected(url, f"“{reward_script.title}” created on Twitch. It's hidden until you show it.")
 
 
 @router.post("/{reward_script_id}/update", name="update_reward_script")
@@ -401,12 +436,18 @@ async def update_reward_script(
     except SaveError as e:
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return _editor_response(request, templates, reward_script_id=reward_script_id, form=form, errors=e.errors)
+        return _editor_errors(
+            request,
+            templates,
+            reward_script_id=reward_script_id,
+            form=form,
+            errors=e.errors,
+        )
     if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("admin_reward_scripts"), status_code=303)
-    return await _list_response(
-        request, templates, service, Toast(kind=ToastKind.SUCCESS, message=f"“{reward_script.title}” saved.")
-    )
+        return RedirectResponse(
+            request.url_for("reward_script_editor", reward_script_id=reward_script_id), status_code=303
+        )
+    return saved(f"“{reward_script.title}” saved.")
 
 
 @router.post("/fake-redeem", name="fake_redeem_reward_script")
@@ -549,22 +590,17 @@ async def delete_reward_script(
     request: Request,
     reward_script_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
 ) -> Response:
+    """Deletes the reward (on Twitch too) and goes back to the list."""
     reward_script: Final = _get(app_state, reward_script_id)
     try:
         await service.delete(reward_script_id)
     except SaveError as e:
         return _action_failed(request, e)
     if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("admin_reward_scripts"), status_code=303)
-    return await _list_response(
-        request,
-        templates,
-        service,
-        Toast(kind=ToastKind.SUCCESS, message=f"“{reward_script.title}” deleted, also on Twitch."),
-    )
+        return RedirectResponse(_reward_scripts_url(request), status_code=303)
+    return saved_and_redirected(_reward_scripts_url(request), f"“{reward_script.title}” deleted, also on Twitch.")
 
 
 @router.post("/{reward_script_id}/apply-bot-settings", name="apply_reward_script_settings")
@@ -616,7 +652,7 @@ async def use_twitch_reward_settings(
 
 
 def _action_failed(request: Request, error: SaveError) -> Response:
-    """A list action (delete, sync) failed on Twitch: an error toast, and nothing else changes."""
+    """An action (delete, sync) failed on Twitch: an error toast, and nothing else changes."""
     if not is_htmx_request(request):
         raise HTTPException(status_code=502, detail=str(error))
     return close_dialogs(htmx_error_response(str(error), status_code=502))

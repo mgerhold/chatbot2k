@@ -417,16 +417,6 @@ def client(setup: _Setup) -> TestClient:
     return TestClient(app, follow_redirects=False)
 
 
-def test_the_editor_has_a_test_section(client: TestClient) -> None:
-    response: Final = client.get("/admin/reward-scripts/new")
-
-    assert response.status_code == 200
-    (section,) = find_all_by_test_id(response.text, "fake-redeem")
-    assert section["data-testid"] == "fake-redeem"
-    assert 'name="fake_user"' in response.text and 'value="TestViewer"' in response.text
-    assert 'hx-post="/admin/reward-scripts/fake-redeem"' in response.text
-
-
 def test_a_fake_redeem_shows_the_timeline_with_audio(client: TestClient, setup: _Setup) -> None:
     response: Final = client.post("/admin/reward-scripts/fake-redeem", data=_FIELDS, headers=_HTMX)
 

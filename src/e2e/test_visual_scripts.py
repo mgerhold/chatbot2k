@@ -342,3 +342,31 @@ def test_the_whole_language_opens_as_blocks(page: Page, viewport: Viewport) -> N
     expect(status).not_to_contain_text("A block has an empty slot")
     page.get_by_test_id("event-script-editor").get_by_role("tab", name="Code").click()
     expect(code).to_have_value(source)
+
+
+def test_every_editor_has_the_blocks_of_its_trigger_and_the_tab_used_last(page: Page, viewport: Viewport) -> None:
+    if viewport.is_mobile:
+        return
+    page.goto("/admin/scripts/command/new")
+    editor = page.get_by_test_id("command-script-editor")
+    expect(editor.get_by_role("tab", name="Code")).to_have_attribute("aria-selected", "true")
+    with page.expect_response(re.compile(r"/admin/scripts/blocks/view$")):
+        editor.get_by_role("tab", name="Blocks").click()
+    workspace = editor.get_by_test_id("blocks-workspace")
+    # Chat commands may not call the functions of events, rewards, TTS or Discord: the toolbox doesn't offer them.
+    expect(workspace.get_by_role("treeitem", name="Chat")).to_be_visible()
+    for category in ("Event", "Redeem", "TTS", "Discord"):
+        expect(workspace.get_by_role("treeitem", name=category, exact=True)).to_have_count(0)
+
+    # The server remembers the tab: the next editor page opens with the blocks too.
+    page.goto("/admin/scripts/event/new")
+    editor = page.get_by_test_id("event-script-editor")
+    expect(editor.get_by_role("tab", name="Blocks")).to_have_attribute("aria-selected", "true")
+    workspace = editor.get_by_test_id("blocks-workspace")
+    expect(workspace.get_by_role("treeitem", name="Event", exact=True)).to_be_visible()
+    expect(workspace.get_by_role("treeitem", name="Redeem", exact=True)).to_have_count(0)
+    with page.expect_response(re.compile(r"/admin/scripts/blocks/view$")):
+        editor.get_by_role("tab", name="Code").click()
+    page.reload()
+    expect(editor.get_by_role("tab", name="Code")).to_have_attribute("aria-selected", "true")
+    expect(editor.get_by_label("Script", exact=True)).to_be_visible()

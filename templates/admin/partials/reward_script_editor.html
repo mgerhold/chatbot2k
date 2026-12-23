@@ -2,131 +2,134 @@
 {% from "components/feedback.html" import alert %}
 {% from "components/forms.html" import text_field, textarea_field, checkbox, select_field %}
 {% from "components/overlays.html" import confirm_dialog %}
-{#- Content of the reward script sheet (#record-editor-panel): adding (`reward_script_id` is none) or editing.
-    Saving creates or updates the reward on Twitch, then closes the sheet and updates the list; problems come back
-    here with inline errors (422). -#}
+{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help with context %}
+{#- The reward script editor on its page (#436, admin/script_editor.html): adding (`reward_script_id` is none) or
+    editing. The layout is the one of the other script editors: the header, the code editor ("Blocks | Code") and the
+    side panel (the reward's settings, the test, help). Saving creates or updates the reward on Twitch and keeps the
+    page (adding goes on to the new reward's page); problems come back here with inline errors (422). -#}
 {%- set editing = reward_script_id is not none -%}
 {%- set action = request.app.url_path_for("update_reward_script", reward_script_id=reward_script_id) if editing
                  else request.app.url_path_for("add_reward_script") -%}
-<div class="dialog-handle" aria-hidden="true"></div>
-<div class="dialog-header">
-    <h2 class="dialog-title break-words" id="record-editor-title">{{ "Edit “" ~ form.title ~ "”" if editing else "Add reward" }}</h2>
-    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
-</div>
-<div class="dialog-body" data-testid="reward-script-editor">
-    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
-          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
-        <p class="text-fg-secondary">
-            {%- if editing %}Saving updates the reward on Twitch too.
-            {%- else %}The bot creates the reward on Twitch. It starts hidden, so viewers can't redeem it yet.{% endif %}</p>
-        {% include "admin/partials/script_compile_error.html" %}
-        {%- if errors.get("twitch") %}
-        <div data-testid="reward-script-twitch-error">{{ alert("Twitch didn't accept the change", errors.get("twitch"), tone="danger", urgent=True) }}</div>
-        {%- endif %}
+<form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#script-editor" hx-swap="innerHTML"
+      hx-disabled-elt="find button[type=submit]" class="script-editor" novalidate data-unsaved-warning
+      {%- if errors %} data-dirty="true"{% endif %} data-testid="reward-script-editor">
+    {{ script_editor_header(request.app.url_path_for("admin_scripts") ~ "?trigger=reward", "Scripts",
+                            "Edit “" ~ form.title ~ "”" if editing else "Add reward",
+                            "Save reward" if editing else "Add reward",
+                            delete_dialog="reward-script-delete" if editing else None) }}
 
-        <fieldset class="flex flex-col gap-4">
-            <legend class="mb-2 text-h3">Reward</legend>
-            {{ text_field("title", "Title", value=form.title, id="reward-title", required=True, error=errors.get("title"),
-                          placeholder="e.g. Text to speech",
-                          attrs={"maxlength": max_title_length, "autocomplete": "off"}) }}
-            <div class="grid gap-4 sm:grid-cols-2">
-                {{ text_field("cost", "Cost (channel points)", value=form.cost, id="reward-cost", type="number",
-                              required=True, error=errors.get("cost"), placeholder="e.g. 500",
-                              attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
-                {{ text_field("background_color", "Background color", value=form.background_color, id="reward-color",
-                              type="color", error=errors.get("background_color"),) }}
-            </div>
-            {{ textarea_field("prompt", "Description", value=form.prompt, id="reward-prompt", rows=2, optional=True,
-                              max_length=max_prompt_length, error=errors.get("prompt"),
-                              help="Shown to viewers on Twitch, e.g. what the reward does.") }}
-            {{ checkbox("is_user_input_required", "Viewers enter a text", checked=form.is_user_input_required,
-                        id="reward-input", help="Scripts read it with 'redeem_input'().") }}
-        </fieldset>
+    <div class="script-editor-body">
+        {{ script_code_editor("reward-script", form.source_code, error=errors.get("source"), trigger="reward",
+                              help_id="reward-script-source-help", view=script_editor_view | default("code")) }}
 
-        <fieldset class="flex flex-col gap-4">
-            <legend class="mb-2 text-h3">Limits</legend>
-            <p class="text-small text-fg-secondary">Leave a field empty for no limit.</p>
-            <div class="grid gap-4 sm:grid-cols-3">
-                {{ text_field("global_cooldown_seconds", "Cooldown", value=form.global_cooldown_seconds,
-                              id="reward-cooldown", type="number", help="Seconds between redemptions",
-                              error=errors.get("global_cooldown_seconds"),
-                              attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
-                {{ text_field("max_per_stream", "Per stream", value=form.max_per_stream, id="reward-max-per-stream",
-                              type="number", help="Redemptions per stream", error=errors.get("max_per_stream"),
-                              attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
-                {{ text_field("max_per_user_per_stream", "Per viewer", value=form.max_per_user_per_stream,
-                              id="reward-max-per-user", type="number", help="Redemptions per viewer and stream",
-                              error=errors.get("max_per_user_per_stream"),
-                              attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
-            </div>
-        </fieldset>
-
-        <fieldset class="flex flex-col gap-2" data-testid="reward-text-checks">
-            <legend class="mb-2 text-h3">Viewer's text</legend>
-            <p class="text-small text-fg-secondary">Checked before the script runs. <code>'tts_say'</code> always
-                checks the text it reads out, whatever is set here.</p>
-            {{ checkbox("check_terms", "Check for blocked terms", checked=form.check_terms, id="reward-check-terms",
-                        help="Texts with a blocked term are refunded; texts that may contain one wait for a moderator. "
-                             ~ "The terms are on the Text Moderation page.") }}
-            {{ checkbox("remove_links", "Remove links", checked=form.remove_links, id="reward-remove-links") }}
-            {{ checkbox("remove_noise", "Remove noise", checked=form.remove_noise, id="reward-remove-noise",
-                        help="Long runs of digits or symbols. 'redeem_input_raw'() still has the text as entered.") }}
-            <div class="sm:max-w-xs">
-                {{ text_field("max_input_length", "Maximum length", value=form.max_input_length,
-                              id="reward-max-input-length", type="number", optional=True,
-                              help="Longer texts are refunded. Leave empty for no limit.",
-                              error=errors.get("max_input_length"),
-                              attrs={"min": "1", "max": max_input_length, "inputmode": "numeric", "autocomplete": "off"}) }}
-            </div>
-        </fieldset>
-
-        {%- if editing %}
-        <fieldset class="flex flex-col gap-2">
-            <legend class="mb-2 text-h3">On Twitch</legend>
-            {{ checkbox("is_enabled", "Visible to viewers", checked=form.is_enabled, id="reward-enabled",
-                        help="Viewers can redeem it.") }}
-            {{ checkbox("is_paused", "Paused", checked=form.is_paused, id="reward-paused",
-                        help="Viewers see the reward but can't redeem it.") }}
-        </fieldset>
-        {%- endif %}
-
-        {{ textarea_field("source_code", "Script", value=form.source_code, id="reward-source", rows=8, mono=True,
-                          required=True, error=errors.get("source"),
-                          help="Runs when a viewer redeems the reward. It must call 'redeem_fulfill'() or 'redeem_refund'(reason) exactly once on every path.",
-                          attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
-
-        <fieldset class="flex flex-col gap-4" data-testid="fake-redeem">
-            <legend class="mb-2 text-h3">Test</legend>
-            <p class="text-small text-fg-secondary">Redeem the reward with the script above, saved or not. Nothing
-                happens on stream or on Twitch: texts are only synthesized for you to listen to, and stored values
-                stay as they are.</p>
-            {%- if editing %}<input type="hidden" name="reward_script_id" value="{{ reward_script_id }}">{% endif %}
-            <div class="grid gap-4 sm:grid-cols-2">
-                {{ text_field("fake_user", "Viewer", value=default_fake_user, id="fake-user",
-                              attrs={"maxlength": max_fake_user_length, "autocomplete": "off"}) }}
-                {{ select_field("fake_review", "If a moderator is asked", review_decisions, id="fake-review",
-                                help="Texts that may contain a blocked term, and 'moderator_review'.") }}
-            </div>
-            {{ textarea_field("fake_text", "Viewer's text", id="fake-text", rows=2,
-                              help="Only used if viewers enter a text.", attrs={"autocomplete": "off"}) }}
-            <div>
-                {{ button("Redeem (test)", icon="play",
-                          attrs={"hx-post": request.app.url_path_for("fake_redeem_reward_script"),
-                                 "hx-target": "#fake-redeem-result", "hx-swap": "innerHTML",
-                                 "hx-disabled-elt": "this", "data-testid": "fake-redeem-button"}) }}
-            </div>
-            <div id="fake-redeem-result" aria-live="polite"></div>
-        </fieldset>
-
-        <div class="dialog-actions">
-            {%- if editing %}
-            {{ button("Delete", variant="danger", class="mr-auto", attrs={"data-dialog-open": "reward-script-delete", "aria-haspopup": "dialog"}) }}
+        <aside class="script-editor-side" aria-label="Reward settings and test">
+            <p class="text-fg-secondary">
+                {%- if editing %}Saving updates the reward on Twitch too.
+                {%- else %}The bot creates the reward on Twitch. It starts hidden, so viewers can't redeem it yet.{% endif %}</p>
+            {% include "admin/partials/script_compile_error.html" %}
+            {%- if errors.get("twitch") %}
+            <div data-testid="reward-script-twitch-error">{{ alert("Twitch didn't accept the change", errors.get("twitch"), tone="danger", urgent=True) }}</div>
             {%- endif %}
-            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
-            {{ button("Save reward" if editing else "Add reward", variant="primary", type="submit") }}
-        </div>
-    </form>
-</div>
+
+            <fieldset class="flex flex-col gap-4">
+                <legend class="mb-2 text-h3">Reward</legend>
+                {{ text_field("title", "Title", value=form.title, id="reward-title", required=True, error=errors.get("title"),
+                              placeholder="e.g. Text to speech",
+                              attrs={"maxlength": max_title_length, "autocomplete": "off"}) }}
+                <div class="grid gap-4 sm:grid-cols-2">
+                    {{ text_field("cost", "Cost (channel points)", value=form.cost, id="reward-cost", type="number",
+                                  required=True, error=errors.get("cost"), placeholder="e.g. 500",
+                                  attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
+                    {{ text_field("background_color", "Background color", value=form.background_color, id="reward-color",
+                                  type="color", error=errors.get("background_color"),) }}
+                </div>
+                {{ textarea_field("prompt", "Description", value=form.prompt, id="reward-prompt", rows=2, optional=True,
+                                  max_length=max_prompt_length, error=errors.get("prompt"),
+                                  help="Shown to viewers on Twitch, e.g. what the reward does.") }}
+                {{ checkbox("is_user_input_required", "Viewers enter a text", checked=form.is_user_input_required,
+                            id="reward-input", help="Scripts read it with 'redeem_input'().") }}
+            </fieldset>
+
+            <fieldset class="flex flex-col gap-4">
+                <legend class="mb-2 text-h3">Limits</legend>
+                <p class="text-small text-fg-secondary">Leave a field empty for no limit.</p>
+                <div class="grid gap-4 sm:grid-cols-3 lg:grid-cols-1">
+                    {{ text_field("global_cooldown_seconds", "Cooldown", value=form.global_cooldown_seconds,
+                                  id="reward-cooldown", type="number", help="Seconds between redemptions",
+                                  error=errors.get("global_cooldown_seconds"),
+                                  attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
+                    {{ text_field("max_per_stream", "Per stream", value=form.max_per_stream, id="reward-max-per-stream",
+                                  type="number", help="Redemptions per stream", error=errors.get("max_per_stream"),
+                                  attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
+                    {{ text_field("max_per_user_per_stream", "Per viewer", value=form.max_per_user_per_stream,
+                                  id="reward-max-per-user", type="number", help="Redemptions per viewer and stream",
+                                  error=errors.get("max_per_user_per_stream"),
+                                  attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
+                </div>
+            </fieldset>
+
+            <fieldset class="flex flex-col gap-2" data-testid="reward-text-checks">
+                <legend class="mb-2 text-h3">Viewer's text</legend>
+                <p class="text-small text-fg-secondary">Checked before the script runs. <code>'tts_say'</code> always
+                    checks the text it reads out, whatever is set here.</p>
+                {{ checkbox("check_terms", "Check for blocked terms", checked=form.check_terms, id="reward-check-terms",
+                            help="Texts with a blocked term are refunded; texts that may contain one wait for a moderator. "
+                                 ~ "The terms are on the Text Moderation page.") }}
+                {{ checkbox("remove_links", "Remove links", checked=form.remove_links, id="reward-remove-links") }}
+                {{ checkbox("remove_noise", "Remove noise", checked=form.remove_noise, id="reward-remove-noise",
+                            help="Long runs of digits or symbols. 'redeem_input_raw'() still has the text as entered.") }}
+                <div class="sm:max-w-xs">
+                    {{ text_field("max_input_length", "Maximum length", value=form.max_input_length,
+                                  id="reward-max-input-length", type="number", optional=True,
+                                  help="Longer texts are refunded. Leave empty for no limit.",
+                                  error=errors.get("max_input_length"),
+                                  attrs={"min": "1", "max": max_input_length, "inputmode": "numeric", "autocomplete": "off"}) }}
+                </div>
+            </fieldset>
+
+            {%- if editing %}
+            <fieldset class="flex flex-col gap-2">
+                <legend class="mb-2 text-h3">On Twitch</legend>
+                {{ checkbox("is_enabled", "Visible to viewers", checked=form.is_enabled, id="reward-enabled",
+                            help="Viewers can redeem it.") }}
+                {{ checkbox("is_paused", "Paused", checked=form.is_paused, id="reward-paused",
+                            help="Viewers see the reward but can't redeem it.") }}
+            </fieldset>
+            {%- endif %}
+
+            <fieldset class="flex flex-col gap-4" data-testid="fake-redeem" data-unsaved-ignore>
+                <legend class="mb-2 text-h3">Test</legend>
+                <p class="text-small text-fg-secondary">Redeem the reward with the script above, saved or not. Nothing
+                    happens on stream or on Twitch: texts are only synthesized for you to listen to, and stored values
+                    stay as they are.</p>
+                {%- if editing %}<input type="hidden" name="reward_script_id" value="{{ reward_script_id }}">{% endif %}
+                <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
+                    {{ text_field("fake_user", "Viewer", value=default_fake_user, id="fake-user",
+                                  attrs={"maxlength": max_fake_user_length, "autocomplete": "off"}) }}
+                    {{ select_field("fake_review", "If a moderator is asked", review_decisions, id="fake-review",
+                                    help="Texts that may contain a blocked term, and 'moderator_review'.") }}
+                </div>
+                {{ textarea_field("fake_text", "Viewer's text", id="fake-text", rows=2,
+                                  help="Only used if viewers enter a text.", attrs={"autocomplete": "off"}) }}
+                <div>
+                    {{ button("Redeem (test)", icon="play",
+                              attrs={"hx-post": request.app.url_path_for("fake_redeem_reward_script"),
+                                     "hx-target": "#fake-redeem-result", "hx-swap": "innerHTML",
+                                     "hx-disabled-elt": "this", "data-testid": "fake-redeem-button"}) }}
+                </div>
+                <div id="fake-redeem-result" aria-live="polite"></div>
+            </fieldset>
+
+
+            <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="reward-script-help-heading">
+                <h2 class="text-h3 text-fg" id="reward-script-help-heading">Help</h2>
+                <p id="reward-script-source-help">The script runs when a viewer redeems the reward. It must call
+                    'redeem_fulfill'() or 'redeem_refund'(reason) exactly once on every path.</p>
+                {{ blocks_help() }}
+            </section>
+        </aside>
+    </div>
+</form>
 {%- if editing %}
 {{ confirm_dialog("reward-script-delete", "Delete “" ~ form.title ~ "”?",
                   "The reward is deleted on Twitch too, and its stored values are lost. This can't be undone.",

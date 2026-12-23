@@ -9,12 +9,20 @@ Included in the admin router, so only the broadcaster can use it.
 
 from typing import Annotated
 from typing import Final
+from typing import Optional
 
 from fastapi import APIRouter
+from fastapi import Depends
 from fastapi import Form
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.responses import Response
 
+from chatbot2k.app_state import AppState
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.types.user_info import UserInfo
 from chatbot2k.visual_scripts.blocks_to_code import blocks_to_code
 from chatbot2k.visual_scripts.code_to_blocks import NotConvertibleError
 from chatbot2k.visual_scripts.code_to_blocks import code_to_blocks
@@ -23,10 +31,34 @@ from chatbot2k.visual_scripts.palette import palette
 router: Final = APIRouter()
 
 
+# The tabs of the script editors.
+SCRIPT_EDITOR_VIEWS: Final = frozenset({"blocks", "code"})
+
+
+def script_editor_view(app_state: AppState, user: Optional[UserInfo]) -> str:
+    """The tab the script editors open with for the user: the one used last ("code" at first)."""
+    profile: Final = None if user is None else app_state.database.get_user_profile(twitch_user_id=user.id)
+    view: Final = None if profile is None else profile.script_editor_view
+    return view if view in SCRIPT_EDITOR_VIEWS else "code"
+
+
 @router.get("/scripts/blocks/palette", name="visual_script_palette")
-async def visual_script_palette() -> JSONResponse:
-    """The block definitions and the toolbox (the same for every script)."""
-    return JSONResponse(palette(), headers={"Cache-Control": "private, max-age=300"})
+async def visual_script_palette(trigger: Optional[TriggerKind] = None) -> JSONResponse:
+    """The block definitions and the toolbox, which only offers the functions that scripts with `trigger` may call."""
+    return JSONResponse(palette(trigger), headers={"Cache-Control": "private, max-age=300"})
+
+
+@router.post("/scripts/blocks/view", name="visual_script_view")
+async def visual_script_view(
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    user: Annotated[UserInfo, Depends(get_broadcaster_user)],
+    view: Annotated[str, Form()] = "",
+) -> Response:
+    """Remembers the tab of the script editors the user switched to."""
+    if view not in SCRIPT_EDITOR_VIEWS:
+        return Response(status_code=422)
+    app_state.database.set_script_editor_view(twitch_user_id=user.id, view=view)
+    return Response(status_code=204)
 
 
 @router.post("/scripts/blocks/from-code", name="visual_script_from_code")

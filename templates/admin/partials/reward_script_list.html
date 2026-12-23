@@ -1,12 +1,12 @@
 {% from "components/lists.html" import record %}
 {% from "components/badges.html" import pill %}
 {% from "components/buttons.html" import button %}
-{#- The reward scripts as record cards, with how their reward on Twitch compares. `oob`: replaces the list's content
-    out of band (after a change). -#}
+{#- The reward scripts as record cards (each links to its editor page), with how their reward on Twitch compares.
+    `oob`: replaces the list's content out of band (after a sync action or switching TTS). -#}
 <div id="reward-script-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
     {%- for reward in reward_scripts %}
     {% call record(request.app.url_path_for("reward_script_editor", reward_script_id=reward.id), "Edit " ~ reward.title,
-                   search=reward.title, testid="reward-script") %}
+                   search=reward.title, testid="reward-script", edit_page=True) %}
     <div class="flex flex-col gap-2" data-sync="{{ reward.sync }}">
         <p class="flex min-w-0 items-center gap-2">
             <span class="size-3 flex-none rounded-full" style="background-color: {{ reward.background_color }}" aria-hidden="true"></span>

@@ -24,39 +24,49 @@ def test_add_test_edit_and_delete_a_command_script(page: Page, data: E2EData) ->
     expect(page.get_by_text("No command scripts yet")).to_be_visible()
     assert_accessible(page)
 
+    # The editor is a page of its own (#436).
     page.get_by_test_id("add-command-script").first.click()
-    sheet = page.get_by_role("dialog", name="Add command")
-    sheet.get_by_label("Chat command").fill("!counter")
-    sheet.get_by_label("Script", exact=True).fill(_COUNTER)
+    expect(page).to_have_url(re.compile(r"/admin/scripts/command/new$"))
+    expect(page.get_by_role("heading", name="Add command")).to_be_visible()
+    editor = page.get_by_test_id("command-script-editor")
+    editor.get_by_label("Chat command").fill("!counter")
+    editor.get_by_label("Script", exact=True).fill(_COUNTER)
     assert_accessible(page)
 
     # The test runs the unsaved script.
-    sheet.get_by_role("button", name="Run (test)").click()
-    result = sheet.get_by_test_id("fake-redeem-result")
+    editor.get_by_role("button", name="Run (test)").click()
+    result = editor.get_by_test_id("fake-redeem-result")
     expect(result).to_contain_text("The bot answers")
     expect(result).to_contain_text("Count: 1")
     expect(result).to_contain_text("count")
 
-    sheet.get_by_role("button", name="Add command").click()
+    editor.get_by_role("button", name="Add command").click()
+    # Adding goes on with the script's page.
+    expect(page).to_have_url(re.compile(r"/admin/scripts/command/edit\?name=counter$"))
     expect(page.get_by_role("status").filter(has_text="!counter added.")).to_be_visible()
-    expect(page.get_by_role("dialog")).to_have_count(0)
-    card = page.get_by_test_id("command-script")
-    expect(card).to_have_count(1)
-    expect(card).to_contain_text("!counter")
-
-    page.get_by_role("button", name="Edit !counter").click()
-    editor = page.get_by_role("dialog", name="Edit !counter")
+    expect(page.get_by_role("heading", name="Edit !counter")).to_be_visible()
     expect(editor.get_by_label("Script", exact=True)).to_have_value(_COUNTER)
     editor.get_by_label("Script", exact=True).fill("PERMISSION moderator;\n" + _COUNTER)
     editor.get_by_label("Show the code publicly").uncheck()
     editor.get_by_role("button", name="Save command").click()
     expect(page.get_by_role("status").filter(has_text="!counter saved.")).to_be_visible()
+    assert_accessible(page)
+
+    # Back to the list (saved: no warning).
+    page.get_by_test_id("script-editor-back").click()
+    expect(page).to_have_url(re.compile(r"/admin/scripts\?trigger=command$"))
+    card = page.get_by_test_id("command-script")
+    expect(card).to_have_count(1)
+    expect(card).to_contain_text("!counter")
     expect(card).to_contain_text("Mods")
     expect(card).to_contain_text("Code hidden")
 
-    page.get_by_role("button", name="Edit !counter").click()
-    page.get_by_role("dialog", name="Edit !counter").get_by_role("button", name="Delete").click()
+    page.get_by_role("link", name="Edit !counter").click()
+    expect(page).to_have_url(re.compile(r"/admin/scripts/command/edit\?name=counter$"))
+    editor.get_by_role("button", name="Delete").click()
     page.get_by_role("dialog", name="Delete !counter?").get_by_role("button", name="Delete").click()
+    # Deleting goes back to the list.
+    expect(page).to_have_url(re.compile(r"/admin/scripts\?trigger=command$"))
     expect(page.get_by_role("status").filter(has_text="!counter deleted.")).to_be_visible()
     expect(page.get_by_text("No command scripts yet")).to_be_visible()
     assert data.database.get_scripts() == []

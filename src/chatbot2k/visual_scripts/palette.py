@@ -14,10 +14,12 @@ from typing import Final
 from typing import Optional
 from typing import final
 
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_DESCRIPTIONS
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
 from chatbot2k.scripting_engine.types.builtin_signatures import NAMESPACED_BUILTINS
 from chatbot2k.scripting_engine.types.builtin_signatures import BuiltinSignature
+from chatbot2k.scripting_engine.types.builtins import FUNCTION_TRIGGER_KINDS
 from chatbot2k.scripting_engine.types.data_types import BoolType
 from chatbot2k.scripting_engine.types.data_types import DataType
 from chatbot2k.scripting_engine.types.data_types import NumberType
@@ -807,8 +809,15 @@ def _block(block_type: str, **extra: Json) -> dict[str, Json]:
     return {"kind": "block", "type": block_type, **extra}
 
 
-def toolbox() -> dict[str, Json]:
-    """The toolbox: the fixed blocks by topic, then the built-in functions by category."""
+def _is_allowed(function: FunctionBlock, trigger: Optional[TriggerKind]) -> bool:
+    allowed: Final = FUNCTION_TRIGGER_KINDS.get(function.function_name)
+    return trigger is None or allowed is None or trigger in allowed
+
+
+def toolbox(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
+    """The toolbox: the fixed blocks by topic, then the built-in functions by category. With a `trigger`, only the
+    functions that scripts with that kind of trigger may call (e.g. the "Event" functions only for event scripts);
+    categories that are left empty are left out."""
     categories: Final[list[Json]] = [
         {
             "kind": "category",
@@ -897,7 +906,7 @@ def toolbox() -> dict[str, Json]:
     for category, style in _CATEGORY_STYLES.items():
         contents: list[Json] = []
         for function in FUNCTION_BLOCKS.values():
-            if function.category != category:
+            if function.category != category or not _is_allowed(function, trigger):
                 continue
             if function.result is None or category != "Functions":
                 contents.append(_toolbox_function(function, function.statement_type))
@@ -905,6 +914,8 @@ def toolbox() -> dict[str, Json]:
                 contents.append(_toolbox_function(function, function.value_type))
         if category == "Functions":
             contents.extend([_block("cb_call_script_stmt"), _block("cb_call_script")])
+        if not contents:
+            continue
         categories.append(
             {
                 "kind": "category",
@@ -929,10 +940,12 @@ def toolbox() -> dict[str, Json]:
     return {"kind": "categoryToolbox", "contents": categories}
 
 
-def palette() -> dict[str, Json]:
+def palette(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
+    """Everything the block editor needs. All blocks are defined (code that calls a function its trigger doesn't
+    allow still opens, and the check says why it doesn't compile), but the toolbox only offers what `trigger` allows."""
     return {
         "blocks": block_definitions(),
-        "toolbox": toolbox(),
+        "toolbox": toolbox(trigger),
         "items": item_blocks(),
         # `cb_if` is defined by the frontend; these are its texts.
         "ifBlock": {

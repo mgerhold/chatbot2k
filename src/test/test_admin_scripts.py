@@ -121,7 +121,7 @@ def _add_command(client: TestClient, command: str = "counter", source_code: str 
         data={"command": command, "source_code": source_code, "is_code_public": "on"} | fields,
         headers=_HTMX,
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 204, response.text
 
 
 def _add_reward(client: TestClient) -> None:
@@ -135,7 +135,7 @@ def _add_reward(client: TestClient) -> None:
         },
         headers=_HTMX,
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 204, response.text
 
 
 def test_the_page_lists_every_script_and_filters_by_trigger(client: TestClient) -> None:
@@ -211,12 +211,51 @@ def test_editing_keeps_the_stored_values(client: TestClient, app_state: _AppStat
         headers=_HTMX,
     )
 
-    assert response.status_code == 200, response.text
+    # Saved: the page stays as it is.
+    assert response.status_code == 204, response.text
+    assert "changesSaved" in response.headers["HX-Trigger"]
     script: Final = app_state.database.get_script("counter")
     assert script is not None and not script.is_code_public
     assert store.read_values({StoreKey("counter", "count")}) == {StoreKey("counter", "count"): NumberValue(value=41)}
     page: Final = client.get("/admin/scripts").text
     assert "Mods" in page and "Code hidden" in page
+
+
+def test_adding_a_command_goes_on_to_its_editor_page(client: TestClient) -> None:
+    response: Final = client.post(
+        "/admin/scripts/command/add", data={"command": "counter", "source_code": _COUNTER}, headers=_HTMX
+    )
+
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"] == "/admin/scripts/command/edit?name=counter"
+    assert "counter" in response.headers["HX-Trigger"]
+
+
+@pytest.mark.parametrize(
+    "path", ["/admin/scripts/command/new", "/admin/scripts/event/new", "/admin/reward-scripts/new"]
+)
+def test_the_editors_open_with_the_tab_used_last(client: TestClient, path: str) -> None:
+    def initial_view() -> str:
+        (editor,) = find_all_by_test_id(client.get(path).text, "blocks-editor")
+        return str(editor["data-initial-view"])
+
+    assert initial_view() == "code"
+    assert client.post("/admin/scripts/blocks/view", data={"view": "blocks"}).status_code == 204
+    assert initial_view() == "blocks"
+    assert client.post("/admin/scripts/blocks/view", data={"view": "nope"}).status_code == 422
+    assert initial_view() == "blocks"
+    assert client.post("/admin/scripts/blocks/view", data={"view": "code"}).status_code == 204
+    assert initial_view() == "code"
+
+
+def test_each_editor_offers_the_functions_of_its_trigger(client: TestClient) -> None:
+    for path, trigger in (
+        ("/admin/scripts/command/new", "command"),
+        ("/admin/scripts/event/new", "event"),
+        ("/admin/reward-scripts/new", "reward"),
+    ):
+        (editor,) = find_all_by_test_id(client.get(path).text, "blocks-editor")
+        assert str(editor["data-palette-url"]).endswith(f"?trigger={trigger}")
 
 
 def test_scripts_named_like_patterns_can_be_edited(client: TestClient, app_state: _AppState) -> None:
@@ -235,7 +274,8 @@ def test_deleting_removes_the_script_and_the_command(client: TestClient, app_sta
 
     response: Final = client.post("/admin/scripts/command/delete", data={"name": "counter"}, headers=_HTMX)
 
-    assert response.status_code == 200
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"] == "/admin/scripts?trigger=command"
     assert app_state.database.get_scripts() == []
     assert app_state.command_handlers == []
 
