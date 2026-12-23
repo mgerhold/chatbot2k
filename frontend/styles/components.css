@@ -2898,21 +2898,17 @@
         pointer-events: none;
     }
 
-    /* Admin rows: the local player and "Play on stream" (#457) side by side. */
-    .clip-row-players {
+    /* Admin rows: "Play on stream" (#457) and edit. "Play on stream" stays clickable above the row's edit area on
+       mobile. */
+    .clip-row-actions {
         display: flex;
-        align-items: flex-start;
+        align-items: center;
         gap: 4px;
     }
 
-    .clip-row-players > .clip-player {
-        flex: 1;
-        min-width: 0;
-    }
-
-    .clip-row-stream {
+    .clip-row-stream.btn {
         position: relative;
-        flex: none;
+        z-index: 1;
     }
 
     .clip-player-row .clip-player-heading {
@@ -3221,7 +3217,7 @@
     }
 
     /* The cropped video, fitted into the box (#457); the video inside is placed so that only the cropped part shows
-       (placement-editor.js sets the sizes). The clip player's video plays here too; meanwhile the still one hides. */
+       (placement-editor.js sets the sizes). The clip player's video plays here too, above the still one. */
     .placement-crop {
         position: absolute;
         inset: 0;
@@ -3239,8 +3235,9 @@
         object-fit: fill;
     }
 
-    .placement-crop:has(> video:not(.placement-video):not([hidden])) > .placement-video {
-        visibility: hidden;
+    /* (Above the still video; no :has(), which makes style updates of big pages like the block editor slow.) */
+    .placement-crop > video:not(.placement-video) {
+        z-index: 1;
     }
 
     /* Where a randomized video can land (#457). */

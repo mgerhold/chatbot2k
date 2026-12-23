@@ -20,21 +20,8 @@
         {%- else %}{{ user_chip("", hidden=True) }}{% endif -%}
     </td>
     <td class="clip-row-preview">
-        {%- if public %}
         {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, volume=clip.volume,
                        unsupported=not clip.playable, class="clip-player-compact clip-player-row") }}
-        {%- else %}
-        {#- Admin: the local player, and "Play on stream" (#457): on the overlay, in the video's placement. #}
-        <div class="clip-row-players">
-            {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, volume=clip.volume,
-                           unsupported=not clip.playable, class="clip-player-compact clip-player-row") }}
-            <button type="button" class="btn btn-ghost btn-icon-only clip-row-stream"
-                    hx-post="{{ request.app.url_path_for('play_soundboard_clip_on_stream', command_name=clip.url_name) }}"
-                    hx-swap="none" hx-disabled-elt="this" data-testid="play-on-stream"
-                    title="Play !{{ clip.command }} on stream">
-                {{- icon("cast") }}<span class="sr-only">Play !{{ clip.command }} on stream</span></button>
-        </div>
-        {%- endif %}
     </td>
     <td class="clip-row-date">{% if clip.uploaded_at %}<time datetime="{{ clip.uploaded_at.isoformat() }}">{{ clip.uploaded_at_display }}</time>{% endif %}</td>
     <td class="clip-row-more">
@@ -43,6 +30,13 @@
             {{ icon("external") }}<span class="sr-only">Open the {{ clip.aliases[0] if clip.aliases else "!" ~ clip.command }} clip in a new tab</span>
         </a>
         {%- else %}
+        <div class="clip-row-actions">
+        {#- "Play on stream" (#457): on the overlay, in the video's placement. #}
+        <button type="button" class="btn btn-ghost btn-icon-only clip-row-stream"
+                hx-post="{{ request.app.url_path_for('play_soundboard_clip_on_stream', command_name=clip.url_name) }}"
+                hx-swap="none" hx-disabled-elt="this" data-testid="play-on-stream"
+                title="Play !{{ clip.command }} on stream">
+            {{- icon("cast") }}<span class="sr-only">Play !{{ clip.command }} on stream</span></button>
         <button type="button" class="btn btn-ghost btn-icon-only clip-row-edit"
                 hx-get="{{ request.app.url_path_for('soundboard_clip_editor', command_name=clip.url_name) }}"
                 hx-target="#clip-editor-panel" hx-swap="innerHTML"
@@ -50,6 +44,7 @@
             {{ icon("edit") }}
             <span class="sr-only">Edit !{{ clip.command }}</span>
         </button>
+        </div>
         {%- endif %}
     </td>
 </tr>

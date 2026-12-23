@@ -357,7 +357,7 @@ def test_the_player_plays_the_video_in_the_placement_frame(page: Page, data: E2E
 
     editor.get_by_role("button", name="Play !wave").click()
 
-    # One view: the playing video is in the frame's crop element (where the placement puts it), the still one hides.
+    # One view: the playing video is in the frame's crop element (where the placement puts it), above the still one.
     playing = editor.locator("[data-placement-crop] > video:not(.placement-video)")
     expect(playing).to_have_count(1)
     page.wait_for_function(
@@ -365,7 +365,7 @@ def test_the_player_plays_the_video_in_the_placement_frame(page: Page, data: E2E
         + " return v && !v.paused; }",
         polling=100,
     )
-    expect(editor.locator(".placement-video")).to_have_css("visibility", "hidden")
+    expect(playing).to_have_css("z-index", "1")
 
 
 def test_play_on_stream_from_the_soundboard_page(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
