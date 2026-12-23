@@ -203,14 +203,22 @@ def test_the_placement_editor_saves_and_previews_on_the_overlay(
     # The opposite corner stayed.
     assert (placed.x + placed.width, placed.y) == (1920, 0)
 
-    # The preview: on the overlay, on the clip's layer, without sound and with a frame, not saved.
-    editor.get_by_role("button", name="Show on overlay").click()
+    # The preview: on the overlay, on the clip's layer, with sound (#464) and with a frame, not saved.
+    show: Final = editor.get_by_role("button", name="Show on overlay")
+    show.click()
     expect(page.get_by_role("status").filter(has_text="Showing !wave on the overlay")).to_be_visible()
     preview: Final = _wait_for_clip(overlay, "clip-preview")
     assert preview["container"] == f"layer {layer_id}"
-    assert preview["muted"] is True
+    assert preview["muted"] is False
     assert preview["bounds"] == [placed.x, 0, placed.width, placed.height]
     assert e2e_state.database.get_clip_placement("wave.webm", is_entrance_sound=False) is None
+    # Pressed again while it plays: a second play alongside, not a restart.
+    show.click()
+    overlay.wait_for_function(
+        "window.overlayStage.elements().filter((e) => e.template === 'clip-preview' && e.ready).length === 2",
+        polling=100,
+        timeout=8000,
+    )
 
     editor.get_by_role("button", name="Save placement").click()
     expect(page.get_by_role("status").filter(has_text="Placement saved.")).to_be_visible()
@@ -389,3 +397,130 @@ def test_play_on_stream_from_the_soundboard_page(page: Page, e2e_state: E2EAppSt
     assert 100 <= bounds[0] <= 500
     assert bounds[2:] == [320, 180]
     assert clip["muted"] is False
+
+
+def _drag(page: Page, start: tuple[float, float], end: tuple[float, float]) -> None:
+    page.mouse.move(*start)
+    page.mouse.down()
+    page.mouse.move(*end, steps=8)
+    page.mouse.up()
+
+
+def _center(page: Page, selector: str) -> tuple[float, float]:
+    bounds: Final = page.locator(selector).bounding_box()
+    assert bounds is not None
+    return bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
+
+
+def _show_canvas(page: Page) -> None:
+    """(Checkboxes and fields below the frame scroll it away; the mouse only reaches what's on the screen.)"""
+    page.evaluate("document.querySelector('[data-placement-canvas]').scrollIntoView({ block: 'center' })")
+
+
+def _value_near(page: Page, name: str, expected: float, tolerance: float) -> None:
+    _wait_for_value(page, f"[name={name}]", f"Math.abs(v - {expected}) <= {tolerance}")
+
+
+def test_the_editor_updates_while_typing_and_rotates_crops_and_sets_ranges_with_the_mouse(
+    page: Page, data: E2EData
+) -> None:
+    data.add_clip("wave", video=True)
+    page.goto("/admin/soundboard")
+    page.get_by_role("button", name="Edit !wave").click()
+    editor = page.get_by_test_id("placement-editor")
+    expect(editor).to_have_attribute("data-placement-ready", "true")
+    # (The video's ratio must be known for the crop.)
+    page.wait_for_function("document.querySelector('[data-placement-video]').readyState >= 1", polling=100)
+    box = editor.locator("[data-placement-box]")
+    box.scroll_into_view_if_needed()
+
+    # Typing updates the frame right away, before the field is left (#464).
+    width = editor.get_by_label("Width (px)", exact=True)
+    width.click()
+    width.press("Control+a")
+    # (Half typed, "9" would be too small: it doesn't count once the whole number is there.)
+    page.keyboard.type("960")
+    expect(editor.get_by_label("Height (px)", exact=True)).to_have_value("540")
+    expect(box).to_have_attribute("style", re.compile(r"width: 50%"))
+    x = editor.get_by_label("X (px)", exact=True)
+    x.click()
+    x.press("Control+a")
+    page.keyboard.type("100")
+    expect(box).to_have_attribute("style", re.compile(r"left: 5\.208"))
+    x.press("Tab")
+    expect(x).to_have_value("100")
+    expect(width).to_have_value("960")
+    y = editor.get_by_label("Y (px)", exact=True)
+    y.fill("200")
+    y.press("Tab")
+
+    canvas_bounds: Final = editor.locator("[data-placement-canvas]").bounding_box()
+    assert canvas_bounds is not None
+    scale: Final = 1920 / canvas_bounds["width"]
+
+    _show_canvas(page)
+    # The knob rotates the box (a quarter turn clockwise; it snaps to 90°).
+    center: Final = _center(page, "[data-placement-box]")
+    _drag(page, _center(page, "[data-placement-handle='rotate']"), (center[0] + 120, center[1]))
+    expect(editor.get_by_label("Rotation (°)", exact=True)).to_have_value("90")
+    rotation = editor.get_by_label("Rotation (°)", exact=True)
+    rotation.fill("0")
+    rotation.press("Tab")
+    expect(box).not_to_have_attribute("style", re.compile(r"rotate"))
+
+    _show_canvas(page)
+    # The left crop bar crops a quarter of the picture away: the picture stays, the box shrinks to what's left.
+    bounds = box.bounding_box()
+    assert bounds is not None
+    start = _center(page, "[data-placement-handle='crop-left']")
+    _drag(page, start, (start[0] + bounds["width"] / 4, start[1]))
+    _value_near(page, "crop_left", 25, 1)
+    _value_near(page, "x", 340, 2 * scale)
+    _value_near(page, "width", 720, 2 * scale)
+    expect(editor.get_by_label("Height (px)", exact=True)).to_have_value("540")
+
+    # Random X: the dashed box of the upper ends; its tag moves the largest X.
+    ghost = editor.get_by_test_id("placement-ghost")
+    expect(ghost).to_be_hidden()
+    editor.get_by_label("Random X", exact=True).check()
+    expect(ghost).to_be_visible()
+    _show_canvas(page)
+    start = _center(page, "[data-placement-handle='ghost-move']")
+    _drag(page, start, (start[0] + 300 / scale, start[1]))
+    x_value = int(x.input_value())
+    _value_near(page, "x_max", x_value + 300, 2 * scale)
+
+    # Random size: its corner sets the largest width.
+    editor.get_by_label("Random size", exact=True).check()
+    _show_canvas(page)
+    width_value = int(width.input_value())
+    start = _center(page, "[data-placement-handle='ghost-size']")
+    _drag(page, start, (start[0] + 120 / scale, start[1]))
+    _value_near(page, "width_max", width_value + 120, 2 * scale)
+
+    # Random rotation: its knob sets the largest rotation (a quarter turn).
+    editor.get_by_label("Random rotation", exact=True).check()
+    _show_canvas(page)
+    ghost_center = _center(page, "[data-placement-ghost]")
+    _drag(page, _center(page, "[data-placement-handle='ghost-rotate']"), (ghost_center[0] - 120, ghost_center[1]))
+    _value_near(page, "rotation_max", 90, 0)
+    expect(editor.get_by_label("Rotation (°)", exact=True)).to_have_value("0")
+
+    # Random crop: the frame of what the upper ends leave; its right edge sets the largest right crop.
+    crop_max = editor.get_by_test_id("placement-crop-max")
+    expect(crop_max).to_be_hidden()
+    editor.get_by_label("Random crop", exact=True).check()
+    expect(crop_max).to_be_visible()
+    _show_canvas(page)
+    bounds = box.bounding_box()
+    assert bounds is not None
+    # (The whole video is a third wider than the box, which shows three quarters of it.)
+    full_width = bounds["width"] / 0.75
+    edge = editor.locator("[data-placement-handle='crop-max-right']").bounding_box()
+    assert edge is not None
+    # (Above the crop bar in the middle, below the corner.)
+    start = (edge["x"] + edge["width"] / 2, edge["y"] + edge["height"] / 5)
+    _drag(page, start, (start[0] - full_width / 5, start[1]))
+    _value_near(page, "crop_right_max", 20, 1.5)
+    expect(editor.get_by_label("Right crop", exact=True)).to_have_value("0")
+    assert_accessible(page)

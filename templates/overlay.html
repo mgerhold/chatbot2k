@@ -684,11 +684,16 @@
         playMediaElement(url, volume, kind, null);
       }
 
-      // Shows a video without its sound where the editor's box is, with a frame around the box (#432).
+      // Plays a video where the editor's box is, with a frame around the box (#432), and with its sound through the
+      // strip of its layer, like a real play (#464). Each preview plays alongside the ones still running.
       function previewClip(preview) {
+        const kind = typeof preview.sound_kind === "string" ? preview.sound_kind : "soundboard";
+        const volume = Number.isFinite(Number(preview.volume)) ? Number(preview.volume) : 1;
         withStage((started) => started.previewClip({
           src: preview.clip_url,
-          layerId: routeOf(preview.sound_kind),
+          volume,
+          kind,
+          layerId: routeOf(kind),
           placement: preview.placement || null,
           label: preview.label || "",
         }));

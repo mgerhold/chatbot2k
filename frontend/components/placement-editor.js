@@ -1,14 +1,20 @@
 // The preview and placement editor of a video clip (#432, #457; templates/components/placement.html): a 16:9 frame that
 // stands for the overlay's 1920×1080 canvas, with the video in its box as the overlay shows it: cropped (per edge, in
 // percent of the video), fitted into the box, and rotated around the box's center. The clip's player plays the video in
-// the frame (clip-player.js moves its video into the crop element). Drag the box to move it, a corner to resize it;
-// the number fields follow (and can be typed in). "Keep aspect ratio" keeps the cropped video's ratio while resizing.
-// Moving snaps to the edges and the center.
+// the frame (clip-player.js moves its video into the crop element). The number fields follow every change and update
+// the frame while they are typed in (#464). "Keep aspect ratio" keeps the cropped video's ratio while resizing.
+//
+// With the mouse (#464): drag the box to move it (it snaps to the edges and the center), a corner to resize it, the
+// round knob to rotate it (Shift: in steps of 15°; it snaps to multiples of 45°), and the bars on the picture's edges to
+// crop it (the picture stays where it is; the box shrinks to the cropped picture).
 //
 // Randomized placement (#457): "Random" next to X, Y, the size, the rotation or the crop turns its fields into a range
 // (the field is the lower end, `<name>_max` the upper end, sent only while the range is on). The box shows the lower
-// ends; a dashed area shows where the video can land. Moving the box moves the ranges along. The values are kept valid
-// like on the server (`chatbot2k.types.clip_placement`): every box that can be drawn lies inside the canvas.
+// ends; a dashed area shows where the video can land, and a dashed box ("to") the upper ends of X, Y, the size and the
+// rotation, which can be dragged, resized (its corner) and rotated (its knob) like the box. A random crop shows the
+// part of the video that its upper ends leave as a dashed frame in the picture, with draggable edges. Moving the box
+// moves the X and Y ranges along. The values are kept valid like on the server (`chatbot2k.types.clip_placement`):
+// every box that can be drawn lies inside the canvas.
 //
 // Saving and the overlay preview are htmx requests of the form, with the fields' values.
 const WIDTH = 1920;
@@ -20,9 +26,24 @@ const MAX_CROP = 90;
 // (Canvas pixels.) How close an edge or the center must come to snap.
 const SNAP = 24;
 const EDGES = ["left", "top", "right", "bottom"];
+// (Degrees.) How close a rotation dragged with the mouse must come to a multiple of 45° to snap; the step with Shift.
+const SNAP_ROTATION = 3;
+const ROTATION_STEP = 15;
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const tenths = (value) => Math.round(value * 10) / 10;
+const degrees = (radians) => (radians * 180) / Math.PI;
+/** An angle in −180° to 180°. */
+const wrapAngle = (angle) => ((((angle + 180) % 360) + 360) % 360) - 180;
+
+/** A rotation dragged with the mouse: in steps with Shift, otherwise snapped to multiples of 45° when close. */
+function snapRotation(angle, stepped) {
+    if (stepped) {
+        return Math.round(angle / ROTATION_STEP) * ROTATION_STEP;
+    }
+    const nearest = Math.round(angle / 45) * 45;
+    return Math.abs(angle - nearest) <= SNAP_ROTATION ? nearest : angle;
+}
 
 function clampBox(box) {
     const width = clamp(Math.round(box.width), MIN_WIDTH, WIDTH);
@@ -57,6 +78,8 @@ function initEditor(editor) {
     const boxElement = editor.querySelector("[data-placement-box]");
     const cropElement = editor.querySelector("[data-placement-crop]");
     const areaElement = editor.querySelector("[data-placement-area]");
+    const cropMaxElement = editor.querySelector("[data-placement-crop-max]");
+    const ghostElement = editor.querySelector("[data-placement-ghost]");
     const video = editor.querySelector("[data-placement-video]");
     const keepAspect = editor.querySelector("[data-placement-keep-aspect]");
     const heightNote = editor.querySelector("[data-placement-height-note]");
@@ -137,25 +160,102 @@ function initEditor(editor) {
         ...Object.fromEntries(EDGES.map((edge) => [`crop_${edge}_max`, max.crop[edge]])),
     });
 
-    /** The video in the box: the crop element is the cropped video fitted into the box; the video inside it is
-     * positioned so that only the cropped part shows (percentages, so it scales with the frame). */
-    const renderVideo = () => {
+    /** The picture in the box (canvas pixels, around the box's center, before the rotation): the cropped video, fitted
+     * into the box (`shown*`), and the whole video at that scale (`full*`; `fullLeft`/`fullTop`: its top left corner). */
+    const picture = () => {
         const naturalWidth = videoRatio || box.width / box.height;
-        const naturalHeight = 1;
         const croppedWidth = naturalWidth * (1 - (crop.left + crop.right) / 100);
-        const croppedHeight = naturalHeight * (1 - (crop.top + crop.bottom) / 100);
+        const croppedHeight = 1 - (crop.top + crop.bottom) / 100;
         const scale = Math.min(box.width / croppedWidth, box.height / croppedHeight);
         const shownWidth = croppedWidth * scale;
         const shownHeight = croppedHeight * scale;
+        const fullWidth = naturalWidth * scale;
+        const fullHeight = scale;
+        return {
+            shownWidth,
+            shownHeight,
+            fullWidth,
+            fullHeight,
+            fullLeft: -shownWidth / 2 - (fullWidth * crop.left) / 100,
+            fullTop: -shownHeight / 2 - (fullHeight * crop.top) / 100,
+        };
+    };
+
+    /** The video in the box: the crop element is the cropped video fitted into the box; the video inside it is
+     * positioned so that only the cropped part shows (percentages, so it scales with the frame). The crop handles sit
+     * on the picture's edges; a random crop's frame shows what its upper ends leave of the video. */
+    const renderVideo = () => {
+        const { shownWidth, shownHeight, fullWidth, fullHeight, fullLeft, fullTop } = picture();
+        const percentX = (x) => `${((x + box.width / 2) / box.width) * 100}%`;
+        const percentY = (y) => `${((y + box.height / 2) / box.height) * 100}%`;
         const style = cropElement.style;
         style.width = `${(shownWidth / box.width) * 100}%`;
         style.height = `${(shownHeight / box.height) * 100}%`;
-        style.left = `${((box.width - shownWidth) / 2 / box.width) * 100}%`;
-        style.top = `${((box.height - shownHeight) / 2 / box.height) * 100}%`;
-        style.setProperty("--video-width", `${(naturalWidth / croppedWidth) * 100}%`);
-        style.setProperty("--video-height", `${(naturalHeight / croppedHeight) * 100}%`);
-        style.setProperty("--video-left", `${(-(crop.left / 100) * naturalWidth / croppedWidth) * 100}%`);
-        style.setProperty("--video-top", `${(-(crop.top / 100) * naturalHeight / croppedHeight) * 100}%`);
+        style.left = percentX(-shownWidth / 2);
+        style.top = percentY(-shownHeight / 2);
+        style.setProperty("--video-width", `${(fullWidth / shownWidth) * 100}%`);
+        style.setProperty("--video-height", `${(fullHeight / shownHeight) * 100}%`);
+        style.setProperty("--video-left", `${((fullLeft + shownWidth / 2) / shownWidth) * 100}%`);
+        style.setProperty("--video-top", `${((fullTop + shownHeight / 2) / shownHeight) * 100}%`);
+        boxElement.style.setProperty("--picture-left", percentX(-shownWidth / 2));
+        boxElement.style.setProperty("--picture-right", percentX(shownWidth / 2));
+        boxElement.style.setProperty("--picture-top", percentY(-shownHeight / 2));
+        boxElement.style.setProperty("--picture-bottom", percentY(shownHeight / 2));
+        if (cropMaxElement) {
+            cropMaxElement.hidden = !random.crop;
+            const left = fullLeft + (fullWidth * max.crop.left) / 100;
+            const right = fullLeft + fullWidth * (1 - max.crop.right / 100);
+            const top = fullTop + (fullHeight * max.crop.top) / 100;
+            const bottom = fullTop + fullHeight * (1 - max.crop.bottom / 100);
+            Object.assign(cropMaxElement.style, {
+                left: percentX(left),
+                top: percentY(top),
+                width: `${((right - left) / box.width) * 100}%`,
+                height: `${((bottom - top) / box.height) * 100}%`,
+            });
+        }
+    };
+
+    /** The upper ends of X, Y, the size and the rotation, as a box (the lower ends of the values that aren't random). */
+    const ghost = () => {
+        const width = widestWidth();
+        return {
+            x: random.x ? max.x : box.x,
+            y: random.y ? max.y : box.y,
+            width,
+            height: heightFor(width),
+            rotation: random.rotation ? max.rotation : rotation,
+        };
+    };
+
+    const renderGhost = () => {
+        if (!ghostElement) {
+            return;
+        }
+        ghostElement.hidden = !(random.x || random.y || random.size || random.rotation);
+        const other = ghost();
+        Object.assign(ghostElement.style, {
+            left: `${(other.x / WIDTH) * 100}%`,
+            top: `${(other.y / HEIGHT) * 100}%`,
+            width: `${(other.width / WIDTH) * 100}%`,
+            height: `${(other.height / HEIGHT) * 100}%`,
+            transform: other.rotation ? `rotate(${other.rotation}deg)` : "",
+        });
+        // Only the handles of the values that are random.
+        if (random.x || random.y) {
+            ghostElement.setAttribute("data-movable", "");
+        } else {
+            ghostElement.removeAttribute("data-movable");
+        }
+        for (const [handle, name] of [
+            ["ghost-size", "size"],
+            ["ghost-rotate", "rotation"],
+        ]) {
+            const element = ghostElement.querySelector(`[data-placement-handle="${handle}"]`);
+            if (element) {
+                element.hidden = !random[name];
+            }
+        }
     };
 
     /** Where the video can land (randomized): the bounding box of every box that can be drawn, rotated. */
@@ -205,7 +305,8 @@ function initEditor(editor) {
         areaElement.dataset.bounds = [left, top, right - left, bottom - top].map(Math.round).join(",");
     };
 
-    const render = () => {
+    /** Shows the values: the box, the video, the ranges and the fields (except `typingIn`, the field being typed in). */
+    const render = (typingIn = null) => {
         boxElement.style.left = `${(box.x / WIDTH) * 100}%`;
         boxElement.style.top = `${(box.y / HEIGHT) * 100}%`;
         boxElement.style.width = `${(box.width / WIDTH) * 100}%`;
@@ -213,9 +314,10 @@ function initEditor(editor) {
         boxElement.style.transform = rotation ? `rotate(${rotation}deg)` : "";
         renderVideo();
         renderArea();
+        renderGhost();
         for (const [name, value] of Object.entries(values())) {
             const field = fields[name];
-            if (field && Number(field.value) !== value) {
+            if (field && field !== typingIn && Number(field.value) !== value) {
                 field.value = String(value);
             }
         }
@@ -237,49 +339,99 @@ function initEditor(editor) {
             heightNote.hidden = !random.size;
         }
     };
+
+    // Typing in a field (#464) updates the frame with every key, from the values as they were before (so that a value
+    // that is only half typed doesn't push the others around for good); leaving the field (or Enter) takes the value.
+    let typing = null; // {field, before}
+    const snapshot = () => ({
+        box: { ...box },
+        rotation,
+        crop: { ...crop },
+        max: { ...max, crop: { ...max.crop } },
+    });
+    const restore = (state) => {
+        box = { ...state.box };
+        rotation = state.rotation;
+        crop = { ...state.crop };
+        Object.assign(max, state.max, { crop: { ...state.max.crop } });
+    };
+
     const update = () => {
+        typing = null;
         normalize();
         render();
     };
 
-    video?.addEventListener("loadedmetadata", () => {
+    const takeVideoRatio = () => {
         if (video.videoWidth && video.videoHeight) {
             videoRatio = video.videoWidth / video.videoHeight;
-            render();
+            render(typing?.field);
         }
-    });
+    };
+    video?.addEventListener("loadedmetadata", takeVideoRatio);
+    // (Its size may already be known, e.g. when the editor is set up again.)
+    if (video && video.readyState >= 1) {
+        takeVideoRatio();
+    }
 
-    for (const [name, field] of Object.entries(fields)) {
-        field.addEventListener("change", () => {
-            const value = Number(field.value) || 0;
-            if (name in box) {
-                const next = { ...box, [name]: value };
-                if (keepAspect.checked && (name === "width" || name === "height")) {
-                    const r = ratio();
-                    if (name === "width") {
-                        next.height = next.width / r;
-                    } else {
-                        next.width = next.height * r;
-                    }
-                    // Too big for the canvas: as big as fits.
-                    if (next.width > WIDTH || next.height > HEIGHT) {
-                        [next.width, next.height] = fitRatio(WIDTH, HEIGHT, r);
-                    }
-                }
-                box = next;
-            } else if (name === "rotation") {
-                rotation = value;
-            } else if (name.startsWith("crop_") && !name.endsWith("_max")) {
-                crop = { ...crop, [name.slice(5)]: value };
-            } else if (name.endsWith("_max")) {
-                const base = name.slice(0, -4);
-                if (base.startsWith("crop_")) {
-                    max.crop[base.slice(5)] = value;
+    /** Takes the value of a field. */
+    const apply = (name, value) => {
+        if (name in box) {
+            const next = { ...box, [name]: value };
+            if (keepAspect.checked && (name === "width" || name === "height")) {
+                const r = ratio();
+                if (name === "width") {
+                    next.height = next.width / r;
                 } else {
-                    max[base] = value;
+                    next.width = next.height * r;
+                }
+                // Too big for the canvas: as big as fits.
+                if (next.width > WIDTH || next.height > HEIGHT) {
+                    [next.width, next.height] = fitRatio(WIDTH, HEIGHT, r);
                 }
             }
+            box = next;
+        } else if (name === "rotation") {
+            rotation = value;
+        } else if (name.startsWith("crop_") && !name.endsWith("_max")) {
+            crop = { ...crop, [name.slice(5)]: value };
+        } else if (name.endsWith("_max")) {
+            const base = name.slice(0, -4);
+            if (base.startsWith("crop_")) {
+                max.crop[base.slice(5)] = value;
+            } else {
+                max[base] = value;
+            }
+        }
+    };
+
+    for (const [name, field] of Object.entries(fields)) {
+        field.addEventListener("input", () => {
+            const value = Number(field.value);
+            // (Empty while a number is half typed, like "-".)
+            if (field.value === "" || !Number.isFinite(value)) {
+                return;
+            }
+            if (typing?.field !== field) {
+                typing = { field, before: snapshot() };
+            }
+            restore(typing.before);
+            apply(name, value);
+            normalize();
+            render(field);
+        });
+        field.addEventListener("change", () => {
+            if (typing?.field === field) {
+                restore(typing.before);
+            }
+            apply(name, Number(field.value) || 0);
             update();
+        });
+        field.addEventListener("blur", () => {
+            // (Typed and changed back: no change event, but the field shows the value as it is kept.)
+            if (typing?.field === field) {
+                update();
+            }
         });
     }
 
@@ -316,50 +468,179 @@ function initEditor(editor) {
         update();
     });
 
-    // Dragging: the box (move, with its ranges) or a corner (resize, the opposite corner stays).
+    // Dragging (#464): the box (move, with its ranges), a corner (resize, the opposite corner stays), the knob (rotate),
+    // a crop bar (crop; the picture stays), an edge of a random crop's frame (its upper end), and the box of the upper
+    // ends (move, its corner: the largest size, its knob: the largest rotation).
     let drag = null;
-    boxElement.addEventListener("pointerdown", (event) => {
+    /** Where the pointer is, in canvas pixels. */
+    const pointer = (event, rect) => ({
+        x: ((event.clientX - rect.left) / rect.width) * WIDTH,
+        y: ((event.clientY - rect.top) / rect.height) * HEIGHT,
+    });
+    /** A point in the coordinates of a box rotated by `angle` (degrees) around `center`. */
+    const toLocal = (point, center, angle) => {
+        const radians = (angle * Math.PI) / 180;
+        const dx = point.x - center.x;
+        const dy = point.y - center.y;
+        return {
+            x: dx * Math.cos(radians) + dy * Math.sin(radians),
+            y: -dx * Math.sin(radians) + dy * Math.cos(radians),
+        };
+    };
+    const centerOf = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+    const angleTo = (point, center) => degrees(Math.atan2(point.y - center.y, point.x - center.x));
+
+    canvas.addEventListener("pointerdown", (event) => {
         if (event.button !== 0) {
             return;
         }
+        const handle = event.target.closest("[data-placement-handle]")?.dataset.placementHandle;
+        const kind = handle || (event.target.closest("[data-placement-box]") ? "move" : null);
+        if (!kind) {
+            return;
+        }
         event.preventDefault();
+        // (A field that is being typed in takes its value first.)
+        if (document.activeElement instanceof HTMLElement && editor.contains(document.activeElement)) {
+            document.activeElement.blur();
+        }
         const rect = canvas.getBoundingClientRect();
+        const start = pointer(event, rect);
+        const other = ghost();
         drag = {
             pointerId: event.pointerId,
-            handle: event.target.closest("[data-placement-handle]")?.dataset.placementHandle || null,
+            kind,
+            rect,
+            start,
             startX: event.clientX,
             startY: event.clientY,
             scale: WIDTH / rect.width,
-            start: { ...box },
+            box: { ...box },
+            rotation,
+            crop: { ...crop },
+            max: { ...max, crop: { ...max.crop } },
+            picture: picture(),
+            ghost: other,
             spanX: spanX(),
             spanY: spanY(),
             widest: widestWidth(),
             ratio: ratio(),
         };
-        boxElement.setPointerCapture(event.pointerId);
-        boxElement.dataset.dragging = "true";
+        canvas.setPointerCapture(event.pointerId);
+        canvas.dataset.dragging = kind;
+        if (kind === "move" || kind.length <= 2) {
+            boxElement.dataset.dragging = "true";
+        }
     });
-    boxElement.addEventListener("pointermove", (event) => {
+
+    canvas.addEventListener("pointermove", (event) => {
         if (!drag || event.pointerId !== drag.pointerId) {
             return;
         }
+        const now = pointer(event, drag.rect);
         const dx = (event.clientX - drag.startX) * drag.scale;
         const dy = (event.clientY - drag.startY) * drag.scale;
-        const { start } = drag;
-        if (!drag.handle) {
-            // The range moves along: the widest box at the far end stays inside the canvas.
-            const roomX = WIDTH - drag.widest - drag.spanX;
-            const roomY = HEIGHT - heightFor(drag.widest) - drag.spanY;
-            const x = snap(clamp(start.x + dx, 0, roomX), drag.widest + drag.spanX, WIDTH);
-            const y = snap(clamp(start.y + dy, 0, roomY), heightFor(drag.widest) + drag.spanY, HEIGHT);
-            box = { ...box, x, y };
-            max.x = Math.round(x) + drag.spanX;
-            max.y = Math.round(y) + drag.spanY;
-            update();
-            return;
+        const { kind } = drag;
+        if (kind === "move") {
+            moveBox(dx, dy);
+        } else if (kind === "rotate") {
+            // The knob points from the center to the pointer (it sits above the center).
+            rotation = wrapAngle(snapRotation(wrapAngle(angleTo(now, centerOf(drag.box)) + 90), event.shiftKey));
+        } else if (kind.startsWith("crop-max-")) {
+            cropMax(kind.slice(9), toLocal(now, centerOf(drag.box), drag.rotation));
+        } else if (kind.startsWith("crop-")) {
+            cropEdge(kind.slice(5), toLocal(now, centerOf(drag.box), drag.rotation));
+        } else if (kind === "ghost-move") {
+            if (random.x) max.x = drag.max.x + dx;
+            if (random.y) max.y = drag.max.y + dy;
+        } else if (kind === "ghost-size") {
+            // Along the box's own directions; the height follows the box's ratio.
+            const local = toLocal({ x: drag.start.x + dx, y: drag.start.y + dy }, drag.start, drag.ghost.rotation);
+            const r = drag.box.width / drag.box.height;
+            max.width = drag.ghost.width + (Math.abs(local.x) >= Math.abs(local.y * r) ? local.x : local.y * r);
+        } else if (kind === "ghost-rotate") {
+            // (Its knob sits below the center.)
+            max.rotation = snapRotation(wrapAngle(angleTo(now, centerOf(drag.ghost)) - 90), event.shiftKey);
+        } else {
+            resizeBox(kind, dx, dy);
         }
-        const west = drag.handle.includes("w");
-        const north = drag.handle.includes("n");
+        update();
+    });
+
+    /** The box moves; its X and Y ranges move along (the widest box at the far end stays inside the canvas). */
+    const moveBox = (dx, dy) => {
+        const { box: start } = drag;
+        const roomX = WIDTH - drag.widest - drag.spanX;
+        const roomY = HEIGHT - heightFor(drag.widest) - drag.spanY;
+        const x = snap(clamp(start.x + dx, 0, roomX), drag.widest + drag.spanX, WIDTH);
+        const y = snap(clamp(start.y + dy, 0, roomY), heightFor(drag.widest) + drag.spanY, HEIGHT);
+        box = { ...box, x, y };
+        max.x = Math.round(x) + drag.spanX;
+        max.y = Math.round(y) + drag.spanY;
+    };
+
+    /** A crop edge follows the pointer (`local`: in the box's coordinates); the picture stays where it is on the screen,
+     * and the box becomes the cropped picture. */
+    const cropEdge = (edge, local) => {
+        const { fullWidth, fullHeight, fullLeft, fullTop } = drag.picture;
+        const start = drag.crop;
+        const next = { ...start };
+        // (The picture keeps the box's smallest size.)
+        const roomX = Math.max(0, 100 - (MIN_WIDTH / fullWidth) * 100);
+        const roomY = Math.max(0, 100 - (MIN_HEIGHT / fullHeight) * 100);
+        if (edge === "left") {
+            next.left = clamp(((local.x - fullLeft) / fullWidth) * 100, 0, Math.max(0, Math.min(MAX_CROP, roomX) - start.right));
+        } else if (edge === "right") {
+            next.right = clamp(
+                ((fullLeft + fullWidth - local.x) / fullWidth) * 100,
+                0,
+                Math.max(0, Math.min(MAX_CROP, roomX) - start.left),
+            );
+        } else if (edge === "top") {
+            next.top = clamp(((local.y - fullTop) / fullHeight) * 100, 0, Math.max(0, Math.min(MAX_CROP, roomY) - start.bottom));
+        } else {
+            next.bottom = clamp(
+                ((fullTop + fullHeight - local.y) / fullHeight) * 100,
+                0,
+                Math.max(0, Math.min(MAX_CROP, roomY) - start.top),
+            );
+        }
+        crop = next;
+        const left = fullLeft + (fullWidth * next.left) / 100;
+        const right = fullLeft + fullWidth * (1 - next.right / 100);
+        const top = fullTop + (fullHeight * next.top) / 100;
+        const bottom = fullTop + fullHeight * (1 - next.bottom / 100);
+        // The cropped picture's center, back on the canvas.
+        const radians = (drag.rotation * Math.PI) / 180;
+        const middleX = (left + right) / 2;
+        const middleY = (top + bottom) / 2;
+        const center = centerOf(drag.box);
+        const x = center.x + middleX * Math.cos(radians) - middleY * Math.sin(radians);
+        const y = center.y + middleX * Math.sin(radians) + middleY * Math.cos(radians);
+        const width = right - left;
+        const height = bottom - top;
+        box = { x: x - width / 2, y: y - height / 2, width, height };
+    };
+
+    /** An edge of a random crop's frame (the part of the video that its upper ends leave) follows the pointer. */
+    const cropMax = (edge, local) => {
+        const { fullWidth, fullHeight, fullLeft, fullTop } = drag.picture;
+        if (edge === "left") {
+            max.crop.left = ((local.x - fullLeft) / fullWidth) * 100;
+        } else if (edge === "right") {
+            max.crop.right = ((fullLeft + fullWidth - local.x) / fullWidth) * 100;
+        } else if (edge === "top") {
+            max.crop.top = ((local.y - fullTop) / fullHeight) * 100;
+        } else {
+            max.crop.bottom = ((fullTop + fullHeight - local.y) / fullHeight) * 100;
+        }
+    };
+
+    /** A corner (`handle`: nw, ne, sw, se) is dragged: the box resizes, the opposite corner stays. */
+    const resizeBox = (handle, dx, dy) => {
+        const { box: start } = drag;
+        const west = handle.includes("w");
+        const north = handle.includes("n");
         if (!rotation) {
             // The fixed corner, and how far the dragged one may go.
             const fixedX = west ? start.x + start.width : start.x;
@@ -380,7 +661,6 @@ function initEditor(editor) {
                 }
             }
             box = { x: west ? fixedX - width : fixedX, y: north ? fixedY - height : fixedY, width, height };
-            update();
             return;
         }
         // A rotated box: the pointer moves in the box's own directions, and the opposite corner stays where it is on
@@ -410,17 +690,18 @@ function initEditor(editor) {
         const newCenterX = fixedX - (fx1 * cos - fy1 * sin);
         const newCenterY = fixedY - (fx1 * sin + fy1 * cos);
         box = { x: newCenterX - width / 2, y: newCenterY - height / 2, width, height };
-        update();
-    });
+    };
+
     const endDrag = (event) => {
         if (!drag || event.pointerId !== drag.pointerId) {
             return;
         }
         drag = null;
+        delete canvas.dataset.dragging;
         delete boxElement.dataset.dragging;
     };
-    boxElement.addEventListener("pointerup", endDrag);
-    boxElement.addEventListener("pointercancel", endDrag);
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
 
     update();
 }

@@ -3399,6 +3399,160 @@
         cursor: nwse-resize;
     }
 
+    /* The knob that rotates the box (#464): inside the box below its top edge (the canvas cuts off what is outside). */
+    .placement-knob {
+        position: absolute;
+        left: 50%;
+        width: 16px;
+        height: 16px;
+        border: 2px solid var(--cb-accent);
+        border-radius: 9999px;
+        background: var(--cb-surface);
+        cursor: grab;
+        translate: -50% -50%;
+    }
+
+    .placement-box-knob {
+        top: 22px;
+    }
+
+    [data-placement-canvas][data-dragging="rotate"],
+    [data-placement-canvas][data-dragging="ghost-rotate"] {
+        cursor: grabbing;
+    }
+
+    /* The bars on the picture's edges that crop it (#464; placement-editor.js sets where the picture's edges are). */
+    .placement-crop-handle {
+        position: absolute;
+        border: 2px solid var(--cb-surface);
+        border-radius: 3px;
+        background: var(--cb-accent);
+        translate: -50% -50%;
+    }
+
+    .placement-crop-handle-left,
+    .placement-crop-handle-right {
+        top: 50%;
+        width: 8px;
+        height: 26px;
+        cursor: ew-resize;
+    }
+
+    .placement-crop-handle-left {
+        left: var(--picture-left, 0%);
+    }
+
+    .placement-crop-handle-right {
+        left: var(--picture-right, 100%);
+    }
+
+    .placement-crop-handle-top,
+    .placement-crop-handle-bottom {
+        left: 50%;
+        width: 26px;
+        height: 8px;
+        cursor: ns-resize;
+    }
+
+    .placement-crop-handle-top {
+        top: var(--picture-top, 0%);
+    }
+
+    .placement-crop-handle-bottom {
+        top: var(--picture-bottom, 100%);
+    }
+
+    /* A random crop (#464): what its upper ends leave of the video, with edges to drag. */
+    .placement-crop-max {
+        position: absolute;
+        border: 2px dashed var(--cb-warning);
+        pointer-events: none;
+    }
+
+    .placement-crop-max-edge {
+        position: absolute;
+        pointer-events: auto;
+    }
+
+    .placement-crop-max-left,
+    .placement-crop-max-right {
+        top: 0;
+        bottom: 0;
+        width: 10px;
+        cursor: ew-resize;
+    }
+
+    .placement-crop-max-left {
+        left: -6px;
+    }
+
+    .placement-crop-max-right {
+        right: -6px;
+    }
+
+    .placement-crop-max-top,
+    .placement-crop-max-bottom {
+        left: 0;
+        right: 0;
+        height: 10px;
+        cursor: ns-resize;
+    }
+
+    .placement-crop-max-top {
+        top: -6px;
+    }
+
+    .placement-crop-max-bottom {
+        bottom: -6px;
+    }
+
+    /* The upper ends of the random values (#464): a dashed box above the box; only its handles take the pointer. */
+    .placement-ghost {
+        position: absolute;
+        border: 2px dashed var(--cb-warning);
+        pointer-events: none;
+    }
+
+    .placement-ghost > * {
+        pointer-events: auto;
+        border-color: var(--cb-warning);
+    }
+
+    .placement-ghost-tag {
+        position: absolute;
+        top: 6px;
+        left: 14px;
+        padding: 0 6px;
+        border-radius: 4px;
+        background: var(--cb-warning);
+        color: var(--cb-surface);
+        font-size: var(--text-small);
+        font-weight: 600;
+        line-height: 1.4;
+    }
+
+    .placement-ghost[data-movable] > .placement-ghost-tag {
+        cursor: move;
+    }
+
+    .placement-ghost-size {
+        right: 14px;
+        bottom: 14px;
+        border-radius: 9999px;
+        cursor: nwse-resize;
+    }
+
+    .placement-ghost-knob {
+        bottom: 22px;
+        translate: -50% 50%;
+    }
+
+    .placement-crop-max[hidden],
+    .placement-ghost[hidden],
+    .placement-ghost > [hidden] {
+        display: none;
+    }
+
     .placement-fields {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));

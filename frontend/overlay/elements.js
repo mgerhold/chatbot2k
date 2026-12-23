@@ -300,15 +300,24 @@ export class Elements {
         await this.buildClip({ id: key, template: "clip", src, layerId, placement, muted: false, volume, kind });
     }
 
-    /** A clip without its sound and with a frame around its box, while its placement is edited. Replaces the last. */
-    async previewClip({ src, layerId = null, placement = null, label = "" }) {
-        const existing = this.byId.get(PREVIEW_ID);
-        if (existing) {
-            this.byId.delete(PREVIEW_ID);
-            existing.hidden = { preset: "none", duration_ms: 0 };
-            this.teardown(existing);
-        }
-        await this.buildClip({ id: PREVIEW_ID, template: "clip-preview", src, layerId, placement, muted: true, label });
+    /**
+     * A clip with a frame around its box, while its placement is edited (#432). It plays with its sound, like a real
+     * play (#464), and each preview is a play of its own: pressed again, another one plays alongside (with its own
+     * drawn placement) instead of restarting the last.
+     */
+    async previewClip({ src, volume = 1, kind = "soundboard", layerId = null, placement = null, label = "" }) {
+        this.previewCount = (this.previewCount || 0) + 1;
+        await this.buildClip({
+            id: `${PREVIEW_ID}:${this.previewCount}`,
+            template: "clip-preview",
+            src,
+            layerId,
+            placement,
+            muted: false,
+            volume,
+            kind,
+            label,
+        });
     }
 
     async buildClip({ id, template, src, layerId, placement, muted, volume = 1, kind = "soundboard", label = null }) {

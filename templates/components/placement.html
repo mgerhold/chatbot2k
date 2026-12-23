@@ -27,19 +27,21 @@
 
 {#- Preview and placement of a video clip on the overlay (#432, #457): a 16:9 frame for the 1920×1080 canvas with the
     video in its box, as the overlay shows it (cropped, fitted into the box, rotated around the box's center). Drag the
-    box to move it, a corner to resize it. Below the frame: the clip's player (the caller's content; it plays the video
+    box to move it, a corner to resize it, the knob to rotate it, the bars on the picture's edges to crop it (#464).
+    Below the frame: the clip's player (the caller's content; it plays the video
     in the frame, `clip_player(..., video_slot=id ~ "-slot")`), then the number fields (X, Y, width, height, rotation,
     crop per edge), "keep aspect ratio", center and fill helpers, saving, and a preview on the connected overlay
     (`frontend/components/placement-editor.js`).
 
     Randomized placement (#457): "Random" next to X, Y, the size, the rotation or the crop turns its fields into a
-    range (from / to); the frame draws the area the video can land in.
+    range (from / to); the frame draws the area the video can land in, and a dashed box for the upper ends (a dashed
+    frame in the picture for a random crop), which can be dragged too.
 
     id:          prefix of the element ids
     clip_url:    the video (shown in the box)
     placement:   ClipPlacement as a dict, or none (the whole canvas)
     save_url:    POST the fields: saves
-    preview_url: POST the fields: shows the video there on the overlay (random values drawn), without sound -#}
+    preview_url: POST the fields: plays the video there on the overlay (random values drawn), with its sound (#464) -#}
 {% macro placement_editor(id, clip_url, placement, save_url, preview_url) -%}
 {%- set p = placement if placement else {"x": 0, "y": 0, "width": 1920, "height": 1080} -%}
 {%- set crop = p.get("crop") or {"left": 0, "top": 0, "right": 0, "bottom": 0} -%}
@@ -58,12 +60,36 @@
                 <video class="placement-video" src="{{ clip_url }}" muted playsinline preload="metadata"
                        data-placement-video></video>
             </div>
+            {#- A random crop: what its upper ends leave of the video; its edges can be dragged (#464). #}
+            <div class="placement-crop-max" data-placement-crop-max data-testid="placement-crop-max" hidden>
+                {%- for edge in ["left", "top", "right", "bottom"] %}
+                <span class="placement-crop-max-edge placement-crop-max-{{ edge }}"
+                      data-placement-handle="crop-max-{{ edge }}" title="Largest crop"></span>
+                {%- endfor %}
+            </div>
+            {%- for edge in ["left", "top", "right", "bottom"] %}
+            <span class="placement-crop-handle placement-crop-handle-{{ edge }}" data-placement-handle="crop-{{ edge }}"
+                  title="Crop"></span>
+            {%- endfor %}
+            <span class="placement-knob placement-box-knob" data-placement-handle="rotate" title="Rotate"></span>
             <span class="placement-handle placement-handle-nw" data-placement-handle="nw"></span>
             <span class="placement-handle placement-handle-ne" data-placement-handle="ne"></span>
             <span class="placement-handle placement-handle-sw" data-placement-handle="sw"></span>
             <span class="placement-handle placement-handle-se" data-placement-handle="se"></span>
         </div>
+        {#- The upper ends of the random X, Y, size and rotation (#464): drag its tag, its corner or its knob. Above the
+            box, but only its handles take the pointer (it often lies on the box). #}
+        <div class="placement-ghost" data-placement-ghost data-testid="placement-ghost" hidden>
+            <span class="placement-ghost-tag" data-placement-handle="ghost-move" title="Upper ends of the random values">to</span>
+            <span class="placement-handle placement-ghost-size" data-placement-handle="ghost-size"
+                  title="Largest size" hidden></span>
+            <span class="placement-knob placement-ghost-knob" data-placement-handle="ghost-rotate"
+                  title="Largest rotation" hidden></span>
+        </div>
     </div>
+    <p class="field-help">Drag the box to move it, a corner to resize it, the knob to rotate it (Shift: in steps of
+        15°), the bars on the picture's edges to crop it. With random values, the dashed box "to" stands for their
+        upper ends: drag its tag, its corner or its knob; a random crop's dashed frame has edges to drag.</p>
     {%- if caller is defined %}{{ caller() }}{% endif %}
     <form method="post" action="{{ save_url }}" hx-post="{{ save_url }}" hx-swap="none" class="flex flex-col gap-4"
           data-placement-form>
