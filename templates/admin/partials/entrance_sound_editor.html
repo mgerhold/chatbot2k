@@ -7,6 +7,8 @@
 {#- Content of the entrance sound sheet (#record-editor-panel): adding (`sound` is none: Twitch user lookup and
     file) or editing (listen, replace the file, place a video on the overlay (#432), delete). -#}
 {%- set editing = sound is not none -%}
+{#- A playable video: its player is part of the placement editor (#457). -#}
+{%- set is_placeable = editing and sound.media == "video" and sound.playable -%}
 {%- set action = request.app.url_path_for("replace_entrance_sound", twitch_user_id=sound.twitch_user_id) if editing
                  else request.app.url_path_for("upload_entrance_sound") -%}
 <div class="dialog-handle" aria-hidden="true"></div>
@@ -23,11 +25,13 @@
             <span class="field-label">Viewer</span>
             {{ user_chip(sound.twitch_display_name, avatar_url=sound.twitch_profile_image_url or None, link=False) }}
         </div>
+        {%- if not is_placeable %}
         <div class="field">
             <span class="field-label">Current sound</span>
             {{ clip_player(sound.clip_url, label="entrance sound of " ~ sound.twitch_display_name, media=sound.media,
                            format=sound.format, unsupported=not sound.playable) }}
         </div>
+        {%- endif %}
         {%- else %}
         <p class="text-fg-secondary">The clip plays when the viewer writes their first chat message of the stream.</p>
         {{ twitch_user_field("twitch_username", "Viewer", request.app.url_path_for("validate_twitch_user"),
@@ -52,10 +56,14 @@
             {%- endif %}
         </div>
     </form>
-    {%- if editing and sound.media == "video" and sound.playable %}
-    {{ placement_editor("entrance-placement", sound.clip_url, sound.placement,
-                        request.app.url_path_for("update_entrance_sound_placement", twitch_user_id=sound.twitch_user_id),
-                        request.app.url_path_for("preview_entrance_sound_placement", twitch_user_id=sound.twitch_user_id)) }}
+    {%- if is_placeable %}
+    {#- One view for the preview and the placement (#457): the player plays the video in the placement frame. #}
+    {% call placement_editor("entrance-placement", sound.clip_url, sound.placement,
+                             request.app.url_path_for("update_entrance_sound_placement", twitch_user_id=sound.twitch_user_id),
+                             request.app.url_path_for("preview_entrance_sound_placement", twitch_user_id=sound.twitch_user_id)) %}
+    {{ clip_player(sound.clip_url, label="entrance sound of " ~ sound.twitch_display_name, media=sound.media,
+                   format=sound.format, video_slot="entrance-placement-slot") }}
+    {% endcall %}
     {%- endif %}
 </div>
 {%- if editing %}

@@ -74,6 +74,7 @@ from chatbot2k.stage.layers import set_layer_output
 from chatbot2k.stage.layers import update_layer_strip
 from chatbot2k.tts.player import TtsError
 from chatbot2k.tts.types import TtsLanguage
+from chatbot2k.types.clip_placement import pick_of
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminMixerContext
 from chatbot2k.types.template_contexts import CommonContext
@@ -481,7 +482,9 @@ async def _kind_test_sound(kind: SoundKind, key: str, label: str, app_state: App
             clip: Final = random.choice(clips)  # noqa: S311 # Not security-sensitive.
             return _TestSound(
                 events=[
-                    SoundboardEvent(clip_url=_clip_url(clip.filename), volume=clip.volume, placement=placement_of(clip))
+                    SoundboardEvent(
+                        clip_url=_clip_url(clip.filename), volume=clip.volume, placement=pick_of(placement_of(clip))
+                    )
                 ],
                 description=f"the soundboard clip !{clip.name}",
             )
@@ -496,7 +499,7 @@ async def _kind_test_sound(kind: SoundKind, key: str, label: str, app_state: App
                         clip_url=_clip_url(entrance_sound.filename),
                         volume=1.0,
                         sound_kind=SoundKind.ENTRANCE_SOUND,
-                        placement=placement_of(entrance_sound),
+                        placement=pick_of(placement_of(entrance_sound)),
                     )
                 ],
                 description="a random entrance sound",

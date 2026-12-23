@@ -1,4 +1,5 @@
 import logging
+import math
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
@@ -22,6 +23,7 @@ from fastapi import UploadFile
 from pydantic import BaseModel
 from pydantic import ValidationError
 from pydantic import field_validator
+from starlette.datastructures import FormData
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
 from starlette.responses import Response
@@ -60,6 +62,8 @@ from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import admin_twitch_channel
 from chatbot2k.routes import admin_visual_scripts
 from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
+from chatbot2k.types.clip_placement import MAX_CROP_PERCENT
+from chatbot2k.types.clip_placement import MAX_ROTATION
 from chatbot2k.types.clip_placement import MIN_CLIP_HEIGHT
 from chatbot2k.types.clip_placement import MIN_CLIP_WIDTH
 from chatbot2k.types.clip_placement import ClipPlacement
@@ -1628,14 +1632,65 @@ async def update_soundboard_clip_volume(
     return Response(status_code=200)
 
 
-def _placement_from_form(x: int, y: int, width: int, height: int) -> ClipPlacement:
+# The fields of the placement editor (#432, #457). A randomized value also sends its upper end (`<name>_max`); a fixed
+# one doesn't (its field is disabled).
+_PLACEMENT_INTEGERS: Final = ("x", "y", "width", "height")
+_CROP_EDGES: Final = ("left", "top", "right", "bottom")
+
+
+def _form_number(form: FormData, name: str) -> Optional[float]:
+    value: Final = form.get(name)
+    if not isinstance(value, str) or not value.strip():
+        return None
     try:
-        return ClipPlacement(x=x, y=y, width=width, height=height)
+        number: Final = float(value.replace(",", "."))
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Enter numbers for the placement.") from None
+    if not math.isfinite(number):
+        raise HTTPException(status_code=422, detail="Enter numbers for the placement.")
+    return number
+
+
+def _form_crop(form: FormData, suffix: str) -> Optional[dict[str, float]]:
+    values: Final = {edge: _form_number(form, f"crop_{edge}{suffix}") for edge in _CROP_EDGES}
+    if all(value is None for value in values.values()):
+        return None
+    return {edge: value or 0.0 for edge, value in values.items()}
+
+
+async def _placement_from_form(request: Request) -> ClipPlacement:
+    """The placement the editor sends: the box, rotation and crop, and the upper ends of the randomized values."""
+    form: Final = await request.form()
+    data: Final[dict[str, object]] = {}
+    for name in _PLACEMENT_INTEGERS:
+        value = _form_number(form, name)
+        if value is None:
+            raise HTTPException(status_code=422, detail="Enter X, Y, width and height of the video's box.")
+        data[name] = round(value)
+    for name, key in (("x_max", "x_max"), ("y_max", "y_max"), ("width_max", "width_max")):
+        if (value := _form_number(form, name)) is not None:
+            data[key] = round(value)
+    for name in ("rotation", "rotation_max"):
+        if (value := _form_number(form, name)) is not None:
+            data[name] = value
+    if (crop := _form_crop(form, "")) is not None:
+        data["crop"] = crop
+    if (crop_max := _form_crop(form, "_max")) is not None:
+        data["crop_max"] = crop_max
+    try:
+        return ClipPlacement.model_validate(data)
     except ValidationError as e:
-        raise HTTPException(
-            status_code=422,
-            detail=f"The video's box must be inside the 1920×1080 canvas, at least {MIN_CLIP_WIDTH}×{MIN_CLIP_HEIGHT}.",
-        ) from e
+        model_errors: Final = [error["msg"].removeprefix("Value error, ") for error in e.errors() if not error["loc"]]
+        detail: Final = (
+            model_errors[0]
+            if model_errors
+            else (
+                f"The video's box must be inside the 1920×1080 canvas, at least {MIN_CLIP_WIDTH}×{MIN_CLIP_HEIGHT}; "
+                + f"the rotation between −{MAX_ROTATION:g}° and {MAX_ROTATION:g}°; "
+                + f"the crop at most {MAX_CROP_PERCENT:g} % per direction."
+            )
+        )
+        raise HTTPException(status_code=422, detail=detail) from e
 
 
 def _placement_saved_response() -> Response:
@@ -1676,17 +1731,12 @@ def _require_soundboard_command(app_state: AppState, command_name: str) -> DbSou
 async def update_soundboard_clip_placement(
     command_name: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    x: Annotated[int, Form()],
-    y: Annotated[int, Form()],
-    width: Annotated[int, Form()],
-    height: Annotated[int, Form()],
+    placement: Annotated[ClipPlacement, Depends(_placement_from_form)],
 ) -> Response:
     """Saves where the video of a soundboard clip shows on the overlay (htmx; the answer only carries a toast)."""
     command: Final = _require_soundboard_command(app_state, command_name)
     _require_video(command.filename)
-    app_state.database.set_soundboard_clip_placement(
-        name=command.name, placement=_placement_from_form(x, y, width, height)
-    )
+    app_state.database.set_soundboard_clip_placement(name=command.name, placement=placement)
     return _placement_saved_response()
 
 
@@ -1694,10 +1744,7 @@ async def update_soundboard_clip_placement(
 async def preview_soundboard_clip_placement(
     command_name: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    x: Annotated[int, Form()],
-    y: Annotated[int, Form()],
-    width: Annotated[int, Form()],
-    height: Annotated[int, Form()],
+    placement: Annotated[ClipPlacement, Depends(_placement_from_form)],
 ) -> Response:
     """Shows the video of a soundboard clip on the overlay where the editor's (unsaved) box is."""
     command: Final = _require_soundboard_command(app_state, command_name)
@@ -1707,9 +1754,35 @@ async def preview_soundboard_clip_placement(
         ClipPreview(
             clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{command.filename}",
             sound_kind=SoundKind.SOUNDBOARD,
-            placement=_placement_from_form(x, y, width, height),
+            placement=placement.pick(),
             label=f"!{command.name}",
         ),
+    )
+
+
+@router.post("/soundboard/play/{command_name}", name="play_soundboard_clip_on_stream")
+async def play_soundboard_clip_on_stream(
+    command_name: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> Response:
+    """Plays a clip on the overlay (#457), a video in its placement (random values drawn anew). The broadcaster's own
+    action: it plays even while the soundboard is switched off, and bypasses cooldowns and limits (htmx; the answer only
+    carries a toast)."""
+    command: Final = _require_soundboard_command(app_state, command_name)
+    await app_state.play_clip_on_overlay(
+        f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{command.filename}", command.volume
+    )
+    if not app_state.stage.overlay_count(app_state.overlay_event_queues):
+        return trigger_toast(
+            Response(status_code=200),
+            Toast(
+                kind=ToastKind.WARNING,
+                title="No overlay connected",
+                message="Add the overlay URL from the Stage page as a browser source in OBS to play clips on stream.",
+            ),
+        )
+    return trigger_toast(
+        Response(status_code=200), Toast(kind=ToastKind.INFO, message=f"Playing !{command.name} on stream.")
     )
 
 
@@ -2352,17 +2425,12 @@ def _require_entrance_sound_entry(app_state: AppState, twitch_user_id: str) -> D
 async def update_entrance_sound_placement(
     twitch_user_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    x: Annotated[int, Form()],
-    y: Annotated[int, Form()],
-    width: Annotated[int, Form()],
-    height: Annotated[int, Form()],
+    placement: Annotated[ClipPlacement, Depends(_placement_from_form)],
 ) -> Response:
     """Saves where the video of an entrance sound shows on the overlay (htmx; the answer only carries a toast)."""
     entry: Final = _require_entrance_sound_entry(app_state, twitch_user_id)
     _require_video(entry.filename)
-    app_state.database.set_entrance_sound_placement(
-        twitch_user_id=twitch_user_id, placement=_placement_from_form(x, y, width, height)
-    )
+    app_state.database.set_entrance_sound_placement(twitch_user_id=twitch_user_id, placement=placement)
     return _placement_saved_response()
 
 
@@ -2370,10 +2438,7 @@ async def update_entrance_sound_placement(
 async def preview_entrance_sound_placement(
     twitch_user_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    x: Annotated[int, Form()],
-    y: Annotated[int, Form()],
-    width: Annotated[int, Form()],
-    height: Annotated[int, Form()],
+    placement: Annotated[ClipPlacement, Depends(_placement_from_form)],
 ) -> Response:
     """Shows the video of an entrance sound on the overlay where the editor's (unsaved) box is."""
     entry: Final = _require_entrance_sound_entry(app_state, twitch_user_id)
@@ -2383,7 +2448,7 @@ async def preview_entrance_sound_placement(
         ClipPreview(
             clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{entry.filename}",
             sound_kind=SoundKind.ENTRANCE_SOUND,
-            placement=_placement_from_form(x, y, width, height),
+            placement=placement.pick(),
             label="the entrance sound",
         ),
     )

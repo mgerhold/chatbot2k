@@ -217,7 +217,7 @@ def assert_video_plays_in_row(page: Page, row: Locator, label: str) -> None:
     """Plays a video clip from its soundboard row: the first frame is shown before, and the picture appears inside the
     row and fits into it."""
     expect_first_frame(row)
-    row.get_by_role("button", name=f"Play {label}").click()
+    row.get_by_role("button", name=f"Play {label}", exact=True).click()
     video = row.locator("[data-clip-video-slot] > video")
     expect(video).to_be_visible()
     expect(row.locator("[data-clip-poster]")).to_be_hidden()

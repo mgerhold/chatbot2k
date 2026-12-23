@@ -162,7 +162,11 @@ the layers they are routed to (**Sources** on the mixer page, or "Sounds on laye
 A kind without a route goes straight into the master. Videos in elements play on the element's layer. Videos of
 soundboard clips and entrance sounds show on the layer their kind is routed to (without a route, above every layer),
 so they hide and move with it. They fill the screen unless you place them: the edit sheet of a video clip (Soundboard
-and Entrance Sounds pages) has a placement editor with a preview on the overlay (without sound). A layer's fader
+and Entrance Sounds pages) shows the video where it lands on the overlay (its player plays it there), with a box to
+drag and resize, a rotation, a crop per edge, and a preview on the overlay (without sound). Each of X, Y, the size, the
+rotation and the crop can be **random** within a range, drawn anew on every play; the editor shows the area the video
+can land in. On the Soundboard page, the second play button of a clip plays it **on stream** (also while the
+soundboard is switched off, and without cooldowns). A layer's fader
 and mute are its volume and mute on the Stage page, and a hidden layer is muted unless you switch its mute off while
 it's hidden. For more control, add **groups** with the **+** on the desk (next to the master; the dialog can route
 layers to the new group right away) and delete them with the **×** next to their name: a layer feeds a group or the

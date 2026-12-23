@@ -183,7 +183,10 @@ function activate(player) {
         element.dataset.src = player.dataset.src;
         element.src = player.dataset.src;
     }
-    const slot = player.querySelector("[data-clip-video-slot]");
+    // (The placement editor shows the video in its frame instead, #457.)
+    const slot = player.dataset.videoSlot
+        ? document.getElementById(player.dataset.videoSlot)
+        : player.querySelector("[data-clip-video-slot]");
     if (player.dataset.media === "video" && slot) {
         element.hidden = false;
         slot.prepend(element);

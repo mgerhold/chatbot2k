@@ -8,7 +8,6 @@ from e2e.helpers import E2EData
 from e2e.helpers import Viewport
 from e2e.helpers import assert_accessible
 from e2e.helpers import assert_video_plays_in_row
-from e2e.helpers import expect_first_frame
 from e2e.helpers import silent_wav
 from e2e.server import BROADCASTER
 
@@ -151,13 +150,18 @@ def test_video_clip_shows_its_picture(page: Page, data: E2EData) -> None:
 
 
 def test_editor_shows_the_first_frame_of_a_video_clip(page: Page, data: E2EData) -> None:
+    """A video's editor shows one view for the preview and the placement (#457): the first frame in the placement
+    frame, and the player plays the video there."""
     data.add_clip("dance", video=True)
     page.goto("/admin/soundboard")
-    player = _open_editor(page, "dance").locator("[data-clip-player]")
-    expect_first_frame(player)
+    editor = _open_editor(page, "dance")
+    still = editor.locator("[data-placement-crop] > .placement-video")
+    expect(still).to_be_visible()
+    still.evaluate(
+        "(v) => v.readyState >= 2 || new Promise((r) => v.addEventListener('loadeddata', r, { once: true }))"
+    )
+    player = editor.locator("[data-clip-player]")
 
-    # Clicking the frame plays the clip.
-    player.locator("[data-clip-poster]").click()
+    player.get_by_role("button", name="Play !dance", exact=True).click()
     expect(player.get_by_role("button", name="Pause !dance")).to_be_visible()
-    expect(player.locator("[data-clip-video-slot] > video")).to_be_visible()
-    expect(player.get_by_role("button", name="Fullscreen")).to_be_visible()
+    expect(editor.locator("[data-placement-crop] > video:not(.placement-video)")).to_be_visible()

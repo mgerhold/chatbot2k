@@ -72,22 +72,19 @@ from chatbot2k.models.parameterized_command import ParameterizedCommand as Param
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.clip_placement import ClipPlacement
-from chatbot2k.types.clip_placement import placement_from_columns
+from chatbot2k.types.clip_placement import placement_from_json
+from chatbot2k.types.clip_placement import placement_to_json
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 
 
 def placement_of(clip: SoundboardCommand | EntranceSound) -> Optional[ClipPlacement]:
     """Where a clip's video shows on the overlay (`None`: the whole canvas)."""
-    return placement_from_columns(clip.placement_x, clip.placement_y, clip.placement_width, clip.placement_height)
+    return placement_from_json(clip.placement)
 
 
 def _store_placement(clip: SoundboardCommand | EntranceSound, placement: Optional[ClipPlacement]) -> None:
     # The whole canvas is the default: stored as no placement.
-    stored: Final = None if placement is None or placement.is_full_screen else placement
-    clip.placement_x = None if stored is None else stored.x
-    clip.placement_y = None if stored is None else stored.y
-    clip.placement_width = None if stored is None else stored.width
-    clip.placement_height = None if stored is None else stored.height
+    clip.placement = placement_to_json(placement)
 
 
 @final

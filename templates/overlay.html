@@ -731,6 +731,13 @@
               width: `${(placement.width / 1920) * 100}vw`,
               height: `${(placement.height / 1080) * 100}vh`,
             });
+            // Rotation and crop (#457), as far as the browser can (object-view-box: Chromium 104+).
+            const rotation = Number(placement.rotation) || 0;
+            if (rotation) el.style.transform = `rotate(${rotation}deg)`;
+            const crop = placement.crop;
+            if (crop && (crop.left || crop.top || crop.right || crop.bottom)) {
+              el.style.setProperty("object-view-box", `inset(${crop.top || 0}% ${crop.right || 0}% ${crop.bottom || 0}% ${crop.left || 0}%)`);
+            }
           }
         } else {
           el.className = "overlay-audio";

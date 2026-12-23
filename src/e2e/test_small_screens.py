@@ -194,7 +194,7 @@ def test_video_rows_leave_room_for_the_seek_bar(small_page: Page, data: E2EData,
     assert small_page.evaluate(_OVERFLOWING_ELEMENTS) == []
 
     # Once the clip is over, the row shrinks back to the thumbnail.
-    row.get_by_role("button", name="Play !dance").click()
+    row.get_by_role("button", name="Play !dance", exact=True).click()
     expect(row.locator("[data-clip-poster]")).to_be_visible(timeout=10_000)
     expect(row.locator("[data-clip-video-slot] > video")).to_have_count(0)
     expect(time).to_have_text("0:01", use_inner_text=True)

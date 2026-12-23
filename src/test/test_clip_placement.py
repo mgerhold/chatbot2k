@@ -1,8 +1,11 @@
-"""Tests for the placement of video clips on the overlay (#432): the model, storing it per clip, sending it with the
-clip, the editor on the soundboard and entrance sound sheets, saving and previewing it."""
+"""Tests for the placement of video clips on the overlay (#432, #457): the model (with rotation, crop and random
+ranges), storing it per clip, sending it with the clip (random values drawn), the editor on the soundboard and entrance
+sound sheets (one view with the player), saving and previewing it, and playing a clip on stream from the admin page."""
 
 import asyncio
 import json
+import random
+import re
 from collections.abc import Iterator
 from collections.abc import Mapping
 from pathlib import Path
@@ -36,7 +39,11 @@ from chatbot2k.routes import viewer
 from chatbot2k.stage.hub import StageHub
 from chatbot2k.types.clip_placement import FULL_SCREEN
 from chatbot2k.types.clip_placement import ClipPlacement
-from chatbot2k.types.clip_placement import placement_from_columns
+from chatbot2k.types.clip_placement import PlacementCrop
+from chatbot2k.types.clip_placement import PlacementPick
+from chatbot2k.types.clip_placement import pick_of
+from chatbot2k.types.clip_placement import placement_from_json
+from chatbot2k.types.clip_placement import placement_to_json
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils import soundboard as soundboard_utils
@@ -56,6 +63,8 @@ class _AppState:
         self.is_soundboard_enabled = True
         self.overlay_event_queues: dict[UUID, asyncio.Queue[OverlayEvent]] = {}
         self.stage = StageHub()
+        # (The soundboard page lists the command names.)
+        self.command_handlers: dict[str, object] = {}
 
     async def publish_overlay_event(self, event: OverlayEvent) -> None:
         for queue in self.overlay_event_queues.values():
@@ -68,6 +77,11 @@ class _AppState:
 
     def reload_command_handlers(self) -> None:
         pass
+
+    async def play_clip_on_overlay(
+        self, clip_url: str, volume: float, sound_kind: SoundKind = SoundKind.SOUNDBOARD
+    ) -> None:
+        await AppState.play_clip_on_overlay(self, clip_url, volume, sound_kind)  # type: ignore[arg-type]
 
 
 @pytest.fixture
@@ -175,11 +189,18 @@ def test_the_whole_canvas_is_full_screen() -> None:
     assert ClipPlacement(x=1888, y=1062, width=32, height=18).x == 1888
 
 
-def test_a_placement_needs_all_columns() -> None:
-    assert placement_from_columns(1280, 40, 600, 338) == _BOX
-    assert placement_from_columns(1280, None, 600, 338) is None
+def test_a_placement_is_stored_as_json_and_the_default_as_nothing() -> None:
+    assert placement_from_json(placement_to_json(_BOX)) == _BOX
+    assert placement_to_json(_BOX) == '{"x":1280,"y":40,"width":600,"height":338}'
+    assert placement_to_json(FULL_SCREEN) is None
+    assert placement_to_json(None) is None
+    # Rotated or cropped, the whole canvas is a placement of its own.
+    rotated: Final = FULL_SCREEN.model_copy(update={"rotation": 10.0})
+    assert placement_from_json(placement_to_json(rotated)) == rotated
+    assert placement_from_json(None) is None
     # Values that aren't valid (any more) are no placement.
-    assert placement_from_columns(1900, 0, 100, 100) is None
+    assert placement_from_json('{"x": 1900, "y": 0, "width": 100, "height": 100}') is None
+    assert placement_from_json("not json") is None
 
 
 def test_the_placement_is_stored_per_clip_and_full_screen_is_none(app_state: _AppState) -> None:
@@ -241,10 +262,19 @@ def test_a_clip_is_sent_with_its_kind_and_placement(
     )
 
     assert _drain(queue) == [
-        SoundboardEvent(clip_url=f"/static/soundboard/{filename}", volume=0.5, sound_kind=kind, placement=expected)
+        SoundboardEvent(
+            clip_url=f"/static/soundboard/{filename}", volume=0.5, sound_kind=kind, placement=pick_of(expected)
+        )
     ]
-    data: Final = json.loads(SoundboardEvent(clip_url="/x.webm", volume=1.0, placement=_BOX).model_dump_json())
-    assert data["placement"] == {"x": 1280, "y": 40, "width": 600, "height": 338}
+    data: Final = json.loads(SoundboardEvent(clip_url="/x.webm", volume=1.0, placement=_BOX.pick()).model_dump_json())
+    assert data["placement"] == {
+        "x": 1280,
+        "y": 40,
+        "width": 600,
+        "height": 338,
+        "rotation": 0.0,
+        "crop": {"left": 0.0, "top": 0.0, "right": 0.0, "bottom": 0.0},
+    }
 
 
 def test_the_soundboard_sheet_has_the_placement_editor_for_videos(app_state: _AppState) -> None:
@@ -257,7 +287,7 @@ def test_the_soundboard_sheet_has_the_placement_editor_for_videos(app_state: _Ap
     assert video.status_code == 200
     assert len(find_all_by_test_id(video.text, "placement-editor")) == 1
     for name, value in _BOX_FORM.items():
-        assert f'name="{name}"\n                       value="{value}"' in video.text
+        assert re.search(rf'name="{name}"\s+value="{value}"', video.text)
     assert 'hx-post="/admin/soundboard/placement/wave"' in video.text
     assert 'hx-post="/admin/soundboard/placement/wave/preview"' in video.text
     assert find_all_by_test_id(audio.text, "placement-editor") == []
@@ -269,7 +299,7 @@ def test_the_entrance_sound_sheet_has_the_placement_editor_for_videos(app_state:
     assert response.status_code == 200
     assert len(find_all_by_test_id(response.text, "placement-editor")) == 1
     # No placement yet: the whole canvas.
-    assert 'name="width"\n                       value="1920"' in response.text
+    assert re.search(r'name="width"\s+value="1920"', response.text)
     assert f'hx-post="/admin/entrance-sounds/{_FRIEND.id}/placement"' in response.text
 
 
@@ -317,7 +347,7 @@ def test_the_preview_shows_the_unsaved_box_on_the_overlay(app_state: _AppState) 
             clip_preview=ClipPreview(
                 clip_url="/static/soundboard/wave.webm",
                 sound_kind=SoundKind.SOUNDBOARD,
-                placement=_BOX,
+                placement=_BOX.pick(),
                 label="!wave",
             )
         )
@@ -355,3 +385,213 @@ def test_replacing_an_entrance_sound_keeps_the_placement(app_state: _AppState) -
     assert entry is not None
     assert entry.filename != "friend.webm"
     assert placement_of(entry) == _BOX
+
+
+# Randomized placement, rotation and crop (#457).
+
+_RANGES: Final = ClipPlacement(
+    x=100,
+    y=50,
+    width=320,
+    height=180,
+    rotation=-10.0,
+    crop=PlacementCrop(left=5.0),
+    x_max=900,
+    y_max=400,
+    width_max=640,
+    rotation_max=30.0,
+    crop_max=PlacementCrop(left=20.0, top=10.0),
+)
+_RANGES_FORM: Final = {
+    "x": "100",
+    "y": "50",
+    "width": "320",
+    "height": "180",
+    "rotation": "-10",
+    "crop_left": "5",
+    "crop_top": "0",
+    "crop_right": "0",
+    "crop_bottom": "0",
+    "x_max": "900",
+    "y_max": "400",
+    "width_max": "640",
+    "rotation_max": "30",
+    "crop_left_max": "20",
+    "crop_top_max": "10",
+    "crop_right_max": "0",
+    "crop_bottom_max": "0",
+}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"x_max": 99},  # Below the lower end.
+        {"y_max": 49},
+        {"width_max": 319},
+        {"rotation_max": -11.0},
+        {"crop_max": PlacementCrop(left=4.0)},
+        {"x_max": 1700},  # The widest box at the far end sticks out on the right.
+        {"y_max": 800},  # … at the bottom (640 px wide is 360 px high).
+        {"rotation": 181.0},
+        {"rotation_max": 180.5},
+    ],
+)
+def test_ranges_must_be_ordered_and_inside_the_canvas(changes: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        ClipPlacement.model_validate({**_RANGES.model_dump(), **changes})
+
+
+@pytest.mark.parametrize(
+    "crop",
+    [{"left": 50.0, "right": 41.0}, {"top": 91.0}, {"bottom": -1.0}],
+)
+def test_the_crop_leaves_some_of_the_video(crop: dict[str, float]) -> None:
+    with pytest.raises(ValidationError):
+        PlacementCrop.model_validate(crop)
+
+
+def test_a_pick_lies_within_the_ranges_and_the_size_keeps_the_ratio() -> None:
+    rng: Final = random.Random(457)  # noqa: S311 # Not security-sensitive.
+    picks: Final = [_RANGES.pick(rng) for _ in range(500)]
+
+    for pick in picks:
+        assert 100 <= pick.x <= 900
+        assert 50 <= pick.y <= 400
+        assert 320 <= pick.width <= 640
+        assert pick.height == round(180 * pick.width / 320)
+        assert pick.x + pick.width <= 1920
+        assert pick.y + pick.height <= 1080
+        assert -10.0 <= pick.rotation <= 30.0
+        assert 5.0 <= pick.crop.left <= 20.0
+        assert 0.0 <= pick.crop.top <= 10.0
+        assert pick.crop.right == pick.crop.bottom == 0.0
+    # Really random: the values differ from play to play.
+    assert len({(pick.x, pick.y, pick.width, pick.rotation) for pick in picks}) > 400
+    # Without ranges, every pick is the placement itself.
+    fixed: Final = ClipPlacement(x=10, y=20, width=640, height=360, rotation=45.0, crop=PlacementCrop(top=12.5))
+    assert fixed.pick(rng) == PlacementPick(
+        x=10, y=20, width=640, height=360, rotation=45.0, crop=PlacementCrop(top=12.5)
+    )
+    assert not fixed.is_randomized
+    assert _RANGES.is_randomized
+
+
+def test_saving_rotation_crop_and_ranges(app_state: _AppState) -> None:
+    client: Final = _make_client(app_state)
+
+    response: Final = client.post("/admin/soundboard/placement/wave", data=_RANGES_FORM, headers=_HTMX)
+
+    assert response.status_code == 200
+    assert _soundboard_placement(app_state, "wave") == _RANGES
+    # A range that's switched off doesn't send its upper end: fixed again.
+    fixed_form: Final = {key: value for key, value in _RANGES_FORM.items() if not key.endswith("_max")}
+    assert client.post(f"/admin/entrance-sounds/{_FRIEND.id}/placement", data=fixed_form, headers=_HTMX).is_success
+    assert _entrance_placement(app_state) == ClipPlacement(
+        x=100, y=50, width=320, height=180, rotation=-10.0, crop=PlacementCrop(left=5.0)
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"x_max": "1700"}, "The box must be inside the 1920×1080 canvas."),
+        ({"rotation_max": "-20"}, "The largest rotation must not be less than the smallest."),
+        ({"rotation": "200"}, "the rotation between −180° and 180°"),
+        ({"crop_left": "abc"}, "Enter numbers for the placement."),
+        ({"crop_left": "60", "crop_right": "40"}, "the crop at most 90 % per direction"),
+    ],
+)
+def test_invalid_ranges_are_refused_with_a_reason(app_state: _AppState, changes: dict[str, str], message: str) -> None:
+    response: Final = _make_client(app_state).post(
+        "/admin/soundboard/placement/wave", data={**_RANGES_FORM, **changes}, headers=_HTMX
+    )
+
+    assert response.status_code == 422
+    assert message in response.json()["detail"]
+    assert _soundboard_placement(app_state, "wave") is None
+
+
+def test_every_play_draws_new_random_values(app_state: _AppState) -> None:
+    app_state.database.set_soundboard_clip_placement(name="wave", placement=_RANGES)
+    queue: Final = app_state.connect_overlay()
+
+    for _ in range(20):
+        asyncio.run(AppState.enqueue_soundboard_clip_url(app_state, "/static/soundboard/wave.webm", 1.0))  # type: ignore[arg-type]
+
+    events: Final = _drain(queue)
+    placements: Final = [event.placement for event in events if isinstance(event, SoundboardEvent)]
+    assert len(placements) == 20
+    assert all(placement is not None and 100 <= placement.x <= 900 for placement in placements)
+    assert len({placement.x for placement in placements if placement is not None}) > 1
+
+
+def test_the_sheet_shows_the_ranges_and_one_view_for_preview_and_placement(app_state: _AppState) -> None:
+    app_state.database.set_soundboard_clip_placement(name="wave", placement=_RANGES)
+
+    response: Final = _make_client(app_state).get("/admin/soundboard/edit/wave", headers=_HTMX)
+
+    # The player plays the video in the placement frame: it has no picture of its own.
+    assert 'data-video-slot="clip-placement-slot"' in response.text
+    assert 'id="clip-placement-slot"' in response.text
+    assert "data-clip-video-slot" not in response.text
+    for name in ("x_max", "y_max", "width_max", "rotation_max", "crop_left_max"):
+        field = re.search(rf'<input[^>]*name="{name}"[^>]*>', response.text)
+        assert field is not None
+        assert "disabled" not in field.group()
+    assert re.search(r'name="x_max"\s+value="900"', response.text)
+    assert re.search(r'name="crop_left_max"\s+value="20.0"', response.text)
+    # An audio clip keeps its player.
+    audio: Final = _make_client(app_state).get("/admin/soundboard/edit/bonk", headers=_HTMX)
+    assert "data-video-slot" not in audio.text
+
+
+def test_fixed_values_have_disabled_upper_ends(app_state: _AppState) -> None:
+    response: Final = _make_client(app_state).get(f"/admin/entrance-sounds/{_FRIEND.id}/edit", headers=_HTMX)
+
+    assert 'data-video-slot="entrance-placement-slot"' in response.text
+    for name in ("x_max", "y_max", "width_max", "rotation_max", "crop_left_max"):
+        field = re.search(rf'<input[^>]*name="{name}"[^>]*>', response.text)
+        assert field is not None
+        assert "disabled" in field.group()
+
+
+def test_play_on_stream_plays_even_while_the_soundboard_is_off(app_state: _AppState) -> None:
+    app_state.is_soundboard_enabled = False
+    app_state.database.set_soundboard_clip_placement(name="wave", placement=_RANGES)
+    queue: Final = app_state.connect_overlay()
+    client: Final = _make_client(app_state)
+
+    response: Final = client.post("/admin/soundboard/play/WAVE", headers=_HTMX)
+
+    assert response.status_code == 200
+    assert _toast(response.headers)["message"] == "Playing !wave on stream."
+    (event,) = _drain(queue)
+    assert isinstance(event, SoundboardEvent)
+    assert event.clip_url == "/static/soundboard/wave.webm"
+    assert event.sound_kind == SoundKind.SOUNDBOARD
+    assert event.placement is not None
+    assert 100 <= event.placement.x <= 900
+    # An audio clip plays too (no placement).
+    assert client.post("/admin/soundboard/play/bonk", headers=_HTMX).is_success
+    (audio,) = _drain(queue)
+    assert isinstance(audio, SoundboardEvent)
+    assert audio.placement is None
+    assert client.post("/admin/soundboard/play/missing", headers=_HTMX).status_code == 404
+
+
+def test_play_on_stream_without_an_overlay_says_so(app_state: _AppState) -> None:
+    response: Final = _make_client(app_state).post("/admin/soundboard/play/wave", headers=_HTMX)
+
+    assert response.status_code == 200
+    assert _toast(response.headers)["title"] == "No overlay connected"
+
+
+def test_the_soundboard_page_has_a_play_on_stream_button_per_clip(app_state: _AppState) -> None:
+    response: Final = _make_client(app_state).get("/admin/soundboard")
+
+    buttons: Final = find_all_by_test_id(response.text, "play-on-stream")
+    assert sorted(button["hx-post"] or "" for button in buttons) == [
+        "/admin/soundboard/play/bonk",
+        "/admin/soundboard/play/wave",
+    ]

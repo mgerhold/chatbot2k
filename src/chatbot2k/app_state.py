@@ -19,6 +19,7 @@ from chatbot2k.meters import MeterRelay
 from chatbot2k.mixer import SoundKind
 from chatbot2k.stage.hub import StageHub
 from chatbot2k.translations_manager import TranslationsManager
+from chatbot2k.types.clip_placement import pick_of
 from chatbot2k.types.commands import Command
 from chatbot2k.utils.regular_expressions import parse_regular_expression
 
@@ -115,7 +116,17 @@ class AppState(ABC):
         shows where its clip's placement says (#432)."""
         if not self.is_soundboard_enabled:
             return
+        await self.play_clip_on_overlay(clip_url, volume, sound_kind)
 
+    @final
+    async def play_clip_on_overlay(
+        self,
+        clip_url: str,
+        volume: float,
+        sound_kind: SoundKind = SoundKind.SOUNDBOARD,
+    ) -> None:
+        """Plays a clip on the overlay, also while the soundboard is off (the admin's "Play on stream", #457). A video
+        shows where its clip's placement says, with its random values drawn for this play."""
         # Local import to avoid circular dependency at module level
         from chatbot2k.models.soundboard_event import SoundboardEvent
 
@@ -123,7 +134,7 @@ class AppState(ABC):
             PurePosixPath(clip_url).name, is_entrance_sound=sound_kind == SoundKind.ENTRANCE_SOUND
         )
         await self.publish_overlay_event(
-            SoundboardEvent(clip_url=clip_url, volume=volume, sound_kind=sound_kind, placement=placement)
+            SoundboardEvent(clip_url=clip_url, volume=volume, sound_kind=sound_kind, placement=pick_of(placement))
         )
 
     @final
