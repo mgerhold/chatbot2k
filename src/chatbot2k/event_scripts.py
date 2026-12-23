@@ -13,6 +13,9 @@ that was recorded before never run scripts (most of them don't even reach the di
 Late events are recorded as "skipped (late)"; they can be run again by hand (#343) with `EventScriptHandler.replay`
 (the Replay button of the Event Log), which records the new runs with the event like the first ones, marked with the
 time of the replay (#418).
+
+Scripts the broadcaster switched off (#431, `Script.is_switched_off`) don't run, also not for a replay: the event log
+shows the event without a run of them.
 """
 
 import asyncio
@@ -85,6 +88,12 @@ class ReplayError(Exception):
     """The event can't be replayed (the message says why, for the broadcaster)."""
 
 
+def active_event_scripts(database: Database, event_kind: str) -> list[EventScript]:
+    """The scripts that run for an event of the kind: those with a trigger for it, unless they are switched off (#431).
+    Scripts that don't compile anymore run (and fail, so that the event log shows why)."""
+    return [script for script in database.get_event_scripts(event_kind) if not script.script.is_switched_off]
+
+
 @final
 class EventScriptHandler:
     def __init__(
@@ -145,8 +154,9 @@ class EventScriptHandler:
     def start(self, event: TwitchEvent, *, replayed_at: Optional[datetime] = None) -> bool:
         """Runs the scripts of the event's kind in the background, whether the event is late or not (e.g. for a replay
         by hand, #343, which passes when it started: its runs are marked with it). The event must be recorded in the
-        event log. Returns whether any script reacts to the event."""
-        scripts: Final = self._database.get_event_scripts(event.kind.value)
+        event log. Returns whether any script reacts to the event. Switched-off scripts (#431) don't run and get no run
+        in the event log."""
+        scripts: Final = active_event_scripts(self._database, event.kind.value)
         if not scripts:
             return False
         self._set_outcome(event, EventScriptsOutcome.RUNNING)

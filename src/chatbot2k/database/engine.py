@@ -134,6 +134,7 @@ _REWARD_SETTINGS: Final = (
     "remove_links",
     "remove_noise",
     "is_paused_for_tts",
+    "is_paused_while_off",
 )
 
 
@@ -144,6 +145,7 @@ def _reward_script(trigger: ScriptTrigger, reward: RewardTrigger, script: Script
         script_json=script.script_json,
         script_name=script.name,
         compile_error=script.compile_error,
+        is_switched_off=script.is_switched_off,
         **{name: getattr(reward, name) for name in _REWARD_SETTINGS},
     )
 
@@ -663,6 +665,16 @@ class Database:
             if script_object is None:
                 raise KeyError(f"Script '{name}' not found")
             script_object.compile_error = compile_error
+            s.add(script_object)
+            s.commit()
+
+    def set_script_switched_off(self, name: str, is_switched_off: bool) -> None:
+        """Switches the script off or on (`Script.is_switched_off`). Raises `KeyError`."""
+        with self._session() as s:
+            script_object: Final = s.get(Script, name)
+            if script_object is None:
+                raise KeyError(f"Script '{name}' not found")
+            script_object.is_switched_off = is_switched_off
             s.add(script_object)
             s.commit()
 

@@ -1,43 +1,8 @@
-{% from "components/lists.html" import record %}
-{% from "components/badges.html" import pill %}
-{% from "components/buttons.html" import button %}
+{% from "admin/partials/script_cards.html" import reward_script_card with context %}
 {#- The reward scripts as record cards (each links to its editor page), with how their reward on Twitch compares.
     `oob`: replaces the list's content out of band (after a sync action or switching TTS). -#}
 <div id="reward-script-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
     {%- for reward in reward_scripts %}
-    {% call record(request.app.url_path_for("reward_script_editor", reward_script_id=reward.id), "Edit " ~ reward.title,
-                   search=reward.title, testid="reward-script", edit_page=True) %}
-    <div class="flex flex-col gap-2" data-sync="{{ reward.sync }}">
-        <p class="flex min-w-0 items-center gap-2">
-            <span class="size-3 flex-none rounded-full" style="background-color: {{ reward.background_color }}" aria-hidden="true"></span>
-            <span class="truncate font-medium">{{ reward.title }}</span>
-        </p>
-        <div class="flex flex-wrap gap-2">
-            {{ pill(reward.cost ~ " points") }}
-            {%- if reward.visibility == "visible" %}{{ pill("Visible", tone="success") }}
-            {%- elif reward.visibility == "paused" and reward.is_paused_for_tts %}{{ pill("Paused while TTS is off", tone="warning") }}
-            {%- elif reward.visibility == "paused" %}{{ pill("Paused", tone="warning") }}
-            {%- else %}{{ pill("Hidden") }}{% endif %}
-            {%- if reward.is_tts %}{{ pill("Reads texts out", icon_name="volume") }}{% endif %}
-            {%- if reward.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
-            {%- if reward.sync == "changed_on_twitch" %}{{ pill("Changed on Twitch", tone="warning", icon_name="alert") }}
-            {%- elif reward.sync == "missing_on_twitch" %}{{ pill("Missing on Twitch", tone="danger", icon_name="alert") }}
-            {%- endif %}
-        </div>
-        {%- if reward.sync == "changed_on_twitch" %}
-        <p class="text-small text-fg-secondary">Changed in the Twitch dashboard: {{ reward.differences | join(", ") }}.</p>
-        <div class="flex flex-wrap gap-2">
-            {{ button("Use Twitch's settings", attrs={"hx-post": request.app.url_path_for("use_twitch_reward_settings", reward_script_id=reward.id),
-                                                      "hx-swap": "none"}) }}
-            {{ button("Apply the bot's settings", attrs={"hx-post": request.app.url_path_for("apply_reward_script_settings", reward_script_id=reward.id),
-                                                         "hx-swap": "none"}) }}
-        </div>
-        {%- elif reward.sync == "missing_on_twitch" %}
-        <p class="text-small text-fg-secondary">The reward was deleted on Twitch.</p>
-        <div>{{ button("Recreate on Twitch", attrs={"hx-post": request.app.url_path_for("apply_reward_script_settings", reward_script_id=reward.id),
-                                                    "hx-swap": "none"}) }}</div>
-        {%- endif %}
-    </div>
-    {% endcall %}
+    {{ reward_script_card(reward) }}
     {%- endfor %}
 </div>

@@ -15,6 +15,7 @@ from urllib.parse import quote
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx2 import Response
 from sqlmodel import SQLModel
 
 from chatbot2k.channel_connection import ChannelConnectionState
@@ -615,6 +616,121 @@ def test_disabled_scripts_are_flagged_in_the_list_and_the_editor(client: TestCli
     assert len(find_all_by_test_id(editor, "script-compile-error")) == 1
     assert "Script parsing error: nope" in editor
     assert find_all_by_test_id(client.get("/admin/scripts/command/edit?name=fine").text, "script-compile-error") == []
+
+
+# --- Switching scripts off and on (#431) ---
+
+
+def _switch(client: TestClient, name: str, *, on: bool) -> Response:
+    response: Final = client.post(
+        "/admin/scripts/switch", data={"name": name} | ({"is_on": "on"} if on else {}), headers=_HTMX
+    )
+    assert response.status_code == 200, response.text
+    return response
+
+
+def test_every_card_has_an_on_off_switch(client: TestClient) -> None:
+    _add_command(client)
+    _add_event_script(client)
+    _add_reward(client)
+
+    page: Final = client.get("/admin/scripts").text
+
+    switches: Final = find_all_by_test_id(page, "script-switch")
+    assert len(switches) == 3
+    assert all("checked" in switch and switch["role"] == "switch" for switch in switches)
+    assert ">Off<" not in page
+
+
+def test_switching_a_command_off_and_on(client: TestClient, app_state: _AppState) -> None:
+    _add_command(client)
+
+    response: Final = _switch(client, "counter", on=False)
+
+    # The card is replaced out of band: dimmed, with "Off" and the switch off.
+    assert response.headers["HX-Reswap"] == "none"
+    (card,) = find_all_by_test_id(response.text, "command-script")
+    assert card["hx-swap-oob"] == "outerHTML"
+    (switch,) = find_all_by_test_id(response.text, "script-switch")
+    assert "checked" not in switch
+    assert ">Off<" in response.text
+    assert json.loads(response.headers["HX-Trigger"])["toast"]["message"] == "!counter is switched off."
+    script = app_state.database.get_script("counter")
+    assert script is not None and script.is_switched_off
+    assert app_state.command_handlers == []
+    assert "!counter" not in client.get("/commands").text
+    page: Final = client.get("/admin/scripts?trigger=command").text
+    assert ">Off<" in page
+    editor: Final = client.get("/admin/scripts/command/edit?name=counter").text
+    assert len(find_all_by_test_id(editor, "script-switched-off")) == 1
+    assert find_all_by_test_id(editor, "script-compile-error") == []
+
+    _switch(client, "counter", on=True)
+
+    script = app_state.database.get_script("counter")
+    assert script is not None and not script.is_switched_off
+    assert [handler.name for handler in app_state.command_handlers] == ["counter"]
+    assert find_all_by_test_id(client.get("/admin/scripts/command/edit?name=counter").text, "script-switched-off") == []
+
+
+def test_switching_an_event_script_off(client: TestClient, app_state: _AppState) -> None:
+    _add_event_script(client)
+
+    response: Final = _switch(client, "alert", on=False)
+
+    assert len(find_all_by_test_id(response.text, "event-script")) == 1
+    assert json.loads(response.headers["HX-Trigger"])["toast"]["message"] == "alert is switched off."
+    script: Final = app_state.database.get_script("alert")
+    assert script is not None and script.is_switched_off
+    editor: Final = client.get("/admin/scripts/event/edit?name=alert").text
+    assert len(find_all_by_test_id(editor, "script-switched-off")) == 1
+
+
+def test_switching_a_reward_script_off_pauses_the_reward(
+    client: TestClient, app_state: _AppState, twitch: FakeTwitchRewardsApi
+) -> None:
+    _add_reward(client)
+    (reward_script,) = app_state.database.get_reward_scripts()
+    assert reward_script.twitch_reward_id is not None
+    twitch.change_on_twitch(reward_script.twitch_reward_id, is_enabled=True)
+
+    response: Final = _switch(client, reward_script.script_name, on=False)
+
+    assert len(find_all_by_test_id(response.text, "reward-script")) == 1
+    assert json.loads(response.headers["HX-Trigger"])["toast"]["message"] == (
+        "“Hydrate!” is switched off. Its reward is paused on Twitch."
+    )
+    assert twitch.rewards[reward_script.twitch_reward_id].is_enabled
+    assert twitch.rewards[reward_script.twitch_reward_id].is_paused
+    assert "Paused while switched off" in response.text
+
+    _switch(client, reward_script.script_name, on=True)
+
+    assert not twitch.rewards[reward_script.twitch_reward_id].is_paused
+
+
+def test_a_reward_twitch_does_not_pause_is_reported(
+    client: TestClient, app_state: _AppState, twitch: FakeTwitchRewardsApi
+) -> None:
+    _add_reward(client)
+    (reward_script,) = app_state.database.get_reward_scripts()
+    assert reward_script.twitch_reward_id is not None
+    twitch.change_on_twitch(reward_script.twitch_reward_id, is_enabled=True)
+    twitch.error = "Twitch can't be reached right now."
+
+    response: Final = _switch(client, reward_script.script_name, on=False)
+
+    toast: Final = json.loads(response.headers["HX-Trigger"])["toast"]
+    assert toast["kind"] == "warning"
+    assert toast["title"] == "“Hydrate!” is switched off, but Twitch didn't pause the reward"
+    assert toast["message"] == "Twitch can't be reached right now."
+
+
+def test_switching_an_unknown_script_fails(client: TestClient) -> None:
+    response: Final = client.post("/admin/scripts/switch", data={"name": "nope"}, headers=_HTMX)
+
+    assert response.status_code == 404
+    assert response.headers["HX-Reswap"] == "none"
 
 
 # --- Posting to Discord (#367) ---

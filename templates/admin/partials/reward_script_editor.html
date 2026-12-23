@@ -94,7 +94,10 @@
                 {{ checkbox("is_enabled", "Visible to viewers", checked=form.is_enabled, id="reward-enabled",
                             help="Viewers can redeem it.") }}
                 {{ checkbox("is_paused", "Paused", checked=form.is_paused, id="reward-paused",
-                            help="Viewers see the reward but can't redeem it.") }}
+                            help=("Viewers see the reward but can't redeem it. While the script is switched off, the "
+                                  ~ "reward stays paused on Twitch and is resumed when you switch the script on."
+                                  if is_switched_off is defined and is_switched_off
+                                  else "Viewers see the reward but can't redeem it.")) }}
             </fieldset>
             {%- endif %}
 
