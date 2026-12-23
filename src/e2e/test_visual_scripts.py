@@ -130,6 +130,10 @@ def test_saving_from_the_blocks_tab_saves_the_code(page: Page, viewport: Viewpor
 def _open_blocks(page: Page, source: str) -> Locator:
     page.goto("/admin/scripts/event/new")
     editor = page.get_by_test_id("event-script-editor")
+    # The page opens with the tab used last (maybe by another test).
+    code_tab = editor.get_by_role("tab", name="Code")
+    code_tab.click()
+    expect(code_tab).to_have_attribute("aria-selected", "true")
     editor.get_by_label("Script", exact=True).fill(source)
     editor.get_by_role("tab", name="Blocks").click()
     workspace = editor.get_by_test_id("blocks-workspace")
@@ -696,7 +700,7 @@ _DOCKING: Final = """async (url) => {
 def test_every_value_block_docks_into_untyped_inputs_and_those_of_its_type(page: Page, viewport: Viewport) -> None:
     if viewport.is_mobile:
         return
-    _open_blocks(page, "")
+    _open_blocks(page, "LET x = 1;")
     url = page.locator("[data-blocks-editor]").get_attribute("data-bundle-url")
     result = page.evaluate(_DOCKING, url)
     assert result["failures"] == []
