@@ -125,6 +125,8 @@ def _card(reward_script: RewardScript, sync: str, differences: list[str]) -> Rew
         is_tts=is_tts_reward(reward_script),
         is_paused_for_tts=reward_script.is_paused_for_tts,
         compile_error=reward_script.compile_error,
+        is_switched_off=reward_script.is_switched_off,
+        script_name=reward_script.script_name,
     )
 
 
@@ -213,14 +215,16 @@ def _editor_context(
     form: RewardScriptForm,
     errors: Optional[dict[str, str]] = None,
     compile_error: Optional[str] = None,
+    is_switched_off: bool = False,
 ) -> dict[str, object]:
     """The editor's form: adding (`reward_script_id=None`) or editing, with inline errors. `compile_error`: why the
-    script is disabled (`Script.compile_error`)."""
+    script is disabled (`Script.compile_error`); `is_switched_off`: `Script.is_switched_off`."""
     return {
         "reward_script_id": reward_script_id,
         "form": form,
         "errors": errors or {},
         "compile_error": compile_error,
+        "is_switched_off": is_switched_off,
         "max_title_length": MAX_TITLE_LENGTH,
         "max_prompt_length": MAX_PROMPT_LENGTH,
         "max_input_length": MAX_INPUT_LENGTH,
@@ -341,6 +345,7 @@ async def reward_script_editor(
             reward_script_id=reward_script.id,
             form=RewardScriptForm.of(reward_script),
             compile_error=reward_script.compile_error,
+            is_switched_off=reward_script.is_switched_off,
         ),
         blocks_layout=form_blocks_layout(app_state, reward_script.script_name, reward_script.source_code, ""),
     )

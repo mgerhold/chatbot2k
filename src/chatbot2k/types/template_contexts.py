@@ -498,6 +498,16 @@ class RewardScriptCard(BaseModel):
     is_paused_for_tts: bool = False
     # Why the script is disabled (`Script.compile_error`): it doesn't compile anymore after a change of the language.
     compile_error: Optional[str] = None
+    # Whether the script is switched off (#431, `Script.is_switched_off`).
+    is_switched_off: bool = False
+    # The name of the reward's script (`Script.name`), for switching it off and on.
+    script_name: str = ""
+
+    @computed_field
+    @property
+    def dom_id(self) -> str:
+        """The HTML id of the reward's card (replaced after switching the script off or on)."""
+        return f"reward-script-{self.id}"
 
 
 @final
@@ -516,6 +526,14 @@ class CommandScriptCard(BaseModel):
     is_from_url: bool
     # Why the script is disabled (`Script.compile_error`): it doesn't compile anymore after a change of the language.
     compile_error: Optional[str] = None
+    # Whether the script is switched off (#431, `Script.is_switched_off`).
+    is_switched_off: bool = False
+
+    @computed_field
+    @property
+    def dom_id(self) -> str:
+        """A stable HTML id for the script's card (script names may contain characters ids can't)."""
+        return "command-script-" + hashlib.sha256(self.script_name.encode()).hexdigest()[:12]
 
 
 @final
@@ -542,6 +560,14 @@ class EventScriptCard(BaseModel):
     events: list[str]
     # Why the script is disabled (`Script.compile_error`): it doesn't compile anymore after a change of the language.
     compile_error: Optional[str] = None
+    # Whether the script is switched off (#431, `Script.is_switched_off`).
+    is_switched_off: bool = False
+
+    @computed_field
+    @property
+    def dom_id(self) -> str:
+        """A stable HTML id for the script's card (script names may contain characters ids can't)."""
+        return "event-script-" + hashlib.sha256(self.script_name.encode()).hexdigest()[:12]
 
 
 @final

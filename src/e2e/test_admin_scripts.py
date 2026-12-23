@@ -264,3 +264,35 @@ def test_an_event_script_starts_from_a_template(page: Page, data: E2EData) -> No
     expect(page.get_by_role("status").filter(has_text="raid-welcome added.")).to_be_visible()
     (event_script,) = data.database.get_event_scripts()
     assert event_script.event_kinds == ["raid"]
+
+
+def test_a_script_is_switched_off_and_on_from_the_list(page: Page, data: E2EData) -> None:
+    data.database.add_script(command="hello", source_code="PRINT 'hi';", script_json="{}", stores=[])
+    page.goto("/admin/scripts?trigger=command")
+    card = page.get_by_test_id("command-script")
+    switch = card.get_by_role("switch", name="Active: !hello")
+    expect(switch).to_be_checked()
+    expect(card).to_contain_text("On")
+
+    switch.uncheck()
+    expect(page.get_by_role("status").filter(has_text="!hello is switched off.")).to_be_visible()
+    expect(card).to_contain_text("Off: the command answers like an unknown one")
+    expect(switch).not_to_be_checked()
+    # The switch keeps the focus after its card is replaced.
+    expect(switch).to_be_focused()
+    script = data.database.get_script("hello")
+    assert script is not None and script.is_switched_off
+    assert_accessible(page)
+
+    # The editor says so; the test there still works.
+    page.get_by_role("link", name="Edit !hello").click()
+    expect(page.get_by_test_id("script-switched-off")).to_contain_text("This script is switched off")
+    page.go_back()
+
+    page.reload()
+    expect(switch).not_to_be_checked()
+    switch.check()
+    expect(page.get_by_role("status").filter(has_text="!hello is switched on.")).to_be_visible()
+    expect(switch).to_be_checked()
+    script = data.database.get_script("hello")
+    assert script is not None and not script.is_switched_off

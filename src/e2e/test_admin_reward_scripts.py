@@ -230,3 +230,31 @@ def test_tts_can_be_turned_off_and_on(page: Page, data: E2EData, e2e_state: E2EA
     expect(page.get_by_role("status").filter(has_text="TTS is on.")).to_be_visible()
     expect(card).to_contain_text("Visible")
     assert not e2e_state.twitch_rewards.rewards[reward_id].is_paused
+
+
+def test_switching_a_reward_script_off_hides_the_reward(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    _connect_channel(page)
+    page.goto("/admin/reward-scripts")
+    sheet = _new_reward(page)
+    sheet.get_by_label("Title").fill("Hydrate!")
+    sheet.get_by_label("Cost (channel points)").fill("100")
+    sheet.get_by_label("Script", exact=True).fill(_SCRIPT)
+    sheet.get_by_role("button", name="Add reward").click()
+    expect(page.get_by_role("heading", name="Edit “Hydrate!”")).to_be_visible()
+    (reward_id,) = e2e_state.twitch_rewards.rewards
+    e2e_state.twitch_rewards.change_on_twitch(reward_id, is_enabled=True)
+    page.goto("/admin/reward-scripts")
+    card = page.get_by_test_id("reward-script")
+    expect(card).to_contain_text("Visible")
+
+    card.get_by_role("switch", name="Active: Hydrate!").uncheck()
+    expect(page.get_by_role("status").filter(has_text="Its reward is hidden on Twitch.")).to_be_visible()
+    expect(card).to_contain_text("Off: the reward is hidden on Twitch")
+    expect(card).to_contain_text("Hidden")
+    assert not e2e_state.twitch_rewards.rewards[reward_id].is_enabled
+    assert_accessible(page)
+
+    card.get_by_role("switch", name="Active: Hydrate!").check()
+    expect(page.get_by_role("status").filter(has_text="“Hydrate!” is switched on.")).to_be_visible()
+    expect(card).to_contain_text("Visible")
+    assert e2e_state.twitch_rewards.rewards[reward_id].is_enabled

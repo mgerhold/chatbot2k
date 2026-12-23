@@ -138,6 +138,11 @@ class Script(SQLModel, table=True):
     # (see `chatbot2k.script_versions`). Its triggers don't fire and other scripts can't call it. `None` while it
     # compiles; saving the script with code that compiles clears it.
     compile_error: Optional[str] = None
+    # Whether the broadcaster switched the script off (#431), from the list on the Scripts page: its triggers don't fire
+    # (its chat commands answer like unknown ones, its reward is hidden on Twitch, it doesn't run for events) and other
+    # scripts can't call it. Test runs in its editor still work, and its stores keep their values. Independent of
+    # `compile_error` (broken, not switched off by the broadcaster).
+    is_switched_off: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
     # Where the stacks of the block editor are and which blocks are collapsed (#436, JSON, see
     # `chatbot2k.visual_scripts.layout`): only for the code it was saved with. `None`: one stack.
     blocks_layout: Optional[str] = None
@@ -243,6 +248,9 @@ class RewardTrigger(SQLModel, table=True):
     # Whether the bot paused the reward because TTS was turned off (`!tts off`), so it resumes the reward when TTS is
     # turned on again. Rewards the broadcaster paused stay paused.
     is_paused_for_tts: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+    # Whether the bot hid the reward on Twitch because its script was switched off (#431, `Script.is_switched_off`), so
+    # it shows the reward again when the script is switched on. Rewards that were hidden before stay hidden.
+    is_hidden_while_off: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
 
 
 @final
@@ -273,10 +281,13 @@ class RewardScript:
     remove_links: bool = True
     remove_noise: bool = True
     is_paused_for_tts: bool = False
+    is_hidden_while_off: bool = False
     # The name of the script (`Script.name`). Empty: the name of a new reward script (`reward_script_name`).
     script_name: str = ""
     # Why the script is disabled (`Script.compile_error`), `None` while it compiles. Not saved from here.
     compile_error: Optional[str] = None
+    # Whether the script is switched off (`Script.is_switched_off`). Not saved from here.
+    is_switched_off: bool = False
 
     def __post_init__(self) -> None:
         if not self.script_name:

@@ -3,7 +3,7 @@
 {% from "components/badges.html" import pill %}
 {#- Content of the replay dialog of the Event Log page (#replay-dialog-panel, #343): asks before an event's scripts run
     again, since they have real effects. Expects `message_id`, `description`, `kind_label` and `script_names` (the
-    scripts that react to the event's kind now). -#}
+    scripts that react to the event's kind now and are switched on). -#}
 {%- set action = request.app.url_path_for("admin_event_log_replay") -%}
 <div class="dialog-handle" aria-hidden="true"></div>
 <div class="dialog-header">
@@ -24,7 +24,7 @@
         <p class="text-small text-fg-secondary">The runs show up with the event, below the earlier ones.</p>
         {%- else %}
         {%- call alert("No event script reacts to this kind of event", tone="info") %}
-        <p>Add one for “{{ kind_label }}” on the <a class="link" href="{{ request.app.url_path_for('admin_scripts') }}?trigger=event">Scripts</a>
+        <p>Add one for “{{ kind_label }}”, or switch one on, on the <a class="link" href="{{ request.app.url_path_for('admin_scripts') }}?trigger=event">Scripts</a>
             page to replay this event.</p>
         {%- endcall %}
         {%- endif %}

@@ -1,7 +1,16 @@
 {% from "components/feedback.html" import alert %}
-{#- In a script editor: why the script is disabled (`compile_error`, see `chatbot2k.script_versions`), if it is. -#}
+{#- In a script editor: why the script is disabled (`compile_error`, see `chatbot2k.script_versions`), if it is, and
+    whether the broadcaster switched it off (`is_switched_off`, #431). -#}
 {%- if compile_error is defined and compile_error %}
 <div data-testid="script-compile-error">{{ alert("This script is disabled",
     "It doesn't compile anymore after a change of the scripting language, so its triggers don't fire and other scripts "
     ~ "can't call it: " ~ compile_error ~ " Saving it with code that compiles enables it again.", tone="danger") }}</div>
+{%- endif %}
+{%- if is_switched_off is defined and is_switched_off %}
+<div data-testid="script-switched-off">
+    {%- call alert("This script is switched off", tone="warning") %}
+    Its triggers don't fire and other scripts can't call it. The test below still works. Switch it on in the list on
+    the <a class="link" href="{{ request.app.url_path_for('admin_scripts') }}">Scripts</a> page.
+    {%- endcall %}
+</div>
 {%- endif %}

@@ -1,0 +1,100 @@
+{% from "components/lists.html" import record %}
+{% from "components/badges.html" import pill, command_chip %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import switch %}
+{#- The record cards of the scripts on the Scripts page: chat commands, Twitch events (#340) and rewards. Each card links
+    to its editor page and has the script's on/off switch (#431). A switched-off script's card is dimmed (the page's background, its name in the secondary color) and shows "Off".
+    `oob`: the card replaces its old version out of band (after switching the script off or on). Import "with
+    context" (the cards use `request`). -#}
+
+{#- The on/off switch of a script (#431). `label`: the script as the card names it; `off_status`: what being off means
+    for this kind of script. -#}
+{% macro _switch(card_id, script_name, label, is_switched_off, off_status) -%}
+<form class="border-t border-divider pt-1" hx-post="{{ request.app.url_path_for('switch_script') }}" hx-trigger="change"
+      hx-swap="none">
+    <input type="hidden" name="name" value="{{ script_name }}">
+    {{ switch("is_on", "Active", checked=not is_switched_off, id=card_id ~ "-switch",
+              status=(off_status if is_switched_off else "On"),
+              attrs={"aria-label": "Active: " ~ label, "data-testid": "script-switch"}) }}
+</form>
+{%- endmacro %}
+
+{% macro command_script_card(script, oob=False) -%}
+{% call record(request.app.url_path_for("command_script_editor") ~ "?name=" ~ (script.script_name | urlencode),
+               "Edit " ~ script.commands[0], search=script.commands | join(" "), testid="command-script", edit_page=True,
+               id=script.dom_id, class=("bg-background" if script.is_switched_off else ""),
+               attrs=({"hx-swap-oob": "outerHTML"} if oob else {})) %}
+<div class="flex flex-col gap-2">
+    <div class="flex min-w-0 flex-wrap gap-1">{% for command in script.commands %}{{ command_chip(command) }}{% endfor %}</div>
+    <div class="flex flex-wrap gap-2">
+        {%- if script.is_switched_off %}{{ pill("Off") }}{% endif %}
+        {%- if script.permission_badge %}{{ pill(script.permission_badge, tone=("info" if script.permission_badge == "Mods" else "warning")) }}{% endif %}
+        {%- if not script.is_code_public %}{{ pill("Code hidden") }}{% endif %}
+        {%- if script.is_from_url %}{{ pill("From a URL") }}{% endif %}
+        {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
+    </div>
+    {{ _switch(script.dom_id, script.script_name, script.commands[0], script.is_switched_off,
+               "Off: the command answers like an unknown one") }}
+</div>
+{% endcall %}
+{%- endmacro %}
+
+{% macro event_script_card(script, oob=False) -%}
+{% call record(request.app.url_path_for("event_script_editor") ~ "?name=" ~ (script.script_name | urlencode),
+               "Edit " ~ script.script_name, search=script.script_name ~ " " ~ (script.events | join(" ")),
+               testid="event-script", edit_page=True, id=script.dom_id,
+               class=("bg-background" if script.is_switched_off else ""),
+               attrs=({"hx-swap-oob": "outerHTML"} if oob else {})) %}
+<div class="flex flex-col gap-2">
+    <span class="font-mono font-medium break-words{% if script.is_switched_off %} text-fg-secondary{% endif %}">{{ script.script_name }}</span>
+    <div class="flex flex-wrap gap-2">
+        {%- if script.is_switched_off %}{{ pill("Off") }}{% endif %}
+        {%- for event in script.events %}{{ pill(event, tone="info") }}{% endfor %}
+        {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}</div>
+    {{ _switch(script.dom_id, script.script_name, script.script_name, script.is_switched_off,
+               "Off: it doesn't run for events") }}
+</div>
+{% endcall %}
+{%- endmacro %}
+
+{% macro reward_script_card(reward, oob=False) -%}
+{% call record(request.app.url_path_for("reward_script_editor", reward_script_id=reward.id), "Edit " ~ reward.title,
+               search=reward.title, testid="reward-script", edit_page=True, id=reward.dom_id,
+               class=("bg-background" if reward.is_switched_off else ""),
+               attrs=({"hx-swap-oob": "outerHTML"} if oob else {})) %}
+<div class="flex flex-col gap-2" data-sync="{{ reward.sync }}">
+    <p class="flex min-w-0 items-center gap-2{% if reward.is_switched_off %} text-fg-secondary{% endif %}">
+        <span class="size-3 flex-none rounded-full" style="background-color: {{ reward.background_color }}" aria-hidden="true"></span>
+        <span class="truncate font-medium">{{ reward.title }}</span>
+    </p>
+    <div class="flex flex-wrap gap-2">
+        {%- if reward.is_switched_off %}{{ pill("Off") }}{% endif %}
+        {{ pill(reward.cost ~ " points") }}
+        {%- if reward.visibility == "visible" %}{{ pill("Visible", tone="success") }}
+        {%- elif reward.visibility == "paused" and reward.is_paused_for_tts %}{{ pill("Paused while TTS is off", tone="warning") }}
+        {%- elif reward.visibility == "paused" %}{{ pill("Paused", tone="warning") }}
+        {%- else %}{{ pill("Hidden") }}{% endif %}
+        {%- if reward.is_tts %}{{ pill("Reads texts out", icon_name="volume") }}{% endif %}
+        {%- if reward.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
+        {%- if reward.sync == "changed_on_twitch" %}{{ pill("Changed on Twitch", tone="warning", icon_name="alert") }}
+        {%- elif reward.sync == "missing_on_twitch" %}{{ pill("Missing on Twitch", tone="danger", icon_name="alert") }}
+        {%- endif %}
+    </div>
+    {%- if reward.sync == "changed_on_twitch" %}
+    <p class="text-small text-fg-secondary">Changed in the Twitch dashboard: {{ reward.differences | join(", ") }}.</p>
+    <div class="flex flex-wrap gap-2">
+        {{ button("Use Twitch's settings", attrs={"hx-post": request.app.url_path_for("use_twitch_reward_settings", reward_script_id=reward.id),
+                                                  "hx-swap": "none"}) }}
+        {{ button("Apply the bot's settings", attrs={"hx-post": request.app.url_path_for("apply_reward_script_settings", reward_script_id=reward.id),
+                                                     "hx-swap": "none"}) }}
+    </div>
+    {%- elif reward.sync == "missing_on_twitch" %}
+    <p class="text-small text-fg-secondary">The reward was deleted on Twitch.</p>
+    <div>{{ button("Recreate on Twitch", attrs={"hx-post": request.app.url_path_for("apply_reward_script_settings", reward_script_id=reward.id),
+                                                "hx-swap": "none"}) }}</div>
+    {%- endif %}
+    {{ _switch(reward.dom_id, reward.script_name, reward.title, reward.is_switched_off,
+               "Off: the reward is hidden on Twitch") }}
+</div>
+{% endcall %}
+{%- endmacro %}

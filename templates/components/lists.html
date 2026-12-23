@@ -34,13 +34,15 @@
 {#- Record card (Figma "Admin record, sheet & dialog", pattern "Read-only"): the record's name and details, and an
     edit button that loads the edit sheet into `editor` (see `record_editor` in overlays.html). Searchable with
     frontend/components/library.js (`search`). `edit_page`: the edit button is a link to the record's editor page
-    instead (e.g. the event script editor, #436).
+    instead (e.g. the event script editor, #436). `class` and `attrs`: more classes and attributes of the card.
 
     Usage:
         {% call record(edit_url, "Edit {DISCORD_LINK}", search="discord_link https://…") %}…{% endcall %}
 -#}
-{% macro record(edit_url, edit_label, search="", editor="record-editor", id=None, testid="record", edit_page=False) -%}
-<article class="record"{% if id %} id="{{ id }}"{% endif %} data-library-item data-search="{{ search | lower }}" data-testid="{{ testid }}">
+{% macro record(edit_url, edit_label, search="", editor="record-editor", id=None, testid="record", edit_page=False,
+                class="", attrs={}) -%}
+<article class="record{% if class %} {{ class }}{% endif %}"{% if id %} id="{{ id }}"{% endif %} data-library-item data-search="{{ search | lower }}" data-testid="{{ testid }}"
+         {%- if attrs %} {{ attrs | xmlattr }}{% endif %}>
     <div class="min-w-0 flex-1">{{ caller() }}</div>
     {%- if edit_page %}
     <a class="btn btn-icon btn-icon-only flex-none" href="{{ edit_url }}">

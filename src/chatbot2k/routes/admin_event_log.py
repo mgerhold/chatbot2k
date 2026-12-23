@@ -34,6 +34,7 @@ from chatbot2k.event_log import describe
 from chatbot2k.event_log import kind_label
 from chatbot2k.event_scripts import EventScriptHandler
 from chatbot2k.event_scripts import ReplayError
+from chatbot2k.event_scripts import active_event_scripts
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminEventLogContext
 from chatbot2k.types.template_contexts import CommonContext
@@ -183,7 +184,7 @@ async def admin_event_log_replay_dialog(
             "description": describe(record),
             "kind_label": kind_label(record.kind),
             "script_names": [
-                event_script.script.name for event_script in app_state.database.get_event_scripts(record.kind)
+                event_script.script.name for event_script in active_event_scripts(app_state.database, record.kind)
             ],
         },
     )

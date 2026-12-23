@@ -1,19 +1,7 @@
-{% from "components/lists.html" import record %}
-{% from "components/badges.html" import pill, command_chip %}
+{% from "admin/partials/script_cards.html" import command_script_card with context %}
 {#- The scripts with chat command triggers as record cards; each links to its editor page. -#}
 <div id="command-script-list" class="grid gap-3 lg:grid-cols-2" data-library-items>
     {%- for script in command_scripts %}
-    {% call record(request.app.url_path_for("command_script_editor") ~ "?name=" ~ (script.script_name | urlencode),
-                   "Edit " ~ script.commands[0], search=script.commands | join(" "), testid="command-script", edit_page=True) %}
-    <div class="flex flex-col gap-2">
-        <div class="flex min-w-0 flex-wrap gap-1">{% for command in script.commands %}{{ command_chip(command) }}{% endfor %}</div>
-        <div class="flex flex-wrap gap-2">
-            {%- if script.permission_badge %}{{ pill(script.permission_badge, tone=("info" if script.permission_badge == "Mods" else "warning")) }}{% endif %}
-            {%- if not script.is_code_public %}{{ pill("Code hidden") }}{% endif %}
-            {%- if script.is_from_url %}{{ pill("From a URL") }}{% endif %}
-            {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
-        </div>
-    </div>
-    {% endcall %}
+    {{ command_script_card(script) }}
     {%- endfor %}
 </div>

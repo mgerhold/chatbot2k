@@ -50,6 +50,7 @@ from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.moderation.twitch_moderation import LiveTwitchModerationApi
 from chatbot2k.moderation.twitch_moderation import TwitchModerationApi
+from chatbot2k.script_switch import switched_off_message
 from chatbot2k.script_versions import disabled_message
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import LiveEffects
@@ -85,6 +86,7 @@ REASON_BLOCKED: Final = "Your text contains a blocked term."
 REASON_REFUSED: Final = "A moderator didn't allow your text."
 REASON_NOT_REVIEWED: Final = "No moderator could check your text in time."
 REASON_TTS_OFF: Final = "TTS was turned off."
+REASON_SWITCHED_OFF: Final = "The reward is switched off."
 # Why moderators are asked when the script asks them (`moderator_review`).
 REVIEW_REASON_SCRIPT: Final = "The reward script asked a moderator."
 
@@ -279,6 +281,19 @@ class RedemptionHandler:
         self, reward_script: RewardScript, redemption: Redemption, record: RewardRedemption, *, resumed: bool
     ) -> None:
         try:
+            if self._is_switched_off(reward_script):
+                # Its script is switched off (#431), so the reward should be hidden on Twitch (e.g. the broadcaster
+                # showed it again in the Twitch dashboard).
+                if record.status == RedemptionStatus.HELD:
+                    record.review_decision = ReviewDecision.WITHDRAWN
+                    record.review_deadline = None
+                await self._finish(
+                    record,
+                    fulfill=False,
+                    reason=REASON_SWITCHED_OFF,
+                    error=switched_off_message(reward_script.script_name),
+                )
+                return
             if not self._tts_enabled() and is_tts_reward(reward_script):
                 # E.g. Twitch didn't pause the reward: nothing would be read out anyway, and moderators don't need to
                 # check the text (also not one that waited for them before the bot restarted).
@@ -364,6 +379,13 @@ class RedemptionHandler:
             message: Final = disabled_message(reward_script.script_name, reward_script.compile_error)
             logger.warning(f"The reward script of “{reward_script.title}” didn't run: {message}")
             await self._finish(record, fulfill=False, reason=REASON_FAILED, error=message)
+            return
+
+        if self._is_switched_off(reward_script):
+            # Switched off while the redemption was waiting for a moderator.
+            await self._finish(
+                record, fulfill=False, reason=REASON_SWITCHED_OFF, error=switched_off_message(reward_script.script_name)
+            )
             return
 
         async def request_review(text: str) -> ReviewDecision:
@@ -489,6 +511,12 @@ class RedemptionHandler:
             await self._send_chat_message(message)
         except Exception:
             logger.exception("Telling the chat about a refunded redemption failed.")
+
+    def _is_switched_off(self, reward_script: RewardScript) -> bool:
+        """Whether the reward's script is switched off now (#431; it may have been switched since the redemption came
+        in)."""
+        script: Final = self._database.get_script(reward_script.script_name)
+        return reward_script.is_switched_off if script is None else script.is_switched_off
 
     def _reward_script(self, twitch_reward_id: str) -> Optional[RewardScript]:
         return next(

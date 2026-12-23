@@ -2,7 +2,8 @@
 command, and /admin/reward-scripts for the rewards alone). Scripts with a chat command trigger and scripts with Twitch
 event triggers (#340) are added, edited and deleted here (command scripts are also tested here); reward triggers have
 their own editor (`chatbot2k.routes.admin_reward_scripts`). Event scripts are edited on a page of their own (#436):
-/admin/scripts/event/new and /admin/scripts/event/edit?name=…; command scripts still in a sheet over the list.
+/admin/scripts/event/new and /admin/scripts/event/edit?name=…; command scripts still in a sheet over the list. Every
+script is switched off and on here (#431).
 
 Included in the admin router, so only the broadcaster can open it.
 """
@@ -24,8 +25,10 @@ from starlette.templating import Jinja2Templates
 
 from chatbot2k import command_scripts
 from chatbot2k import event_script_editing
+from chatbot2k import script_switch
 from chatbot2k.app_state import AppState
 from chatbot2k.channel_rewards import MAX_CUSTOM_REWARDS
+from chatbot2k.channel_rewards import TwitchRewardsApi
 from chatbot2k.command_handlers.script_command_handler import permission_level_of
 from chatbot2k.command_scripts import MAX_COMMAND_LENGTH
 from chatbot2k.command_scripts import CommandScriptError
@@ -56,6 +59,7 @@ from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.routes.admin_event_log import BOT_NOT_RUNNING
 from chatbot2k.routes.admin_event_log import get_event_script_handler
 from chatbot2k.routes.admin_reward_scripts import get_reward_script_service
+from chatbot2k.routes.admin_reward_scripts import get_rewards_api
 from chatbot2k.routes.admin_reward_scripts import is_channel_connected
 from chatbot2k.routes.admin_reward_scripts import redemption_cards
 from chatbot2k.routes.admin_reward_scripts import reward_cards
@@ -76,7 +80,12 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import EventScriptCard
 from chatbot2k.types.template_contexts import EventScriptTemplateCard
 from chatbot2k.types.template_contexts import ScriptFilterTab
+from chatbot2k.utils.htmx import HX_RESWAP_HEADER
+from chatbot2k.utils.htmx import Toast
+from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import htmx_error_response
 from chatbot2k.utils.htmx import is_htmx_request
+from chatbot2k.utils.htmx import trigger_toast
 
 router: Final = APIRouter()
 
@@ -118,6 +127,7 @@ def command_script_cards(app_state: AppState) -> list[CommandScriptCard]:
             is_code_public=script.is_code_public,
             is_from_url=script.source_code.strip().startswith(("http://", "https://")),
             compile_error=script.compile_error,
+            is_switched_off=script.is_switched_off,
         )
         for name, script in scripts.items()
     ]
@@ -132,6 +142,7 @@ def event_script_cards(app_state: AppState) -> list[EventScriptCard]:
             script_name=event_script.script.name,
             events=[kind_label(kind) for kind in sorted(event_script.event_kinds, key=lambda kind: order.get(kind, 0))],
             compile_error=event_script.script.compile_error,
+            is_switched_off=event_script.script.is_switched_off,
         )
         for event_script in app_state.database.get_event_scripts()
     ]
@@ -237,12 +248,14 @@ def _command_editor_context(
     form: CommandScriptForm,
     errors: Optional[dict[str, str]] = None,
     compile_error: Optional[str] = None,
+    is_switched_off: bool = False,
 ) -> dict[str, object]:
     return {
         "script_name": script_name,
         "form": form,
         "errors": errors or {},
         "compile_error": compile_error,
+        "is_switched_off": is_switched_off,
         "max_command_length": MAX_COMMAND_LENGTH,
     }
 
@@ -331,7 +344,10 @@ async def command_script_editor(
         page_title=f"Edit !{command}",
         editor_template=_COMMAND_EDITOR_TEMPLATE,
         editor_context=_command_editor_context(
-            script_name=name, form=CommandScriptForm.of(script, command), compile_error=script.compile_error
+            script_name=name,
+            form=CommandScriptForm.of(script, command),
+            compile_error=script.compile_error,
+            is_switched_off=script.is_switched_off,
         ),
         blocks_layout=script.blocks_layout,
     )
@@ -456,12 +472,14 @@ def _event_editor_context(
     form: EventScriptForm,
     errors: Optional[dict[str, str]] = None,
     compile_error: Optional[str] = None,
+    is_switched_off: bool = False,
 ) -> dict[str, object]:
     return {
         "script_name": script_name,
         "form": form,
         "errors": errors or {},
         "compile_error": compile_error,
+        "is_switched_off": is_switched_off,
         "event_kinds": event_kind_choices(),
         "max_name_length": MAX_NAME_LENGTH,
         "test_modes": _TEST_MODES,
@@ -481,10 +499,12 @@ def _event_editor_page(
     script_name: Optional[str],
     form: EventScriptForm,
     compile_error: Optional[str] = None,
+    is_switched_off: bool = False,
     blocks_layout: Optional[str] = None,
 ) -> Response:
     """The page of the event script editor (#436): adding (`script_name=None`) or editing.
-    `compile_error`: why the script is disabled (`Script.compile_error`)."""
+    `compile_error`: why the script is disabled (`Script.compile_error`); `is_switched_off`: whether the broadcaster
+    switched it off (`Script.is_switched_off`)."""
     return script_editor_page(
         request,
         templates,
@@ -492,7 +512,9 @@ def _event_editor_page(
         app_state,
         page_title=f"Edit {script_name}" if script_name is not None else "Add event script",
         editor_template=_EVENT_EDITOR_TEMPLATE,
-        editor_context=_event_editor_context(script_name=script_name, form=form, compile_error=compile_error),
+        editor_context=_event_editor_context(
+            script_name=script_name, form=form, compile_error=compile_error, is_switched_off=is_switched_off
+        ),
         blocks_layout=blocks_layout,
     )
 
@@ -608,6 +630,7 @@ async def event_script_editor(
         script_name=name,
         form=EventScriptForm.of(script, kinds),
         compile_error=script.compile_error,
+        is_switched_off=script.is_switched_off,
         blocks_layout=script.blocks_layout,
     )
 
@@ -752,3 +775,63 @@ async def test_event_script(
     if outcome and isinstance(outcome[0], str):
         return result(errors=[str(message) for message in outcome])
     return result(timeline=list(outcome))
+
+
+@router.post("/scripts/switch", name="switch_script")
+async def switch_script(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    rewards_api: Annotated[TwitchRewardsApi, Depends(get_rewards_api)],
+    service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
+    name: _Text = "",
+    is_on: _Checkbox = None,
+) -> Response:
+    """Switches the script off or on (#431, the switch of its card), and hides or shows its reward on Twitch. Answers
+    with the script's cards (out of band) and a toast."""
+    is_switched_off: Final = is_on is None
+    try:
+        result: Final = await script_switch.set_switched_off(app_state, name, is_switched_off, rewards_api)
+    except KeyError:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=404, detail="The script doesn't exist anymore.") from None
+        return htmx_error_response("The script doesn't exist anymore. Reload the page.", status_code=404)
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_scripts"), status_code=303)
+    command_card: Final = next((card for card in command_script_cards(app_state) if card.script_name == name), None)
+    event_card: Final = next((card for card in event_script_cards(app_state) if card.script_name == name), None)
+    reward_script_cards: Final = (
+        [card for card in reward_cards(await service.overview()) if card.script_name == name]
+        if any(trigger.kind == TriggerKind.REWARD for trigger in app_state.database.get_script_triggers(name))
+        else []
+    )
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/script_switch_cards.html",
+        context={
+            "command_card": command_card,
+            "event_card": event_card,
+            "reward_cards": reward_script_cards,
+        },
+    )
+    response.headers[HX_RESWAP_HEADER] = "none"
+    label: Final = (
+        f"“{reward_script_cards[0].title}”"
+        if reward_script_cards
+        else command_card.commands[0]
+        if command_card is not None
+        else name
+    )
+    state: Final = "off" if is_switched_off else "on"
+    if result.twitch_error is not None:
+        return trigger_toast(
+            response,
+            Toast(
+                kind=ToastKind.WARNING,
+                title=f"{label} is switched {state}, but Twitch didn't {'hide' if is_switched_off else 'show'} "
+                + "the reward",
+                message=result.twitch_error,
+            ),
+        )
+    hidden: Final = " Its reward is hidden on Twitch." if is_switched_off and reward_script_cards else ""
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"{label} is switched {state}.{hidden}"))
