@@ -27,6 +27,7 @@ import { setNotificationCounts } from "./components/notification-counts.js";
 import { initNotificationsContent } from "./components/notifications.js";
 import { initPlacementEditorContent } from "./components/placement-editor.js";
 import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
+import { initSecretToggles } from "./components/secret-field.js";
 import { initSettingsFormContent, initSettingsForms } from "./components/settings-form.js";
 import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
 import { showInitialToasts, showToast, showToastAfterRedirect } from "./components/toast.js";
@@ -58,6 +59,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initDialogs();
     initNavGroups();
     initConfirmTexts();
+    initSecretToggles();
     initCopyButtons();
     initClipPlayers();
     initFileInputs();

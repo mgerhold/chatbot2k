@@ -16,6 +16,9 @@ from e2e.helpers import assert_accessible
 from e2e.helpers import silent_wav
 from e2e.server import E2EAppState
 
+# The overlay URL as the Stage page shows it until "Reveal" is pressed (#430).
+_MASKED_URL: Final = "http://localhost/overlay?key=" + "\u2022" * 12
+
 
 def _wait_until(condition: Callable[[], bool], message: str) -> None:
     deadline: Final = time.monotonic() + 5
@@ -61,9 +64,7 @@ def test_the_stage_page_manages_the_layers_and_the_overlay_follows(page: Page, e
     status: Final = page.get_by_test_id("stage-status")
     expect(status).to_contain_text("1 overlay connected")
     expect(status).to_contain_text("Renders with")
-    expect(page.get_by_test_id("overlay-url")).to_have_value(
-        f"http://localhost/overlay?key={get_overlay_key(e2e_state.database)}"
-    )
+    expect(page.get_by_test_id("overlay-url")).to_have_value(_MASKED_URL)
 
     for name in ("Alerts", "Background"):
         page.get_by_label("New layer").fill(name)
@@ -292,7 +293,10 @@ def test_a_new_key_locks_out_the_old_url(
     page.get_by_role("dialog").get_by_role("button", name="Generate new key").click()
 
     new_key: Final = get_overlay_key(e2e_state.database)
-    expect(page.get_by_test_id("overlay-url")).to_have_value(f"http://localhost/overlay?key={new_key}")
+    url_field: Final = page.get_by_test_id("overlay-url")
+    expect(url_field).to_have_attribute("data-secret-value", f"http://localhost/overlay?key={new_key}")
+    # The new URL is masked, too (#430).
+    expect(url_field).to_have_value(_MASKED_URL)
     assert old_url != e2e_state.overlay_url()
     assert page.request.get(old_url).status == 403
     assert page.request.get(e2e_state.overlay_url()).status == 200
@@ -351,3 +355,44 @@ def test_an_element_on_a_hidden_layer_is_hidden(page: Page, e2e_state: E2EAppSta
 
     page.get_by_test_id("stage-layer").get_by_test_id("layer-visibility").click()
     overlay.wait_for_function("window.overlayStage.elements()[0].visible === false", polling=100, timeout=5000)
+
+
+def test_the_overlay_url_is_masked_until_revealed_and_copy_works_while_masked(
+    page: Page, e2e_state: E2EAppState
+) -> None:
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    key: Final = get_overlay_key(e2e_state.database)
+    full_url: Final = f"http://localhost/overlay?key={key}"
+    page.goto("/admin/stage")
+    url_field: Final = page.get_by_test_id("overlay-url")
+    toggle: Final = page.get_by_test_id("reveal-overlay-url")
+    copy_button: Final = page.get_by_test_id("copy-overlay-url")
+    url_field.scroll_into_view_if_needed()
+
+    # Masked by default: the key isn't in the page's visible text, nor in the field (its value isn't part of the text).
+    expect(url_field).to_have_value(_MASKED_URL)
+    expect(toggle).to_have_accessible_name("Reveal")
+    # Compared as booleans, so a failure doesn't print the key.
+    assert (key in page.locator("body").inner_text()) is False
+    boxes_before: Final = [url_field.bounding_box(), toggle.bounding_box(), copy_button.bounding_box()]
+
+    # Copy copies the full URL without revealing it.
+    copy_button.click()
+    expect(page.get_by_text("Copied.")).to_be_visible()
+    assert (page.evaluate("navigator.clipboard.readText()") == full_url) is True
+    expect(url_field).to_have_value(_MASKED_URL)
+
+    # Reveal shows it, Hide masks it again; nothing moves.
+    toggle.click()
+    assert (url_field.input_value() == full_url) is True
+    expect(toggle).to_have_accessible_name("Hide")
+    assert [url_field.bounding_box(), toggle.bounding_box(), copy_button.bounding_box()] == boxes_before
+    toggle.click()
+    expect(url_field).to_have_value(_MASKED_URL)
+    expect(toggle).to_have_accessible_name("Reveal")
+    assert [url_field.bounding_box(), toggle.bounding_box(), copy_button.bounding_box()] == boxes_before
+
+    # A reload masks it again.
+    toggle.click()
+    page.reload()
+    expect(page.get_by_test_id("overlay-url")).to_have_value(_MASKED_URL)

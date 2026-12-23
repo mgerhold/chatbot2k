@@ -86,6 +86,15 @@ def overlay_path(app_state: AppState, *, preview: bool = False) -> str:
     return path + "&preview=1" if preview else path
 
 
+# Shown instead of the key until "Reveal" is pressed (#430): its length doesn't depend on the key's.
+_MASKED_KEY: Final = "\u2022" * 12
+
+
+def masked_overlay_url(app_state: AppState) -> str:
+    """The overlay's full URL with its key masked, as the Stage page shows it by default (#430)."""
+    return f"{get_public_base_url(app_state.config)}/overlay?{OVERLAY_KEY_PARAMETER}={_MASKED_KEY}"
+
+
 def layer_rows(state: StageLayersState) -> list[StageLayerRow]:
     """The layers as the page lists them: the top layer first."""
     count: Final = len(state.layers)
@@ -175,6 +184,7 @@ async def admin_stage(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.STAGE,
         overlay_url=get_public_base_url(app_state.config) + overlay_path(app_state),
+        masked_overlay_url=masked_overlay_url(app_state),
         preview_url=overlay_path(app_state, preview=True),
         overlay_status=_status(app_state),
         layers=layer_rows(state),
@@ -405,6 +415,7 @@ async def rotate_stage_overlay_key(
         name="admin/partials/stage_overlay_url.html",
         context={
             "overlay_url": get_public_base_url(app_state.config) + overlay_path(app_state),
+            "masked_overlay_url": masked_overlay_url(app_state),
             "preview_url": overlay_path(app_state, preview=True),
             # The preview needs the new key, too.
             "oob_preview": True,
