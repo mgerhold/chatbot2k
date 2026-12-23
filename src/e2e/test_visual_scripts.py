@@ -370,3 +370,48 @@ def test_every_editor_has_the_blocks_of_its_trigger_and_the_tab_used_last(page: 
     page.reload()
     expect(editor.get_by_role("tab", name="Code")).to_have_attribute("aria-selected", "true")
     expect(editor.get_by_label("Script", exact=True)).to_be_visible()
+
+
+def test_the_blocks_open_where_they_were_left(page: Page, viewport: Viewport, data: E2EData) -> None:
+    if viewport.is_mobile:
+        return
+    page.goto("/admin/scripts/event/new")
+    editor = page.get_by_test_id("event-script-editor")
+    editor.get_by_label("Name").fill("thanks")
+    editor.get_by_label("Follow").check()
+    editor.get_by_label("Script", exact=True).fill("chat.send('first');\nchat.send('second');")
+    editor.get_by_role("tab", name="Blocks").click()
+    canvas = editor.get_by_test_id("blocks-workspace").locator(".blocklyBlockCanvas")
+    top_blocks = canvas.locator(":scope > g.blocklyDraggable")
+    expect(top_blocks).to_have_count(1)
+
+    # The second block becomes a stack of its own (below and to the right: the code stays the same), and the first
+    # one is collapsed.
+    # By the label left of the text "second".
+    box = canvas.get_by_text("second", exact=True).bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] - 60, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 90, box["y"] + 120, steps=10)
+    page.mouse.up()
+    expect(top_blocks).to_have_count(2)
+    canvas.get_by_text("send to chat", exact=True).first.click(button="right")
+    page.get_by_role("menuitem", name="Collapse Block").click()
+    expect(canvas.locator(".blocklyCollapsed")).to_have_count(1)
+
+    editor.get_by_role("button", name="Add event script").click()
+    expect(page.get_by_role("heading", name="Edit thanks")).to_be_visible()
+    script = data.database.get_script("thanks")
+    assert script is not None and script.source_code == "chat.send('first');\nchat.send('second');"
+    assert script.blocks_layout is not None
+    # The script's page opens with the blocks as they were left.
+    expect(editor.get_by_role("tab", name="Blocks")).to_have_attribute("aria-selected", "true")
+    expect(top_blocks).to_have_count(2)
+    expect(canvas.locator(".blocklyCollapsed")).to_have_count(1)
+
+    # Code changed in the Code tab: the blocks open in one stack again.
+    editor.get_by_role("tab", name="Code").click()
+    editor.get_by_label("Script", exact=True).fill("chat.send('first');\nchat.send('third');")
+    editor.get_by_role("tab", name="Blocks").click()
+    expect(top_blocks).to_have_count(1)
+    expect(canvas.locator(".blocklyCollapsed")).to_have_count(0)

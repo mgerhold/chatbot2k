@@ -153,6 +153,11 @@ def _number(value: object) -> float:
     return float(value) if isinstance(value, int | float) else 0.0
 
 
+def is_statement_block(block: object) -> bool:
+    """Whether `block` (as Blockly saves it) is a statement block, which stacks are made of."""
+    return _is_statement(_mapping(block))
+
+
 def _is_statement(block: _Object) -> bool:
     block_type: Final = block.get("type")
     function: Final = FUNCTION_BLOCKS_BY_TYPE.get(block_type) if isinstance(block_type, str) else None

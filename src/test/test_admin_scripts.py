@@ -7,7 +7,9 @@ from collections.abc import Iterator
 from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from typing import Final
+from typing import cast
 from urllib.parse import quote
 
 import pytest
@@ -41,6 +43,7 @@ from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.visual_scripts.code_to_blocks import code_to_blocks
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.html_helpers import find_all_by_test_id
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
@@ -656,3 +659,57 @@ def test_an_event_test_for_stream_offline_shows_what_would_be_posted_to_discord(
     assert response.status_code == 200, response.text
     assert "Would post to Discord #announcements" in response.text
     assert "Thanks for watching!" in response.text
+
+
+def _two_stacks(source_code: str) -> str:
+    """The blocks of a script with two statements as the editor sends them: in two stacks."""
+    workspace: Final = code_to_blocks(source_code)
+    blocks: Final = cast(list[dict[str, Any]], cast(dict[str, Any], workspace["blocks"])["blocks"])
+    second: Final = blocks[0].pop("next")["block"]
+    second["x"], second["y"] = 500, 40
+    blocks.append(second)
+    return json.dumps(workspace)
+
+
+def test_saving_keeps_where_the_blocks_are(client: TestClient, app_state: _AppState) -> None:
+    source: Final = "PRINT 'a';\nPRINT 'b';"
+    _add_command(client, "two", source, blocks_layout=_two_stacks(source))
+
+    script: Final = app_state.database.get_script("two")
+    assert script is not None and script.blocks_layout is not None
+    (editor,) = find_all_by_test_id(client.get("/admin/scripts/command/edit?name=two").text, "blocks-editor")
+    assert editor["data-blocks-layout"] == script.blocks_layout
+    # The blocks open as they were left.
+    opened: Final = client.post(
+        "/admin/scripts/blocks/from-code", data={"source_code": source, "layout": script.blocks_layout}
+    )
+    assert [(block["x"], block["y"]) for block in opened.json()["workspace"]["blocks"]["blocks"]] == [
+        (24, 24),
+        (500, 40),
+    ]
+
+    # Saved without the blocks (they weren't opened): the layout stays.
+    client.post("/admin/scripts/command/update", data={"name": "two", "source_code": source}, headers=_HTMX)
+    unchanged: Final = app_state.database.get_script("two")
+    assert unchanged is not None and unchanged.blocks_layout == script.blocks_layout
+    # Saved with blocks that don't stand for the code: there is no layout anymore.
+    client.post(
+        "/admin/scripts/command/update",
+        data={"name": "two", "source_code": "PRINT 'c';", "blocks_layout": _two_stacks(source)},
+        headers=_HTMX,
+    )
+    changed: Final = app_state.database.get_script("two")
+    assert changed is not None and changed.blocks_layout is None
+
+
+def test_a_form_with_errors_keeps_where_the_blocks_are(client: TestClient) -> None:
+    source: Final = "PRINT 'a';\nPRINT 'b';"
+    response: Final = client.post(
+        "/admin/scripts/event/add",
+        data={"name": "alert", "source_code": source, "blocks_layout": _two_stacks(source)},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 422
+    (editor,) = find_all_by_test_id(response.text, "blocks-editor")
+    assert '"statements":1' in str(editor["data-blocks-layout"])

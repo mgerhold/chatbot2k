@@ -21,7 +21,8 @@
 
     <div class="script-editor-body">
         {{ script_code_editor("command-script", form.source_code, error=errors.get("source"), trigger="command",
-                              help_id="command-script-source-help", view=script_editor_view | default("code")) }}
+                              help_id="command-script-source-help", view=script_editor_view | default("code"),
+                              blocks_layout=blocks_layout | default(none)) }}
 
         <aside class="script-editor-side" aria-label="Script settings and test">
             {%- if editing %}<input type="hidden" name="name" value="{{ script_name }}">{% endif %}

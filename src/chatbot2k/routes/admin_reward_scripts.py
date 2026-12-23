@@ -49,6 +49,8 @@ from chatbot2k.reward_scripts import RewardScriptsOverview
 from chatbot2k.reward_scripts import SaveError
 from chatbot2k.reward_scripts import keep_store_values
 from chatbot2k.reward_scripts import validate_text_checks
+from chatbot2k.routes.script_editor_page import form_blocks_layout
+from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
 from chatbot2k.routes.script_editor_page import saved_and_redirected
 from chatbot2k.routes.script_editor_page import script_editor_page
@@ -239,13 +241,17 @@ def _editor_errors(
     reward_script_id: Optional[str],
     form: RewardScriptForm,
     errors: dict[str, str],
+    blocks_layout: Optional[str],
 ) -> Response:
     """The editor's form again, with the user's input and inline errors (422); swapped into the page (the block
     editor keeps the view it shows)."""
     return templates.TemplateResponse(
         request=request,
         name=_EDITOR_TEMPLATE,
-        context=_editor_context(reward_script_id=reward_script_id, form=form, errors=errors),
+        context={
+            **_editor_context(reward_script_id=reward_script_id, form=form, errors=errors),
+            "blocks_layout": blocks_layout,
+        },
         status_code=422,
     )
 
@@ -336,6 +342,7 @@ async def reward_script_editor(
             form=RewardScriptForm.of(reward_script),
             compile_error=reward_script.compile_error,
         ),
+        blocks_layout=form_blocks_layout(app_state, reward_script.script_name, reward_script.source_code, ""),
     )
 
 
@@ -358,6 +365,7 @@ async def add_reward_script(
     check_terms: _Checkbox = None,
     remove_links: _Checkbox = None,
     remove_noise: _Checkbox = None,
+    blocks_layout: _Text = "",
 ) -> Response:
     """Creates the reward on Twitch (hidden) and saves the reward script, then goes on to its editor page. Problems
     come back in the form (422)."""
@@ -383,7 +391,15 @@ async def add_reward_script(
     except SaveError as e:
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return _editor_errors(request, templates, reward_script_id=None, form=form, errors=e.errors)
+        return _editor_errors(
+            request,
+            templates,
+            reward_script_id=None,
+            form=form,
+            errors=e.errors,
+            blocks_layout=form_blocks_layout(app_state, None, form.source_code, blocks_layout),
+        )
+    save_blocks_layout(app_state, reward_script.script_name, form.source_code, blocks_layout)
     url: Final = request.app.url_path_for("reward_script_editor", reward_script_id=reward_script.id)
     if not is_htmx_request(request):
         return RedirectResponse(url, status_code=303)
@@ -412,8 +428,9 @@ async def update_reward_script(
     check_terms: _Checkbox = None,
     remove_links: _Checkbox = None,
     remove_noise: _Checkbox = None,
+    blocks_layout: _Text = "",
 ) -> Response:
-    _get(app_state, reward_script_id)
+    script_name: Final = _get(app_state, reward_script_id).script_name
     form: Final = _form(
         title,
         cost,
@@ -442,7 +459,9 @@ async def update_reward_script(
             reward_script_id=reward_script_id,
             form=form,
             errors=e.errors,
+            blocks_layout=form_blocks_layout(app_state, script_name, form.source_code, blocks_layout),
         )
+    save_blocks_layout(app_state, script_name, form.source_code, blocks_layout)
     if not is_htmx_request(request):
         return RedirectResponse(
             request.url_for("reward_script_editor", reward_script_id=reward_script_id), status_code=303

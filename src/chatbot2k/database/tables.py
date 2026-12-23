@@ -138,6 +138,9 @@ class Script(SQLModel, table=True):
     # (see `chatbot2k.script_versions`). Its triggers don't fire and other scripts can't call it. `None` while it
     # compiles; saving the script with code that compiles clears it.
     compile_error: Optional[str] = None
+    # Where the stacks of the block editor are and which blocks are collapsed (#436, JSON, see
+    # `chatbot2k.visual_scripts.layout`): only for the code it was saved with. `None`: one stack.
+    blocks_layout: Optional[str] = None
 
     stores: list["ScriptStore"] = Relationship(
         back_populates="script",

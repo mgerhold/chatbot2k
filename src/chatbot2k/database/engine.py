@@ -666,6 +666,16 @@ class Database:
             s.add(script_object)
             s.commit()
 
+    def set_script_blocks_layout(self, name: str, blocks_layout: Optional[str]) -> None:
+        """Saves the layout of the script's blocks (`Script.blocks_layout`). Raises `KeyError`."""
+        with self._session() as s:
+            script_object: Final = s.get(Script, name)
+            if script_object is None:
+                raise KeyError(f"Script '{name}' not found")
+            script_object.blocks_layout = blocks_layout
+            s.add(script_object)
+            s.commit()
+
     def get_scripts(self) -> list[Script]:
         """All scripts, by name."""
         with self._session() as s:

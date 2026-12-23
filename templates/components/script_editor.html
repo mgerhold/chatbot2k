@@ -28,9 +28,12 @@
     same editor surface, so switching them moves nothing.
     `id_prefix`: the ids of the parts (the code field is `<id_prefix>-source`). `trigger`: the kind of the script's
     trigger ("event", "command", "reward"); the toolbox only offers the functions it may call. `help_id`: the id of
-    the help text of the code. `view`: the tab to open with ("blocks" or "code"), the one the user used last. -#}
-{% macro script_code_editor(id_prefix, source_code, error=None, trigger="event", help_id=None, view="code") -%}
+    the help text of the code. `view`: the tab to open with ("blocks" or "code"), the one the user used last.
+    `blocks_layout`: where the blocks were left (`Script.blocks_layout`); saving sends the blocks as `blocks_layout`. -#}
+{% macro script_code_editor(id_prefix, source_code, error=None, trigger="event", help_id=None, view="code",
+                            blocks_layout=None) -%}
 <div class="script-editor-main" data-blocks-editor data-view="code" data-initial-view="{{ view }}"
+     data-blocks-layout="{{ blocks_layout or '' }}"
      data-source="{{ id_prefix }}-source"
      data-bundle-url="{{ asset_url('js/blocks_editor.bundle.js') }}" data-media-url="/static/blockly-media/"
      data-palette-url="{{ request.app.url_path_for('visual_script_palette') }}?trigger={{ trigger }}"
