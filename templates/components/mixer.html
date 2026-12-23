@@ -62,7 +62,8 @@
 {#- A strip of the mixer page (#392, #435): a layer, a group or the master. Top to bottom in signal order: input gain
     (not on the master), effect slots, where it goes (a layer: the master or a group), fader with its scale and meter,
     mute / solo (not on the master) / test, and the nameplate (a layer's or group's icon opens the icon picker; a
-    layer's also names the sounds routed to it; a group's has an × that deletes it after a prompt, #456). Saved and sent to the overlay at once by
+    layer's also names the sounds routed to it and links to the layer on the Stage page; a group's has a pen that opens
+    its rename and delete dialog, #456, #463). Saved and sent to the overlay at once by
     frontend/components/mixer-desk.js (the limiter by limiter.js). `groups`: the groups a layer can feed. -#}
 {% macro channel_strip(channel, fader_scale, groups=[], strip_icons=[]) -%}
 {%- set ch = channel.channel -%}
@@ -206,12 +207,22 @@
         </div>
         {%- endif %}
         {%- if channel.kind == "group" %}
-        {#- Deletes the group after a prompt (#456; the dialog is on the mixer page). #}
+        {#- The pen opens the group's dialog: rename it, or delete it after another prompt (#463; the dialogs are on
+            the mixer page). #}
         <span class="strip-name-row">
             <span class="strip-name" id="{{ id }}-name">{{ channel.label }}</span>
-            <button type="button" class="strip-delete" data-dialog-open="delete-{{ ch }}" aria-haspopup="dialog"
-                    data-testid="strip-delete" aria-label="Delete {{ channel.label }}"
-                    title="Delete {{ channel.label }}">{{ icon("x", size="sm") }}</button>
+            <button type="button" class="strip-name-action" data-dialog-open="edit-{{ ch }}" aria-haspopup="dialog"
+                    data-testid="strip-edit" aria-label="Rename or delete {{ channel.label }}"
+                    title="Rename or delete {{ channel.label }}">{{ icon("edit", size="xs") }}</button>
+        </span>
+        {%- elif is_layer %}
+        {#- Shows the layer on the Stage page (#463): scrolled to the middle of the screen, where it lights up
+            (frontend/components/stage-arrival.js). #}
+        <span class="strip-name-row">
+            <span class="strip-name" id="{{ id }}-name">{{ channel.label }}</span>
+            <a class="strip-name-action" href="{{ request.app.url_path_for('admin_stage') }}#{{ ch }}"
+               data-testid="strip-stage-link" aria-label="Show {{ channel.label }} on the Stage page"
+               title="Show {{ channel.label }} on the Stage page">{{ icon("arrow-up-right", size="xs") }}</a>
         </span>
         {%- else %}
         <span class="strip-name" id="{{ id }}-name">{{ channel.label }}</span>

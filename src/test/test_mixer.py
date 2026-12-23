@@ -483,7 +483,7 @@ def test_groups_can_be_added_renamed_fed_and_deleted(app_state: _AppState) -> No
     queue: Final = app_state.connect_overlay()
 
     response = client.post("/admin/mixer/groups", data={"name": " Effects "}, headers=_HTMX)
-    # The page again, for htmx to take the desk and the groups card from (#456): no reload.
+    # The page again, for htmx to take the desk from (#456): no reload.
     assert response.status_code == 200
     assert "HX-Refresh" not in response.headers
     assert 'id="mixer-desk-area"' in response.text
@@ -568,10 +568,16 @@ def test_groups_are_added_and_deleted_on_the_desk(app_state: _AppState) -> None:
     choices: Final = find_all_by_test_id(response.text, "mixer-add-group-layer")
     assert [choice["value"] for choice in choices] == [str(alerts)]
     assert "(now feeds Effects)" in response.text
-    # The × on the group's strip opens the prompt.
-    deletes: Final = find_all_by_test_id(response.text, "strip-delete")
+    # The pen on the group's strip opens its dialog (#463): rename it there, or delete it after another prompt.
+    edits: Final = find_all_by_test_id(response.text, "strip-edit")
+    assert [edit["data-dialog-open"] for edit in edits] == [f"edit-group-{group.id}"]
+    assert f'id="edit-group-{group.id}"' in response.text
+    assert f'hx-post="/admin/mixer/groups/{group.id}/rename"' in response.text
+    deletes: Final = find_all_by_test_id(response.text, "mixer-group-delete")
     assert [delete["data-dialog-open"] for delete in deletes] == [f"delete-group-{group.id}"]
     assert f'id="delete-group-{group.id}"' in response.text
+    # No groups card below the desk any more.
+    assert 'id="mixer-groups"' not in response.text
 
 
 def test_the_plus_is_disabled_at_the_most_groups(app_state: _AppState) -> None:
@@ -907,7 +913,10 @@ def test_the_mixer_page_shows_the_layers_top_first_then_the_groups_then_the_mast
     assert 'data-url="/admin/mixer/master/limiter"' in response.text
     assert "−3.0 dBFS" in response.text
     assert 'hx-post="/admin/mixer/master/test"' in response.text
-    assert len(find_all_by_test_id(response.text, "mixer-group")) == 1
+    assert len(find_all_by_test_id(response.text, "strip-edit")) == 1
+    # Each layer's strip links to the layer on the Stage page (#463).
+    links: Final = find_all_by_test_id(response.text, "strip-stage-link")
+    assert [link["href"] for link in links] == [f"/admin/stage#layer-{top}", f"/admin/stage#layer-{bottom}"]
 
 
 def test_every_icon_is_in_the_sprite() -> None:

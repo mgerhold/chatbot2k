@@ -28,8 +28,10 @@
         {%- if layers %}
         <ol class="flex flex-col gap-3" data-testid="stage-layer-list" aria-label="Layers, the top one first">
             {%- for layer in layers %}
+            {#- (`layer-<id>`: the Audio Mixer's strips link here, #463.) #}
             <li class="stage-layer{% if not layer.is_visible %} stage-layer-hidden{% endif %}" data-testid="stage-layer"
-                data-layer-id="{{ layer.id }}" data-layer-name="{{ layer.name }}">
+                id="layer-{{ layer.id }}" data-layer-id="{{ layer.id }}" data-layer-name="{{ layer.name }}"
+                data-arrival-target>
                 <div class="flex flex-wrap items-center gap-2">
                     <form class="flex min-w-0 grow basis-56 items-center gap-2" method="post"
                           action="{{ request.app.url_path_for('rename_stage_layer', layer_id=layer.id) }}"

@@ -169,8 +169,9 @@ can land in. On the Soundboard page, the second play button of a clip plays it *
 soundboard is switched off, and without cooldowns). A layer's fader
 and mute are its volume and mute on the Stage page, and a hidden layer is muted unless you switch its mute off while
 it's hidden. For more control, add **groups** with the **+** on the desk (next to the master; the dialog can route
-layers to the new group right away) and delete them with the **×** next to their name: a layer feeds a group or the
-master, and a group always feeds the master. A sound's volume is clip × layer strip × group strip × master (only soundboard clips have a volume of their
+layers to the new group right away); the **pen** next to a group's name renames or deletes it. A layer feeds a group
+or the master, and a group always feeds the master. The arrow next to a layer's name shows the layer on the Stage page.
+Double-click or Ctrl+click (⌘+click on a Mac) a fader or a gain knob to set it back to 0 dB. A sound's volume is clip × layer strip × group strip × master (only soundboard clips have a volume of their
 own, set on the **Soundboard** page). Changes are saved and apply right away, also to sounds that are playing. The
 overlay uses the Web Audio API. In a normal browser (not OBS), it can only play sound after you have clicked the page
 once.

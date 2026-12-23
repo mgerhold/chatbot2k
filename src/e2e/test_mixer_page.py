@@ -524,8 +524,8 @@ def test_a_group_is_added_on_the_desk_with_its_layers(page: Page, e2e_state: E2E
     expect(tts).to_have_attribute("data-group-id", str(group_id))
     expect(tts.get_by_test_id("strip-output")).to_have_value(str(group_id))
     expect(page.locator(f'[data-strip-channel="{_SOUNDBOARD}"]').get_by_test_id("strip-output")).to_have_value("")
-    # The groups card got it, too.
-    expect(page.get_by_label("Name of the group Talk")).to_have_value("Talk")
+    # Its pen opens its dialog (#463).
+    expect(group.get_by_role("button", name="Rename or delete Talk")).to_be_visible()
     assert page.evaluate("window.__sameLoad") is True
     state: Final = load_mixer_state(e2e_state.database)
     assert [(group.id, group.name) for group in state.groups] == [(group_id, "Talk")]
@@ -539,37 +539,187 @@ def test_a_group_is_added_on_the_desk_with_its_layers(page: Page, e2e_state: E2E
     _wait_until(e2e_state, group_key, lambda strip: strip.volume < 1.0)
 
 
-def test_a_group_is_deleted_with_the_x_on_its_strip_after_a_prompt(page: Page, e2e_state: E2EAppState) -> None:
+def test_a_group_is_renamed_with_the_pen_on_its_strip(page: Page, e2e_state: E2EAppState) -> None:
     group_id: Final = e2e_state.database.add_mixer_group("Talk", icon="queue").id
     e2e_state.database.update_stage_layer(2, group_id=group_id)
     page.goto("/admin/mixer")
     page.evaluate("window.__sameLoad = true")
     group = page.locator(f'[data-strip-channel="group-{group_id}"]')
 
-    # Cancelled: nothing happens.
-    group.get_by_role("button", name="Delete Talk").click()
+    group.get_by_role("button", name="Rename or delete Talk").click()
+    dialog = page.get_by_role("dialog", name="Group Talk")
+    expect(dialog).to_be_visible()
+    assert_accessible(page)
+    name = dialog.get_by_label("Name")
+    expect(name).to_have_value("Talk")
+    name.fill("Voices")
+    dialog.get_by_role("button", name="Rename").click()
+
+    expect(dialog).to_be_hidden()
+    expect(group.locator(".strip-name")).to_have_text("Voices")
+    expect(group).to_have_attribute("data-strip-ready", "")
+    # Back on the pen (now of the renamed group).
+    expect(group.get_by_role("button", name="Rename or delete Voices")).to_be_focused()
+    expect(page.locator(f'[data-strip-channel="{_TTS}"]').get_by_test_id("strip-output")).to_contain_text("Voices")
+    assert page.evaluate("window.__sameLoad") is True
+    assert [group.name for group in load_mixer_state(e2e_state.database).groups] == ["Voices"]
+
+
+def test_a_group_is_deleted_with_the_pen_on_its_strip_after_a_prompt(page: Page, e2e_state: E2EAppState) -> None:
+    group_id: Final = e2e_state.database.add_mixer_group("Talk", icon="queue").id
+    e2e_state.database.update_stage_layer(2, group_id=group_id)
+    page.goto("/admin/mixer")
+    page.evaluate("window.__sameLoad = true")
+    group = page.locator(f'[data-strip-channel="group-{group_id}"]')
+    dialog = page.get_by_role("dialog", name="Group Talk")
     prompt = page.get_by_role("dialog", name="Delete the group Talk?")
+
+    # Cancelled: nothing happens, and the group's dialog is still open.
+    group.get_by_role("button", name="Rename or delete Talk").click()
+    dialog.get_by_role("button", name="Delete group…").click()
     expect(prompt).to_be_visible()
     prompt.get_by_role("button", name="Cancel").click()
     expect(prompt).to_be_hidden()
+    expect(dialog).to_be_visible()
     expect(group).to_have_count(1)
     assert load_mixer_state(e2e_state.database).groups != ()
 
-    group.get_by_role("button", name="Delete Talk").click()
+    dialog.get_by_role("button", name="Delete group…").click()
     prompt.get_by_role("button", name="Delete group").click()
 
     expect(group).to_have_count(0)
+    expect(dialog).to_be_hidden()
+    expect(prompt).to_be_hidden()
     # Its layer goes to the master again.
     tts = page.locator(f'[data-strip-channel="{_TTS}"]')
     expect(tts.get_by_test_id("strip-output")).to_have_value("")
     expect(tts.get_by_test_id("strip-output").locator("option")).to_have_count(1)
-    expect(page.get_by_test_id("mixer-no-groups")).to_be_visible()
+    expect(page.get_by_role("button", name="Add group")).to_be_focused()
     assert page.evaluate("window.__sameLoad") is True
     state: Final = load_mixer_state(e2e_state.database)
     assert state.groups == ()
     tts_layer: Final = state.layer(2)
     assert tts_layer is not None
     assert tts_layer.group_id is None
+
+
+@pytest.mark.parametrize("modifier", ["Control", "Meta"])
+def test_ctrl_click_sets_the_fader_back_to_0_db_anywhere_on_it(
+    page: Page, e2e_state: E2EAppState, modifier: str
+) -> None:
+    page.goto("/admin/mixer")
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
+    fader = tts.get_by_role("slider", name="TTS volume")
+    area = tts.locator(".strip-fader")
+    edit = tts.get_by_role("button", name="Edit TTS volume")
+    field = tts.get_by_role("textbox", name="TTS volume in dB")
+
+    def points() -> list[tuple[float, float]]:
+        # The cap (off: at the bottom), the track above and below it, beside the track, the scale and the meter.
+        area.evaluate("element => element.scrollIntoView({ block: 'center' })")
+        box = area.bounding_box()
+        fader_box = fader.bounding_box()
+        assert box is not None
+        assert fader_box is not None
+        x: Final = fader_box["x"] + fader_box["width"] / 2
+        top: Final = fader_box["y"]
+        height: Final = fader_box["height"]
+        return [
+            (x, top + height - 10),
+            (x, top + 20),
+            (x, top + height * 0.5),
+            (x + 14, top + height * 0.3),
+            (box["x"] + 4, box["y"] + box["height"] * 0.6),
+            (box["x"] + box["width"] - 4, box["y"] + box["height"] * 0.9),
+        ]
+
+    for index in range(len(points())):
+        edit.click()
+        field.fill("off")
+        field.press("Enter")
+        expect(edit).to_have_text("Off")
+        _wait_until(e2e_state, _TTS, lambda state: state.volume == 0.0)
+        x, y = points()[index]
+        page.keyboard.down(modifier)
+        page.mouse.click(x, y)
+        page.keyboard.up(modifier)
+        expect(edit).to_have_text("0.0 dB")
+        expect(fader).to_have_value("82")
+        _wait_until(e2e_state, _TTS, lambda state: abs(state.volume - 1.0) < 1e-6)
+
+    # The gain knob, too.
+    gain = tts.get_by_role("slider", name="TTS input gain")
+    gain.focus()
+    page.keyboard.press("PageUp")
+    _wait_until(e2e_state, _TTS, lambda state: state.input_gain_db > 0)
+    knob = tts.locator(".gain-knob")
+    page.keyboard.down(modifier)
+    knob.click()
+    page.keyboard.up(modifier)
+    expect(tts.get_by_role("button", name="Edit TTS input gain")).to_have_text("0.0 dB")
+    _wait_until(e2e_state, _TTS, lambda state: state.input_gain_db == 0.0)
+
+
+def test_the_desks_scrollbar_is_below_the_strips(page: Page) -> None:
+    page.goto("/admin/mixer")
+    # Enough strips to scroll sideways.
+    page.evaluate("""() => {
+        const channels = document.querySelector(".desk-channels");
+        const strip = channels.querySelector("[data-strip]");
+        for (let i = 0; i < 12; i++) {
+            channels.prepend(strip.cloneNode(true));
+        }
+    }""")
+    strips = page.locator(".desk-strips")
+    assert strips.evaluate("element => element.scrollWidth > element.clientWidth")
+    # The strips end above the scroller's bottom padding, where a scrollbar that floats over the content is drawn.
+    room: Final = strips.evaluate("""element => {
+        const box = element.getBoundingClientRect();
+        const strips = [...element.querySelectorAll(".strip")];
+        const bottom = Math.max(...strips.map((strip) => strip.getBoundingClientRect().bottom));
+        return box.top + element.clientHeight - bottom;
+    }""")
+    assert room >= 10
+
+
+def test_a_layers_strip_links_to_the_layer_on_the_stage_page(page: Page, data: E2EData) -> None:
+    viewport: Final = page.viewport_size
+    assert viewport is not None
+    # Enough layers above it that the TTS layer needs scrolling to get to the middle of the screen.
+    for number in range(8):
+        data.add_layer(f"Extra {number}")
+    # (Notes when a layer starts breathing: the breath is short.)
+    page.add_init_script("""
+        window.__arrivals = [];
+        new MutationObserver((records) => {
+            for (const record of records) {
+                if (record.target.hasAttribute?.("data-arrived")) {
+                    window.__arrivals.push(record.target.id);
+                }
+            }
+        }).observe(document, { subtree: true, attributeFilter: ["data-arrived"] });
+    """)
+    page.goto("/admin/mixer")
+    tts = page.locator(f'[data-strip-channel="{_TTS}"]')
+    link = tts.get_by_role("link", name="Show TTS on the Stage page")
+    expect(link).to_have_attribute("href", "/admin/stage#layer-2")
+    link.click()
+
+    page.wait_for_url("**/admin/stage#layer-2")
+    layer = page.locator("#layer-2")
+    expect(layer).to_have_attribute("data-layer-name", "TTS")
+    # It breathes once.
+    page.wait_for_function("window.__arrivals.includes('layer-2')", polling=100)
+    # Centered vertically in what's visible below the sticky app bar (once the page has settled).
+    page.wait_for_function(
+        """() => {
+            const box = document.getElementById("layer-2").getBoundingClientRect();
+            const top = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+            return Math.abs(box.top + box.height / 2 - (top + innerHeight) / 2) < 16;
+        }""",
+        polling=100,
+    )
+    expect(layer).not_to_have_attribute("data-arrived", "", timeout=5000)
 
 
 def test_the_icon_picker_follows_its_strip_when_the_page_scrolls(page: Page) -> None:

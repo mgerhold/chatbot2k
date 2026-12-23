@@ -24,10 +24,9 @@
             group to the master. Changes apply right away, also to sounds that are playing.</p>
     </header>
 
-    {#- The desk and its dialogs (#456): adding, renaming or deleting a group swaps this part (and the groups card)
-        with the server's new page, so the desk updates in place. #}
-    {%- set desk_swap = {"hx-target": "#mixer-desk-area", "hx-select": "#mixer-desk-area", "hx-swap": "outerHTML",
-                         "hx-select-oob": "#mixer-groups"} %}
+    {#- The desk and its dialogs (#456, #463): adding, renaming or deleting a group swaps this part with the server's
+        new page, so the desk updates in place. #}
+    {%- set desk_swap = {"hx-target": "#mixer-desk-area", "hx-select": "#mixer-desk-area", "hx-swap": "outerHTML"} %}
     <div id="mixer-desk-area">
     <section class="card desk" aria-label="Audio Mixer" data-testid="mixer" data-mixer-meters
              data-url="{{ request.app.url_path_for('mixer_meters') }}">
@@ -98,7 +97,26 @@
         </div>
     </form>
     {% endcall %}
+    {#- A group's pen (#463): rename it, or delete it after another prompt. #}
     {%- for group in groups %}
+    {% call dialog("edit-group-" ~ group.id, "Group " ~ group.name, reset_on_close=True) %}
+    <form class="flex flex-col gap-4" method="post"
+          action="{{ request.app.url_path_for('rename_mixer_group', group_id=group.id) }}"
+          hx-post="{{ request.app.url_path_for('rename_mixer_group', group_id=group.id) }}" {{ desk_swap | xmlattr }}>
+        {{ text_field("name", "Name", value=group.name, id="group-name-" ~ group.id, required=True,
+                      attrs={"maxlength": max_group_name_length, "autocomplete": "off"}) }}
+        <div class="dialog-actions">
+            {{ button("Cancel", variant="secondary", attrs={"data-dialog-close": ""}) }}
+            {{ button("Rename", variant="primary", type="submit", icon="check") }}
+        </div>
+    </form>
+    <div class="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-divider pt-4">
+        <p class="text-small text-fg-secondary">Deleting it sends its layers to the master.</p>
+        {{ button("Delete group…", variant="secondary", icon="x", class="text-danger",
+                  attrs={"data-dialog-open": "delete-group-" ~ group.id, "aria-haspopup": "dialog",
+                         "data-testid": "mixer-group-delete"}) }}
+    </div>
+    {% endcall %}
     {{ confirm_dialog("delete-group-" ~ group.id, "Delete the group " ~ group.name ~ "?",
                       "The layers that feed it go to the master again.",
                       request.app.url_path_for("delete_mixer_group", group_id=group.id), "Delete group",
@@ -135,61 +153,37 @@
             {%- endfor %}
         </section>
 
-        <section class="card flex flex-col gap-4" id="mixer-groups" aria-labelledby="mixer-groups-heading"
-                 data-testid="mixer-groups">
-            <div class="flex flex-col gap-1">
-                <h2 class="text-h3" id="mixer-groups-heading">Groups</h2>
-                <p class="text-small text-fg-secondary">A group is a bus: layers feed it (choose it under “Out” on
-                    their strip), and its strip applies its effects, fader and mute to all of them before the master.
-                    Groups always feed the master. Add a group with the + on the desk and delete it with the × next to
-                    its name; rename it here.</p>
-            </div>
-            {%- if groups %}
-            <ul class="flex flex-col gap-2" aria-label="Groups">
-                {%- for group in groups %}
-                <li data-testid="mixer-group">
-                    <form class="flex min-w-0 items-center gap-2" method="post"
-                          action="{{ request.app.url_path_for('rename_mixer_group', group_id=group.id) }}"
-                          hx-post="{{ request.app.url_path_for('rename_mixer_group', group_id=group.id) }}"
-                          {{ desk_swap | xmlattr }}>
-                        <label class="sr-only" for="group-name-{{ group.id }}">Name of the group {{ group.name }}</label>
-                        <input class="input min-w-0 flex-1" id="group-name-{{ group.id }}" name="name" type="text" required
-                               maxlength="{{ max_group_name_length }}" value="{{ group.name }}" autocomplete="off">
-                        {{ button("Rename " ~ group.name, icon="check", icon_only=True, type="submit") }}
-                    </form>
-                </li>
-                {%- endfor %}
+        <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="mixer-help-heading">
+            <h2 class="text-h3 text-fg" id="mixer-help-heading">How it works</h2>
+            <ul class="flex list-disc flex-col gap-1 pl-5">
+                <li><strong class="text-fg">Layers</strong> are the channels. Add, rename, order and hide them on the
+                    <a class="link" href="{{ request.app.url_path_for('admin_stage') }}">Stage page</a> (the arrow next
+                    to a layer's name shows it there); a layer's volume and mute there are its fader and mute here. A
+                    hidden layer is muted (grayed out); unmute it to hear it while it stays hidden. Click a strip's icon
+                    to choose another.</li>
+                <li><strong class="text-fg">Groups</strong> are buses: the layers that feed them (choose it under
+                    “Out” on their strip) go through the group's effects, fader and mute before the master. Add one
+                    with the <strong class="text-fg">+</strong> on the desk; the pen next to its name renames or
+                    deletes it.</li>
+                <li><strong class="text-fg">Gain</strong> sets the level going into the strip's effects (−24 to +24 dB).
+                    Drag the knob up for more, down for less (hold Shift for fine steps), or click the number to type a
+                    value. The master has none: it gets the sum of the strips.</li>
+                <li><strong class="text-fg">Effects</strong> are bypassed until you switch them on with their light. The
+                    name opens the settings; click a setting's number to type a value.</li>
+                <li><strong class="text-fg">Out</strong>: where a layer goes, the master or a group.</li>
+                <li><strong class="text-fg">Fader</strong>: from off up to +6 dB. Double-click it or Ctrl+click it
+                    (⌘+click on a Mac; also the gain) to go back to 0 dB, or click the number below it to type a level
+                    (“off” for off). The meter beside it shows the level after the fader (bar: average, line:
+                    peak).</li>
+                <li><strong class="text-fg">M</strong> mutes a strip. <strong class="text-fg">S</strong> solos it: while
+                    anything is soloed, only the soloed layers and groups (and the layers of a soloed group) are heard on
+                    stream; sounds that go straight to the master are silent then, too. The master is never silenced by a
+                    solo. Mute and solo are saved.</li>
+                <li><strong class="text-fg">Test</strong> plays a sound routed to the layer (a random clip, a random
+                    entrance sound, a TTS test sentence or an overlay sound), or a short tone if none is (groups and the
+                    master: a tone).</li>
             </ul>
-            {%- else %}
-            <p class="text-small text-fg-secondary" data-testid="mixer-no-groups">No groups yet. Add one with the
-                <strong class="text-fg">+</strong> on the desk, next to the master.</p>
-            {%- endif %}
         </section>
     </div>
-
-    <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="mixer-help-heading">
-        <h2 class="text-h3 text-fg" id="mixer-help-heading">How it works</h2>
-        <ul class="flex list-disc flex-col gap-1 pl-5">
-            <li><strong class="text-fg">Layers</strong> are the channels. Add, rename, order and hide them on the
-                <a class="link" href="{{ request.app.url_path_for('admin_stage') }}">Stage page</a>; a layer's volume
-                and mute there are its fader and mute here. A hidden layer is muted (grayed out); unmute it to hear it
-                while it stays hidden. Click a strip's icon to choose another.</li>
-            <li><strong class="text-fg">Gain</strong> sets the level going into the strip's effects (−24 to +24 dB).
-                Drag the knob up for more, down for less (hold Shift for fine steps), or click the number to type a
-                value. The master has none: it gets the sum of the strips.</li>
-            <li><strong class="text-fg">Effects</strong> are bypassed until you switch them on with their light. The
-                name opens the settings; click a setting's number to type a value.</li>
-            <li><strong class="text-fg">Out</strong>: where a layer goes, the master or a group.</li>
-            <li><strong class="text-fg">Fader</strong>: from off up to +6 dB. Double-click it (or the gain) to go back
-                to 0 dB, or click the number below it to type a level (“off” for off). The meter beside it shows the level after the fader (bar: average, line: peak).</li>
-            <li><strong class="text-fg">M</strong> mutes a strip. <strong class="text-fg">S</strong> solos it: while
-                anything is soloed, only the soloed layers and groups (and the layers of a soloed group) are heard on
-                stream; sounds that go straight to the master are silent then, too. The master is never silenced by a
-                solo. Mute and solo are saved.</li>
-            <li><strong class="text-fg">Test</strong> plays a sound routed to the layer (a random clip, a random
-                entrance sound, a TTS test sentence or an overlay sound), or a short tone if none is (groups and the
-                master: a tone).</li>
-        </ul>
-    </section>
 </div>
 {% endblock %}
