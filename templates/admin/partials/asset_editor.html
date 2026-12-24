@@ -1,0 +1,68 @@
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import text_field %}
+{% from "components/feedback.html" import alert %}
+{% from "components/media.html" import clip_player %}
+{% from "components/overlays.html" import confirm_dialog %}
+{#- Content of the asset sheet (#record-editor-panel): the preview, renaming, the description, and deleting. `users`:
+    what uses the asset by name (scripts, built-in templates). `rename_users`: the rename needs a confirmation, since
+    these use the old name. -#}
+{%- set action = request.app.url_path_for("update_asset", old_name=asset.name) -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title break-all" id="record-editor-title">{{ asset.name }}</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body flex flex-col gap-4" data-testid="asset-editor">
+    <div class="flex flex-col gap-2" data-testid="asset-preview">
+        <p class="text-small text-fg-secondary">{{ asset.kind_label }} · {{ asset.format }} · {{ asset.size_label }}</p>
+        {%- if asset.kind in ("image", "gif") %}
+        <div class="flex justify-center rounded-md bg-raised p-3">
+            <img src="{{ asset.url }}" alt="Preview of {{ asset.name }}" class="max-h-64 max-w-full object-contain">
+        </div>
+        {%- elif asset.kind == "video" %}
+        {{ clip_player(asset.url, label=asset.name, media="video", format=asset.format) }}
+        {%- elif asset.kind == "sound" %}
+        {{ clip_player(asset.url, label=asset.name, media="audio", format=asset.format) }}
+        {%- elif asset.kind == "font" %}
+        <style>@font-face { font-family: "asset-{{ asset.name }}"; src: url("{{ asset.url }}"); }</style>
+        <div class="rounded-md bg-raised p-4" style="font-family: 'asset-{{ asset.name }}', sans-serif">
+            <p class="text-display">Aa Bb Cc 123</p>
+            <p class="text-h2">The quick brown fox jumps over the lazy dog.</p>
+        </div>
+        {%- endif %}
+    </div>
+
+    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#record-editor-panel" hx-swap="innerHTML"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
+        {{ text_field("name", "Name", value=values.name, id="asset-name", mono=True, required=True,
+                      help="Scripts and templates use the asset by this name.", error=errors.get("name"),
+                      attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false", "maxlength": max_name_length}) }}
+        {{ text_field("description", "Description", value=values.description, id="asset-description", optional=True,
+                      error=errors.get("description"), attrs={"maxlength": max_description_length}) }}
+        {%- if rename_users %}
+        <div data-testid="asset-rename-warning">
+        {% call alert("'%s' is in use" % asset.name, tone="warning") %}
+        Used by {{ rename_users | join(", ") }}. After renaming, they don't find it under '{{ asset.name }}' any more: the
+        overlay skips it, and their runs get a warning. Change them to the new name, too.
+        {% endcall %}
+        </div>
+        {%- elif users %}
+        <p class="text-small text-fg-secondary" data-testid="asset-users">Used by {{ users | join(", ") }}.</p>
+        {%- endif %}
+
+        <div class="dialog-actions">
+            {{ button("Delete", variant="danger", class="mr-auto", attrs={"data-dialog-open": "asset-delete", "aria-haspopup": "dialog"}) }}
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {%- if rename_users %}
+            {{ button("Rename anyway", variant="primary", type="submit", attrs={"name": "confirm_rename", "value": values.name | trim | lower}) }}
+            {%- else %}
+            {{ button("Save asset", variant="primary", type="submit") }}
+            {%- endif %}
+        </div>
+    </form>
+</div>
+{{ confirm_dialog("asset-delete", "Delete %s?" % asset.name,
+                  ("Used by %s: the overlay skips it from now on, and their runs get a warning. " % (users | join(", ")) if users else "")
+                  ~ "The file is deleted for good.",
+                  request.app.url_path_for("delete_asset", name=asset.name), "Delete",
+                  hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}

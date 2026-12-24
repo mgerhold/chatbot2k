@@ -58,6 +58,7 @@ from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import ScriptStore
 from chatbot2k.database.tables import ScriptTrigger
 from chatbot2k.database.tables import SoundboardCommand
+from chatbot2k.database.tables import StageAsset
 from chatbot2k.database.tables import StageElement
 from chatbot2k.database.tables import StageLayer
 from chatbot2k.database.tables import StageSoundRoute
@@ -1863,6 +1864,7 @@ class Database:
         output: Optional[str],
         error: Optional[str],
         error_line: Optional[int],
+        warnings: Optional[str] = None,
     ) -> bool:
         """Records how an event script run ended. Returns `False` if the run is gone (e.g. its event was deleted)."""
         with self._session() as s:
@@ -1873,6 +1875,7 @@ class Database:
             run.output = output
             run.error = error
             run.error_line = error_line
+            run.warnings = warnings
             s.add(run)
             s.commit()
             return True
@@ -2283,3 +2286,71 @@ class Database:
                 raise KeyError(f"Discord channel '{name}' not found")
             s.delete(channel)
             s.commit()
+
+    def get_stage_assets(self) -> list[StageAsset]:
+        """The assets of the Stage (#348), by name."""
+        with self._session() as s:
+            return list(s.exec(select(StageAsset).order_by(col(StageAsset.name))).all())
+
+    def get_stage_asset(self, name: str) -> Optional[StageAsset]:
+        with self._session() as s:
+            return s.get(StageAsset, name)
+
+    def put_stage_asset(
+        self, *, name: str, kind: str, filename: str, size_bytes: int, uploaded_at: datetime, description: str = ""
+    ) -> Optional[StageAsset]:
+        """Adds an asset, or replaces the one with this name (its description stays unless a new one is given). Returns
+        the replaced asset (`None` if there was none), so that its file can be deleted."""
+        with self._session() as s:
+            existing: Final = s.get(StageAsset, name)
+            replaced: Final = None if existing is None else StageAsset.model_validate(existing.model_dump())
+            if existing is None:
+                s.add(
+                    StageAsset(
+                        name=name,
+                        kind=kind,
+                        filename=filename,
+                        size_bytes=size_bytes,
+                        uploaded_at=uploaded_at,
+                        description=description,
+                    )
+                )
+            else:
+                existing.kind = kind
+                existing.filename = filename
+                existing.size_bytes = size_bytes
+                existing.uploaded_at = uploaded_at
+                if description:
+                    existing.description = description
+                s.add(existing)
+            s.commit()
+            return replaced
+
+    def update_stage_asset(self, *, old_name: str, name: str, description: str) -> None:
+        """Renames an asset and changes its description. Raises `KeyError` if it doesn't exist, `ValueError` if the new
+        name is taken."""
+        with self._session() as s:
+            asset = s.get(StageAsset, old_name)
+            if asset is None:
+                raise KeyError(f"Asset '{old_name}' not found")
+            if name != old_name:
+                if s.get(StageAsset, name) is not None:
+                    raise ValueError(f"Asset '{name}' already exists")
+                renamed: Final = StageAsset.model_validate({**asset.model_dump(), "name": name})
+                s.delete(asset)
+                s.flush()
+                asset = renamed
+            asset.description = description
+            s.add(asset)
+            s.commit()
+
+    def remove_stage_asset(self, name: str) -> StageAsset:
+        """Deletes an asset and returns it (to delete its file). Raises `KeyError` if it doesn't exist."""
+        with self._session() as s:
+            asset: Final = s.get(StageAsset, name)
+            if asset is None:
+                raise KeyError(f"Asset '{name}' not found")
+            removed: Final = StageAsset.model_validate(asset.model_dump())
+            s.delete(asset)
+            s.commit()
+            return removed

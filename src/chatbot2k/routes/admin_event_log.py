@@ -88,6 +88,7 @@ def event_cards(app_state: AppState, *, kind: Optional[str], limit: int = RECENT
             output=run.output,
             error=run.error,
             error_line=run.error_line,
+            warnings=run.warnings.splitlines() if run.warnings else [],
         )
         if run.replayed_at is None:
             runs.setdefault(run.message_id, []).append(card)

@@ -66,7 +66,7 @@ from chatbot2k.mixer import update_master
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.models.tts_event import TtsEvent
-from chatbot2k.stage.assets import default_asset_resolver
+from chatbot2k.stage.assets import asset_resolver
 from chatbot2k.stage.layers import LayerError
 from chatbot2k.stage.layers import route_sound
 from chatbot2k.stage.layers import set_layer_icon
@@ -519,7 +519,10 @@ async def _kind_test_sound(kind: SoundKind, key: str, label: str, app_state: App
                 description=f'"{text}" (TTS)',
             )
         case SoundKind.OVERLAY:
-            sound: Final = random.choice(default_asset_resolver().sounds())  # noqa: S311 # Not security-sensitive.
+            sounds: Final = asset_resolver(app_state.database).sounds()
+            if not sounds:
+                return _test_tone(key, label, "There are no sound assets yet.")
+            sound: Final = random.choice(sounds)  # noqa: S311 # Not security-sensitive.
             return _TestSound(
                 events=[SoundboardEvent(clip_url=sound.url, volume=1.0, sound_kind=SoundKind.OVERLAY)],
                 description=f"the overlay sound '{sound.name}'",

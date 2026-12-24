@@ -4,8 +4,8 @@
 {% from "components/forms.html" import text_field %}
 
 {#- The Stage page (#346): the connected overlays, a live preview, the layers with their sound routes, the elements,
-    and at the bottom the overlay URL (with its secret key) and the OBS setup (#433). The mixer, and later the assets,
-    alerts and widgets, belong here too (see "More for the overlay"). -#}
+    and at the bottom the overlay URL (with its secret key) and the OBS setup (#433). The mixer, and later alerts and
+    widgets, belong here too (see "More for the overlay"); the assets have their own page (#348). -#}
 
 {% block title %}{{ bot_name }} — Stage{% endblock %}
 
@@ -90,8 +90,9 @@
             <li class="flex items-center gap-2">{{ icon("sliders", size="sm") }}
                 <span><a class="link" href="{{ request.app.url_path_for('admin_mixer') }}">Audio Mixer</a>: the volume of
                     each kind of sound, and of the master. A layer's volume applies before its sound's channel.</span></li>
-            <li class="flex items-center gap-2">{{ icon("upload", size="sm") }}
-                <span>Assets: images, GIFs, videos and sounds of your own (planned).</span></li>
+            <li class="flex items-center gap-2">{{ icon("image", size="sm") }}
+                <span><a class="link" href="{{ request.app.url_path_for('admin_assets') }}">Assets</a>: images, GIFs,
+                    videos, sounds and fonts for templates and scripts.</span></li>
             <li class="flex items-center gap-2">{{ icon("bell", size="sm") }}
                 <span>Alerts: edit alert templates and preview them with test events (planned).</span></li>
             <li class="flex items-center gap-2">{{ icon("layers", size="sm") }}

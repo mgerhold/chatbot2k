@@ -15,6 +15,21 @@ const RELEASE_DELAY_MS = 60_000;
 // How long a video may take to load before the element shows without it.
 const VIDEO_LOAD_TIMEOUT_MS = 8_000;
 const FONT_FAMILIES = { sans: "Inter Variable, Inter, sans-serif", mono: "IBM Plex Mono, monospace" };
+// Font assets (#348), by URL: the family each is registered under. A replaced asset has a new URL, so a new family.
+const assetFonts = new Map();
+
+/** The font family of a font asset (`font_src`), registered with the document once. */
+function assetFontFamily(name, src) {
+    let family = assetFonts.get(src);
+    if (!family) {
+        family = `asset-${String(name).replace(/[^a-z0-9_-]/g, "")}-${assetFonts.size + 1}`;
+        assetFonts.set(src, family);
+        if ("FontFace" in window && document.fonts) {
+            document.fonts.add(new FontFace(family, `url("${encodeURI(src)}")`));
+        }
+    }
+    return family;
+}
 
 // The plays of a clip from the placement editor (#432).
 const PREVIEW_ID = "clip-preview";
@@ -137,7 +152,9 @@ async function build(node, context, cleanups) {
             return graphics;
         }
         case "text": {
-            const family = FONT_FAMILIES[node.font] || FONT_FAMILIES.sans;
+            const family = node.font_src
+                ? `${assetFontFamily(node.font, node.font_src)}, ${FONT_FAMILIES.sans}`
+                : FONT_FAMILIES[node.font] || FONT_FAMILIES.sans;
             const weight = node.font_weight || "700";
             const size = node.font_size || 48;
             await context.loadFont(`${weight} ${size}px ${family}`);
@@ -157,6 +174,25 @@ async function build(node, context, cleanups) {
             applyCommon(text, node);
             return text;
         }
+        case "image":
+        case "gif":
+        case "video":
+            try {
+                return await buildMedia(node, context, cleanups);
+            } catch (error) {
+                // A file that's gone or broken (#348): the rest of the element shows without it.
+                console.warn(`The ${node.type} ${node.asset ?? ""} couldn't be loaded:`, error);
+                return null;
+            }
+        default:
+            // A node this overlay doesn't know (a newer server): left out.
+            return null;
+    }
+}
+
+/** Builds an image, a GIF or a video. Throws if its file can't be loaded. */
+async function buildMedia(node, context, cleanups) {
+    switch (node.type) {
         case "image": {
             const texture = await context.assets.acquire(node.src, "image");
             cleanups.push(() => context.assets.release(node.src, "image"));
@@ -198,7 +234,6 @@ async function build(node, context, cleanups) {
             return sprite;
         }
         default:
-            // A node this overlay doesn't know (a newer server): left out.
             return null;
     }
 }

@@ -1,0 +1,20 @@
+{% from "components/feedback.html" import alert %}
+{% from "components/buttons.html" import button %}
+{#- The upload form's feedback (#asset-upload-feedback, inside the form): what's wrong with the upload (`errors`), or
+    the question whether to replace the existing asset `replace`. Its "Replace" button sends the form again with
+    `replace` set to the asset's name. -#}
+{%- if replace %}
+<div class="flex flex-col gap-3" data-testid="asset-replace-question">
+    {% call alert("'%s' already exists" % replace.name, tone="warning") %}
+    It's a {{ replace.kind_label | lower }} ({{ replace.format }}, {{ replace.size_label }}). Replacing it deletes the old
+    file for good; scripts and templates that use '{{ replace.name }}' get the new file.
+    {% endcall %}
+    <div class="flex flex-wrap gap-2">
+        {{ button("Replace '%s'" % replace.name, variant="danger", type="submit", attrs={"name": "replace", "value": replace.name}) }}
+    </div>
+</div>
+{%- elif errors %}
+{% call alert("The file wasn't uploaded", tone="danger", urgent=True) %}
+<ul data-testid="asset-upload-errors">{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul>
+{% endcall %}
+{%- endif %}

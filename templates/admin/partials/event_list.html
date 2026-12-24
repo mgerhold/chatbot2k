@@ -19,6 +19,9 @@
         {%- elif run.output %}
         <span class="break-words whitespace-pre-line text-fg-secondary">Output: {{ run.output }}</span>
         {%- endif %}
+        {%- for warning in run.warnings %}
+        <span class="break-words text-warning" data-testid="event-script-run-warning">Warning: {{ warning }}</span>
+        {%- endfor %}
     </li>
     {%- endfor %}
 </ul>

@@ -44,7 +44,7 @@ from chatbot2k.stage.animations import AnimationPhase
 from chatbot2k.stage.animations import UnknownAnimationError
 from chatbot2k.stage.animations import parse_animation
 from chatbot2k.stage.assets import AssetKind
-from chatbot2k.stage.assets import default_asset_resolver
+from chatbot2k.stage.assets import asset_resolver
 from chatbot2k.stage.elements import ElementError
 from chatbot2k.stage.elements import resolve_layer
 from chatbot2k.stage.script_effects import ElementRequest
@@ -1251,18 +1251,21 @@ class _OverlayShowFunction(BuiltinFunction):
         layer_name: Final = await _evaluate_string(self.name, args[3], context) if len(args) > 3 else ""
         try:
             template = require_template(template_name)
-            root = fill_template(template, text, default_asset_resolver())
+            filled = fill_template(template, text, asset_resolver(context.app_state.database))
             layer_id = resolve_layer(context.app_state, layer_name or None)
             request = ElementRequest(
                 template=template,
-                root=root,
+                root=filled.root,
                 text=text,
                 enter=enter or parse_animation(template.enter, AnimationPhase.ENTER),
                 exit=parse_animation(template.exit, AnimationPhase.EXIT),
                 layer_id=layer_id,
                 layer_name=layer_name or None,
             )
-            return await context.environment.effects.stage.show(request)
+            stage = context.environment.effects.stage
+            for warning in filled.warnings:
+                await stage.warn(f"'{self.name}' with the template '{template.name}': {warning}")
+            return await stage.show(request)
         except (TemplateError, ElementError) as e:
             raise _stage_error(e) from None
 
@@ -1377,7 +1380,10 @@ class _OverlayConnectedFunction(BuiltinFunction):
 
 @final
 class _SoundPlayFunction(BuiltinFunction):
-    """Plays a sound on the overlay (in the mixer channel "Overlay") and returns at once."""
+    """
+    Plays a sound on the overlay (in the mixer channel "Overlay") and returns at once. A sound that doesn't exist (any
+    more) plays nothing; the script run gets a warning.
+    """
 
     @property
     @override
@@ -1392,12 +1398,13 @@ class _SoundPlayFunction(BuiltinFunction):
     @override
     async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
         name: Final = await _evaluate_string(self.name, args[0], context)
-        assets: Final = default_asset_resolver()
-        asset: Final = assets.find(name)
+        asset: Final = asset_resolver(context.app_state.database).find(name)
+        stage: Final = context.environment.effects.stage
         if asset is None or asset.kind != AssetKind.SOUND:
-            sounds: Final = ", ".join(f"'{sound.name}'" for sound in assets.sounds())
-            raise ExecutionError(f"There is no sound '{name}'. Use one of: {sounds}.")
-        await context.environment.effects.stage.play_sound(asset)
+            what: Final = "doesn't exist" if asset is None else f"is a {asset.kind.value}, not a sound"
+            await stage.warn(f"'{self.name}': the asset '{name}' {what}, so no sound plays.")
+            return ""
+        await stage.play_sound(asset)
         return ""
 
 

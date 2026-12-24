@@ -54,7 +54,8 @@ from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.environment import TtsSayOutcome
 from chatbot2k.stage.animations import AnimationPhase
 from chatbot2k.stage.animations import parse_animation
-from chatbot2k.stage.assets import default_asset_resolver
+from chatbot2k.stage.assets import Asset
+from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.script_effects import ElementRequest
 from chatbot2k.stage.script_effects import StageEffect
 from chatbot2k.stage.script_effects import StageEffects
@@ -366,7 +367,7 @@ async def test_every_effect_has_a_preview_and_a_timeline_entry(setup: _Setup) ->
         exit=parse_animation("fade", AnimationPhase.EXIT),
         layer_id=None,
     )
-    sound: Final = default_asset_resolver().sounds()[0]
+    sound: Final = Asset(name="chime", kind=AssetKind.SOUND, url="/static/soundboard/stage-assets/chime.wav")
     # The overlay's effects (`is_overlay_connected` only answers).
     stage_calls: Final[dict[str, Callable[[], Awaitable[object]]]] = {
         "show": lambda: effects.stage.show(request),
@@ -374,6 +375,7 @@ async def test_every_effect_has_a_preview_and_a_timeline_entry(setup: _Setup) ->
         "persist": lambda: effects.stage.persist("preview-1"),
         "hide": lambda: effects.stage.hide("preview-1", None),
         "play_sound": lambda: effects.stage.play_sound(sound),
+        "warn": lambda: effects.stage.warn("The asset 'nope' doesn't exist: the overlay skips it."),
     }
     assert set(stage_calls) == set(StageEffects.__abstractmethods__) - {"is_overlay_connected"}
     for name, call in [*calls.items(), *stage_calls.items()]:
