@@ -159,6 +159,7 @@
             {#- (Not the file of an entrance sound's form, #475.) #}
             {{ button("Show on overlay", icon="play", attrs={"hx-post": preview_url, "hx-include": "closest form",
                                                            "hx-params": "not file", "hx-encoding": "application/x-www-form-urlencoded",
+                                                           "hx-disabled-elt": "this",
                                                            "hx-swap": "none", "data-placement-preview": ""}) }}
         </div>
     </div>

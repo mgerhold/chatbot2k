@@ -230,8 +230,59 @@ def test_editor_shows_rename_volume_and_delete(app_state: _AppState) -> None:
     assert response.status_code == 200
     assert "Edit !bonk" in response.text
     assert 'data-original-name="bonk"' in response.text
-    assert 'data-save-url="/admin/soundboard/volume/bonk"' in response.text
+    # One form with one Save for the name and the volume (#475); closing it with unsaved changes asks first.
+    (form,) = find_all_by_test_id(response.text, "clip-editor-form")
+    assert form["hx-post"] == "/admin/soundboard/update/bonk"
+    assert "data-unsaved-warning" in form
+    assert 'name="volume_db"' in response.text
+    assert "data-save-url" not in response.text
+    assert "Save name" not in response.text
     assert "Delete !bonk?" in response.text
+
+
+def _volume(app_state: _AppState, name: str) -> float:
+    return next(c.volume for c in app_state.database.get_soundboard_commands() if c.name == name)
+
+
+def test_the_volume_is_saved_with_the_sheet(app_state: _AppState) -> None:
+    client = _make_client(app_state)
+    old_row_id = find_all_by_test_id(client.get("/admin/soundboard").text, "soundboard-clip")[0]["id"]
+
+    response = client.post(
+        "/admin/soundboard/update/bonk", data={"command_name": "bonk", "volume_db": "-20"}, headers=_HTMX
+    )
+
+    assert response.status_code == 200
+    assert _volume(app_state, "bonk") == pytest.approx(0.1)
+    # Not renamed: the sheet stays as it is, only the clip's row in the library is replaced.
+    assert response.headers["HX-Reswap"] == "none"
+    assert f'hx-swap-oob="outerHTML:#{old_row_id}"' in response.text
+    events = _events(response.headers)
+    assert "changesSaved" in events
+    assert events["toast"] == {"kind": "success", "message": "!bonk saved."}
+
+
+def test_an_untouched_fader_keeps_the_saved_volume(app_state: _AppState) -> None:
+    """The fader shows the saved volume rounded to its steps; saving the sheet doesn't round the volume."""
+    app_state.database.update_soundboard_command_volume(name="bonk", volume=0.65)
+    client = _make_client(app_state)
+    position = re.search(r'value="([^"]+)" name="volume_db"', client.get("/admin/soundboard/edit/bonk").text)
+    assert position is not None
+
+    client.post("/admin/soundboard/update/bonk", data={"command_name": "bonk", "volume_db": position[1]}, headers=_HTMX)
+
+    assert _volume(app_state, "bonk") == 0.65
+
+
+def test_a_name_that_cant_be_used_saves_nothing_and_keeps_the_unsaved_volume(app_state: _AppState) -> None:
+    response = _make_client(app_state).post(
+        "/admin/soundboard/update/bonk", data={"command_name": "hello", "volume_db": "-20"}, headers=_HTMX
+    )
+
+    assert response.status_code == 422
+    assert _volume(app_state, "bonk") == 1.0
+    assert 'value="-20.0" name="volume_db"' in response.text
+    assert 'data-dirty="true"' in response.text
 
 
 def test_rename_replaces_the_row_and_updates_the_names(app_state: _AppState) -> None:
@@ -288,8 +339,13 @@ def test_a_clip_named_by_a_regular_expression_can_be_edited_and_deleted(app_stat
     editor = client.get(f"/admin/soundboard/edit/{escaped}", headers=_HTMX)
     assert editor.status_code == 200
     assert "Edit !bonk(s|ed)?" in editor.text
-    assert f'data-save-url="/admin/soundboard/volume/{escaped}"' in editor.text
-    assert client.post(f"/admin/soundboard/volume/{escaped}", json={"volume": 0.5}).status_code == 200
+    assert f'hx-post="/admin/soundboard/update/{escaped}"' in editor.text
+    saved = client.post(
+        f"/admin/soundboard/update/{escaped}",
+        data={"command_name": "bonk(s|ed)?", "volume_db": "-6"},
+        headers=_HTMX,
+    )
+    assert saved.status_code == 200
     assert client.post(f"/admin/soundboard/delete/{escaped}", headers=_HTMX).status_code == 200
     assert _names(app_state) == []
 

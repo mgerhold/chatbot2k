@@ -111,17 +111,55 @@ def test_rename_updates_the_row(page: Page, data: E2EData) -> None:
     page.goto("/admin/soundboard")
     editor = _open_editor(page, "bonk")
     name = editor.get_by_label("Command name")
-    save = editor.get_by_role("button", name="Save name")
+    save = editor.get_by_role("button", name="Save", exact=True)
 
     name.fill("gong")
     expect(save).to_be_disabled()
     name.fill("bonkers")
     save.click()
 
-    expect(page.get_by_role("status").filter(has_text="Renamed to !bonkers.")).to_be_visible()
+    expect(page.get_by_role("status").filter(has_text="!bonkers saved.")).to_be_visible()
     expect(page.get_by_role("button", name="Edit !bonkers")).to_be_attached()
     expect(page.get_by_role("button", name="Edit !bonk", exact=True)).to_have_count(0)
     assert _command_names(data) == ["bonkers", "gong"]
+
+
+def test_closing_the_sheet_with_unsaved_changes_asks_first(page: Page, data: E2EData) -> None:
+    """#475: the close button, Esc and the backdrop ask before they discard unsaved changes."""
+    data.add_clip("bonk")
+    page.goto("/admin/soundboard")
+    editor = _open_editor(page, "bonk")
+    sheet = page.get_by_role("dialog", name="Edit !bonk")
+    discard = page.get_by_role("dialog", name="Discard unsaved changes?")
+
+    # Without changes, it just closes.
+    editor.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_be_hidden()
+    expect(discard).to_be_hidden()
+
+    editor = _open_editor(page, "bonk")
+    editor.get_by_role("button", name="Decrease volume").click()
+    sheet.get_by_role("button", name="Close").click()
+    expect(discard).to_be_visible()
+    assert_accessible(page)
+    discard.get_by_role("button", name="Keep editing").click()
+    expect(discard).to_be_hidden()
+    expect(sheet).to_be_visible()
+
+    page.keyboard.press("Escape")
+    expect(discard).to_be_visible()
+    discard.get_by_role("button", name="Discard changes").click()
+    expect(sheet).to_be_hidden()
+    assert data.database.get_soundboard_commands()[0].volume == 1.0
+
+    # Saved: closing doesn't ask any more.
+    editor = _open_editor(page, "bonk")
+    editor.get_by_label("Command name").fill("bonkers")
+    editor.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("status").filter(has_text="!bonkers saved.")).to_be_visible()
+    page.get_by_role("dialog", name="Edit !bonkers").get_by_role("button", name="Close").click()
+    expect(page.get_by_role("dialog", name="Edit !bonkers")).to_be_hidden()
+    expect(discard).to_be_hidden()
 
 
 def test_delete_asks_for_confirmation(page: Page, data: E2EData) -> None:

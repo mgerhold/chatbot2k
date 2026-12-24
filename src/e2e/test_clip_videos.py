@@ -176,7 +176,7 @@ def test_the_placement_editor_saves_and_previews_on_the_overlay(
     assert bounds is not None
     page.mouse.move(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
     page.mouse.down()
-    page.mouse.move(bounds["x"] + bounds["width"] * 1.5, bounds["y"], steps=8)
+    page.mouse.move(bounds["x"] + bounds["width"], bounds["y"], steps=8)
     page.mouse.up()
     expect(editor.get_by_label("X (px)", exact=True)).to_have_value("960")
     expect(editor.get_by_label("Y (px)", exact=True)).to_have_value("0")
@@ -203,7 +203,8 @@ def test_the_placement_editor_saves_and_previews_on_the_overlay(
     # The opposite corner stayed.
     assert (placed.x + placed.width, placed.y) == (1920, 0)
 
-    # The preview: on the overlay, on the clip's layer, with sound (#464) and with a frame, not saved.
+    # The preview: on the overlay, on the clip's layer, with sound (#464), like a real play (#475: no frame, no label),
+    # not saved.
     show: Final = editor.get_by_role("button", name="Show on overlay")
     show.click()
     expect(page.get_by_role("status").filter(has_text="Showing !wave on the overlay")).to_be_visible()
@@ -211,6 +212,7 @@ def test_the_placement_editor_saves_and_previews_on_the_overlay(
     assert preview["container"] == f"layer {layer_id}"
     assert preview["muted"] is False
     assert preview["bounds"] == [placed.x, 0, placed.width, placed.height]
+    assert preview["parts"] == 1
     assert e2e_state.database.get_clip_placement("wave.webm", is_entrance_sound=False) is None
     # Pressed again while it plays: a second play alongside, not a restart.
     show.click()
@@ -220,8 +222,9 @@ def test_the_placement_editor_saves_and_previews_on_the_overlay(
         timeout=8000,
     )
 
-    editor.get_by_role("button", name="Save placement").click()
-    expect(page.get_by_role("status").filter(has_text="Placement saved.")).to_be_visible()
+    # One Save for the whole sheet (#475).
+    page.get_by_test_id("clip-editor-form").get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("status").filter(has_text="!wave saved.")).to_be_visible()
     _wait_until(
         lambda: e2e_state.database.get_clip_placement("wave.webm", is_entrance_sound=False) == placed,
         "The placement wasn't saved",
@@ -305,16 +308,19 @@ def test_the_editor_sets_rotation_crop_and_random_ranges(page: Page, e2e_state: 
     max_x.fill("1000")
     max_x.press("Tab")
     expect(area).to_be_visible()
-    # Random size: the widest box at the far end stays inside the canvas.
+    # Random size: the largest box is at most the canvas's size (it may reach past the edges, #475).
     editor.get_by_label("Random size", exact=True).check()
     max_width = editor.get_by_label("Width, up to", exact=True)
     # (A range starts at the value itself.)
     expect(max_width).to_have_value("640")
     max_width.fill("1600")
     max_width.press("Tab")
-    # (1000 + 1600 would stick out: the largest X follows.)
     _wait_for_value(page, "[name=width_max]", "v === 1600")
-    _wait_for_value(page, "[name=x_max]", "v === 320")
+    _wait_for_value(page, "[name=x_max]", "v === 1000")
+    # (1920 px wide would be 1080 px high: as wide as the canvas allows.)
+    max_width.fill("1920")
+    max_width.press("Tab")
+    _wait_for_value(page, "[name=width_max]", "v === 1920")
     max_width.fill("800")
     max_width.press("Tab")
     max_x.fill("1000")
@@ -322,8 +328,9 @@ def test_the_editor_sets_rotation_crop_and_random_ranges(page: Page, e2e_state: 
     expect(max_x).to_have_value("1000")
     assert_accessible(page)
 
-    editor.get_by_role("button", name="Save placement").click()
-    expect(page.get_by_role("status").filter(has_text="Placement saved.")).to_be_visible()
+    save = page.get_by_test_id("clip-editor-form").get_by_role("button", name="Save", exact=True)
+    save.click()
+    expect(page.get_by_role("status").filter(has_text="!wave saved.")).to_be_visible()
     _wait_until(
         lambda: (
             e2e_state.database.get_clip_placement("wave.webm", is_entrance_sound=False)
@@ -344,7 +351,7 @@ def test_the_editor_sets_rotation_crop_and_random_ranges(page: Page, e2e_state: 
     # Random X off again: saved as a fixed value.
     editor.get_by_label("Random X", exact=True).uncheck()
     expect(max_x).to_be_hidden()
-    editor.get_by_role("button", name="Save placement").click()
+    save.click()
     _wait_until(
         lambda: (
             (placement := e2e_state.database.get_clip_placement("wave.webm", is_entrance_sound=False)) is not None
@@ -524,3 +531,63 @@ def test_the_editor_updates_while_typing_and_rotates_crops_and_sets_ranges_with_
     _value_near(page, "crop_right_max", 20, 1.5)
     expect(editor.get_by_label("Right crop", exact=True)).to_have_value("0")
     assert_accessible(page)
+
+
+def test_a_box_can_reach_past_the_canvas_edges(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
+    """#475: a clip can be only partly visible; the frame shows a margin, and the box's handles stay in view."""
+    data.add_clip("wave", video=True)
+    overlay = page.context.new_page()
+    _open_overlay(overlay, e2e_state)
+    page.bring_to_front()
+    page.goto("/admin/soundboard")
+    page.get_by_role("button", name="Edit !wave").click()
+    editor = page.get_by_test_id("placement-editor")
+    expect(editor).to_have_attribute("data-placement-ready", "true")
+    width = editor.get_by_label("Width (px)", exact=True)
+    width.fill("960")
+    width.press("Tab")
+    expect(editor.get_by_label("Height (px)", exact=True)).to_have_value("540")
+    x = editor.get_by_label("X (px)", exact=True)
+    y = editor.get_by_label("Y (px)", exact=True)
+
+    # Dragged past the left and the top edge: at least 32×18 px stay on the canvas.
+    _show_canvas(page)
+    canvas_bounds: Final = editor.locator("[data-placement-canvas]").bounding_box()
+    assert canvas_bounds is not None
+    start = _center(page, "[data-placement-box]")
+    _drag(page, start, (start[0] - canvas_bounds["width"] * 0.6, start[1] - canvas_bounds["height"] * 0.6))
+    expect(x).to_have_value("-928")
+    expect(y).to_have_value("-522")
+
+    # The corners of the part that shows stay inside the frame (with its margin), and can still be dragged.
+    stage_bounds: Final = editor.locator("[data-placement-stage]").bounding_box()
+    assert stage_bounds is not None
+    for corner in ("nw", "ne", "sw", "se"):
+        handle = editor.locator(f"[data-placement-handle='{corner}']").bounding_box()
+        assert handle is not None
+        assert stage_bounds["x"] <= handle["x"] <= stage_bounds["x"] + stage_bounds["width"] - handle["width"]
+        assert stage_bounds["y"] <= handle["y"] <= stage_bounds["y"] + stage_bounds["height"] - handle["height"]
+    knob = editor.locator("[data-placement-handle='rotate']").bounding_box()
+    assert knob is not None
+    assert stage_bounds["x"] <= knob["x"] and stage_bounds["y"] <= knob["y"]
+
+    # Typed: past the right edge.
+    x.fill("1500")
+    x.press("Tab")
+    y.fill("700")
+    y.press("Tab")
+    expect(x).to_have_value("1500")
+    page.get_by_test_id("clip-editor-form").get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("status").filter(has_text="!wave saved.")).to_be_visible()
+    _wait_until(
+        lambda: (
+            e2e_state.database.get_clip_placement("wave.webm", is_entrance_sound=False)
+            == ClipPlacement(x=1500, y=700, width=960, height=540)
+        ),
+        "The placement wasn't saved",
+    )
+
+    # On the overlay, the box reaches past the canvas (the renderer cuts it off there).
+    editor.get_by_role("button", name="Show on overlay").click()
+    preview: Final = _wait_for_clip(overlay, "clip-preview")
+    assert preview["bounds"] == [1500, 700, 960, 540]

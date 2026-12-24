@@ -436,6 +436,8 @@ export class Elements {
                       rotation: entry.clip ? entry.clip.rotation : null,
                       crop: entry.clip?.crop ? entry.clip.crop.map(Math.round) : null,
                       muted: entry.video ? entry.video.muted : null,
+                      // (1: the video alone; a preview has no frame or label either, #475.)
+                      parts: entry.wrapper ? entry.wrapper.children.length : null,
                   }
                 : {}),
         }));

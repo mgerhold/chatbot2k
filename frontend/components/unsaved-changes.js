@@ -41,6 +41,17 @@ export function hasUnsavedChanges(root) {
 }
 
 let discardDialog = null;
+// The answer of the open question (`resolve` of `confirmDiscard`'s promise).
+let pendingAnswer = null;
+
+/** Answers the open question and closes it. (Not on the dialog's `close` event: a dialog closed just before it was
+ * opened again would fire that late, and answer the new question.) */
+function answerDiscard(discard) {
+    const resolve = pendingAnswer;
+    pendingAnswer = null;
+    discardDialog?.close();
+    resolve?.(discard);
+}
 
 function getDiscardDialog() {
     if (discardDialog) {
@@ -64,34 +75,33 @@ function getDiscardDialog() {
                 </div>
             </div>
         </div>`;
+    discardDialog.addEventListener("click", (event) => {
+        const button = event.target.closest?.("[data-discard-answer]");
+        if (button) {
+            answerDiscard(button.dataset.discardAnswer === "discard");
+        } else if (event.target === discardDialog) {
+            // (The backdrop: keep editing.)
+            answerDiscard(false);
+        }
+    });
+    // Esc: keep editing.
+    discardDialog.addEventListener("cancel", (event) => {
+        event.preventDefault();
+        answerDiscard(false);
+    });
     document.body.append(discardDialog);
     return discardDialog;
 }
 
 /** Asks whether to discard the unsaved changes; resolves to `true` to discard them. */
 export function confirmDiscard() {
+    if (pendingAnswer) {
+        // (Already asked.)
+        return Promise.resolve(false);
+    }
     const dialog = getDiscardDialog();
     return new Promise((resolve) => {
-        let answer = false;
-        const onClick = (event) => {
-            const button = event.target.closest?.("[data-discard-answer]");
-            if (button) {
-                answer = button.dataset.discardAnswer === "discard";
-                dialog.close();
-            } else if (event.target === dialog) {
-                // (The backdrop: keep editing.)
-                dialog.close();
-            }
-        };
-        dialog.addEventListener("click", onClick);
-        dialog.addEventListener(
-            "close",
-            () => {
-                dialog.removeEventListener("click", onClick);
-                resolve(answer);
-            },
-            { once: true },
-        );
+        pendingAnswer = resolve;
         dialog.showModal();
         dialog.querySelector('[data-discard-answer="keep"]')?.focus();
     });
