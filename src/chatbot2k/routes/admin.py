@@ -22,7 +22,6 @@ from fastapi import HTTPException
 from fastapi import UploadFile
 from pydantic import BaseModel
 from pydantic import ValidationError
-from pydantic import field_validator
 from starlette.datastructures import FormData
 from starlette.requests import Request
 from starlette.responses import RedirectResponse
@@ -103,6 +102,7 @@ from chatbot2k.utils.command_names import command_name_pattern_error
 from chatbot2k.utils.command_names import next_free_command_name
 from chatbot2k.utils.command_names import normalize_command_name
 from chatbot2k.utils.discord import get_available_discord_text_channels
+from chatbot2k.utils.htmx import CHANGES_SAVED_EVENT
 from chatbot2k.utils.htmx import COMMAND_NAMES_CHANGED_EVENT
 from chatbot2k.utils.htmx import HX_RESWAP_HEADER
 from chatbot2k.utils.htmx import HX_RETARGET_HEADER
@@ -129,6 +129,8 @@ from chatbot2k.utils.twitch import TwitchUserInfo
 from chatbot2k.utils.twitch import get_twitch_user_by_login
 from chatbot2k.utils.twitch import get_twitch_user_info_by_ids
 from chatbot2k.utils.twitch import get_twitch_user_info_by_logins
+from chatbot2k.utils.volume_fader import fader_gain
+from chatbot2k.utils.volume_fader import fader_position
 
 router: Final = APIRouter(prefix="/admin", dependencies=[Depends(get_broadcaster_user)])
 # What moderators can do as well (#320): served under /moderation, which checks the permission (see
@@ -1542,16 +1544,27 @@ async def update_soundboard_command(
     old_command_name: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    command_name: Annotated[str, Form()] = "",
 ) -> Response:
-    """Rename a soundboard command. With htmx, the edit sheet comes back for the new name (or with the error, 422),
-    and the clip's row in the library is replaced."""
+    """Saves the edit sheet of a soundboard clip with its one Save button (#475): the name, the volume (`volume_db`, the
+    fader's position) and, for a video, the placement. With htmx, a new name brings the sheet back for the new name
+    (and replaces the clip's row in the library); otherwise the sheet stays as it is and only the row is replaced. A
+    name that can't be used brings the sheet back with the error and the unsaved values (422); nothing is saved
+    then."""
     command: Final = _find_soundboard_command(app_state, old_command_name)
     if command is None:
         raise HTTPException(status_code=404, detail=f"!{old_command_name} doesn't exist anymore.")
     old_clip: Final = _to_soundboard_command(app_state, command)
+    form: Final = await request.form()
+    raw_name: Final = form.get("command_name")
+    volume: Final = _form_volume(form, command.volume)
+    placement: Final = (
+        _placement_from_form_data(form)
+        if get_clip_media(command.filename).media == "video" and form.get("x") is not None
+        else None
+    )
 
-    new_command_name: Final = normalize_command_name(command_name).lower()
+    new_command_name: Final = normalize_command_name(raw_name if isinstance(raw_name, str) else "").lower()
+    is_renamed: Final = new_command_name != command.name
     error: Optional[str] = None
     if not new_command_name:
         error = "Enter a command name."
@@ -1559,7 +1572,7 @@ async def update_soundboard_command(
         error = pattern_error
     elif new_command_name != command.name.lower() and new_command_name in _existing_command_names(app_state):
         error = f"!{new_command_name} already exists. Choose another name."
-    else:
+    elif is_renamed:
         try:
             app_state.database.update_soundboard_command_name(old_name=command.name, new_name=new_command_name)
         except (ValueError, KeyError) as e:
@@ -1568,68 +1581,73 @@ async def update_soundboard_command(
     if error is not None:
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=error)
+        # The sheet keeps what was entered (and stays "unsaved").
+        unsaved: Final[dict[str, object]] = {}
+        if volume is not None:
+            unsaved["volume"] = volume
+        if placement is not None:
+            unsaved["placement"] = None if placement.is_full_screen else placement
         return templates.TemplateResponse(
             request=request,
             name="admin/partials/soundboard_editor.html",
-            context={"clip": old_clip.model_dump(), "name_value": new_command_name, "rename_error": error},
+            context={
+                "clip": old_clip.model_copy(update=unsaved).model_dump(),
+                "name_value": new_command_name,
+                "rename_error": error,
+            },
             status_code=422,
         )
 
+    saved_name: Final = new_command_name if is_renamed else command.name
+    try:
+        if volume is not None:
+            app_state.database.update_soundboard_command_volume(name=saved_name, volume=volume)
+        if placement is not None:
+            app_state.database.set_soundboard_clip_placement(name=saved_name, placement=placement)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
     app_state.reload_command_handlers()
 
     if not is_htmx_request(request):
         return RedirectResponse(request.url_for("admin_soundboard"), status_code=303)
 
-    renamed: Final = _find_soundboard_command(app_state, new_command_name)
-    if renamed is None:
-        raise HTTPException(status_code=500, detail="The renamed clip is missing.")
-    response: Final = templates.TemplateResponse(
-        request=request,
-        name="admin/partials/soundboard_editor.html",
-        context={
-            "clip": _to_soundboard_command(app_state, renamed).model_dump(),
+    saved: Final = _find_soundboard_command(app_state, saved_name)
+    if saved is None:
+        raise HTTPException(status_code=500, detail="The saved clip is missing.")
+    clip: Final = _to_soundboard_command(app_state, saved).model_dump()
+    if is_renamed:
+        response = templates.TemplateResponse(
+            request=request,
+            name="admin/partials/soundboard_editor.html",
             # Replaces the clip's row in the library.
-            "replace_row_id": old_clip.dom_id,
-        },
-    )
-    trigger_event(
-        response,
-        COMMAND_NAMES_CHANGED_EVENT,
-        {"added": [new_command_name], "removed": [command.name.lower()]},
-    )
-    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"Renamed to !{new_command_name}."))
+            context={"clip": clip, "replace_row_id": old_clip.dom_id},
+        )
+        trigger_event(
+            response,
+            COMMAND_NAMES_CHANGED_EVENT,
+            {"added": [new_command_name], "removed": [command.name.lower()]},
+        )
+    else:
+        # The sheet stays (a playing video goes on playing); the row in the library plays with the new volume.
+        response = templates.TemplateResponse(
+            request=request,
+            name="admin/partials/soundboard_clip_row_oob.html",
+            context={"clip": clip, "oob": f"outerHTML:#{old_clip.dom_id}"},
+        )
+        response.headers[HX_RESWAP_HEADER] = "none"
+    trigger_event(response, CHANGES_SAVED_EVENT)
+    return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"!{new_command_name} saved."))
 
 
-@final
-class _UpdateSoundboardVolumeRequest(BaseModel):
-    volume: float
-
-    @field_validator("volume", mode="after")
-    @classmethod
-    def validate_volume_range(cls, v: float) -> float:
-        if v < 0.0 or v > 1.0:
-            raise ValueError("Volume must be between 0.0 and 1.0")
-        return v
-
-
-@router.post("/soundboard/volume/{command_name}", name="update_soundboard_clip_volume")
-async def update_soundboard_clip_volume(
-    command_name: str,
-    request_data: _UpdateSoundboardVolumeRequest,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-) -> Response:
-    """Update the volume of a soundboard clip."""
-    try:
-        app_state.database.update_soundboard_command_volume(name=command_name, volume=request_data.volume)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-
-    # Reload command handlers to pick up the new volume
-    app_state.reload_command_handlers()
-
-    return Response(status_code=200)
+def _form_volume(form: FormData, saved: float) -> Optional[float]:
+    """The clip's volume (linear gain) from the volume fader of the edit sheet (`volume_db`: its position in dB);
+    `None` if it wasn't sent or still shows the `saved` volume (the fader's steps would change it a little)."""
+    position: Final = _form_number(form, "volume_db")
+    if position is None or position == fader_position(saved):
+        return None
+    return fader_gain(position)
 
 
 # The fields of the placement editor (#432, #457). A randomized value also sends its upper end (`<name>_max`); a fixed
@@ -1659,8 +1677,12 @@ def _form_crop(form: FormData, suffix: str) -> Optional[dict[str, float]]:
 
 
 async def _placement_from_form(request: Request) -> ClipPlacement:
+    """The placement the editor sends (a dependency of the overlay previews)."""
+    return _placement_from_form_data(await request.form())
+
+
+def _placement_from_form_data(form: FormData) -> ClipPlacement:
     """The placement the editor sends: the box, rotation and crop, and the upper ends of the randomized values."""
-    form: Final = await request.form()
     data: Final[dict[str, object]] = {}
     for name in _PLACEMENT_INTEGERS:
         value = _form_number(form, name)
@@ -1685,7 +1707,8 @@ async def _placement_from_form(request: Request) -> ClipPlacement:
             model_errors[0]
             if model_errors
             else (
-                f"The video's box must be inside the 1920×1080 canvas, at least {MIN_CLIP_WIDTH}×{MIN_CLIP_HEIGHT}; "
+                f"The video's box must be at least {MIN_CLIP_WIDTH}×{MIN_CLIP_HEIGHT}, with at least that much on the "
+                + "1920×1080 canvas; "
                 + f"the rotation between −{MAX_ROTATION:g}° and {MAX_ROTATION:g}°; "
                 + f"the crop at most {MAX_CROP_PERCENT:g} % per direction."
             )
@@ -1693,13 +1716,9 @@ async def _placement_from_form(request: Request) -> ClipPlacement:
         raise HTTPException(status_code=422, detail=detail) from e
 
 
-def _placement_saved_response() -> Response:
-    return trigger_toast(Response(status_code=200), Toast(kind=ToastKind.SUCCESS, message="Placement saved."))
-
-
-async def _preview_placement(app_state: AppState, preview: ClipPreview) -> Response:
-    """Plays the video on the overlays (and silently on the Stage page's preview) with a frame around its box, with its
-    sound through the strip of its layer (#464). Pressed again, it plays once more, alongside."""
+async def _preview_placement(app_state: AppState, preview: ClipPreview, label: str) -> Response:
+    """Plays the video on the overlays (and silently on the Stage page's preview) like a real play (#475: no frame),
+    with its sound through the strip of its layer (#464). Pressed again, it plays once more, alongside."""
     await app_state.publish_overlay_event(ClipPreviewEvent(clip_preview=preview))
     if not app_state.stage.overlay_count(app_state.overlay_event_queues):
         return trigger_toast(
@@ -1712,7 +1731,7 @@ async def _preview_placement(app_state: AppState, preview: ClipPreview) -> Respo
         )
     return trigger_toast(
         Response(status_code=200),
-        Toast(kind=ToastKind.INFO, message=f"Showing {preview.label} on the overlay."),
+        Toast(kind=ToastKind.INFO, message=f"Showing {label} on the overlay."),
     )
 
 
@@ -1728,37 +1747,27 @@ def _require_soundboard_command(app_state: AppState, command_name: str) -> DbSou
     return command
 
 
-@router.post("/soundboard/placement/{command_name}", name="update_soundboard_clip_placement")
-async def update_soundboard_clip_placement(
-    command_name: str,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    placement: Annotated[ClipPlacement, Depends(_placement_from_form)],
-) -> Response:
-    """Saves where the video of a soundboard clip shows on the overlay (htmx; the answer only carries a toast)."""
-    command: Final = _require_soundboard_command(app_state, command_name)
-    _require_video(command.filename)
-    app_state.database.set_soundboard_clip_placement(name=command.name, placement=placement)
-    return _placement_saved_response()
-
-
 @router.post("/soundboard/placement/{command_name}/preview", name="preview_soundboard_clip_placement")
 async def preview_soundboard_clip_placement(
+    request: Request,
     command_name: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
     placement: Annotated[ClipPlacement, Depends(_placement_from_form)],
 ) -> Response:
-    """Shows the video of a soundboard clip on the overlay where the editor's (unsaved) box is."""
+    """Shows the video of a soundboard clip on the overlay where the editor's (unsaved) box is, with the sheet's
+    (unsaved) volume."""
     command: Final = _require_soundboard_command(app_state, command_name)
     _require_video(command.filename)
+    volume: Final = _form_volume(await request.form(), command.volume)
     return await _preview_placement(
         app_state,
         ClipPreview(
             clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{command.filename}",
-            volume=command.volume,
+            volume=command.volume if volume is None else volume,
             sound_kind=SoundKind.SOUNDBOARD,
             placement=placement.pick(),
-            label=f"!{command.name}",
         ),
+        f"!{command.name}",
     )
 
 
@@ -2382,37 +2391,74 @@ async def upload_entrance_sound(
     )
 
 
-@router.post("/entrance-sounds/{twitch_user_id}/replace", name="replace_entrance_sound")
-async def replace_entrance_sound(
+@router.post("/entrance-sounds/{twitch_user_id}/update", name="update_entrance_sound")
+async def update_entrance_sound(
     request: Request,
     twitch_user_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     file: Annotated[Optional[UploadFile], File()] = None,
 ) -> Response:
-    """Replace the file of an entrance sound."""
+    """Saves the edit sheet of an entrance sound with its one Save button (#475): the placement of a video, and a new
+    file if one was chosen (it keeps the placement, #432). With htmx, a new file brings the sheet back for it (and
+    updates the list); otherwise the sheet stays as it is. A file that can't be used brings the sheet back with the
+    error and the unsaved placement (422); nothing is saved then."""
     sound: Final = await _find_entrance_sound(app_state, twitch_user_id)
-    clip: Final = await _read_clip_upload(file)
+    old_entry: Final = _require_entrance_sound_entry(app_state, twitch_user_id)
+    form: Final = await request.form()
+    placement: Final = (
+        _placement_from_form_data(form)
+        if get_clip_media(old_entry.filename).media == "video" and form.get("x") is not None
+        else None
+    )
+    clip: Final = await _read_clip_upload(file) if file is not None and file.filename else None
     if isinstance(clip, str):
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=clip)
-        return _entrance_sound_editor_response(request, templates, sound=sound, errors={"file": clip})
+        unsaved: Final = (
+            sound
+            if placement is None
+            else sound.model_copy(update={"placement": None if placement.is_full_screen else placement})
+        )
+        return _entrance_sound_editor_response(request, templates, sound=unsaved, errors={"file": clip})
 
-    old_entry: Final = app_state.database.get_entrance_sound_by_twitch_user_id(twitch_user_id=twitch_user_id)
-    filename: Final = _save_clip_file(*clip)
-    try:
-        app_state.database.delete_entrance_sound(twitch_user_id=twitch_user_id)
-        app_state.database.add_entrance_sound(twitch_user_id=twitch_user_id, filename=filename)
-        # The new file keeps the video's placement (#432).
-        if old_entry is not None and (placement := placement_of(old_entry)) is not None:
-            app_state.database.set_entrance_sound_placement(twitch_user_id=twitch_user_id, placement=placement)
-    except (KeyError, ValueError) as e:
-        _delete_clip_file(filename)
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    if old_entry is not None:
+    new_placement: Final = placement if placement is not None else placement_of(old_entry)
+    if clip is not None:
+        filename: Final = _save_clip_file(*clip)
+        try:
+            app_state.database.delete_entrance_sound(twitch_user_id=twitch_user_id)
+            app_state.database.add_entrance_sound(twitch_user_id=twitch_user_id, filename=filename)
+            # The new file keeps the video's placement (#432).
+            if new_placement is not None:
+                app_state.database.set_entrance_sound_placement(twitch_user_id=twitch_user_id, placement=new_placement)
+        except (KeyError, ValueError) as e:
+            _delete_clip_file(filename)
+            raise HTTPException(status_code=400, detail=str(e)) from e
         _delete_clip_file(old_entry.filename)
-    return await _entrance_sound_list_response(
-        request, app_state, templates, f"Entrance sound for {sound.twitch_display_name} replaced."
+    elif placement is not None:
+        app_state.database.set_entrance_sound_placement(twitch_user_id=twitch_user_id, placement=placement)
+
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_entrance_sounds"), status_code=303)
+    if clip is not None:
+        saved: Final = await _find_entrance_sound(app_state, twitch_user_id)
+        response = templates.TemplateResponse(
+            request=request,
+            name="admin/partials/entrance_sound_editor.html",
+            context={
+                "sound": saved.model_dump(),
+                "username": "",
+                "errors": {},
+                # The list shows the new file's format.
+                "entrance_sounds": [entry.model_dump() for entry in await _entrance_sounds(app_state)],
+            },
+        )
+    else:
+        # The sheet stays (a playing video goes on playing).
+        response = Response(status_code=200, headers={HX_RESWAP_HEADER: "none"})
+    trigger_event(response, CHANGES_SAVED_EVENT)
+    return trigger_toast(
+        response, Toast(kind=ToastKind.SUCCESS, message=f"Entrance sound for {sound.twitch_display_name} saved.")
     )
 
 
@@ -2421,19 +2467,6 @@ def _require_entrance_sound_entry(app_state: AppState, twitch_user_id: str) -> D
     if entry is None:
         raise HTTPException(status_code=404, detail="This entrance sound doesn't exist anymore.")
     return entry
-
-
-@router.post("/entrance-sounds/{twitch_user_id}/placement", name="update_entrance_sound_placement")
-async def update_entrance_sound_placement(
-    twitch_user_id: str,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    placement: Annotated[ClipPlacement, Depends(_placement_from_form)],
-) -> Response:
-    """Saves where the video of an entrance sound shows on the overlay (htmx; the answer only carries a toast)."""
-    entry: Final = _require_entrance_sound_entry(app_state, twitch_user_id)
-    _require_video(entry.filename)
-    app_state.database.set_entrance_sound_placement(twitch_user_id=twitch_user_id, placement=placement)
-    return _placement_saved_response()
 
 
 @router.post("/entrance-sounds/{twitch_user_id}/placement/preview", name="preview_entrance_sound_placement")
@@ -2451,8 +2484,8 @@ async def preview_entrance_sound_placement(
             clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{entry.filename}",
             sound_kind=SoundKind.ENTRANCE_SOUND,
             placement=placement.pick(),
-            label="the entrance sound",
         ),
+        "the entrance sound",
     )
 
 

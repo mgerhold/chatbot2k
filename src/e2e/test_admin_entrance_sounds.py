@@ -44,13 +44,13 @@ def test_add_replace_and_delete(page: Page, data: E2EData) -> None:
     editor.locator("input[type=file]").set_input_files(
         files=[{"name": "new.wav", "mimeType": "audio/wav", "buffer": silent_wav()}]
     )
-    editor.get_by_role("button", name="Replace", exact=True).click()
-    expect(page.get_by_role("status").filter(has_text="Entrance sound for NightOwl replaced.")).to_be_visible()
+    editor.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("status").filter(has_text="Entrance sound for NightOwl saved.")).to_be_visible()
     [new] = data.database.get_all_entry_sounds()
     assert new.filename != old.filename
 
-    page.get_by_role("button", name="Edit the entrance sound of NightOwl").click()
-    page.get_by_role("dialog", name="Edit entrance sound").get_by_role("button", name="Delete").click()
+    # (The sheet stays open, for the new file, #475.)
+    editor.get_by_role("button", name="Delete").click()
     page.get_by_role("dialog", name="Delete entrance sound?").get_by_role("button", name="Delete").click()
     expect(page.get_by_text("No entrance sounds yet")).to_be_visible()
     assert data.database.get_all_entry_sounds() == []

@@ -1,6 +1,7 @@
 """Tests for the placement of video clips on the overlay (#432, #457): the model (with rotation, crop and random
 ranges), storing it per clip, sending it with the clip (random values drawn), the editor on the soundboard and entrance
-sound sheets (one view with the player), saving and previewing it, and playing a clip on stream from the admin page."""
+sound sheets (one view with the player), saving it with the sheet's one Save button (#475) and previewing it, and
+playing a clip on stream from the admin page."""
 
 import asyncio
 import json
@@ -170,17 +171,35 @@ def _entrance_placement(app_state: _AppState) -> Optional[ClipPlacement]:
 @pytest.mark.parametrize(
     "values",
     [
-        {"x": -1, "y": 0, "width": 100, "height": 100},
         {"x": 0, "y": 0, "width": 31, "height": 100},
         {"x": 0, "y": 0, "width": 100, "height": 17},
-        {"x": 1900, "y": 0, "width": 100, "height": 100},  # Sticks out on the right.
-        {"x": 0, "y": 1000, "width": 100, "height": 100},  # Sticks out at the bottom.
         {"x": 0, "y": 0, "width": 1921, "height": 100},
+        {"x": 0, "y": 0, "width": 100, "height": 1081},
+        {"x": 1889, "y": 0, "width": 100, "height": 100},  # Less than 32 px on the canvas, on the right.
+        {"x": 0, "y": 1063, "width": 100, "height": 100},  # … less than 18 px at the bottom.
+        {"x": -69, "y": 0, "width": 100, "height": 100},  # … on the left.
+        {"x": 0, "y": -83, "width": 100, "height": 100},  # … at the top.
     ],
 )
-def test_a_placement_is_a_box_inside_the_canvas(values: dict[str, int]) -> None:
+def test_a_placement_keeps_some_of_its_box_on_the_canvas(values: dict[str, int]) -> None:
     with pytest.raises(ValidationError):
         ClipPlacement.model_validate(values)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"x": -68, "y": 0, "width": 100, "height": 100},
+        {"x": 0, "y": -82, "width": 100, "height": 100},
+        {"x": 1888, "y": 1062, "width": 100, "height": 100},
+        {"x": -1888, "y": -1062, "width": 1920, "height": 1080},
+    ],
+)
+def test_a_box_may_reach_past_the_canvas_edges(values: dict[str, int]) -> None:
+    """#475: only part of the clip shows; at least 32×18 px of its box stay on the canvas."""
+    placement: Final = ClipPlacement.model_validate(values)
+
+    assert placement_from_json(placement_to_json(placement)) == placement
 
 
 def test_the_whole_canvas_is_full_screen() -> None:
@@ -200,6 +219,7 @@ def test_a_placement_is_stored_as_json_and_the_default_as_nothing() -> None:
     assert placement_from_json(None) is None
     # Values that aren't valid (any more) are no placement.
     assert placement_from_json('{"x": 1900, "y": 0, "width": 100, "height": 100}') is None
+    assert placement_from_json('{"x": -100, "y": 0, "width": 100, "height": 100}') is None
     assert placement_from_json("not json") is None
 
 
@@ -288,8 +308,12 @@ def test_the_soundboard_sheet_has_the_placement_editor_for_videos(app_state: _Ap
     assert len(find_all_by_test_id(video.text, "placement-editor")) == 1
     for name, value in _BOX_FORM.items():
         assert re.search(rf'name="{name}"\s+value="{value}"', video.text)
-    assert 'hx-post="/admin/soundboard/placement/wave"' in video.text
+    # One form, one Save (#475): the placement is part of the sheet's form.
+    (form,) = find_all_by_test_id(video.text, "clip-editor-form")
+    assert form["hx-post"] == "/admin/soundboard/update/wave"
+    assert video.text.index('data-testid="clip-editor-form"') < video.text.index('data-testid="placement-editor"')
     assert 'hx-post="/admin/soundboard/placement/wave/preview"' in video.text
+    assert "Save placement" not in video.text
     assert find_all_by_test_id(audio.text, "placement-editor") == []
 
 
@@ -300,31 +324,50 @@ def test_the_entrance_sound_sheet_has_the_placement_editor_for_videos(app_state:
     assert len(find_all_by_test_id(response.text, "placement-editor")) == 1
     # No placement yet: the whole canvas.
     assert re.search(r'name="width"\s+value="1920"', response.text)
-    assert f'hx-post="/admin/entrance-sounds/{_FRIEND.id}/placement"' in response.text
+    (form,) = find_all_by_test_id(response.text, "entrance-sound-form")
+    assert form["hx-post"] == f"/admin/entrance-sounds/{_FRIEND.id}/update"
+    assert "Save placement" not in response.text
 
 
-def test_saving_the_placement(app_state: _AppState) -> None:
+def test_saving_the_placement_with_the_sheet(app_state: _AppState) -> None:
+    """#475: the sheet's one Save sends the placement with the clip's other settings."""
     client: Final = _make_client(app_state)
 
-    soundboard: Final = client.post("/admin/soundboard/placement/wave", data=_BOX_FORM, headers=_HTMX)
-    entrance: Final = client.post(f"/admin/entrance-sounds/{_FRIEND.id}/placement", data=_BOX_FORM, headers=_HTMX)
+    soundboard: Final = client.post(
+        "/admin/soundboard/update/wave", data={"command_name": "wave", **_BOX_FORM}, headers=_HTMX
+    )
+    entrance: Final = client.post(f"/admin/entrance-sounds/{_FRIEND.id}/update", data=_BOX_FORM, headers=_HTMX)
 
     assert soundboard.status_code == 200
-    assert _toast(soundboard.headers)["message"] == "Placement saved."
+    assert _toast(soundboard.headers)["message"] == "!wave saved."
     assert entrance.status_code == 200
+    assert _toast(entrance.headers)["message"] == "Entrance sound for Friend saved."
+    for response in (soundboard, entrance):
+        # The sheet stays as it is; it has no unsaved changes any more.
+        assert response.headers["HX-Reswap"] == "none"
+        assert "changesSaved" in json.loads(response.headers["HX-Trigger"])
     assert _soundboard_placement(app_state, "wave") == _BOX
     assert _entrance_placement(app_state) == _BOX
+
+
+def test_a_box_past_the_canvas_edges_is_saved(app_state: _AppState) -> None:
+    form: Final = {"command_name": "wave", "x": "-300", "y": "900", "width": "600", "height": "338"}
+
+    response: Final = _make_client(app_state).post("/admin/soundboard/update/wave", data=form, headers=_HTMX)
+
+    assert response.status_code == 200
+    assert _soundboard_placement(app_state, "wave") == ClipPlacement(x=-300, y=900, width=600, height=338)
 
 
 @pytest.mark.parametrize(
     ("url", "form", "status_code"),
     [
-        ("/admin/soundboard/placement/wave", {**_BOX_FORM, "x": "1400"}, 422),  # Outside the canvas.
-        ("/admin/soundboard/placement/wave", {"x": "0", "y": "0", "width": "100"}, 422),
-        ("/admin/soundboard/placement/bonk", _BOX_FORM, 400),  # Not a video.
-        ("/admin/soundboard/placement/missing", _BOX_FORM, 404),
-        ("/admin/entrance-sounds/999/placement", _BOX_FORM, 404),
-        ("/admin/soundboard/placement/bonk/preview", _BOX_FORM, 400),
+        # Less than 32 px of the box on the canvas.
+        ("/admin/soundboard/update/wave", {"command_name": "wave", **_BOX_FORM, "x": "-580"}, 422),
+        ("/admin/soundboard/update/wave", {"command_name": "wave", "x": "0", "y": "0", "width": "100"}, 422),
+        ("/admin/soundboard/update/missing", {"command_name": "missing", **_BOX_FORM}, 404),
+        ("/admin/entrance-sounds/999/update", _BOX_FORM, 404),
+        ("/admin/soundboard/placement/bonk/preview", _BOX_FORM, 400),  # Not a video.
     ],
 )
 def test_invalid_placements_are_refused(app_state: _AppState, url: str, form: dict[str, str], status_code: int) -> None:
@@ -351,7 +394,6 @@ def test_the_preview_shows_the_unsaved_box_on_the_overlay(app_state: _AppState) 
                 volume=0.25,
                 sound_kind=SoundKind.SOUNDBOARD,
                 placement=_BOX.pick(),
-                label="!wave",
             )
         )
     ]
@@ -364,6 +406,19 @@ def test_the_preview_shows_the_unsaved_box_on_the_overlay(app_state: _AppState) 
     assert event.clip_preview.sound_kind == SoundKind.ENTRANCE_SOUND
     assert event.clip_preview.clip_url == "/static/soundboard/friend.webm"
     assert event.clip_preview.volume == 1.0
+
+
+def test_the_preview_plays_at_the_unsaved_volume(app_state: _AppState) -> None:
+    """The sheet's volume fader is saved with the sheet (#475); the preview uses its unsaved position (in dB)."""
+    queue: Final = app_state.connect_overlay()
+
+    _make_client(app_state).post(
+        "/admin/soundboard/placement/wave/preview", data={**_BOX_FORM, "volume_db": "-20"}, headers=_HTMX
+    )
+
+    (event,) = _drain(queue)
+    assert isinstance(event, ClipPreviewEvent)
+    assert event.clip_preview.volume == pytest.approx(0.1)
 
 
 def test_the_preview_without_an_overlay_says_so(app_state: _AppState) -> None:
@@ -379,7 +434,7 @@ def test_replacing_an_entrance_sound_keeps_the_placement(app_state: _AppState) -
     app_state.database.set_entrance_sound_placement(twitch_user_id=_FRIEND.id, placement=_BOX)
 
     response: Final = _make_client(app_state).post(
-        f"/admin/entrance-sounds/{_FRIEND.id}/replace",
+        f"/admin/entrance-sounds/{_FRIEND.id}/update",
         files={"file": ("new.webm", b"WEBM new", "video/webm")},
         headers=_HTMX,
     )
@@ -389,6 +444,37 @@ def test_replacing_an_entrance_sound_keeps_the_placement(app_state: _AppState) -
     assert entry is not None
     assert entry.filename != "friend.webm"
     assert placement_of(entry) == _BOX
+    # The sheet comes back for the new file, and the list is updated.
+    assert "HX-Reswap" not in response.headers
+    assert 'id="entrance-sound-list"' in response.text
+    assert 'hx-swap-oob="innerHTML"' in response.text
+
+
+def test_a_new_file_and_a_new_placement_are_saved_together(app_state: _AppState) -> None:
+    response: Final = _make_client(app_state).post(
+        f"/admin/entrance-sounds/{_FRIEND.id}/update",
+        data=_BOX_FORM,
+        files={"file": ("new.webm", b"WEBM new", "video/webm")},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 200
+    assert _entrance_placement(app_state) == _BOX
+
+
+def test_a_file_that_cant_be_used_keeps_the_unsaved_placement_in_the_sheet(app_state: _AppState) -> None:
+    response: Final = _make_client(app_state).post(
+        f"/admin/entrance-sounds/{_FRIEND.id}/update",
+        data=_BOX_FORM,
+        files={"file": ("new.txt", b"not a clip", "text/plain")},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 422
+    assert re.search(r'name="x"\s+value="1280"', response.text)
+    assert 'data-dirty="true"' in response.text
+    # Nothing saved.
+    assert _entrance_placement(app_state) is None
 
 
 # Randomized placement, rotation and crop (#457).
@@ -435,13 +521,16 @@ _RANGES_FORM: Final = {
         {"width_max": 319},
         {"rotation_max": -11.0},
         {"crop_max": PlacementCrop(left=4.0)},
-        {"x_max": 1700},  # The widest box at the far end sticks out on the right.
-        {"y_max": 800},  # … at the bottom (640 px wide is 360 px high).
+        {"x_max": 1889},  # Less than 32 px of the box at the far end on the canvas (#475).
+        {"y_max": 1063},
+        {"x": -289},  # … of the smallest box at the near end.
+        {"width_max": 1921},
+        {"height": 200, "width_max": 1920},  # The largest box would be 1200 px high.
         {"rotation": 181.0},
         {"rotation_max": 180.5},
     ],
 )
-def test_ranges_must_be_ordered_and_inside_the_canvas(changes: dict[str, object]) -> None:
+def test_ranges_must_be_ordered_and_keep_some_of_the_box_on_the_canvas(changes: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         ClipPlacement.model_validate({**_RANGES.model_dump(), **changes})
 
@@ -484,13 +573,15 @@ def test_a_pick_lies_within_the_ranges_and_the_size_keeps_the_ratio() -> None:
 def test_saving_rotation_crop_and_ranges(app_state: _AppState) -> None:
     client: Final = _make_client(app_state)
 
-    response: Final = client.post("/admin/soundboard/placement/wave", data=_RANGES_FORM, headers=_HTMX)
+    response: Final = client.post(
+        "/admin/soundboard/update/wave", data={"command_name": "wave", **_RANGES_FORM}, headers=_HTMX
+    )
 
     assert response.status_code == 200
     assert _soundboard_placement(app_state, "wave") == _RANGES
     # A range that's switched off doesn't send its upper end: fixed again.
     fixed_form: Final = {key: value for key, value in _RANGES_FORM.items() if not key.endswith("_max")}
-    assert client.post(f"/admin/entrance-sounds/{_FRIEND.id}/placement", data=fixed_form, headers=_HTMX).is_success
+    assert client.post(f"/admin/entrance-sounds/{_FRIEND.id}/update", data=fixed_form, headers=_HTMX).is_success
     assert _entrance_placement(app_state) == ClipPlacement(
         x=100, y=50, width=320, height=180, rotation=-10.0, crop=PlacementCrop(left=5.0)
     )
@@ -499,7 +590,8 @@ def test_saving_rotation_crop_and_ranges(app_state: _AppState) -> None:
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
-        ({"x_max": "1700"}, "The box must be inside the 1920×1080 canvas."),
+        ({"x": "-400"}, "At least 32×18 pixels of the video's box must stay on the 1920×1080 canvas."),
+        ({"height": "200", "width_max": "1920"}, "The largest size must not be bigger than the 1920×1080 canvas."),
         ({"rotation_max": "-20"}, "The largest rotation must not be less than the smallest."),
         ({"rotation": "200"}, "the rotation between −180° and 180°"),
         ({"crop_left": "abc"}, "Enter numbers for the placement."),
@@ -508,7 +600,7 @@ def test_saving_rotation_crop_and_ranges(app_state: _AppState) -> None:
 )
 def test_invalid_ranges_are_refused_with_a_reason(app_state: _AppState, changes: dict[str, str], message: str) -> None:
     response: Final = _make_client(app_state).post(
-        "/admin/soundboard/placement/wave", data={**_RANGES_FORM, **changes}, headers=_HTMX
+        "/admin/soundboard/update/wave", data={"command_name": "wave", **_RANGES_FORM, **changes}, headers=_HTMX
     )
 
     assert response.status_code == 422

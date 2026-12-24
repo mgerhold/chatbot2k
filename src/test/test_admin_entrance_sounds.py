@@ -1,6 +1,7 @@
 """Tests for the admin's entrance sounds (/admin/entrance-sounds): adding with a Twitch user lookup and a file,
 replacing the file, deleting, inline errors and the session reset."""
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -141,7 +142,11 @@ def test_edit_editor_shows_the_current_sound(client: TestClient) -> None:
     assert "Edit entrance sound" in html
     assert "data-twitch-lookup" not in html
     assert "Replace with" in html
-    assert "/admin/entrance-sounds/100/replace" in html
+    # One Save (#475): a new file is optional; closing with unsaved changes asks first.
+    (form,) = find_all_by_test_id(html, "entrance-sound-form")
+    assert form["hx-post"] == "/admin/entrance-sounds/100/update"
+    assert "data-unsaved-warning" in form
+    assert not re.search(r'type="file"[^>]*\brequired\b', html)
     assert "/admin/entrance-sounds/100/delete" in html
 
 
@@ -217,22 +222,33 @@ def test_add_without_htmx_redirects_or_fails(client: TestClient) -> None:
 
 def test_replace_swaps_the_file(client: TestClient, app_state: _AppState, clips: Path) -> None:
     response = client.post(
-        "/admin/entrance-sounds/100/replace",
+        "/admin/entrance-sounds/100/update",
         files={"file": ("new.mp3", b"ID3 new", "audio/mpeg")},
         headers=_HTMX,
     )
 
     assert response.status_code == 200
-    assert "Entrance sound for Friend replaced." in response.headers["HX-Trigger"]
+    assert "Entrance sound for Friend saved." in response.headers["HX-Trigger"]
+    # The sheet comes back for the new file; the list is updated out of band.
+    assert find_by_test_id(response.text, "entrance-sound-editor") is not None
+    assert 'hx-swap-oob="innerHTML"' in response.text
     filename = _sounds(app_state)["100"]
     assert filename != "friend.mp3"
     assert (clips / filename).read_bytes() == b"ID3 new"
     assert not (clips / "friend.mp3").exists()
 
 
+def test_saving_without_a_new_file_keeps_the_old_one(client: TestClient, app_state: _AppState) -> None:
+    response = client.post("/admin/entrance-sounds/100/update", headers=_HTMX)
+
+    assert response.status_code == 200
+    assert response.headers["HX-Reswap"] == "none"
+    assert _sounds(app_state) == {"100": "friend.mp3"}
+
+
 def test_replace_with_a_bad_file_keeps_the_old_one(client: TestClient, app_state: _AppState, clips: Path) -> None:
     response = client.post(
-        "/admin/entrance-sounds/100/replace",
+        "/admin/entrance-sounds/100/update",
         files={"file": ("new.mp3", b"nope", "audio/mpeg")},
         headers=_HTMX,
     )

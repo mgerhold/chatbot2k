@@ -16,8 +16,7 @@ const RELEASE_DELAY_MS = 60_000;
 const VIDEO_LOAD_TIMEOUT_MS = 8_000;
 const FONT_FAMILIES = { sans: "Inter Variable, Inter, sans-serif", mono: "IBM Plex Mono, monospace" };
 
-// The frame around a clip preview's box (#432).
-const PREVIEW_COLOR = 0x38bdf8;
+// The plays of a clip from the placement editor (#432).
 const PREVIEW_ID = "clip-preview";
 
 const color = (hex) => Number.parseInt(String(hex || "#000000").slice(1), 16);
@@ -301,11 +300,11 @@ export class Elements {
     }
 
     /**
-     * A clip with a frame around its box, while its placement is edited (#432). It plays with its sound, like a real
-     * play (#464), and each preview is a play of its own: pressed again, another one plays alongside (with its own
-     * drawn placement) instead of restarting the last.
+     * A clip from the placement editor, with its unsaved placement (#432). It looks like a real play (#475: no frame,
+     * no label) and plays with its sound (#464), and each preview is a play of its own: pressed again, another one
+     * plays alongside (with its own drawn placement) instead of restarting the last.
      */
-    async previewClip({ src, volume = 1, kind = "soundboard", layerId = null, placement = null, label = "" }) {
+    async previewClip({ src, volume = 1, kind = "soundboard", layerId = null, placement = null }) {
         this.previewCount = (this.previewCount || 0) + 1;
         await this.buildClip({
             id: `${PREVIEW_ID}:${this.previewCount}`,
@@ -316,11 +315,10 @@ export class Elements {
             muted: false,
             volume,
             kind,
-            label,
         });
     }
 
-    async buildClip({ id, template, src, layerId, placement, muted, volume = 1, kind = "soundboard", label = null }) {
+    async buildClip({ id, template, src, layerId, placement, muted, volume = 1, kind = "soundboard" }) {
         const entry = {
             id,
             element: { template, layer_id: layerId },
@@ -374,21 +372,6 @@ export class Elements {
         });
         const wrapper = new Container({ label: `${template} ${id}` });
         wrapper.addChild(sprite);
-        if (label != null) {
-            const frame = new Graphics()
-                .rect(-box.width / 2, -box.height / 2, box.width, box.height)
-                .stroke({ color: PREVIEW_COLOR, width: 4 });
-            frame.position.set(box.x + box.width / 2, box.y + box.height / 2);
-            frame.rotation = (rotation * Math.PI) / 180;
-            const text = new Text({
-                text: label,
-                style: { fontFamily: FONT_FAMILIES.sans, fontSize: 28, fontWeight: "700", fill: 0x0b1220 },
-            });
-            const tag = new Graphics().rect(0, 0, text.width + 16, text.height + 8).fill({ color: PREVIEW_COLOR });
-            tag.position.set(box.x, box.y);
-            text.position.set(box.x + 8, box.y + 4);
-            wrapper.addChild(frame, tag, text);
-        }
         entry.wrapper = wrapper;
         entry.video = video;
         entry.sprite = sprite;
@@ -453,6 +436,8 @@ export class Elements {
                       rotation: entry.clip ? entry.clip.rotation : null,
                       crop: entry.clip?.crop ? entry.clip.crop.map(Math.round) : null,
                       muted: entry.video ? entry.video.muted : null,
+                      // (1: the video alone; a preview has no frame or label either, #475.)
+                      parts: entry.wrapper ? entry.wrapper.children.length : null,
                   }
                 : {}),
         }));

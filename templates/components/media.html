@@ -12,12 +12,14 @@
     compact:  only play/pause and the time (for dense list rows on mobile); no seek bar, no heading.
     volume:   0.0–1.0. Applied to playback. With `volume_save_url`, a volume control (slider plus −/+) is shown and
               every change is saved immediately (POST {"volume": 0.65} as JSON), with "Saved" / "not saved" feedback.
+              With `volume_field` instead, the volume control is a field of the surrounding form with this name (its
+              value: the fader's position in dB), saved with the form (the clip edit sheet, #475).
     duration: optional duration in seconds, if known (otherwise it's shown after the first playback).
     unsupported: the browser can't play this file type: shows a link to open the file instead.
     video_slot: the id of an element elsewhere that shows the video while it plays (the placement editor's frame,
               #457), instead of the player's own picture. -#}
 {% macro clip_player(src, label="clip", media="audio", format=None, compact=False, volume=None, volume_save_url=None,
-                     duration=None, unsupported=False, id=None, class="", video_slot=None) -%}
+                     duration=None, unsupported=False, id=None, class="", video_slot=None, volume_field=None) -%}
 {%- if unsupported -%}
 <div class="clip-player{% if compact %} clip-player-compact{% endif %}{% if class %} {{ class }}{% endif %}">
     <a class="btn btn-secondary" href="{{ src }}" target="_blank" rel="noopener">{{ icon("external") }}<span>Open file</span></a>
@@ -29,7 +31,7 @@
      {%- if volume is not none %} data-volume="{{ volume }}"{% endif %}
      {%- if duration %} data-duration="{{ duration }}"{% endif %}
      {%- if compact %} data-time-compact{% endif %}{% if video_slot %} data-video-slot="{{ video_slot }}"{% endif %}>
-    {%- if not compact and (media == "video" or volume_save_url) %}
+    {%- if not compact and (media == "video" or volume_save_url or volume_field) %}
     <div class="clip-player-heading">
         <span>{{ "Video" if media == "video" else "Audio" }}</span>
         {%- if format %}<span>{{ format }}</span>{% endif %}
@@ -41,7 +43,8 @@
         {{ button("Fullscreen", variant="icon", icon="expand", icon_only=True, attrs={"data-clip-fullscreen": ""}) }}
     </div>
     {%- endif %}
-    <div class="clip-player-transport">
+    {#- (Seeking doesn't change the form it's in.) #}
+    <div class="clip-player-transport" data-unsaved-ignore>
         <button type="button" class="btn btn-icon" data-clip-toggle aria-pressed="false" aria-label="Play {{ label }}">
             <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#play"></use></svg>
         </button>
@@ -51,8 +54,9 @@
         {%- endif %}
         <span class="clip-player-time" data-clip-time>{{ "–:––" if compact else "0:00 / –:––" }}</span>
     </div>
-    {%- if volume_save_url %}
-    {{ volume_control(volume if volume is not none else 1.0, save_url=volume_save_url, label=label) }}
+    {%- if volume_save_url or volume_field %}
+    {{ volume_control(volume if volume is not none else 1.0, save_url=volume_save_url, label=label,
+                      field_name=volume_field) }}
     {%- endif %}
 </div>
 {%- endif -%}
@@ -63,8 +67,10 @@
     of 1 dB. Used inside an admin clip player and in the mixer of the admin overview. With `name` (e.g. "TTS"), the
     heading shows it instead of "Volume", and the buttons say whose volume they change (several controls on one
     page). With `save_while_dragging`, the volume is saved continuously while the slider is dragged (the mixer: it
-    changes what plays on the overlay right away), instead of once the slider rests. -#}
-{% macro volume_control(volume, save_url=None, label="clip", name=None, save_while_dragging=False, max_db=0.0) -%}
+    changes what plays on the overlay right away), instead of once the slider rests. With `field_name` (and no
+    `save_url`), the slider is a field of the surrounding form (its value: the position in dB). -#}
+{% macro volume_control(volume, save_url=None, label="clip", name=None, save_while_dragging=False, max_db=0.0,
+                        field_name=None) -%}
 {%- set fader = volume_fader(volume, max_db) -%}
 {%- set id = "volume-" ~ (label | replace("!", "") | replace(" ", "-")) -%}
 <div class="volume-control" data-volume-control{% if save_url %} data-save-url="{{ save_url }}"{% endif %}
@@ -76,7 +82,7 @@
     {{ button("Decrease " ~ name ~ " volume" if name else "Decrease volume", variant="secondary", icon="minus",
               icon_only=True, attrs={"data-volume-step": "-1"}) }}
     <input type="range" class="range" id="{{ id }}" min="{{ fader.min_position }}" max="{{ fader.max_position }}"
-           step="{{ fader.step }}" value="{{ fader.position }}"
+           step="{{ fader.step }}" value="{{ fader.position }}"{% if field_name %} name="{{ field_name }}"{% endif %}
            data-volume-input aria-valuetext="{{ fader.label }}" style="--range-fill: {{ fader.fill_percent }}%">
     {{ button("Increase " ~ name ~ " volume" if name else "Increase volume", variant="secondary", icon="plus",
               icon_only=True, attrs={"data-volume-step": "1"}) }}

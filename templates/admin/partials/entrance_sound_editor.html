@@ -5,11 +5,13 @@
 {% from "components/overlays.html" import confirm_dialog %}
 {% from "components/placement.html" import placement_editor %}
 {#- Content of the entrance sound sheet (#record-editor-panel): adding (`sound` is none: Twitch user lookup and
-    file) or editing (listen, replace the file, place a video on the overlay (#432), delete). -#}
+    file) or editing (listen, replace the file, place a video on the overlay (#432), delete). Editing has one Save
+    button for the placement and a new file (#475); closing the sheet with unsaved changes asks first
+    (frontend/components/unsaved-changes.js). `entrance_sounds`: after a new file, the list is updated out of band. -#}
 {%- set editing = sound is not none -%}
 {#- A playable video: its player is part of the placement editor (#457). -#}
 {%- set is_placeable = editing and sound.media == "video" and sound.playable -%}
-{%- set action = request.app.url_path_for("replace_entrance_sound", twitch_user_id=sound.twitch_user_id) if editing
+{%- set action = request.app.url_path_for("update_entrance_sound", twitch_user_id=sound.twitch_user_id) if editing
                  else request.app.url_path_for("upload_entrance_sound") -%}
 <div class="dialog-handle" aria-hidden="true"></div>
 <div class="dialog-header">
@@ -19,7 +21,8 @@
 <div class="dialog-body" data-testid="entrance-sound-editor">
     <form method="post" action="{{ action }}" enctype="multipart/form-data" hx-post="{{ action }}"
           hx-encoding="multipart/form-data" hx-target="#record-editor-panel" hx-swap="innerHTML"
-          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate>
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate
+          {%- if editing %} data-unsaved-warning{% if errors %} data-dirty="true"{% endif %} data-testid="entrance-sound-form"{% endif %}>
         {%- if editing %}
         <div class="field">
             <span class="field-label">Viewer</span>
@@ -40,9 +43,20 @@
         {%- endif %}
 
         {{ file_upload("file", "Replace with" if editing else "Audio or video", accept=clip_upload_accept_attribute,
-                       max_bytes=max_clip_upload_size_megabytes * 1024 * 1024, id="entrance-sound-file", required=True,
-                       help="%d MB max. %s." % (max_clip_upload_size_megabytes, clip_upload_accepted_formats),
+                       max_bytes=max_clip_upload_size_megabytes * 1024 * 1024, id="entrance-sound-file",
+                       required=not editing,
+                       help=("Optional: a new file replaces the current one when you save. " if editing else "")
+                            ~ "%d MB max. %s." % (max_clip_upload_size_megabytes, clip_upload_accepted_formats),
                        error=errors.get("file")) }}
+
+        {%- if is_placeable %}
+        {#- One view for the preview and the placement (#457): the player plays the video in the placement frame. #}
+        {% call placement_editor("entrance-placement", sound.clip_url, sound.placement,
+                                 request.app.url_path_for("preview_entrance_sound_placement", twitch_user_id=sound.twitch_user_id)) %}
+        {{ clip_player(sound.clip_url, label="entrance sound of " ~ sound.twitch_display_name, media=sound.media,
+                       format=sound.format, video_slot="entrance-placement-slot") }}
+        {% endcall %}
+        {%- endif %}
 
         <div class="dialog-actions">
             {%- if editing %}
@@ -50,25 +64,19 @@
             {%- endif %}
             {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
             {%- if editing %}
-            {{ button("Replace", variant="primary", type="submit", icon="upload") }}
+            {{ button("Save", variant="primary", type="submit") }}
             {%- else %}
             {{ button("Add", variant="primary", type="submit", attrs={"data-requires-twitch-user": ""}) }}
             {%- endif %}
         </div>
     </form>
-    {%- if is_placeable %}
-    {#- One view for the preview and the placement (#457): the player plays the video in the placement frame. #}
-    {% call placement_editor("entrance-placement", sound.clip_url, sound.placement,
-                             request.app.url_path_for("update_entrance_sound_placement", twitch_user_id=sound.twitch_user_id),
-                             request.app.url_path_for("preview_entrance_sound_placement", twitch_user_id=sound.twitch_user_id)) %}
-    {{ clip_player(sound.clip_url, label="entrance sound of " ~ sound.twitch_display_name, media=sound.media,
-                   format=sound.format, video_slot="entrance-placement-slot") }}
-    {% endcall %}
-    {%- endif %}
 </div>
 {%- if editing %}
 {{ confirm_dialog("entrance-sound-delete", "Delete entrance sound?",
                   "%s's entrance sound and its file will be deleted." % sound.twitch_display_name,
                   request.app.url_path_for("delete_entrance_sound", twitch_user_id=sound.twitch_user_id), "Delete",
                   hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}
+{%- endif %}
+{%- if entrance_sounds is defined and entrance_sounds %}
+{% with oob = True %}{% include "admin/partials/entrance_sound_list.html" %}{% endwith %}
 {%- endif %}

@@ -13,10 +13,16 @@
 // ends; a dashed area shows where the video can land, and a dashed box ("to") the upper ends of X, Y, the size and the
 // rotation, which can be dragged, resized (its corner) and rotated (its knob) like the box. A random crop shows the
 // part of the video that its upper ends leave as a dashed frame in the picture, with draggable edges. Moving the box
-// moves the X and Y ranges along. The values are kept valid like on the server (`chatbot2k.types.clip_placement`):
-// every box that can be drawn lies inside the canvas.
+// moves the X and Y ranges along. The values are kept valid like on the server (`chatbot2k.types.clip_placement`).
 //
-// Saving and the overlay preview are htmx requests of the form, with the fields' values.
+// Past the canvas edges (#475): a box may reach past the edges, so only part of the clip shows; at least the smallest
+// box (32×18) of every box that can be drawn stays on the canvas. The frame has a margin around the canvas, and the
+// corners and knobs of a box that isn't rotated are kept inside the visible part of the box (dragging them works as
+// usual, by how far the pointer moves).
+//
+// The editor has no form of its own (#475): its fields are part of the edit sheet's form, which saves them along with
+// the clip's other settings. A change made with the mouse or the helper buttons marks the form as changed (a `change`
+// event for frontend/components/unsaved-changes.js). The overlay preview is an htmx request with the form's values.
 const WIDTH = 1920;
 const HEIGHT = 1080;
 const MIN_WIDTH = 32;
@@ -45,12 +51,13 @@ function snapRotation(angle, stepped) {
     return Math.abs(angle - nearest) <= SNAP_ROTATION ? nearest : angle;
 }
 
+/** At most the canvas's size, and at least the smallest box of it on the canvas (#475). */
 function clampBox(box) {
     const width = clamp(Math.round(box.width), MIN_WIDTH, WIDTH);
     const height = clamp(Math.round(box.height), MIN_HEIGHT, HEIGHT);
     return {
-        x: clamp(Math.round(box.x), 0, WIDTH - width),
-        y: clamp(Math.round(box.y), 0, HEIGHT - height),
+        x: clamp(Math.round(box.x), MIN_WIDTH - width, WIDTH - MIN_WIDTH),
+        y: clamp(Math.round(box.y), MIN_HEIGHT - height, HEIGHT - MIN_HEIGHT),
         width,
         height,
     };
@@ -74,6 +81,7 @@ function initEditor(editor) {
         return;
     }
     editor.dataset.placementReady = "true";
+    const stage = editor.querySelector("[data-placement-stage]");
     const canvas = editor.querySelector("[data-placement-canvas]");
     const boxElement = editor.querySelector("[data-placement-box]");
     const cropElement = editor.querySelector("[data-placement-crop]");
@@ -138,10 +146,11 @@ function initEditor(editor) {
         crop.right = tenths(clamp(crop.right, 0, MAX_CROP - crop.left));
         crop.top = tenths(clamp(crop.top, 0, MAX_CROP));
         crop.bottom = tenths(clamp(crop.bottom, 0, MAX_CROP - crop.top));
-        const widest = Math.max(box.width, Math.floor(Math.min(WIDTH - box.x, ((HEIGHT - box.y) * box.width) / box.height)));
+        // (The largest box is at most the canvas's size; the far ends keep the smallest box on the canvas.)
+        const widest = Math.max(box.width, Math.floor(Math.min(WIDTH, (HEIGHT * box.width) / box.height)));
         max.width = Math.round(clamp(max.width, box.width, widest));
-        max.x = Math.round(clamp(max.x, box.x, WIDTH - widestWidth()));
-        max.y = Math.round(clamp(max.y, box.y, HEIGHT - heightFor(widestWidth())));
+        max.x = Math.round(clamp(max.x, box.x, WIDTH - MIN_WIDTH));
+        max.y = Math.round(clamp(max.y, box.y, HEIGHT - MIN_HEIGHT));
         max.rotation = tenths(clamp(max.rotation, rotation, MAX_ROTATION));
         max.crop.left = tenths(clamp(max.crop.left, crop.left, MAX_CROP - crop.right));
         max.crop.right = tenths(clamp(max.crop.right, crop.right, MAX_CROP - max.crop.left));
@@ -241,6 +250,7 @@ function initEditor(editor) {
             height: `${(other.height / HEIGHT) * 100}%`,
             transform: other.rotation ? `rotate(${other.rotation}deg)` : "",
         });
+        keepHandlesInView(ghostElement, other, other.rotation);
         // Only the handles of the values that are random.
         if (random.x || random.y) {
             ghostElement.setAttribute("data-movable", "");
@@ -305,6 +315,43 @@ function initEditor(editor) {
         areaElement.dataset.bounds = [left, top, right - left, bottom - top].map(Math.round).join(",");
     };
 
+    /** The part of the frame that shows (the canvas and its margin), in canvas pixels, less room for a handle. */
+    const visibleArea = () => {
+        const outer = stage?.getBoundingClientRect();
+        const inner = canvas.getBoundingClientRect();
+        if (!outer || !inner.width || !inner.height) {
+            return null;
+        }
+        const scale = WIDTH / inner.width;
+        const room = 10;
+        return {
+            left: (outer.left + room - inner.left) * scale,
+            top: (outer.top + room - inner.top) * scale,
+            right: (outer.right - room - inner.left) * scale,
+            bottom: (outer.bottom - room - inner.top) * scale,
+        };
+    };
+
+    /** A box past the edge of the frame (#475): its corners and knobs move into the part of it that shows (CSS
+     * variables, in percent of the box; only while it isn't rotated). */
+    const keepHandlesInView = (element, b, angle) => {
+        const area = angle ? null : visibleArea();
+        const insets = { left: 0, top: 0, right: 0, bottom: 0 };
+        if (area && b.width > 0 && b.height > 0) {
+            insets.left = clamp(area.left - b.x, 0, b.width) / b.width;
+            insets.right = clamp(b.x + b.width - area.right, 0, b.width - insets.left * b.width) / b.width;
+            insets.top = clamp(area.top - b.y, 0, b.height) / b.height;
+            insets.bottom = clamp(b.y + b.height - area.bottom, 0, b.height - insets.top * b.height) / b.height;
+        }
+        for (const [edge, inset] of Object.entries(insets)) {
+            if (inset > 0) {
+                element.style.setProperty(`--inset-${edge}`, `${inset * 100}%`);
+            } else {
+                element.style.removeProperty(`--inset-${edge}`);
+            }
+        }
+    };
+
     /** Shows the values: the box, the video, the ranges and the fields (except `typingIn`, the field being typed in). */
     const render = (typingIn = null) => {
         boxElement.style.left = `${(box.x / WIDTH) * 100}%`;
@@ -312,6 +359,7 @@ function initEditor(editor) {
         boxElement.style.width = `${(box.width / WIDTH) * 100}%`;
         boxElement.style.height = `${(box.height / HEIGHT) * 100}%`;
         boxElement.style.transform = rotation ? `rotate(${rotation}deg)` : "";
+        keepHandlesInView(boxElement, box, rotation);
         renderVideo();
         renderArea();
         renderGhost();
@@ -361,6 +409,12 @@ function initEditor(editor) {
         normalize();
         render();
     };
+
+    /** A change with the mouse or a helper button: the sheet's form has unsaved changes. */
+    const changed = () => {
+        editor.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    new ResizeObserver(() => render(typing?.field)).observe(canvas);
 
     const takeVideoRatio = () => {
         if (video.videoWidth && video.videoHeight) {
@@ -459,6 +513,7 @@ function initEditor(editor) {
         max.x = box.x + sx;
         max.y = box.y + sy;
         update();
+        changed();
     });
     editor.querySelector("[data-placement-fill]")?.addEventListener("click", () => {
         box = { x: 0, y: 0, width: WIDTH, height: HEIGHT };
@@ -466,6 +521,7 @@ function initEditor(editor) {
         random.y = false;
         random.size = false;
         update();
+        changed();
     });
 
     // Dragging (#464): the box (move, with its ranges), a corner (resize, the opposite corner stays), the knob (rotate),
@@ -544,8 +600,10 @@ function initEditor(editor) {
         if (kind === "move") {
             moveBox(dx, dy);
         } else if (kind === "rotate") {
-            // The knob points from the center to the pointer (it sits above the center).
-            rotation = wrapAngle(snapRotation(wrapAngle(angleTo(now, centerOf(drag.box)) + 90), event.shiftKey));
+            // The box turns as far as the pointer turns around its center (the knob may not sit right above the
+            // center, #475).
+            const turn = angleTo(now, centerOf(drag.box)) - angleTo(drag.start, centerOf(drag.box));
+            rotation = wrapAngle(snapRotation(wrapAngle(drag.rotation + turn), event.shiftKey));
         } else if (kind.startsWith("crop-max-")) {
             cropMax(kind.slice(9), toLocal(now, centerOf(drag.box), drag.rotation));
         } else if (kind.startsWith("crop-")) {
@@ -559,21 +617,28 @@ function initEditor(editor) {
             const r = drag.box.width / drag.box.height;
             max.width = drag.ghost.width + (Math.abs(local.x) >= Math.abs(local.y * r) ? local.x : local.y * r);
         } else if (kind === "ghost-rotate") {
-            // (Its knob sits below the center.)
-            max.rotation = snapRotation(wrapAngle(angleTo(now, centerOf(drag.ghost)) - 90), event.shiftKey);
+            const turn = angleTo(now, centerOf(drag.ghost)) - angleTo(drag.start, centerOf(drag.ghost));
+            max.rotation = snapRotation(wrapAngle(drag.ghost.rotation + turn), event.shiftKey);
         } else {
             resizeBox(kind, dx, dy);
         }
         update();
     });
 
-    /** The box moves; its X and Y ranges move along (the widest box at the far end stays inside the canvas). */
+    /** The box moves; its X and Y ranges move along (it may reach past the canvas edges, #475: at least the smallest
+     * box stays on the canvas, at both ends of the ranges). */
     const moveBox = (dx, dy) => {
         const { box: start } = drag;
-        const roomX = WIDTH - drag.widest - drag.spanX;
-        const roomY = HEIGHT - heightFor(drag.widest) - drag.spanY;
-        const x = snap(clamp(start.x + dx, 0, roomX), drag.widest + drag.spanX, WIDTH);
-        const y = snap(clamp(start.y + dy, 0, roomY), heightFor(drag.widest) + drag.spanY, HEIGHT);
+        const x = snap(
+            clamp(start.x + dx, MIN_WIDTH - start.width, WIDTH - MIN_WIDTH - drag.spanX),
+            drag.widest + drag.spanX,
+            WIDTH,
+        );
+        const y = snap(
+            clamp(start.y + dy, MIN_HEIGHT - start.height, HEIGHT - MIN_HEIGHT - drag.spanY),
+            heightFor(drag.widest) + drag.spanY,
+            HEIGHT,
+        );
         box = { ...box, x, y };
         max.x = Math.round(x) + drag.spanX;
         max.y = Math.round(y) + drag.spanY;
@@ -642,13 +707,16 @@ function initEditor(editor) {
         const west = handle.includes("w");
         const north = handle.includes("n");
         if (!rotation) {
-            // The fixed corner, and how far the dragged one may go.
+            // The fixed corner, and how far the dragged one may go: up to the canvas's size, past the canvas edges
+            // (#475), but the smallest box of it stays on the canvas.
             const fixedX = west ? start.x + start.width : start.x;
             const fixedY = north ? start.y + start.height : start.y;
-            const maxWidth = west ? fixedX : WIDTH - fixedX;
-            const maxHeight = north ? fixedY : HEIGHT - fixedY;
-            let width = clamp(start.width + (west ? -dx : dx), MIN_WIDTH, maxWidth);
-            let height = clamp(start.height + (north ? -dy : dy), MIN_HEIGHT, maxHeight);
+            const maxWidth = WIDTH;
+            const maxHeight = HEIGHT;
+            const minWidth = Math.max(MIN_WIDTH, west ? fixedX - (WIDTH - MIN_WIDTH) : MIN_WIDTH - fixedX);
+            const minHeight = Math.max(MIN_HEIGHT, north ? fixedY - (HEIGHT - MIN_HEIGHT) : MIN_HEIGHT - fixedY);
+            let width = clamp(start.width + (west ? -dx : dx), minWidth, maxWidth);
+            let height = clamp(start.height + (north ? -dy : dy), minHeight, maxHeight);
             if (keepAspect.checked) {
                 // The axis that moved more leads; the other follows the ratio (within the room there is).
                 if (Math.abs(dx) >= Math.abs(dy)) {
@@ -664,7 +732,7 @@ function initEditor(editor) {
             return;
         }
         // A rotated box: the pointer moves in the box's own directions, and the opposite corner stays where it is on
-        // the screen (the box is then kept inside the canvas).
+        // the screen (the box is then kept on the canvas).
         const radians = (rotation * Math.PI) / 180;
         const cos = Math.cos(radians);
         const sin = Math.sin(radians);
@@ -695,6 +763,9 @@ function initEditor(editor) {
     const endDrag = (event) => {
         if (!drag || event.pointerId !== drag.pointerId) {
             return;
+        }
+        if (event.clientX !== drag.startX || event.clientY !== drag.startY) {
+            changed();
         }
         drag = null;
         delete canvas.dataset.dragging;

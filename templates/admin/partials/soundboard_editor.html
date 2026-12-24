@@ -5,13 +5,14 @@
 {% from "components/overlays.html" import confirm_dialog %}
 {% from "components/placement.html" import placement_editor %}
 {#- Content of the edit sheet of a soundboard clip (#clip-editor-panel): rename, volume, placement of a video (#432),
-    delete.
+    delete. One form with one Save button for the name, the volume and the placement (#475); closing the sheet with
+    unsaved changes asks first (frontend/components/unsaved-changes.js).
 
     clip:           SoundboardCommand
     name_value:     the name in the field (after a failed rename)
     rename_error:   why renaming failed
     replace_row_id: after renaming, the id of the clip's old row in the library (replaced out of band) -#}
-{%- set rename_url = request.app.url_path_for("update_soundboard_command", old_command_name=clip.url_name) -%}
+{%- set save_url = request.app.url_path_for("update_soundboard_command", old_command_name=clip.url_name) -%}
 {%- set name_input_value = name_value if name_value is defined and name_value is not none else clip.command -%}
 <div class="dialog-handle" aria-hidden="true"></div>
 <div class="dialog-header">
@@ -22,8 +23,10 @@
     {%- if rename_error is defined and rename_error %}
     {{ alert("Name not saved", rename_error, tone="danger", urgent=True) }}
     {%- endif %}
-    <form method="post" action="{{ rename_url }}" hx-post="{{ rename_url }}" hx-target="#clip-editor-panel"
-          hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-2" data-name-form>
+    <form method="post" action="{{ save_url }}" hx-post="{{ save_url }}" hx-target="#clip-editor-panel"
+          hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" data-name-form
+          data-unsaved-warning{% if rename_error is defined and rename_error %} data-dirty="true"{% endif %}
+          data-testid="clip-editor-form">
         <div class="field">
             <label class="field-label" for="clip-editor-name">Command name</label>
             <input class="input input-mono" type="text" id="clip-editor-name" name="command_name" value="{{ name_input_value }}"
@@ -43,29 +46,26 @@
                 </button>
             </div>
         </div>
-        <div class="flex justify-end">
-            {{ button("Save name", variant="primary", type="submit", attrs={"data-name-submit": ""}) }}
+
+        {%- if clip.media == "video" and clip.playable %}
+        {#- One view for the preview and the placement (#457): the player plays the video in the placement frame. #}
+        {% call placement_editor("clip-placement", clip.clip_url, clip.placement,
+                                 request.app.url_path_for("preview_soundboard_clip_placement", command_name=clip.url_name)) %}
+        {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format, volume=clip.volume,
+                       volume_field="volume_db", video_slot="clip-placement-slot") }}
+        {% endcall %}
+        {%- else %}
+        {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
+                       volume=clip.volume, unsupported=not clip.playable, volume_field="volume_db") }}
+        {%- endif %}
+
+        <div class="flex items-center gap-2 border-t border-divider pt-4">
+            {{ button("Delete clip", variant="danger", class="mr-auto",
+                      attrs={"data-dialog-open": "clip-delete", "aria-haspopup": "dialog"}) }}
+            {{ button("Cancel", variant="ghost", attrs={"data-dialog-close": ""}) }}
+            {{ button("Save", variant="primary", type="submit", attrs={"data-name-submit": ""}) }}
         </div>
     </form>
-
-    {%- set volume_save_url = request.app.url_path_for("update_soundboard_clip_volume", command_name=clip.url_name) %}
-    {%- if clip.media == "video" and clip.playable %}
-    {#- One view for the preview and the placement (#457): the player plays the video in the placement frame. #}
-    {% call placement_editor("clip-placement", clip.clip_url, clip.placement,
-                             request.app.url_path_for("update_soundboard_clip_placement", command_name=clip.url_name),
-                             request.app.url_path_for("preview_soundboard_clip_placement", command_name=clip.url_name)) %}
-    {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format, volume=clip.volume,
-                   volume_save_url=volume_save_url, video_slot="clip-placement-slot") }}
-    {% endcall %}
-    {%- else %}
-    {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
-                   volume=clip.volume, unsupported=not clip.playable, volume_save_url=volume_save_url) }}
-    {%- endif %}
-
-    <div class="flex items-center justify-between gap-2 border-t border-divider pt-4">
-        {{ button("Delete clip", variant="danger", attrs={"data-dialog-open": "clip-delete", "aria-haspopup": "dialog"}) }}
-        {{ button("Cancel", variant="ghost", attrs={"data-dialog-close": ""}) }}
-    </div>
 </div>
 
 {{ confirm_dialog("clip-delete", "Delete !%s?" % clip.command,

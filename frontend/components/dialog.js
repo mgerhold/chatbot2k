@@ -4,6 +4,9 @@
 // - `data-dialog-close` inside a dialog closes it; so does Esc (native) and a click on the backdrop.
 // - The server can close all open dialogs by sending the `closeDialogs` trigger (e.g. after a successful save).
 // - Focus returns to the element that opened the dialog (native behaviour of showModal()/close()).
+// - A dialog with unsaved changes in a `form[data-unsaved-warning]` (e.g. a clip's edit sheet, #475) asks before it
+//   closes with its close button, Esc or the backdrop (frontend/components/unsaved-changes.js); `closeDialogs` doesn't.
+import { confirmDiscard, hasUnsavedChanges } from "./unsaved-changes.js";
 
 function openDialog(dialog) {
     if (!dialog.open) {
@@ -11,6 +14,14 @@ function openDialog(dialog) {
     }
     const opener = document.querySelector(`[data-dialog-open="${CSS.escape(dialog.id)}"][aria-expanded]`);
     opener?.setAttribute("aria-expanded", "true");
+}
+
+/** Closes a dialog, after asking whether to discard its unsaved changes. */
+async function requestClose(dialog) {
+    if (hasUnsavedChanges(dialog) && !(await confirmDiscard())) {
+        return;
+    }
+    dialog.close();
 }
 
 function onDialogClosed(dialog) {
@@ -62,14 +73,30 @@ export function initDialogs() {
         }
         const closer = event.target.closest("[data-dialog-close]");
         if (closer) {
-            closer.closest("dialog")?.close();
+            const dialog = closer.closest("dialog");
+            if (dialog) {
+                requestClose(dialog);
+            }
             return;
         }
         // A click on the backdrop targets the <dialog> element itself (its content is wrapped in a child).
-        if (event.target instanceof HTMLDialogElement && event.target.open) {
-            event.target.close();
+        if (event.target instanceof HTMLDialogElement && event.target.open && event.target.id !== "discard-changes") {
+            requestClose(event.target);
         }
     });
+
+    // Esc (#475): a dialog with unsaved changes asks first.
+    document.addEventListener(
+        "cancel",
+        (event) => {
+            const dialog = event.target;
+            if (dialog instanceof HTMLDialogElement && hasUnsavedChanges(dialog)) {
+                event.preventDefault();
+                requestClose(dialog);
+            }
+        },
+        true,
+    );
 
     document.addEventListener(
         "close",
