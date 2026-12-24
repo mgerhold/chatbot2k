@@ -1,8 +1,9 @@
 """The block palette of the visual script editor (#436): the Blockly block definitions (JSON) and the toolbox.
 
 The statements and operators are fixed blocks. The built-in functions get their blocks from their typed signatures
-(`BUILTIN_SIGNATURES`), so a new built-in with a signature appears in the palette without further work. A few of them
-have hand-written labels (`_LABELS`); the others get generic ones from their names and parameters.
+(`BUILTIN_SIGNATURES`), so a new built-in with a signature appears in the palette without further work. Their labels
+read like their code (#466), e.g. `tts.say( text ‘…’ , language … );`: the name as written, the parameters' names, and a
+`;` on the statement blocks.
 
 Every function with a result has two blocks: a value block (`fn_<name>`) and a statement block (`fn_<name>_stmt`, a
 call statement whose result is discarded). Functions without a result only have the statement block.
@@ -80,6 +81,8 @@ _FLAT_CATEGORIES: Final = {
     "event_user_login": "Event",
     "event_field": "Event",
 }
+# The category of the functions without a namespace of their own (`upper`, `min`, `random`, …) and of script calls.
+UTILITIES: Final = "Utilities"
 _NAMESPACE_CATEGORIES: Final = {
     "chat": "Chat",
     "tts": "TTS",
@@ -99,14 +102,7 @@ _CATEGORY_STYLES: Final = {
     "Discord": "action_blocks",
     "Text checks": "function_blocks",
     "Redeem": "event_blocks",
-    "Functions": "function_blocks",
-}
-# Hand-written labels of a few functions (`%1`, `%2`, … are the parameters, in order). The others are generic.
-_LABELS: Final = {
-    "chat_send": "send to chat %1",
-    "tts_say": "read out %1 language %2",
-    "event_field": "event field %1",
-    "event_user": "user of the event",
+    UTILITIES: "function_blocks",
 }
 
 
@@ -192,7 +188,7 @@ def _function_blocks() -> dict[str, FunctionBlock]:
     for name, signature in BUILTIN_SIGNATURES.items():
         written_name = namespaced_names.get(name, name)
         namespace = written_name.split(".", 1)[0] if "." in written_name else None
-        category = _FLAT_CATEGORIES.get(name) or _NAMESPACE_CATEGORIES.get(namespace or "") or "Functions"
+        category = _FLAT_CATEGORIES.get(name) or _NAMESPACE_CATEGORIES.get(namespace or "") or UTILITIES
         blocks[name] = FunctionBlock(
             function_name=name,
             written_name=written_name,
@@ -231,22 +227,40 @@ def _output_check(data_type: Optional[DataType]) -> Optional[str]:
             return None
 
 
-def _function_definition(function: FunctionBlock, *, statement: bool) -> dict[str, Json]:
-    label: Final = _LABELS.get(function.function_name)
-    if label is None:
-        parts = [function.written_name]
-        for index, parameter in enumerate(function.parameters, start=1):
-            parts.append(f"{parameter.name} %{index}")
-        message = " ".join(parts)
-    else:
-        message = label
+# The label with the function's name (`FUNCTION_NAME_FIELD`), which the frontend sets to the name as written in the code
+# (the block's `data`, e.g. the flat `chat_send`); and the dummy input with the closing parenthesis, before which the
+# frontend adds the inputs of variadic functions (`FUNCTION_END_INPUT`).
+FUNCTION_NAME_FIELD: Final = "FUNCTION"
+FUNCTION_END_INPUT: Final = "END"
+
+
+def function_label(function: FunctionBlock, *, statement: bool) -> tuple[str, list[Json]]:
+    """The message and the arguments of a function's block, which read like the call in code: e.g.
+    `tts.say( text %2 , language %3 );` (`%1` is the name). The inputs are `ARG0`, `ARG1`, …; the parameters without a
+    type (`None`) take any value."""
+    end: Final = ";" if statement else ""
     arguments: Final[list[Json]] = []
+    if not function.parameters and not function.variadic:
+        arguments.append(
+            {"type": "field_label", "name": FUNCTION_NAME_FIELD, "text": f"{function.written_name}(){end}"}
+        )
+        return "%1", arguments
+    arguments.append({"type": "field_label", "name": FUNCTION_NAME_FIELD, "text": f"{function.written_name}("})
+    parts: Final = ["%1"]
     for index, parameter in enumerate(function.parameters):
         argument: dict[str, Json] = {"type": "input_value", "name": f"ARG{index}"}
         check = _check(parameter.type_name)
         if check is not None:
             argument["check"] = check
         arguments.append(argument)
+        parts.append(f"{', ' if index else ''}{parameter.name} %{len(arguments)}")
+    arguments.append({"type": "input_dummy", "name": FUNCTION_END_INPUT})
+    parts.append(f"){end} %{len(arguments)}")
+    return " ".join(parts), arguments
+
+
+def _function_definition(function: FunctionBlock, *, statement: bool) -> dict[str, Json]:
+    message, arguments = function_label(function, statement=statement)
     signature: Final = BUILTIN_SIGNATURES[function.function_name]
     definition: Final[dict[str, Json]] = {
         "type": function.statement_type if statement else function.value_type,
@@ -930,11 +944,11 @@ def toolbox(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
         for function in FUNCTION_BLOCKS.values():
             if function.category != category or not _is_allowed(function, trigger):
                 continue
-            if function.result is None or category != "Functions":
+            if function.result is None or category != UTILITIES:
                 contents.append(_toolbox_function(function, function.statement_type))
             if function.result is not None:
                 contents.append(_toolbox_function(function, function.value_type))
-        if category == "Functions":
+        if category == UTILITIES:
             contents.extend([_block("cb_call_script_stmt"), _block("cb_call_script")])
         if not contents:
             continue
@@ -959,6 +973,11 @@ def toolbox(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
             ],
         }
     )
+    # The flyout of an open category has its name as heading (beside it, the close button: frontend/blocks_editor.js).
+    for category in categories:
+        if isinstance(category, dict) and isinstance(items := category.get("contents"), list):
+            heading: dict[str, Json] = {"kind": "label", "text": category["name"], "web-class": "blocks-flyout-heading"}
+            category["contents"] = [heading, *items]
     return {"kind": "categoryToolbox", "contents": categories}
 
 

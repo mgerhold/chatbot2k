@@ -18,39 +18,21 @@ let isSetUp = false;
 // when saving finds problems).
 let mounted = null;
 
-// Pastel block colours (from the design tokens of the dark theme); the block texts are dark (see blocks-editor.css).
-const BLOCK_COLOURS = {
-    control: "#ca9bff",
-    logic: "#e0bdff",
-    variable: "#f7ce8b",
-    math: "#afcbff",
-    text: "#a8e9bd",
-    event: "#ffaca7",
-    action: "#8fdcc4",
-    function: "#c9d8ff",
-    list: "#f3c1e4",
-    comment: "#d1c7df",
-    raw: "#b4a9c4",
-};
-// The same hues, a little deeper, for the light theme: the blocks stand out from the light workspace, and the dark
-// block texts keep a contrast of at least 4.5:1.
-const LIGHT_BLOCK_COLOURS = {
-    control: "#b98cf2",
-    logic: "#d0aef6",
-    variable: "#efbb66",
-    math: "#93b5f4",
-    text: "#80d39c",
-    event: "#f6938e",
-    action: "#6dcbae",
-    function: "#adbef1",
-    list: "#e9a6d5",
-    comment: "#c3b7d3",
-    raw: "#a497b6",
-};
-
-function isLightTheme() {
-    return document.documentElement.dataset.theme === "light";
-}
+// The colours of the block categories: CSS custom properties of the design tokens (`--cb-block-<name>`, in
+// frontend/styles/blocks-editor.css), so they follow the page's theme. The block texts are dark.
+const BLOCK_CATEGORIES = [
+    "control",
+    "logic",
+    "variable",
+    "math",
+    "text",
+    "event",
+    "action",
+    "function",
+    "list",
+    "comment",
+    "raw",
+];
 
 function token(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -59,7 +41,8 @@ function token(name) {
 function theme() {
     const blockStyles = {};
     const categoryStyles = {};
-    for (const [name, colour] of Object.entries(isLightTheme() ? LIGHT_BLOCK_COLOURS : BLOCK_COLOURS)) {
+    for (const name of BLOCK_CATEGORIES) {
+        const colour = token(`--cb-block-${name}`);
         blockStyles[`${name}_blocks`] = { colourPrimary: colour };
         categoryStyles[`${name}_category`] = { colour };
     }
@@ -75,7 +58,7 @@ function theme() {
             flyoutBackgroundColour: token("--cb-raised"),
             flyoutForegroundColour: token("--cb-fg"),
             flyoutOpacity: 1,
-            scrollbarColour: token("--cb-divider"),
+            scrollbarColour: token("--cb-border"),
             scrollbarOpacity: 1,
             insertionMarkerColour: token("--cb-fg"),
             insertionMarkerOpacity: 0.3,
@@ -223,6 +206,23 @@ const DEFINING_FIELDS = {
 // The fields of events, with the kinds of events that fill them (`field_cb_event_field`; from the palette).
 let eventFields = [];
 
+// The label with the name of a built-in function, and the input with its closing parenthesis (`function_label()` in
+// visual_scripts/palette.py).
+const FUNCTION_NAME_FIELD = "FUNCTION";
+const FUNCTION_END_INPUT = "END";
+
+// A function's block shows the name as the code writes it (#466): the block's `data` has it when it isn't the usual
+// one, e.g. the flat `chat_send(…)` or the quoted `'upper'(…)`.
+function showWrittenName(block) {
+    const field = block.getField(FUNCTION_NAME_FIELD);
+    if (!field || typeof block.data !== "string" || !block.data) {
+        return;
+    }
+    const text = String(field.getValue());
+    const suffix = text.slice(text.indexOf("("));
+    field.setValue(`${block.data}${suffix}`);
+}
+
 // The workspace a block belongs to: for a block in the toolbox, the one it would be dragged onto.
 function mainWorkspace(block) {
     const workspace = block?.workspace;
@@ -318,6 +318,10 @@ const itemsMixin = {
         while (this.itemCount_ < count) {
             const index = this.itemCount_;
             this.appendValueInput(`${prefix}${index}`).appendField(index === 0 ? labels[0] : labels[1]);
+            // Before the closing parenthesis of a function (`min( numbers □ , □ )`).
+            if (this.getInput(FUNCTION_END_INPUT)) {
+                this.moveInputBefore(`${prefix}${index}`, FUNCTION_END_INPUT);
+            }
             this.itemCount_ += 1;
         }
     },
@@ -447,6 +451,92 @@ function renderTooltip(div, element) {
     div.replaceChildren(...text.split("\n").map(highlightedLine));
 }
 
+// The toolbox's flyout lies over the workspace, also when it doesn't close by itself (`keepFlyoutOpen`): Blockly would
+// put the workspace beside it, which moves all blocks when a category opens.
+class OverlayFlyoutMetrics extends Blockly.MetricsManager {
+    getFlyoutMetrics(own) {
+        const metrics = super.getFlyoutMetrics(own);
+        return own ? metrics : { ...metrics, width: 0, height: 0 };
+    }
+}
+
+// While a block is dragged, the flyout fades out and lets the block through to the workspace below it (it's no place
+// to drop blocks; the toolbox still deletes them).
+class OverlayFlyout extends Blockly.VerticalFlyout {
+    getClientRect() {
+        return null;
+    }
+}
+
+// An opened toolbox category stays open while blocks are taken from it (#466); it closes with its close button, a click
+// on the category, or Esc. Returns the close button (with `dispose()`).
+function keepFlyoutOpen(workspace) {
+    const toolbox = workspace.getToolbox();
+    const flyout = toolbox?.getFlyout();
+    if (!toolbox || !flyout) {
+        return { dispose() {} };
+    }
+    flyout.setAutoClose(false);
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "blocks-flyout-close";
+    button.hidden = true;
+    button.setAttribute("aria-label", "Close the category");
+    button.title = "Close the category (Esc)";
+    button.innerHTML =
+        '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" ' +
+        'stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    workspace.getInjectionDiv().append(button);
+
+    function close() {
+        // Keyboard focus in the flyout (or on the button) goes back to the category. First: focusing a category that
+        // isn't selected would open it again.
+        const item = toolbox.getSelectedItem();
+        const focusWasInFlyout = flyout.getWorkspace().getSvgGroup()?.contains(document.activeElement);
+        if (item && (focusWasInFlyout || document.activeElement === button)) {
+            Blockly.getFocusManager().focusNode(item);
+        }
+        toolbox.clearSelection();
+    }
+
+    function place() {
+        button.hidden = !flyout.isVisible();
+        if (button.hidden) {
+            return;
+        }
+        // At the flyout's top right corner, beside the category's name (the first item of the flyout).
+        button.style.left = `${toolbox.getWidth() + flyout.getWidth() - 42}px`;
+    }
+
+    button.addEventListener("click", close);
+    workspace.addChangeListener((event) => {
+        if (event.type === Blockly.Events.TOOLBOX_ITEM_SELECT || event.type === Blockly.Events.VIEWPORT_CHANGE) {
+            place();
+        } else if (event.type === Blockly.Events.BLOCK_DRAG) {
+            workspace.getInjectionDiv().classList.toggle("blocks-dragging", event.isStart);
+        }
+    });
+    // Esc closes the category, unless it closes a menu or an editor first (Blockly does that).
+    const root = workspace.getInjectionDiv();
+    function onKeyDown(event) {
+        if (event.key !== "Escape" || !flyout.isVisible()) {
+            return;
+        }
+        if (Blockly.WidgetDiv.isVisible() || Blockly.DropDownDiv.isVisible()) {
+            return;
+        }
+        close();
+    }
+    root.addEventListener("keydown", onKeyDown, true);
+    return {
+        dispose() {
+            root.removeEventListener("keydown", onKeyDown, true);
+            button.remove();
+        },
+    };
+}
+
 async function setUp(paletteUrl) {
     palettePromise ??= fetch(paletteUrl, { headers: { Accept: "application/json" } }).then((response) => {
         if (!response.ok) {
@@ -535,6 +625,7 @@ export async function mountBlocksEditor(root) {
         toolbox: palette.toolbox,
         theme: theme(),
         renderer: "chatbot2k",
+        plugins: { metricsManager: OverlayFlyoutMetrics, flyoutsVerticalToolbox: OverlayFlyout },
         media: mediaUrl,
         sounds: false,
         trashcan: false,
@@ -542,6 +633,19 @@ export async function mountBlocksEditor(root) {
         // The wheel scrolls; Ctrl (or ⌘) + wheel zooms, in small steps.
         zoom: { controls: true, wheel: true, startScale: 0.9, scaleSpeed: 1.1 },
         move: { scrollbars: true, drag: true, wheel: true },
+    });
+
+    const closeFlyout = keepFlyoutOpen(workspace);
+    // Pasted and duplicated blocks keep how their function's name was written.
+    workspace.addChangeListener((event) => {
+        if (event.type === Blockly.Events.BLOCK_CREATE) {
+            for (const id of event.ids ?? []) {
+                const block = workspace.getBlockById(id);
+                if (block) {
+                    showWrittenName(block);
+                }
+            }
+        }
     });
 
     // The code the blocks stand for. When the code field still has it, the blocks are up to date.
@@ -628,6 +732,7 @@ export async function mountBlocksEditor(root) {
             clearTimeout(timer);
             resizeObserver.disconnect();
             themeObserver.disconnect();
+            closeFlyout.dispose();
             workspace.dispose();
             mounted = null;
         },
@@ -673,6 +778,9 @@ export async function mountBlocksEditor(root) {
                 workspace.setResizesEnabled(true);
                 Blockly.Events.enable();
             }
+            for (const block of workspace.getAllBlocks(false)) {
+                showWrittenName(block);
+            }
             syncedCode = source.value;
             showProblems([]);
             return null;
@@ -680,3 +788,6 @@ export async function mountBlocksEditor(root) {
         leave: flush,
     };
 }
+
+// For the e2e tests (src/e2e/test_visual_scripts.py): Blockly as the editor uses it (the same module instance).
+export { Blockly };

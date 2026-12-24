@@ -4,15 +4,182 @@
  * Not in a cascade layer: Blockly injects its styles without one, and those would beat any layered rule.
  */
 
+/* The colours of the block categories (read by the theme in frontend/blocks_editor.js): the design tokens where the
+   palette has one (accent, warning, info, success, danger, the text colours), and pastels of the same lightness for
+   the others. In the light theme the same hues a little deeper: the blocks stand out from the light workspace, and the
+   dark block texts keep a contrast of at least 4.5:1. */
+:root,
+[data-theme="dark"] {
+    --cb-block-control: var(--cb-accent);
+    --cb-block-logic: var(--cb-accent-hover);
+    --cb-block-variable: var(--cb-warning);
+    --cb-block-math: var(--cb-info);
+    --cb-block-text: var(--cb-success);
+    --cb-block-event: var(--cb-danger);
+    --cb-block-action: #8fdcc4;
+    --cb-block-function: #c9d8ff;
+    --cb-block-list: #f3c1e4;
+    --cb-block-comment: var(--cb-fg-secondary);
+    --cb-block-raw: var(--cb-fg-muted);
+    /* The text on the blocks. */
+    --cb-block-fg: var(--cb-on-accent);
+}
+
+[data-theme="light"] {
+    --cb-block-control: #b98cf2;
+    --cb-block-logic: #d0aef6;
+    --cb-block-variable: #efbb66;
+    --cb-block-math: #93b5f4;
+    --cb-block-text: #80d39c;
+    --cb-block-event: #f6938e;
+    --cb-block-action: #6dcbae;
+    --cb-block-function: #adbef1;
+    --cb-block-list: #e9a6d5;
+    --cb-block-comment: #c3b7d3;
+    --cb-block-raw: #a497b6;
+    --cb-block-fg: #211038;
+}
+
 /* Dark text on the pastel blocks. */
 .blocks-workspace .injectionDiv .blocklyBlockCanvas .blocklyText,
 .blocks-workspace .injectionDiv .blocklyFlyout .blocklyText {
-    fill: #211038;
+    fill: var(--cb-block-fg);
 }
 
+/* The toolbox: the categories as in the app's navigation, the open one joined to the flyout (same background). */
 .blocks-workspace .injectionDiv .blocklyToolboxCategoryLabel {
+    color: var(--cb-fg-secondary);
     font-family: var(--font-sans);
     font-size: var(--text-small);
+}
+
+.blocks-workspace .injectionDiv .blocklyToolboxCategory:not(.blocklyToolboxSelected):hover {
+    background-color: color-mix(in srgb, var(--cb-raised) 60%, transparent);
+}
+
+.blocks-workspace .injectionDiv .blocklyToolboxCategory.blocklyToolboxSelected {
+    /* Blockly sets the category's colour as inline style. */
+    background-color: var(--cb-raised) !important;
+}
+
+.blocks-workspace .injectionDiv .blocklyToolboxSelected .blocklyToolboxCategoryLabel {
+    color: var(--cb-fg);
+    font-weight: 600;
+}
+
+/* While a block is dragged, the open category fades out: the blocks below it can be seen, and the dragged block can be
+   dropped there (`OverlayFlyout` in frontend/blocks_editor.js). */
+.blocks-workspace .injectionDiv .blocklyToolboxFlyout,
+.blocks-flyout-close {
+    transition: opacity var(--cb-duration-standard) var(--cb-ease-exit);
+}
+
+.blocks-workspace .injectionDiv.blocks-dragging .blocklyToolboxFlyout,
+.blocks-workspace .injectionDiv.blocks-dragging .blocks-flyout-close {
+    opacity: 0.15;
+    pointer-events: none;
+}
+
+/* The name of the open category, at the top of its flyout. */
+.blocks-workspace .injectionDiv .blocklyFlyout .blocks-flyout-heading .blocklyFlyoutLabelText {
+    fill: var(--cb-fg);
+    font-family: var(--font-sans);
+    font-size: var(--text-small);
+    font-weight: 600;
+}
+
+/* The close button of the open category (`keepFlyoutOpen` in frontend/blocks_editor.js), at the flyout's top right
+   corner, beside the category's name (above the flyout, which Blockly puts at z-index 20). */
+.blocks-flyout-close {
+    position: absolute;
+    z-index: 30;
+    top: 8px;
+    display: grid;
+    width: 30px;
+    height: 30px;
+    place-items: center;
+    border: 1px solid var(--cb-divider);
+    border-radius: var(--radius-full);
+    background-color: var(--cb-raised);
+    box-shadow: var(--shadow-raised);
+    color: var(--cb-fg-secondary);
+    cursor: pointer;
+    transition:
+        opacity var(--cb-duration-standard) var(--cb-ease-exit),
+        border-color var(--cb-duration-fast) var(--cb-ease-exit),
+        color var(--cb-duration-fast) var(--cb-ease-exit);
+}
+
+.blocks-flyout-close:hover {
+    border-color: var(--cb-border);
+    color: var(--cb-fg);
+}
+
+.blocks-flyout-close:focus-visible {
+    outline: 2px solid var(--cb-focus);
+    outline-offset: 2px;
+}
+
+.blocks-flyout-close[hidden] {
+    display: none;
+}
+
+/* The editors of the fields (#465): Tailwind's base styles make inputs transparent with the page's (light) text colour,
+   which put light text on the pastel blocks. Dark text on the surface colour, in the font of the block texts (Blockly
+   sets the size). Blockly puts the editor into the widget div, outside the workspace. */
+.blocklyWidgetDiv .blocklyHtmlInput {
+    border: 1px solid var(--cb-focus);
+    background-color: var(--cb-surface);
+    color: var(--cb-fg);
+    caret-color: var(--cb-fg);
+    font-family: var(--font-sans);
+    font-weight: 600;
+    line-height: normal;
+}
+
+.blocklyWidgetDiv textarea.blocklyHtmlInput {
+    font-family: var(--font-mono);
+    font-weight: 400;
+    text-align: left;
+}
+
+.blocklyWidgetDiv .blocklyHtmlInput::selection {
+    background-color: var(--cb-accent);
+    color: var(--cb-on-accent);
+}
+
+/* Menus (context menus, dropdowns of fields): like the app's menus. Blockly gives the dropdowns the block's colour as
+   inline style. */
+.blocklyWidgetDiv .blocklyMenu,
+.blocklyDropDownDiv {
+    border: 1px solid var(--cb-divider) !important;
+    border-radius: var(--radius-sm);
+    background-color: var(--cb-raised) !important;
+    box-shadow: var(--shadow-overlay);
+}
+
+.blocklyDropDownDiv .blocklyMenu,
+.blocklyWidgetDiv .blocklyMenu {
+    font-family: var(--font-sans);
+    font-size: var(--text-small);
+}
+
+.blocklyDropDownDiv .blocklyDropDownArrow {
+    border-color: var(--cb-divider) !important;
+    background-color: var(--cb-raised) !important;
+}
+
+.blocklyMenuItem {
+    color: var(--cb-fg);
+}
+
+.blocklyMenuItemDisabled {
+    color: var(--cb-fg-muted);
+    opacity: 0.7;
+}
+
+.blocklyMenuItemHighlight {
+    background-color: color-mix(in srgb, var(--cb-accent) 18%, transparent);
 }
 
 /* Blockly hides its scrollbars (e.g. the flyout's, when a toolbox category closes) with the SVG attribute
@@ -70,4 +237,9 @@
 
 .blocklyTooltipDiv .blocks-token-operator {
     color: #56b6c2;
+}
+
+/* The grid follows the theme (the colour given to Blockly is the one when the editor opened). */
+.blocks-workspace .injectionDiv pattern line {
+    stroke: var(--cb-divider);
 }

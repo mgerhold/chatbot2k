@@ -52,9 +52,9 @@ def test_the_blocks_tab_shows_and_edits_the_code(page: Page, viewport: Viewport)
     expect(workspace.locator(".blocklyMainBackground")).to_be_visible()
     expect(code).to_be_hidden()
     canvas = workspace.locator(".blocklyBlockCanvas")
-    expect(canvas.get_by_text("send to chat", exact=True)).to_be_visible()
-    expect(canvas.get_by_text("event field", exact=True)).to_be_visible()
-    expect(canvas.get_by_text("user of the event", exact=True)).to_be_visible()
+    expect(canvas.get_by_text("chat.send(", exact=True)).to_be_visible()
+    expect(canvas.get_by_text("event_field(", exact=True)).to_be_visible()
+    expect(canvas.get_by_text("event_user()", exact=True)).to_be_visible()
     # The quoted script call is a "call" block with the script's name.
     expect(canvas.get_by_text("!other", exact=True)).to_be_visible()
     # Opening the blocks doesn't change the code.
@@ -130,6 +130,10 @@ def test_saving_from_the_blocks_tab_saves_the_code(page: Page, viewport: Viewpor
 def _open_blocks(page: Page, source: str) -> Locator:
     page.goto("/admin/scripts/event/new")
     editor = page.get_by_test_id("event-script-editor")
+    # The page opens with the tab used last (maybe by another test).
+    code_tab = editor.get_by_role("tab", name="Code")
+    code_tab.click()
+    expect(code_tab).to_have_attribute("aria-selected", "true")
     editor.get_by_label("Script", exact=True).fill(source)
     editor.get_by_role("tab", name="Blocks").click()
     workspace = editor.get_by_test_id("blocks-workspace")
@@ -231,7 +235,7 @@ def test_menus_and_tooltips_appear_at_the_block(page: Page, viewport: Viewport) 
     if viewport.is_mobile:
         return
     workspace = _open_blocks(page, "overlay.hide('x');")
-    block = workspace.locator(".blocklyBlockCanvas").get_by_text("overlay.hide handle", exact=True)
+    block = workspace.locator(".blocklyBlockCanvas").get_by_text("overlay.hide(", exact=True)
     # Scrolled, and with another zoom level of the workspace: the menu still opens where the block was clicked
     # (regression: menus and tooltips appeared at page coordinates).
     page.evaluate("window.scrollTo(0, 120)")
@@ -278,7 +282,7 @@ def test_menus_appear_at_the_block_with_the_browser_zoomed(
         page = context.new_page()
         workspace = _open_blocks(page, "overlay.hide('x');")
         page.evaluate("window.scrollTo(0, 80)")
-        block = workspace.locator(".blocklyBlockCanvas").get_by_text("overlay.hide handle", exact=True)
+        block = workspace.locator(".blocklyBlockCanvas").get_by_text("overlay.hide(", exact=True)
         box = block.bounding_box()
         assert box is not None
         x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -295,7 +299,7 @@ def test_a_block_can_be_shown_in_the_toolbox(page: Page, viewport: Viewport) -> 
         return
     workspace = _open_blocks(page, "overlay.hide('x');")
     canvas = workspace.locator(".blocklyBlockCanvas")
-    canvas.get_by_text("overlay.hide handle", exact=True).click(button="right")
+    canvas.get_by_text("overlay.hide(", exact=True).click(button="right")
     menu = page.get_by_role("menu")
     # The generated blocks have help (the README section) and their types and description as tooltip.
     expect(menu.get_by_role("menuitem", name="Help")).to_be_visible()
@@ -303,7 +307,7 @@ def test_a_block_can_be_shown_in_the_toolbox(page: Page, viewport: Viewport) -> 
     expect(workspace.get_by_role("treeitem", name="Overlay")).to_have_attribute("aria-selected", "true")
     flyout = workspace.locator(".blocklyToolboxFlyout")
     expect(flyout).to_be_visible()
-    expect(flyout.locator(".blocklySelected")).to_contain_text("overlay.hide handle")
+    expect(flyout.locator(".blocklySelected")).to_contain_text("overlay.hide(")
     # Using Blockly's menu doesn't scroll the page.
     page.wait_for_timeout(200)
     assert page.evaluate("window.scrollY") == 0
@@ -396,7 +400,7 @@ def test_the_blocks_open_where_they_were_left(page: Page, viewport: Viewport, da
     page.mouse.move(box["x"] + 90, box["y"] + 120, steps=10)
     page.mouse.up()
     expect(top_blocks).to_have_count(2)
-    canvas.get_by_text("send to chat", exact=True).first.click(button="right")
+    canvas.get_by_text("chat.send(", exact=True).first.click(button="right")
     page.get_by_role("menuitem", name="Collapse Block").click()
     expect(canvas.locator(".blocklyCollapsed")).to_have_count(1)
 
@@ -474,7 +478,7 @@ def test_large_scripts_open_quickly(page: Page, viewport: Viewport) -> None:
     started = time.monotonic()
     editor.get_by_role("tab", name="Blocks").click()
     canvas = editor.get_by_test_id("blocks-workspace").locator(".blocklyBlockCanvas")
-    expect(canvas.get_by_text("send to chat", exact=True)).to_have_count(150, timeout=15_000)
+    expect(canvas.get_by_text("chat.send(", exact=True)).to_have_count(150, timeout=15_000)
     opened = time.monotonic() - started
     # About 2 s locally (most of it Blockly rendering some 2000 blocks); the limit leaves room for slower machines.
     assert opened < 8, f"Opening {len(source.splitlines())} lines as blocks took {opened:.1f} s."
@@ -537,3 +541,218 @@ def test_an_unknown_block_leaves_the_code_tab_usable(page: Page, viewport: Viewp
     expect(editor.get_by_role("tab", name="Code")).to_have_attribute("aria-selected", "true")
     expect(code).to_be_visible()
     expect(code).to_have_value(_SCRIPT)
+
+
+def test_blocks_read_like_their_code(page: Page, viewport: Viewport) -> None:
+    # #466: a block shows the function's name as the code writes it, with the parameters' names, and `;` on statements.
+    if viewport.is_mobile:
+        return
+    source: Final = "chat.send('Hi');\nchat_send('Ho');\nLET who = event_user();\nPRINT min(1, 2, 3);"
+    workspace = _open_blocks(page, source)
+    canvas = workspace.locator(".blocklySvg .blocklyBlockCanvas")
+    expect(canvas.get_by_text("chat.send(", exact=True)).to_have_count(1)
+    # The flat name, as written.
+    expect(canvas.get_by_text("chat_send(", exact=True)).to_have_count(1)
+    expect(canvas.get_by_text(");", exact=True)).to_have_count(2)
+    expect(canvas.get_by_text("event_user()", exact=True)).to_be_visible()
+    # The arguments of a variadic function are inside the parentheses.
+    min_box = canvas.get_by_text("min(", exact=True).bounding_box()
+    closing_box = canvas.get_by_text(")", exact=True).bounding_box()
+    three_box = canvas.get_by_text("3", exact=True).bounding_box()
+    assert min_box is not None and closing_box is not None and three_box is not None
+    assert min_box["x"] < three_box["x"] < closing_box["x"]
+    # A duplicate keeps the name as written.
+    canvas.get_by_text("chat_send(", exact=True).click(button="right")
+    page.get_by_role("menuitem", name="Duplicate").click()
+    expect(canvas.get_by_text("chat_send(", exact=True)).to_have_count(2)
+    # The flyout: the category's name on top; the value and the statement block of a function differ by the `;`.
+    workspace.get_by_role("treeitem", name="Text checks").click()
+    flyout = workspace.locator(".blocklyToolboxFlyout")
+    expect(flyout.locator(".blocks-flyout-heading")).to_have_text("Text checks")
+    expect(flyout.get_by_text("text.language(", exact=True)).to_have_count(2)
+    # text.check, text.clean and text.language (text.review is only for reward scripts).
+    expect(flyout.get_by_text(");", exact=True)).to_have_count(3)
+    page.get_by_test_id("event-script-editor").get_by_role("tab", name="Code").click()
+    code = page.get_by_test_id("event-script-editor").get_by_label("Script", exact=True)
+    expect(code).to_have_value(
+        re.compile(r"^chat\.send\('Hi'\);\nchat_send\('Ho'\);.*\nchat_send\('Ho'\);$", re.DOTALL)
+    )
+
+
+def _drag(page: Page, source: Locator, target_x: float, target_y: float) -> None:
+    """Drags a block by its first label so that its left edge ends near the target."""
+    box = source.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + 14, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(target_x + 10, target_y, steps=20)
+    page.mouse.up()
+
+
+def test_an_open_category_stays_open(page: Page, viewport: Viewport) -> None:
+    # #466: the flyout stays open while blocks are taken from it; it closes with its close button, a click on the
+    # category, or Esc.
+    if viewport.is_mobile:
+        return
+    workspace = _open_blocks(page, "LET x = 1;")
+    canvas = workspace.locator(".blocklySvg .blocklyBlockCanvas")
+    flyout = workspace.locator(".blocklyToolboxFlyout")
+    close = workspace.get_by_role("button", name="Close the category")
+    expect(close).to_be_hidden()
+    category = workspace.get_by_role("treeitem", name="Text checks")
+    category.click()
+    expect(flyout).to_be_visible()
+    expect(close).to_be_visible()
+
+    # The value block of `text.language` docks into the LET (the value `1` is replaced and left beside it).
+    one = canvas.get_by_text("1", exact=True).bounding_box()
+    assert one is not None
+    language_value = (
+        flyout.locator(".blocklyDraggable")
+        .filter(has=page.get_by_text("text.language(", exact=True))
+        .filter(has_not=page.get_by_text(");", exact=True))
+    )
+    _drag(page, language_value.first, one["x"], one["y"] + one["height"] / 2)
+    code = page.get_by_test_id("event-script-editor").get_by_label("Script", exact=True)
+    expect(canvas.get_by_text("text.language(", exact=True)).to_have_count(1)
+    expect(flyout).to_be_visible()
+    expect(category).to_have_attribute("aria-selected", "true")
+    page.get_by_test_id("event-script-editor").get_by_role("tab", name="Code").click()
+    expect(code).to_have_value(re.compile(r"^LET x = text\.language\(''\);"))
+    page.get_by_test_id("event-script-editor").get_by_role("tab", name="Blocks").click()
+
+    # A click on the workspace leaves it open; the close button closes it.
+    expect(flyout).to_be_visible()
+    area = workspace.bounding_box()
+    assert area is not None
+    page.mouse.click(area["x"] + area["width"] - 60, area["y"] + area["height"] - 30)
+    expect(flyout).to_be_visible()
+    close.click()
+    expect(flyout).to_be_hidden()
+    expect(close).to_be_hidden()
+    expect(category).to_have_attribute("aria-selected", "false")
+    # A click on the open category closes it, as does Esc.
+    category.click()
+    expect(flyout).to_be_visible()
+    category.click()
+    expect(flyout).to_be_hidden()
+    category.click()
+    expect(flyout).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(flyout).to_be_hidden()
+
+
+# Every value block of the palette (with a definition: the frontend's `cb_if` is a statement) docks into the untyped
+# value inputs, and into the inputs of its own type (#466).
+_DOCKING: Final = """async (url) => {
+    const { Blockly } = await import(url);
+    const workspace = Blockly.getMainWorkspace();
+    // Untyped inputs, and one input per type.
+    const untyped = [["cb_let", "VALUE"], ["cb_assign", "VALUE"], ["cb_print", "VALUE"], ["cb_arithmetic", "A"],
+        ["cb_compare", "B"], ["cb_ternary", "THEN"], ["cb_list", null]];
+    const typed = { String: ["fn_upper", "ARG0"], Number: ["cb_negate", "VALUE"], Boolean: ["cb_not", "VALUE"] };
+    const failures = [];
+    let checked = 0;
+    // Only trying: no events (the editor would write the code).
+    Blockly.Events.disable();
+    function tryInput(valueType, [targetType, inputName]) {
+        const target = workspace.newBlock(targetType);
+        if (inputName === null) {
+            target.loadExtraState({ itemCount: 1 });
+            inputName = "ITEM0";
+        }
+        const value = workspace.newBlock(valueType);
+        target.initSvg();
+        value.initSvg();
+        const input = target.getInput(inputName).connection;
+        if (workspace.connectionChecker.canConnect(input, value.outputConnection, true)) {
+            input.connect(value.outputConnection);
+        }
+        if (input.targetBlock() !== value) {
+            failures.push(`${valueType} → ${targetType}.${inputName}`);
+        }
+        checked += 1;
+        value.dispose();
+        target.dispose();
+    }
+    for (const type of Object.keys(Blockly.Blocks).filter((type) => /^(cb|fn)_/.test(type))) {
+        const probe = workspace.newBlock(type);
+        const output = probe.outputConnection;
+        const check = output?.getCheck();
+        probe.dispose();
+        if (!output) {
+            continue;
+        }
+        for (const target of untyped) {
+            tryInput(type, target);
+        }
+        for (const [typeName, target] of Object.entries(typed)) {
+            if (!check || check.includes(typeName)) {
+                tryInput(type, target);
+            }
+        }
+    }
+    Blockly.Events.enable();
+    return { failures, checked };
+}"""
+
+
+def test_every_value_block_docks_into_untyped_inputs_and_those_of_its_type(page: Page, viewport: Viewport) -> None:
+    if viewport.is_mobile:
+        return
+    _open_blocks(page, "LET x = 1;")
+    url = page.locator("[data-blocks-editor]").get_attribute("data-bundle-url")
+    result = page.evaluate(_DOCKING, url)
+    assert result["failures"] == []
+    # All value blocks (some 70) in 7 untyped inputs, and the typed ones in theirs.
+    assert result["checked"] > 500
+
+
+def _luminance(colour: str) -> float:
+    channels = [float(value) / 255 for value in re.findall(r"[\d.]+", colour)[:3]]
+    linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast(foreground: str, background: str) -> float:
+    lighter, darker = sorted((_luminance(foreground), _luminance(background)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+_COLOURS: Final = """(element) => {
+    const style = getComputedStyle(element);
+    return { color: style.color, background: style.backgroundColor, font: style.fontFamily, weight: style.fontWeight };
+}"""
+
+
+def test_the_field_editors_are_readable(page: Page, viewport: Viewport) -> None:
+    # #465: the editors of text and number fields and the menus of dropdowns have readable colours (WCAG AA) in both
+    # themes, in the font of the block texts.
+    if viewport.is_mobile:
+        return
+    workspace = _open_blocks(page, "LET total = 1;\nPRINT total == 2 ? 'played' : 'no';")
+    canvas = workspace.locator(".blocklySvg .blocklyBlockCanvas")
+    field_editor = page.locator(".blocklyWidgetDiv .blocklyHtmlInput")
+    for theme in ("dark", "light"):
+        page.evaluate(f"document.documentElement.dataset.theme = '{theme}'")
+        for text in ("played", "2"):
+            canvas.get_by_text(text, exact=True).click()
+            expect(field_editor).to_be_visible()
+            # Not selected, as after typing.
+            field_editor.press("End")
+            colours = field_editor.evaluate(_COLOURS)
+            assert _contrast(colours["color"], colours["background"]) >= 4.5, (theme, text, colours)
+            assert "Inter" in colours["font"] and colours["weight"] == "600", colours
+            if _SCREENSHOTS:
+                page.screenshot(path=f"{_SCREENSHOTS}/blocks-editor-field-{theme}-{text}.png")
+            page.keyboard.press("Escape")
+            expect(field_editor).to_be_hidden()
+        canvas.locator(".blocklyDropdownText").filter(has_text="==").click()
+        menu = page.locator(".blocklyDropDownDiv")
+        option = menu.get_by_role("option", name="!=")
+        expect(option).to_be_visible()
+        option_colours = option.evaluate(_COLOURS)
+        menu_colours = menu.evaluate(_COLOURS)
+        assert _contrast(option_colours["color"], menu_colours["background"]) >= 4.5, (theme, menu_colours)
+        page.keyboard.press("Escape")
+        expect(option).to_be_hidden()
