@@ -30,8 +30,12 @@
     box to move it, a corner to resize it, the knob to rotate it, the bars on the picture's edges to crop it (#464).
     Below the frame: the clip's player (the caller's content; it plays the video
     in the frame, `clip_player(..., video_slot=id ~ "-slot")`), then the number fields (X, Y, width, height, rotation,
-    crop per edge), "keep aspect ratio", center and fill helpers, saving, and a preview on the connected overlay
-    (`frontend/components/placement-editor.js`).
+    crop per edge), "keep aspect ratio", center and fill helpers, and a preview on the connected overlay
+    (`frontend/components/placement-editor.js`). The box may reach past the canvas edges (#475): the frame has a margin
+    around the canvas, so its handles stay reachable.
+
+    It has no form of its own (#475): it goes into the edit sheet's form, whose one Save button saves it along with
+    the clip's other settings.
 
     Randomized placement (#457): "Random" next to X, Y, the size, the rotation or the crop turns its fields into a
     range (from / to); the frame draws the area the video can land in, and a dashed box for the upper ends (a dashed
@@ -40,9 +44,9 @@
     id:          prefix of the element ids
     clip_url:    the video (shown in the box)
     placement:   ClipPlacement as a dict, or none (the whole canvas)
-    save_url:    POST the fields: saves
-    preview_url: POST the fields: plays the video there on the overlay (random values drawn), with its sound (#464) -#}
-{% macro placement_editor(id, clip_url, placement, save_url, preview_url) -%}
+    preview_url: POST the sheet's fields: plays the video on the overlay like a real play (random values drawn), with
+                 its sound (#464) -#}
+{% macro placement_editor(id, clip_url, placement, preview_url) -%}
 {%- set p = placement if placement else {"x": 0, "y": 0, "width": 1920, "height": 1080} -%}
 {%- set crop = p.get("crop") or {"left": 0, "top": 0, "right": 0, "bottom": 0} -%}
 {%- set crop_max = p.get("crop_max") -%}
@@ -53,7 +57,8 @@
         <p class="field-help">How the video shows on the overlay (1920×1080), on the layer its sound is routed to:
             cropped, fitted into the box and rotated around its center. Without a placement it fills the screen.</p>
     </div>
-    <div class="placement-canvas" data-placement-canvas aria-hidden="true">
+    <div class="placement-stage" data-placement-stage aria-hidden="true">
+    <div class="placement-canvas" data-placement-canvas>
         <div class="placement-area" data-placement-area data-testid="placement-area" hidden></div>
         <div class="placement-box" data-placement-box tabindex="-1">
             <div class="placement-crop" id="{{ id }}-slot" data-placement-crop>
@@ -87,16 +92,16 @@
                   title="Largest rotation" hidden></span>
         </div>
     </div>
+    </div>
     <p class="field-help">Drag the box to move it, a corner to resize it, the knob to rotate it (Shift: in steps of
         15°), the bars on the picture's edges to crop it. With random values, the dashed box "to" stands for their
         upper ends: drag its tag, its corner or its knob; a random crop's dashed frame has edges to drag.</p>
     {%- if caller is defined %}{{ caller() }}{% endif %}
-    <form method="post" action="{{ save_url }}" hx-post="{{ save_url }}" hx-swap="none" class="flex flex-col gap-4"
-          data-placement-form>
+    <div class="flex flex-col gap-4" data-placement-form>
         {#- (name, label, value, upper end or none, min, max, step, unit, the toggle's name) #}
         {%- set rows = [
-            ("x", "X", p.x, p.get("x_max"), 0, 1888, 1, "px", "x"),
-            ("y", "Y", p.y, p.get("y_max"), 0, 1062, 1, "px", "y"),
+            ("x", "X", p.x, p.get("x_max"), -1888, 1888, 1, "px", "x"),
+            ("y", "Y", p.y, p.get("y_max"), -1062, 1062, 1, "px", "y"),
             ("width", "Width", p.width, p.get("width_max"), 32, 1920, 1, "px", "size"),
         ] %}
         <div class="placement-fields">
@@ -115,7 +120,7 @@
             {{ _ranged_field(id, "rotation", "Rotation", p.get("rotation", 0), p.get("rotation_max"), -180, 180, 0.1,
                              "°", "rotation", toggle_label="Random rotation") }}
         </div>
-        <label class="check" for="{{ id }}-keep-aspect">
+        <label class="check" for="{{ id }}-keep-aspect" data-unsaved-ignore>
             <input type="checkbox" id="{{ id }}-keep-aspect" checked data-placement-keep-aspect>
             <span>Keep aspect ratio</span>
         </label>
@@ -151,10 +156,11 @@
         <div class="flex flex-wrap gap-2">
             {{ button("Center", attrs={"data-placement-center": ""}) }}
             {{ button("Fill screen", attrs={"data-placement-fill": ""}) }}
+            {#- (Not the file of an entrance sound's form, #475.) #}
             {{ button("Show on overlay", icon="play", attrs={"hx-post": preview_url, "hx-include": "closest form",
+                                                           "hx-params": "not file", "hx-encoding": "application/x-www-form-urlencoded",
                                                            "hx-swap": "none", "data-placement-preview": ""}) }}
-            {{ button("Save placement", variant="primary", type="submit", class="ml-auto") }}
         </div>
-    </form>
+    </div>
 </section>
 {%- endmacro %}

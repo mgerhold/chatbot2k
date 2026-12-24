@@ -3274,19 +3274,36 @@
         display: none;
     }
 
-    /* The placement editor of a video clip (#432): a 16:9 frame for the overlay's canvas and the video's box. */
+    /* The placement editor of a video clip (#432): a 16:9 frame for the overlay's canvas and the video's box. Around
+       the canvas, a margin shows the parts of a box past its edges (#475); what's outside the margin is cut off. */
+    .placement-stage {
+        overflow: hidden;
+        padding: 7%;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-md);
+        background: color-mix(in oklab, var(--cb-fg-muted) 12%, var(--cb-surface));
+        touch-action: none;
+        user-select: none;
+    }
+
     .placement-canvas {
         position: relative;
         width: 100%;
         aspect-ratio: 16 / 9;
-        overflow: hidden;
-        border: 1px solid var(--cb-divider);
-        border-radius: var(--radius-md);
         background:
             repeating-conic-gradient(color-mix(in oklab, var(--cb-fg-muted) 14%, transparent) 0% 25%, transparent 0% 50%)
-            0 0 / 24px 24px;
-        touch-action: none;
-        user-select: none;
+            0 0 / 24px 24px,
+            var(--cb-surface);
+    }
+
+    /* The canvas edge, drawn over the video's box (the parts past it don't show on stream). */
+    .placement-canvas::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        outline: 2px dashed color-mix(in oklab, var(--cb-fg) 55%, transparent);
+        pointer-events: none;
     }
 
     .placement-box {
@@ -3375,34 +3392,35 @@
         background: var(--cb-surface);
     }
 
+    /* (`--inset-*`: a box past the edge of the frame keeps its corners and knobs in the part that shows, #475.) */
     .placement-handle-nw {
-        top: -5px;
-        left: -5px;
+        top: calc(var(--inset-top, 0%) - 5px);
+        left: calc(var(--inset-left, 0%) - 5px);
         cursor: nwse-resize;
     }
 
     .placement-handle-ne {
-        top: -5px;
-        right: -5px;
+        top: calc(var(--inset-top, 0%) - 5px);
+        right: calc(var(--inset-right, 0%) - 5px);
         cursor: nesw-resize;
     }
 
     .placement-handle-sw {
-        bottom: -5px;
-        left: -5px;
+        bottom: calc(var(--inset-bottom, 0%) - 5px);
+        left: calc(var(--inset-left, 0%) - 5px);
         cursor: nesw-resize;
     }
 
     .placement-handle-se {
-        right: -5px;
-        bottom: -5px;
+        right: calc(var(--inset-right, 0%) - 5px);
+        bottom: calc(var(--inset-bottom, 0%) - 5px);
         cursor: nwse-resize;
     }
 
     /* The knob that rotates the box (#464): inside the box below its top edge (the canvas cuts off what is outside). */
     .placement-knob {
         position: absolute;
-        left: 50%;
+        left: calc((100% + var(--inset-left, 0%) - var(--inset-right, 0%)) / 2);
         width: 16px;
         height: 16px;
         border: 2px solid var(--cb-accent);
@@ -3413,7 +3431,7 @@
     }
 
     .placement-box-knob {
-        top: 22px;
+        top: calc(var(--inset-top, 0%) + 22px);
     }
 
     [data-placement-canvas][data-dragging="rotate"],
@@ -3520,8 +3538,8 @@
 
     .placement-ghost-tag {
         position: absolute;
-        top: 6px;
-        left: 14px;
+        top: calc(var(--inset-top, 0%) + 6px);
+        left: calc(var(--inset-left, 0%) + 14px);
         padding: 0 6px;
         border-radius: 4px;
         background: var(--cb-warning);
@@ -3536,14 +3554,14 @@
     }
 
     .placement-ghost-size {
-        right: 14px;
-        bottom: 14px;
+        right: calc(var(--inset-right, 0%) + 14px);
+        bottom: calc(var(--inset-bottom, 0%) + 14px);
         border-radius: 9999px;
         cursor: nwse-resize;
     }
 
     .placement-ghost-knob {
-        bottom: 22px;
+        bottom: calc(var(--inset-bottom, 0%) + 22px);
         translate: -50% 50%;
     }
 

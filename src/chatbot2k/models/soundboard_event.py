@@ -30,13 +30,12 @@ class ClipPreview(BaseModel):
     volume: float = 1.0
     sound_kind: SoundKind
     placement: Optional[PlacementPick] = None
-    # Shown on the frame, e.g. "!bonk".
-    label: str
 
 
 @final
 class ClipPreviewEvent(BaseModel):
-    """Plays a video clip on the overlay with a frame around its box, while its placement is edited (#432). It plays
-    with its sound, like a real play (#464); each preview is a play of its own, so several can run at once."""
+    """Plays a video clip on the overlay while its placement is edited (#432), with the editor's unsaved placement. It
+    looks like a real play (#475: no frame, no label) and plays with its sound (#464); each preview is a play of its
+    own, so several can run at once."""
 
     clip_preview: ClipPreview

@@ -6,8 +6,11 @@ a placement the video fills the canvas.
 
 Randomized placement (#457): X, Y, the size, the rotation and the crop can each be a range instead of a single value.
 The field itself is the lower end, `*_max` the upper end. On every play, `pick` draws the values at random within these
-ranges. The size is the box's width; the height follows the box's aspect ratio. Every box that can be drawn lies inside
-the canvas (before the rotation; a rotated box may reach over the edges, the overlay cuts it off there).
+ranges. The size is the box's width; the height follows the box's aspect ratio.
+
+A box may reach past the canvas edges, so that only part of the clip shows (#475; the overlay cuts it off there). At
+least the smallest box (32×18) of every box that can be drawn stays on the canvas (before the rotation), so a clip can't
+vanish entirely, and the editor's handles stay reachable.
 """
 
 import random
@@ -29,6 +32,15 @@ MIN_CLIP_HEIGHT: Final = 18
 MAX_ROTATION: Final = 180.0
 # At most this many percent of the video can be cropped away per direction (left + right, top + bottom).
 MAX_CROP_PERCENT: Final = 90.0
+# How far a box may reach past the canvas edges (#475): at least MIN_CLIP_WIDTH × MIN_CLIP_HEIGHT of it stays on the
+# canvas. (The left and top limits depend on the box's size; these are those of the largest box.)
+MIN_X: Final = MIN_CLIP_WIDTH - STAGE_WIDTH
+MIN_Y: Final = MIN_CLIP_HEIGHT - STAGE_HEIGHT
+MAX_X: Final = STAGE_WIDTH - MIN_CLIP_WIDTH
+MAX_Y: Final = STAGE_HEIGHT - MIN_CLIP_HEIGHT
+OFF_CANVAS_ERROR: Final = (
+    f"At least {MIN_CLIP_WIDTH}×{MIN_CLIP_HEIGHT} pixels of the video's box must stay on the 1920×1080 canvas."
+)
 
 
 @final
@@ -85,14 +97,14 @@ class ClipPlacement(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    x: int = Field(ge=0, le=STAGE_WIDTH - MIN_CLIP_WIDTH)
-    y: int = Field(ge=0, le=STAGE_HEIGHT - MIN_CLIP_HEIGHT)
+    x: int = Field(ge=MIN_X, le=MAX_X)
+    y: int = Field(ge=MIN_Y, le=MAX_Y)
     width: int = Field(ge=MIN_CLIP_WIDTH, le=STAGE_WIDTH)
     height: int = Field(ge=MIN_CLIP_HEIGHT, le=STAGE_HEIGHT)
     rotation: float = Field(default=0.0, ge=-MAX_ROTATION, le=MAX_ROTATION)
     crop: PlacementCrop = NO_CROP
-    x_max: Optional[int] = Field(default=None, ge=0, le=STAGE_WIDTH - MIN_CLIP_WIDTH)
-    y_max: Optional[int] = Field(default=None, ge=0, le=STAGE_HEIGHT - MIN_CLIP_HEIGHT)
+    x_max: Optional[int] = Field(default=None, ge=MIN_X, le=MAX_X)
+    y_max: Optional[int] = Field(default=None, ge=MIN_Y, le=MAX_Y)
     width_max: Optional[int] = Field(default=None, ge=MIN_CLIP_WIDTH, le=STAGE_WIDTH)
     rotation_max: Optional[float] = Field(default=None, ge=-MAX_ROTATION, le=MAX_ROTATION)
     crop_max: Optional[PlacementCrop] = None
@@ -109,11 +121,12 @@ class ClipPlacement(BaseModel):
             raise ValueError("The largest rotation must not be less than the smallest.")
         if self.crop_max is not None and not self.crop_max.covers(self.crop):
             raise ValueError("The largest crop must not be less than the smallest, at every edge.")
-        largest_width: Final = self.width_max if self.width_max is not None else self.width
-        largest_x: Final = self.x_max if self.x_max is not None else self.x
-        largest_y: Final = self.y_max if self.y_max is not None else self.y
-        if largest_x + largest_width > STAGE_WIDTH or largest_y + self.height_for(largest_width) > STAGE_HEIGHT:
-            raise ValueError("The box must be inside the 1920×1080 canvas.")
+        if self.width_max is not None and self.height_for(self.width_max) > STAGE_HEIGHT:
+            raise ValueError("The largest size must not be bigger than the 1920×1080 canvas.")
+        # The smallest box at the lowest X and Y reaches farthest past the left and top edges; the field limits cover
+        # the right and bottom edges (for every size).
+        if self.x + self.width < MIN_CLIP_WIDTH or self.y + self.height < MIN_CLIP_HEIGHT:
+            raise ValueError(OFF_CANVAS_ERROR)
         return self
 
     def height_for(self, width: float) -> int:

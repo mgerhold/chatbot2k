@@ -438,6 +438,8 @@ export function initClipPlayers() {
             const input = control?.querySelector("[data-volume-input]");
             if (input) {
                 setVolume(control, Number(input.value) + Number(stepButton.dataset.volumeStep));
+                // (A field of a form, #475: the form has unsaved changes.)
+                input.dispatchEvent(new Event("change", { bubbles: true }));
             }
         }
     });

@@ -684,8 +684,8 @@
         playMediaElement(url, volume, kind, null);
       }
 
-      // Plays a video where the editor's box is, with a frame around the box (#432), and with its sound through the
-      // strip of its layer, like a real play (#464). Each preview plays alongside the ones still running.
+      // Plays a video where the editor's (unsaved) box is (#432), with its sound through the strip of its layer (#464);
+      // it looks like a real play (#475). Each preview plays alongside the ones still running.
       function previewClip(preview) {
         const kind = typeof preview.sound_kind === "string" ? preview.sound_kind : "soundboard";
         const volume = Number.isFinite(Number(preview.volume)) ? Number(preview.volume) : 1;
@@ -695,7 +695,6 @@
           kind,
           layerId: routeOf(kind),
           placement: preview.placement || null,
-          label: preview.label || "",
         }));
       }
 
