@@ -5,7 +5,9 @@ the animations it enters and leaves with by default and how long it is meant to 
 `'overlay_wait'` waits for). It's plain JSON (the pydantic models below), so the template editor (#349) and elements
 created directly by scripts (#350) can use the same model.
 
-v1 ships the built-in templates in `BUILTIN_TEMPLATES`. They only use bundled assets (`chatbot2k.stage.assets`).
+v1 ships the built-in templates in `BUILTIN_TEMPLATES`. Images, GIFs, videos and fonts are assets, referred to by name
+(`chatbot2k.stage.assets`). An asset that doesn't exist (any more) isn't an error (#348): that node shows nothing (a
+text without its font uses the default font), the rest of the element shows, and the script run gets a warning.
 
 Coordinates are pixels of the 1920x1080 canvas. A node's `x`/`y` are relative to its parent; the root's position is
 the element's anchor point: the pop and shake animations scale and shake around it. Text nodes may contain the
@@ -13,6 +15,7 @@ placeholder `{text}` (the text a script passes); the server fills it in before i
 the overlay never interprets a viewer's text.
 """
 
+from dataclasses import dataclass
 from typing import Annotated
 from typing import Final
 from typing import Literal
@@ -27,6 +30,8 @@ from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import AssetResolver
 
 TEXT_PLACEHOLDER: Final = "{text}"
+# The fonts a text can have without a font asset.
+BUILTIN_FONTS: Final = ("sans", "mono")
 # The longest text a script can put into a template.
 MAX_TEXT_LENGTH: Final = 500
 # How long an element may be meant to show (`duration_ms`).
@@ -68,7 +73,10 @@ class TextNode(_NodeBase):
 
     type: Literal["text"] = "text"
     text: str = Field(max_length=2_000)
-    font: Literal["sans", "mono"] = "sans"
+    # "sans" or "mono" (the fonts of the admin interface), or the name of a font asset (#348). For a font asset, the
+    # server fills in `font_src` (its URL) before it sends the element.
+    font: str = Field(default=BUILTIN_FONTS[0], pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")
+    font_src: Optional[str] = None
     font_size: float = Field(default=48.0, ge=4.0, le=500.0)
     font_weight: Literal["400", "500", "600", "700", "800"] = "700"
     fill: Color = "#ffffff"
@@ -151,28 +159,52 @@ class TemplateError(ValueError):
     """A template that doesn't exist or can't be used, with a message for the script's author."""
 
 
-def _fill(node: Node, text: str, assets: AssetResolver) -> Node:
+@final
+@dataclass(frozen=True)
+class FilledTemplate:
+    """A template's tree as the overlay gets it, and what's missing from it."""
+
+    root: Node
+    # One per asset that doesn't exist (or isn't of the right kind), for the script run (#348).
+    warnings: tuple[str, ...] = ()
+
+
+def _fill(node: Node, text: str, assets: AssetResolver, warnings: list[str]) -> Node:
     match node:
         case GroupNode():
-            return node.model_copy(update={"children": [_fill(child, text, assets) for child in node.children]})
+            return node.model_copy(
+                update={"children": [_fill(child, text, assets, warnings) for child in node.children]}
+            )
         case TextNode():
-            return node.model_copy(update={"text": node.text.replace(TEXT_PLACEHOLDER, text)})
+            filled = node.model_copy(update={"text": node.text.replace(TEXT_PLACEHOLDER, text)})
+            if node.font in BUILTIN_FONTS:
+                return filled
+            font = assets.find(node.font)
+            if font is None or font.kind != AssetKind.FONT:
+                what = "doesn't exist" if font is None else f"is a {font.kind.value}, not a font"
+                warnings.append(f"The font '{node.font}' {what}: the text uses the default font.")
+                return filled.model_copy(update={"font": BUILTIN_FONTS[0]})
+            return filled.model_copy(update={"font_src": font.url})
         case ImageNode() | GifNode() | VideoNode():
             asset = assets.find(node.asset)
-            if asset is None:
-                raise TemplateError(f"There is no asset '{node.asset}'.")
-            if asset.kind != _ASSET_KINDS[node.type]:
-                raise TemplateError(f"The asset '{node.asset}' is a {asset.kind.value}, not a {node.type}.")
+            if asset is None or asset.kind != _ASSET_KINDS[node.type]:
+                what = "doesn't exist" if asset is None else f"is a {asset.kind.value}, not a {node.type}"
+                warnings.append(f"The asset '{node.asset}' {what}: the overlay skips it.")
+                # Shows nothing.
+                return GroupNode(x=node.x, y=node.y)
             return node.model_copy(update={"src": asset.url})
         case RectNode():
             return node
 
 
-def fill_template(template: StageTemplate, text: str, assets: AssetResolver) -> Node:
-    """The template's tree as the overlay gets it: `{text}` filled in, the assets' URLs in `src`."""
+def fill_template(template: StageTemplate, text: str, assets: AssetResolver) -> FilledTemplate:
+    """The template's tree as the overlay gets it: `{text}` filled in, the assets' URLs in `src` (and `font_src`).
+    Raises a `TemplateError` only for a text that is too long: missing assets are skipped, with a warning."""
     if len(text) > MAX_TEXT_LENGTH:
         raise TemplateError(f"The text for a template can have at most {MAX_TEXT_LENGTH} characters.")
-    return _fill(template.root, text, assets)
+    warnings: Final[list[str]] = []
+    root: Final = _fill(template.root, text, assets, warnings)
+    return FilledTemplate(root=root, warnings=tuple(dict.fromkeys(warnings)))
 
 
 def _shadowed_text(text: str, **style: object) -> TextNode:

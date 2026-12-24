@@ -147,6 +147,17 @@ hidden, reordered, muted and given a volume, and each kind of sound can be put o
 elements and mutes its sounds). The page shows whether an overlay is connected and what it renders with, a small live
 preview, and a form to try the templates.
 
+The **Assets** page (broadcaster only) keeps the files the overlay shows and plays: images (PNG, JPG, WebP, up to
+10 MB), GIFs (10 MB), videos (WebM, also with transparency, 100 MB), sounds (MP3, WAV, OGG, FLAC, AAC, M4A, 25 MB)
+and fonts (TTF, OTF, WOFF2, 5 MB, for the texts of templates). Scripts and templates use them by name, e.g.
+`sound.play('chime')`. Upload, preview, rename, describe and delete them there; uploading under an existing name
+replaces that asset after a confirmation (the old file is gone for good), and renaming or deleting one that scripts
+use warns first. When an asset is missing, the overlay skips it (an alert shows without its GIF, `sound.play` plays
+nothing), and the script run gets a warning (in test runs and in the Event Log). The bot used to come with three
+assets (`sparkle`, `chime` and `pop`); an update copies them into the Assets page once, where they are ordinary assets
+from then on. The files are stored next to the soundboard clips (`static/soundboard/stage-assets/`). Soundboard clips
+are separate.
+
 The overlay mixes the sound itself, so add it to OBS once and mix in the admin area. The **Audio Mixer** page
 (broadcaster only) has a strip per layer (input gain, a limiter, fader up to +6 dB, mute, solo, a level meter, an icon
 and a **Test** button) and the **Master** strip. A fresh install only has the master. The kinds of sounds arrive on
@@ -850,8 +861,9 @@ IF lane.busy('alerts') {
 
 Scripts show **elements** on the overlay, made from **templates**, and play sounds. Without a connected overlay, these
 functions work, but nothing shows or plays (`'overlay_connected'()` tells). The built-in templates are `alert` (a card
-at the top with a sparkle), `banner` (along the bottom edge), `toast` (top right) and `big-text` (in the middle); the
-Stage page shows them with their durations and lets you try them. The animations are `fade`, `pop`, `shake`, `none`
+at the top with the `sparkle` asset), `banner` (along the bottom edge), `toast` (top right) and `big-text` (in the
+middle); the Stage page shows them with their durations and lets you try them. An asset a template uses that doesn't
+exist (any more) is left out, and the run gets a warning. The animations are `fade`, `pop`, `shake`, `none`
 and `slide-in`/`slide-out` (from or to the left; also `-left`, `-right`, `-top`, `-bottom`, e.g. `slide-in-top`).
 
 Each function also has a namespaced name (`overlay.show`, `overlay.hide`, `overlay.wait`, `overlay.persist`,
@@ -872,8 +884,9 @@ nothing.
 - **`'overlay_persist'(handle)`** – Keeps the element after the script has ended, also when the bot restarts, until a
   script hides it or it is removed on the Stage page. Returns `'true'` or `'false'`.
 - **`'overlay_connected'()`** – `'true'` if an overlay is connected (the Stage page's preview doesn't count).
-- **`'sound_play'(sound)`** – Plays a sound (`'chime'` or `'pop'`) on the layer the "Overlay" sounds are routed to
-  (or straight into the master). Returns `''`.
+- **`'sound_play'(sound)`** – Plays a sound asset (Assets page, e.g. `'chime'`) on the layer the "Overlay" sounds are
+  routed to (or straight into the master). Returns `''`. A sound that doesn't exist plays nothing, and the run gets a
+  warning.
 
 ```
 // An event script for follows

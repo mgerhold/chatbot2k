@@ -1,0 +1,27 @@
+{% from "components/lists.html" import record %}
+{% from "components/icons.html" import icon %}
+{#- The assets as record cards, with a small preview. `oob`: replaces the list's content out of band (after a
+    change). Fonts get a @font-face each (their names are lowercase letters, digits, '-' and '_'). -#}
+<div id="asset-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
+    {%- for asset in assets %}
+    {% call record(request.app.url_path_for("asset_editor", name=asset.name), "Edit the asset " ~ asset.name,
+                   search=asset.name ~ " " ~ asset.kind ~ " " ~ asset.description, testid="asset") %}
+    <div class="flex items-center gap-3">
+        <div class="flex size-14 flex-none items-center justify-center overflow-hidden rounded-md bg-raised" aria-hidden="true">
+            {%- if asset.kind in ("image", "gif") %}
+            <img src="{{ asset.url }}" alt="" class="max-h-full max-w-full object-contain" loading="lazy">
+            {%- elif asset.kind == "video" %}{{ icon("film") }}
+            {%- elif asset.kind == "sound" %}{{ icon("music") }}
+            {%- elif asset.kind == "font" %}
+            <style>@font-face { font-family: "asset-{{ asset.name }}"; src: url("{{ asset.url }}"); }</style>
+            <span class="text-h2" style="font-family: 'asset-{{ asset.name }}', sans-serif">Aa</span>
+            {%- endif %}
+        </div>
+        <div class="min-w-0">
+            <code class="command-chip">{{ asset.name }}</code>
+            <p class="mt-1 truncate text-small text-fg-secondary">{{ asset.kind_label }} · {{ asset.format }} · {{ asset.size_label }}{% if asset.description %} · {{ asset.description }}{% endif %}</p>
+        </div>
+    </div>
+    {% endcall %}
+    {%- endfor %}
+</div>

@@ -42,6 +42,7 @@ ADMIN_NAV_GROUPS: Final = (
             AdminNavEntry("soundboard", "Soundboard", "admin_soundboard", "volume"),
             AdminNavEntry("event_log", "Event Log", "admin_event_log", "inbox"),
             AdminNavEntry("stage", "Stage", "admin_stage", "layers"),
+            AdminNavEntry("assets", "Assets", "admin_assets", "image"),
         ),
     ),
     AdminNavGroup(

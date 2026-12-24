@@ -494,6 +494,19 @@ async def test_an_event_runs_its_script_with_real_effects(setup: _Setup) -> None
 
 
 @pytest.mark.asyncio
+async def test_a_run_with_a_missing_asset_ends_with_warnings(setup: _Setup) -> None:
+    await setup.add("follow-alert", "sound.play('fanfare'); PRINT 'done';", TwitchEventKind.FOLLOW)
+
+    await setup.handler.handle(_follow())
+    await setup.handler.wait_until_idle()
+
+    assert setup.outcome("follow-1") == EventScriptsOutcome.RAN
+    (run,) = setup.runs("follow-1")
+    assert (run.output, run.error) == ("done", None)
+    assert run.warnings == "'sound_play': the asset 'fanfare' doesn't exist, so no sound plays."
+
+
+@pytest.mark.asyncio
 async def test_every_script_of_the_kind_runs_and_others_do_not(setup: _Setup) -> None:
     await setup.add(
         "alert", "PRINT 'chat_send'('Alert: ' + 'event_type'());", TwitchEventKind.FOLLOW, TwitchEventKind.CHEER

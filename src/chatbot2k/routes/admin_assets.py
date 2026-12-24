@@ -1,0 +1,392 @@
+"""The Assets page (#348): the broadcaster's images, GIFs, videos, sounds and fonts for the overlay, referred to by name
+from scripts (e.g. `'sound_play'('chime')`) and templates. Upload, preview, rename, describe and delete.
+
+- Uploading under a name that exists needs a confirmation (the form's "Replace" button); the old file is then gone.
+- Renaming or deleting an asset that scripts (or built-in templates) use warns about them first; the overlay skips a
+  missing asset, and the script run gets a warning (`chatbot2k.stage.assets`).
+
+The files are stored in `STAGE_ASSETS_DIRECTORY` (next to the soundboard files) under a new name for every upload, so
+that browsers (OBS) never keep a replaced file from their cache. Included in the admin router, so only the broadcaster
+can use it.
+"""
+
+import logging
+import re
+from datetime import UTC
+from datetime import datetime
+from typing import Annotated
+from typing import Final
+from typing import Optional
+from uuid import uuid4
+
+from fastapi import APIRouter
+from fastapi import Depends
+from fastapi import File
+from fastapi import Form
+from fastapi import HTTPException
+from fastapi import UploadFile
+from starlette.requests import Request
+from starlette.responses import RedirectResponse
+from starlette.responses import Response
+from starlette.templating import Jinja2Templates
+
+from chatbot2k import constants
+from chatbot2k.app_state import AppState
+from chatbot2k.database.tables import StageAsset
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_templates
+from chatbot2k.stage.assets import ASSET_UPLOAD_ACCEPT_ATTRIBUTE
+from chatbot2k.stage.assets import KIND_LABELS
+from chatbot2k.stage.assets import MAX_ASSET_NAME_LENGTH
+from chatbot2k.stage.assets import MAX_ASSET_SIZE_BYTES
+from chatbot2k.stage.assets import MAX_ASSET_UPLOAD_BYTES
+from chatbot2k.stage.assets import AssetKind
+from chatbot2k.stage.assets import accepted_formats
+from chatbot2k.stage.assets import asset_name_error
+from chatbot2k.stage.assets import asset_url
+from chatbot2k.stage.assets import detect_asset_file
+from chatbot2k.stage.assets import max_size_megabytes
+from chatbot2k.stage.assets import normalize_asset_name
+from chatbot2k.stage.templates import BUILTIN_TEMPLATES
+from chatbot2k.stage.templates import GifNode
+from chatbot2k.stage.templates import GroupNode
+from chatbot2k.stage.templates import ImageNode
+from chatbot2k.stage.templates import Node
+from chatbot2k.stage.templates import TextNode
+from chatbot2k.stage.templates import VideoNode
+from chatbot2k.types.template_contexts import AdminAssetsContext
+from chatbot2k.types.template_contexts import AdminDashboardActivePage
+from chatbot2k.types.template_contexts import AssetEntry
+from chatbot2k.types.template_contexts import AssetKindLimit
+from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.utils.htmx import HX_RESWAP_HEADER
+from chatbot2k.utils.htmx import Toast
+from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import close_dialogs
+from chatbot2k.utils.htmx import is_htmx_request
+from chatbot2k.utils.htmx import trigger_toast
+
+router: Final = APIRouter(prefix="/assets")
+
+logger: Final = logging.getLogger(__name__)
+
+MAX_ASSET_DESCRIPTION_LENGTH: Final = 200
+
+
+def _size_label(size_bytes: int) -> str:
+    if size_bytes < 1024 * 1024:
+        return f"{max(1, round(size_bytes / 1024))} KB"
+    return f"{size_bytes / (1024 * 1024):.1f} MB"
+
+
+def _entry(row: StageAsset) -> AssetEntry:
+    try:
+        kind = AssetKind(row.kind)
+    except ValueError:
+        kind = None
+    return AssetEntry(
+        name=row.name,
+        kind=row.kind,
+        kind_label=KIND_LABELS[kind] if kind is not None else row.kind,
+        url=asset_url(row.filename),
+        format=row.filename.rsplit(".", 1)[-1].upper() if "." in row.filename else "",
+        size_label=_size_label(row.size_bytes),
+        description=row.description,
+    )
+
+
+def _entries(app_state: AppState) -> list[AssetEntry]:
+    return [_entry(row) for row in app_state.database.get_stage_assets()]
+
+
+def _find(app_state: AppState, name: str) -> StageAsset:
+    row: Final = app_state.database.get_stage_asset(name)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"The asset '{name}' doesn't exist anymore.")
+    return row
+
+
+def _template_uses(node: Node, name: str) -> bool:
+    match node:
+        case GroupNode():
+            return any(_template_uses(child, name) for child in node.children)
+        case ImageNode() | GifNode() | VideoNode():
+            return node.asset == name
+        case TextNode():
+            return node.font == name
+        case _:
+            return False
+
+
+def asset_users(app_state: AppState, name: str) -> list[str]:
+    """What refers to the asset by name: scripts that contain it as a text literal ('chime' or "chime"; a guess, since
+    the name could also be put together at run time) and the built-in templates that show it."""
+    pattern: Final = re.compile(rf"(['\"]){re.escape(name)}\1", re.IGNORECASE)
+    scripts: Final = [
+        f"the script '{script.name}'"
+        for script in app_state.database.get_scripts()
+        if pattern.search(script.source_code) is not None
+    ]
+    templates: Final = [
+        f"the template '{template.name}'" for template in BUILTIN_TEMPLATES if _template_uses(template.root, name)
+    ]
+    return scripts + templates
+
+
+def _limits() -> list[AssetKindLimit]:
+    return [
+        AssetKindLimit(label=KIND_LABELS[kind], formats=accepted_formats(kind), max_megabytes=max_size_megabytes(kind))
+        for kind in AssetKind
+    ]
+
+
+@router.get("", name="admin_assets")
+async def admin_assets(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    context: Final = AdminAssetsContext(
+        **common_context.model_dump(),
+        active_page=AdminDashboardActivePage.ASSETS,
+        assets=_entries(app_state),
+        limits=_limits(),
+        accept=ASSET_UPLOAD_ACCEPT_ATTRIBUTE,
+        max_upload_bytes=MAX_ASSET_UPLOAD_BYTES,
+        max_name_length=MAX_ASSET_NAME_LENGTH,
+    )
+    return templates.TemplateResponse(request=request, name="admin/assets.html", context=context.model_dump())
+
+
+def _feedback_response(
+    request: Request,
+    templates: Jinja2Templates,
+    *,
+    errors: list[str],
+    replace: Optional[AssetEntry] = None,
+    name: str = "",
+) -> Response:
+    """The upload form's feedback (422): what's wrong, or the question whether to replace an existing asset."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/asset_upload_feedback.html",
+        context={"errors": errors, "replace": None if replace is None else replace.model_dump(), "name": name},
+        status_code=422,
+    )
+
+
+def _list_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    toast: Toast,
+    *,
+    close: bool,
+) -> Response:
+    """After a change: the list (out of band) and a toast; `close` closes the sheet."""
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("admin_assets"), status_code=303)
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/asset_list.html",
+        context={"assets": [entry.model_dump() for entry in _entries(app_state)], "oob": True},
+    )
+    if close:
+        response.headers[HX_RESWAP_HEADER] = "none"
+        close_dialogs(response)
+    return trigger_toast(response, toast)
+
+
+async def _read_upload(file: UploadFile) -> bytes:
+    too_large: Final = f"The file is too large (at most {MAX_ASSET_UPLOAD_BYTES // (1024 * 1024)} MB)."
+    if file.size is not None and file.size > MAX_ASSET_UPLOAD_BYTES:
+        raise ValueError(too_large)
+    try:
+        # One byte more than allowed tells an oversized file without reading all of it.
+        contents: Final = await file.read(MAX_ASSET_UPLOAD_BYTES + 1)
+    except Exception as e:
+        raise ValueError(f"The file couldn't be read: {e}") from e
+    if len(contents) > MAX_ASSET_UPLOAD_BYTES:
+        raise ValueError(too_large)
+    return contents
+
+
+def _delete_file(filename: str) -> None:
+    try:
+        (constants.STAGE_ASSETS_DIRECTORY / filename).unlink(missing_ok=True)
+    except OSError:
+        logger.exception(f"Deleting the asset file '{filename}' failed.")
+
+
+@router.post("/upload", name="upload_asset")
+async def upload_asset(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: Annotated[str, Form()] = "",
+    file: Annotated[Optional[UploadFile], File()] = None,
+    replace: Annotated[str, Form()] = "",
+) -> Response:
+    """Upload an asset. Under a name that exists only with `replace` (the confirmation): the old file is deleted."""
+    htmx: Final = is_htmx_request(request)
+    normalized: Final = normalize_asset_name(name)
+    errors: Final[list[str]] = []
+    name_error: Final = asset_name_error(normalized)
+    if name_error is not None:
+        errors.append(name_error)
+    if file is None or not file.filename:
+        errors.append("Choose a file.")
+
+    contents: Optional[bytes] = None
+    if not errors and file is not None:
+        try:
+            contents = await _read_upload(file)
+        except ValueError as e:
+            errors.append(str(e))
+    detected: Final = None if contents is None else detect_asset_file(contents)
+    if contents is not None and detected is None:
+        errors.append(
+            "This file format isn't supported. Use "
+            + "; ".join(f"{limit.label}: {limit.formats}" for limit in _limits())
+            + "."
+        )
+    if contents is not None and detected is not None and len(contents) > MAX_ASSET_SIZE_BYTES[detected.kind]:
+        errors.append(
+            f"{KIND_LABELS[detected.kind]} files can be at most {max_size_megabytes(detected.kind)} MB "
+            + f"(this one has {_size_label(len(contents))})."
+        )
+    if errors or contents is None or detected is None:
+        if not htmx:
+            raise HTTPException(status_code=400, detail=" ".join(errors))
+        return _feedback_response(request, templates, errors=errors, name=normalized)
+
+    existing: Final = app_state.database.get_stage_asset(normalized)
+    if existing is not None and replace != normalized:
+        # The confirmation names the asset, so a confirmation for another name doesn't count.
+        if not htmx:
+            raise HTTPException(status_code=409, detail=f"An asset '{normalized}' already exists.")
+        return _feedback_response(request, templates, errors=[], replace=_entry(existing), name=normalized)
+
+    filename: Final = f"{uuid4().hex}.{detected.extension}"
+    path: Final = constants.STAGE_ASSETS_DIRECTORY / filename
+    try:
+        constants.STAGE_ASSETS_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(contents)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"The file couldn't be saved: {e}") from e
+    replaced: Final = app_state.database.put_stage_asset(
+        name=normalized,
+        kind=detected.kind.value,
+        filename=filename,
+        size_bytes=len(contents),
+        uploaded_at=datetime.now(UTC),
+    )
+    if replaced is not None and replaced.filename != filename:
+        _delete_file(replaced.filename)
+    logger.info(f"{'Replaced' if replaced else 'Uploaded'} the asset '{normalized}' ({detected.kind.value}).")
+    message: Final = f"'{normalized}' replaced." if replaced is not None else f"'{normalized}' uploaded."
+    return _list_response(request, app_state, templates, Toast(kind=ToastKind.SUCCESS, message=message), close=False)
+
+
+def _editor_response(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    *,
+    asset: StageAsset,
+    values: Optional[dict[str, str]] = None,
+    errors: Optional[dict[str, str]] = None,
+    rename_users: Optional[list[str]] = None,
+) -> Response:
+    """The asset's sheet: preview, name and description, delete. `rename_users`: renaming needs a confirmation."""
+    users: Final = asset_users(app_state, asset.name)
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/asset_editor.html",
+        context={
+            "asset": _entry(asset).model_dump(),
+            "values": values or {"name": asset.name, "description": asset.description},
+            "errors": errors or {},
+            "users": users,
+            "rename_users": rename_users,
+            "max_name_length": MAX_ASSET_NAME_LENGTH,
+            "max_description_length": MAX_ASSET_DESCRIPTION_LENGTH,
+        },
+        status_code=422 if errors or rename_users else 200,
+    )
+
+
+@router.get("/{name}/edit", name="asset_editor")
+async def asset_editor(
+    request: Request,
+    name: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The content of the asset's sheet (loaded with htmx)."""
+    return _editor_response(request, app_state, templates, asset=_find(app_state, name))
+
+
+@router.post("/{old_name}/update", name="update_asset")
+async def update_asset(
+    request: Request,
+    old_name: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: Annotated[str, Form()] = "",
+    description: Annotated[str, Form()] = "",
+    confirm_rename: Annotated[str, Form()] = "",
+) -> Response:
+    """Rename an asset and change its description. Renaming one that scripts use needs `confirm_rename`."""
+    asset: Final = _find(app_state, old_name)
+    normalized: Final = normalize_asset_name(name)
+    description_text: Final = description.strip()
+    errors: Final[dict[str, str]] = {}
+    name_error: Final = asset_name_error(normalized)
+    if name_error is not None:
+        errors["name"] = name_error
+    elif normalized != asset.name and app_state.database.get_stage_asset(normalized) is not None:
+        errors["name"] = f"'{normalized}' already exists. Choose another name."
+    if len(description_text) > MAX_ASSET_DESCRIPTION_LENGTH:
+        errors["description"] = f"Use at most {MAX_ASSET_DESCRIPTION_LENGTH} characters."
+    values: Final = {"name": name, "description": description}
+    if errors:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=400, detail=" ".join(errors.values()))
+        return _editor_response(request, app_state, templates, asset=asset, values=values, errors=errors)
+    users: Final = asset_users(app_state, asset.name) if normalized != asset.name else []
+    if users and confirm_rename != normalized:
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=409, detail=f"'{asset.name}' is used by {', '.join(users)}.")
+        return _editor_response(request, app_state, templates, asset=asset, values=values, rename_users=users)
+    try:
+        app_state.database.update_stage_asset(old_name=asset.name, name=normalized, description=description_text)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=f"The asset '{asset.name}' doesn't exist anymore.") from e
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if normalized != asset.name:
+        logger.info(f"Renamed the asset '{asset.name}' to '{normalized}'.")
+    message: Final = f"Renamed to '{normalized}'." if normalized != asset.name else f"'{normalized}' saved."
+    return _list_response(request, app_state, templates, Toast(kind=ToastKind.SUCCESS, message=message), close=True)
+
+
+@router.post("/{name}/delete", name="delete_asset")
+async def delete_asset(
+    request: Request,
+    name: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """Delete an asset and its file. The overlay skips it from now on (the confirmation names its users)."""
+    try:
+        removed: Final = app_state.database.remove_stage_asset(name)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=f"The asset '{name}' doesn't exist anymore.") from e
+    _delete_file(removed.filename)
+    logger.info(f"Deleted the asset '{name}'.")
+    return _list_response(
+        request, app_state, templates, Toast(kind=ToastKind.SUCCESS, message=f"'{name}' deleted."), close=True
+    )

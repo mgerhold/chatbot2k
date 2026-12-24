@@ -258,6 +258,7 @@ class EventScriptHandler:
         )
         self._changes.notify()
         compile_error: Final = event_script.script.compile_error
+        effects: Final = self._make_effects(_tts_info(event, name))
         try:
             if compile_error is not None:
                 # Disabled after a change of the language (see `chatbot2k.script_versions`).
@@ -266,7 +267,7 @@ class EventScriptHandler:
                 result = await run_event_script(
                     Script.model_validate_json(event_script.script.script_json),
                     event=event,
-                    effects=self._make_effects(_tts_info(event, name)),
+                    effects=effects,
                     persistent_store=DatabasePersistentStore(self._database),
                     call_script=self._call_script,
                     app_state=self._app_state,
@@ -293,6 +294,7 @@ class EventScriptHandler:
                 output=result.output or None,
                 error=result.error,
                 error_line=result.error_line,
+                warnings="\n".join(effects.stage.warnings) or None,
             )
         self._changes.notify()
         return result.error is None

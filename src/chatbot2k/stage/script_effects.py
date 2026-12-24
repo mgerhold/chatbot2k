@@ -9,9 +9,12 @@ part of a run's `Effects` for the overlay:
 - `PreviewStageEffects` only records what would happen (test runs in the admin interface), and doesn't wait.
 - `RecordingStageEffects` executes them with another `StageEffects` and records what happened (test runs on stream).
 - `UnavailableStageEffects` raises (e.g. for the initial values of stores).
+
+An asset that doesn't exist isn't an error (#348): the overlay skips it, and the run gets a warning (`warn`).
 """
 
 import asyncio
+import logging
 import time
 from abc import ABC
 from abc import abstractmethod
@@ -38,6 +41,8 @@ from chatbot2k.stage.templates import StageTemplate
 
 if TYPE_CHECKING:
     from chatbot2k.app_state import AppState
+
+logger: Final = logging.getLogger(__name__)
 
 
 @final
@@ -83,6 +88,15 @@ class StageEffects(ABC):
     async def play_sound(self, asset: Asset) -> None:
         """Plays a sound on the overlay (in the mixer channel of the overlay's sounds). Returns at once."""
 
+    @abstractmethod
+    async def warn(self, message: str) -> None:
+        """Something the run should know about, which isn't an error (e.g. a missing asset, #348)."""
+
+    @property
+    def warnings(self) -> list[str]:
+        """The run's warnings so far (for the event log)."""
+        return []
+
     async def end_run(self) -> None:
         """The run has ended: its elements that aren't persistent leave."""
         return None
@@ -117,6 +131,10 @@ class UnavailableStageEffects(StageEffects):
     async def play_sound(self, asset: Asset) -> None:
         raise ExecutionError(_UNAVAILABLE)
 
+    @override
+    async def warn(self, message: str) -> None:
+        return None
+
 
 @final
 class LiveStageEffects(StageEffects):
@@ -127,6 +145,7 @@ class LiveStageEffects(StageEffects):
         self._sleep: Final = sleep
         # The elements this run showed, in order.
         self._handles: Final[list[str]] = []
+        self._warnings: Final[list[str]] = []
 
     @override
     def is_overlay_connected(self) -> bool:
@@ -170,6 +189,16 @@ class LiveStageEffects(StageEffects):
         await self._app_state.publish_overlay_event(
             SoundboardEvent(clip_url=asset.url, volume=1.0, sound_kind=SoundKind.OVERLAY)
         )
+
+    @override
+    async def warn(self, message: str) -> None:
+        logger.warning(f"Script run: {message}")
+        self._warnings.append(message)
+
+    @property
+    @override
+    def warnings(self) -> list[str]:
+        return list(self._warnings)
 
     @override
     async def end_run(self) -> None:
@@ -224,7 +253,17 @@ class SoundEffect:
     url: str
 
 
-type StageEffect = OverlayShowEffect | OverlayHideEffect | OverlayWaitEffect | OverlayPersistEffect | SoundEffect
+@final
+@dataclass(frozen=True)
+class StageWarningEffect:
+    """A warning of the run (#348), e.g. an asset that doesn't exist."""
+
+    message: str
+
+
+type StageEffect = (
+    OverlayShowEffect | OverlayHideEffect | OverlayWaitEffect | OverlayPersistEffect | SoundEffect | StageWarningEffect
+)
 
 
 @final
@@ -237,6 +276,7 @@ class PreviewStageEffects(StageEffects):
         # The elements that would show, by handle.
         self._elements: Final[dict[str, ElementRequest]] = {}
         self._persistent: Final[set[str]] = set()
+        self._warnings: Final[list[str]] = []
         self._shown_count = 0
 
     @override
@@ -286,6 +326,16 @@ class PreviewStageEffects(StageEffects):
     @override
     async def play_sound(self, asset: Asset) -> None:
         self._record(SoundEffect(asset=asset.name, url=asset.url))
+
+    @override
+    async def warn(self, message: str) -> None:
+        self._warnings.append(message)
+        self._record(StageWarningEffect(message=message))
+
+    @property
+    @override
+    def warnings(self) -> list[str]:
+        return list(self._warnings)
 
     @override
     async def end_run(self) -> None:
@@ -344,6 +394,16 @@ class RecordingStageEffects(StageEffects):
     async def play_sound(self, asset: Asset) -> None:
         await self._stage.play_sound(asset)
         self._record(SoundEffect(asset=asset.name, url=asset.url))
+
+    @override
+    async def warn(self, message: str) -> None:
+        await self._stage.warn(message)
+        self._record(StageWarningEffect(message=message))
+
+    @property
+    @override
+    def warnings(self) -> list[str]:
+        return self._stage.warnings
 
     @override
     async def end_run(self) -> None:

@@ -18,6 +18,7 @@ from playwright.sync_api import Browser
 from playwright.sync_api import Page
 from sqlmodel import SQLModel
 
+from chatbot2k import constants
 from chatbot2k import main
 from chatbot2k import personal_data
 from chatbot2k.database.engine import Database
@@ -26,6 +27,7 @@ from chatbot2k.routes import admin
 from chatbot2k.routes import admin_discord_channels
 from chatbot2k.routes import privacy
 from chatbot2k.routes import viewer
+from chatbot2k.stage.assets import seed_bundled_assets
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.utils import soundboard as soundboard_utils
@@ -50,6 +52,8 @@ def e2e_clips_directory(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Pa
     with pytest.MonkeyPatch.context() as patch:
         for module in (admin, viewer, soundboard_utils, personal_data):
             patch.setattr(module, "SOUNDBOARD_FILES_DIRECTORY", directory)
+        # The Stage's assets (#348), next to the clips (served from there, like on the real server).
+        patch.setattr(constants, "STAGE_ASSETS_DIRECTORY", directory / "stage-assets")
         # There is no Twitch to ask, so the broadcaster is not notified about suggested clips.
         patch.setattr(viewer, "resolve_broadcaster_id", _no_broadcaster_id)
         patch.setattr(privacy, "resolve_broadcaster_id", _no_broadcaster_id)
@@ -133,7 +137,8 @@ def _create_database(path: Path) -> Database:
 
 @pytest.fixture
 def data(e2e_state: E2EAppState, e2e_clips_directory: Path, tmp_path: Path) -> E2EData:
-    """A fresh database and an empty clip directory for this test."""
+    """A fresh database and an empty clip directory for this test. The database has the assets that the migration
+    seeded (#348)."""
     for entry in e2e_clips_directory.iterdir():
         if entry.is_dir():
             shutil.rmtree(entry)
@@ -141,6 +146,7 @@ def data(e2e_state: E2EAppState, e2e_clips_directory: Path, tmp_path: Path) -> E
             entry.unlink()
     SENT_EMAILS.clear()
     e2e_state.reset(_create_database(tmp_path / "test.sqlite"))
+    seed_bundled_assets(e2e_state.database, constants.STAGE_ASSETS_DIRECTORY)
     return E2EData(e2e_state.database, e2e_clips_directory)
 
 

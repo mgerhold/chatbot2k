@@ -1,0 +1,71 @@
+{% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import text_field, file_upload %}
+{% from "components/feedback.html" import empty_state %}
+{% from "components/overlays.html" import record_editor %}
+
+{% block title %}{{ bot_name }} — Assets{% endblock %}
+
+{% block dashboard_content %}
+{%- set upload_url = request.app.url_path_for("upload_asset") -%}
+<div class="flex flex-col gap-6" data-library data-noun="asset">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Broadcaster / Live</p>
+        <h1 class="text-h1 lg:text-display">Assets</h1>
+        <p class="text-fg-secondary">Images, GIFs, videos, sounds and fonts for the overlay. Scripts and templates use
+            them by name, e.g. <code class="text-accent">'sound_play'('chime')</code>. Soundboard clips are separate.</p>
+    </header>
+
+    <section class="card flex flex-col gap-4" aria-labelledby="asset-upload-heading">
+        <h2 class="text-h2" id="asset-upload-heading">Upload</h2>
+        {#- Problems and the question whether to replace an asset come back in #asset-upload-feedback, so the chosen
+            file stays in the form. -#}
+        <form id="asset-upload-form" method="post" action="{{ upload_url }}" enctype="multipart/form-data"
+              hx-post="{{ upload_url }}" hx-encoding="multipart/form-data" hx-target="#asset-upload-feedback"
+              hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]" data-upload-form data-testid="asset-upload-form"
+              hx-on::after-request="if (event.detail.xhr.status === 200 && event.detail.elt === this) { this.reset(); this.querySelectorAll('input[type=file]').forEach((input) => input.dispatchEvent(new Event('change', {bubbles: true}))); }"
+              class="grid gap-4 lg:grid-cols-[1fr_1fr_auto] lg:items-start">
+            {{ text_field("name", "Name", id="asset-upload-name", mono=True, required=True, placeholder="e.g. fanfare",
+                          help="Lowercase letters, digits, '-' and '_'. Uploading under an existing name replaces that asset (you'll be asked first).",
+                          attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false", "maxlength": max_name_length}) }}
+            {{ file_upload("file", "File", accept=accept, max_bytes=max_upload_bytes, id="asset-upload-file", required=True,
+                           help=limits | map(attribute="label") | join(", ") ~ ": see the limits below.") }}
+            <div class="flex flex-wrap gap-2 lg:pt-6">
+                {{ button("Cancel upload", attrs={"data-upload-cancel": ""}, class="upload-cancel") }}
+                {{ button("Upload", variant="primary", type="submit", icon="upload") }}
+            </div>
+            <div id="asset-upload-feedback" class="lg:col-span-3" aria-live="polite"></div>
+        </form>
+        <ul class="flex flex-wrap gap-x-4 gap-y-1 text-small text-fg-secondary" data-testid="asset-limits">
+            {%- for limit in limits %}
+            <li><span class="font-semibold text-fg-primary">{{ limit.label }}</span>: {{ limit.formats }}, up to {{ limit.max_megabytes }} MB</li>
+            {%- endfor %}
+        </ul>
+    </section>
+
+    <section class="flex flex-col gap-4" aria-labelledby="assets-heading">
+        <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-h2" id="assets-heading">Library</h2>
+            <span class="pill" data-library-count>{{ assets | length }} asset{{ "" if assets | length == 1 else "s" }}</span>
+        </div>
+        <div class="relative" data-library-controls{% if not assets %} hidden{% endif %}>
+            {{ icon("search", class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-muted") }}
+            <label class="sr-only" for="asset-search">Search assets</label>
+            <input class="input pl-10" type="search" id="asset-search" placeholder="Search assets" autocomplete="off"
+                   data-library-search>
+        </div>
+
+        {% include "admin/partials/asset_list.html" %}
+
+        <div data-library-empty{% if assets %} hidden{% endif %}>
+            {{ empty_state("No assets yet", "Upload an image, GIF, video, sound or font above.", icon_name="image") }}
+        </div>
+        <div data-library-no-results hidden>
+            {{ empty_state("No matching assets", "No asset matches your search.", icon_name="search") }}
+        </div>
+    </section>
+</div>
+
+{{ record_editor(wide=True) }}
+{% endblock %}

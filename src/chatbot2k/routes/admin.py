@@ -50,6 +50,7 @@ from chatbot2k.models.soundboard_event import ClipPreview
 from chatbot2k.models.soundboard_event import ClipPreviewEvent
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
+from chatbot2k.routes import admin_assets
 from chatbot2k.routes import admin_components
 from chatbot2k.routes import admin_discord_channels
 from chatbot2k.routes import admin_event_log
@@ -203,6 +204,14 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
             len(database.get_stage_layers()),
             "layer",
             "layers",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.ASSETS,
+            "Assets",
+            "admin_assets",
+            len(database.get_stage_assets()),
+            "asset",
+            "assets",
         ),
         _section_summary(
             AdminDashboardActivePage.GENERAL_SETTINGS,
@@ -3030,6 +3039,7 @@ async def delete_event_action(
 router.include_router(admin_components.router)
 router.include_router(admin_mixer.router)
 router.include_router(admin_stage.router)
+router.include_router(admin_assets.router)
 router.include_router(admin_twitch_channel.router)
 router.include_router(admin_reward_scripts.router)
 router.include_router(admin_scripts.router)

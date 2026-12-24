@@ -197,6 +197,7 @@ class AdminDashboardActivePage(StrEnum):
     COMPONENTS = "components"
     MIXER = "mixer"
     STAGE = "stage"
+    ASSETS = "assets"
 
 
 class AdminContext(CommonContext):
@@ -308,6 +309,46 @@ class AdminDiscordChannelsContext(AdminContext):
     model_config = ConfigDict(frozen=True)
 
     channels: list[DiscordScriptChannelEntry]
+
+
+@final
+class AssetEntry(BaseModel):
+    """An asset of the Stage (#348) on the Assets page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    # An `AssetKind` value.
+    kind: str
+    kind_label: str
+    url: str
+    # E.g. "PNG".
+    format: str
+    size_label: str
+    description: str
+
+
+@final
+class AssetKindLimit(BaseModel):
+    """The formats and the largest file of a kind of asset (Assets page)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    formats: str
+    max_megabytes: int
+
+
+@final
+class AdminAssetsContext(AdminContext):
+    model_config = ConfigDict(frozen=True)
+
+    assets: list[AssetEntry]
+    limits: list[AssetKindLimit]
+    # The `accept` attribute of the file input.
+    accept: str
+    max_upload_bytes: int
+    max_name_length: int
 
 
 @final
@@ -441,6 +482,8 @@ class EventScriptRunCard(BaseModel):
     # Why it failed, with the line of the script that ran then (if known).
     error: Optional[str]
     error_line: Optional[int]
+    # E.g. assets that don't exist (#348).
+    warnings: list[str] = []
 
 
 @final

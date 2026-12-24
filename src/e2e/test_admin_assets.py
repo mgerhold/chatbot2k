@@ -1,0 +1,160 @@
+"""End-to-end tests for the Assets page (/admin/assets, #348): upload with previews, replacing an asset only after a
+confirmation, renaming with a warning about scripts that use the name, deleting, and an alert whose asset is gone
+still showing on the overlay (without it)."""
+
+import struct
+import time
+import zlib
+from collections.abc import Callable
+from pathlib import Path
+from typing import Final
+
+from playwright.sync_api import Page
+from playwright.sync_api import expect
+
+from chatbot2k import constants
+from e2e.helpers import REPOSITORY_ROOT
+from e2e.helpers import E2EData
+from e2e.helpers import assert_accessible
+from e2e.server import E2EAppState
+
+_VIDEO: Final = Path(__file__).resolve().parent / "assets" / "test-video.webm"
+_FONT: Final = REPOSITORY_ROOT / "static" / "fonts" / "ibm-plex-mono-latin-400-normal.woff2"
+
+
+def _png(width: int = 2, height: int = 2) -> bytes:
+    """A small, valid PNG (opaque purple)."""
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+    rows: Final = b"".join(b"\x00" + b"\x8b\x5c\xf6" * width for _ in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _upload(page: Page, name: str, filename: str, contents: bytes, mime: str) -> None:
+    form: Final = page.get_by_test_id("asset-upload-form")
+    form.get_by_label("Name").fill(name)
+    form.locator("input[type=file]").set_input_files({"name": filename, "mimeType": mime, "buffer": contents})
+    form.get_by_role("button", name="Upload", exact=True).click()
+
+
+def _wait_until(condition: Callable[[], bool], message: str) -> None:
+    deadline: Final = time.monotonic() + 5
+    while not condition():
+        assert time.monotonic() < deadline, message
+        time.sleep(0.05)
+
+
+def test_upload_preview_rename_and_delete(page: Page, data: E2EData) -> None:
+    page.goto("/admin/assets")
+    expect(page.get_by_role("heading", name="Assets", level=1)).to_be_visible()
+    # The assets that came with the bot, seeded by the migration.
+    expect(page.get_by_test_id("asset")).to_have_count(3)
+    assert_accessible(page)
+
+    _upload(page, "logo", "logo.png", _png(), "image/png")
+    expect(page.get_by_role("status").filter(has_text="'logo' uploaded.")).to_be_visible()
+    expect(page.get_by_test_id("asset")).to_have_count(4)
+    logo: Final = data.database.get_stage_asset("logo")
+    assert logo is not None and logo.kind == "image"
+    # The form is empty again.
+    expect(page.get_by_test_id("asset-upload-form").get_by_label("Name")).to_have_value("")
+
+    _upload(page, "intro", "intro.webm", _VIDEO.read_bytes(), "video/webm")
+    expect(page.get_by_role("status").filter(has_text="'intro' uploaded.")).to_be_visible()
+    _upload(page, "plex", "plex.woff2", _FONT.read_bytes(), "font/woff2")
+    expect(page.get_by_role("status").filter(has_text="'plex' uploaded.")).to_be_visible()
+
+    # Previews: the image, the video in a player, the font as a sample.
+    page.get_by_role("button", name="Edit the asset logo").click()
+    sheet = page.get_by_role("dialog", name="logo")
+    expect(sheet.get_by_role("img", name="Preview of logo")).to_be_visible()
+    assert sheet.get_by_role("img", name="Preview of logo").evaluate("(image) => image.naturalWidth") == 2
+    assert_accessible(page)
+    sheet.get_by_role("button", name="Cancel").click()
+    page.get_by_role("button", name="Edit the asset intro").click()
+    expect(page.get_by_role("dialog", name="intro").get_by_role("button", name="Play intro")).to_be_visible()
+    page.get_by_role("dialog", name="intro").get_by_role("button", name="Cancel").click()
+    page.get_by_role("button", name="Edit the asset plex").click()
+    expect(page.get_by_role("dialog", name="plex").get_by_text("The quick brown fox")).to_be_visible()
+    page.wait_for_function("document.fonts.check('16px asset-plex')")
+    page.get_by_role("dialog", name="plex").get_by_role("button", name="Cancel").click()
+
+    # A file of no supported format.
+    _upload(page, "notes", "notes.txt", b"just some text", "text/plain")
+    expect(page.get_by_test_id("asset-upload-errors")).to_contain_text("This file format isn't supported.")
+    assert data.database.get_stage_asset("notes") is None
+
+    # Renaming one that a script uses asks first.
+    data.database.add_script(command="ding", source_code="sound_play('pop');", script_json="{}", stores=[])
+    page.reload()
+    page.get_by_role("button", name="Edit the asset pop").click()
+    sheet = page.get_by_role("dialog", name="pop")
+    expect(sheet.get_by_test_id("asset-users")).to_contain_text("Used by the script 'ding'")
+    sheet.get_by_label("Name").fill("boop")
+    sheet.get_by_role("button", name="Save asset").click()
+    expect(sheet.get_by_test_id("asset-rename-warning")).to_contain_text("they don't find it under 'pop' any more")
+    assert data.database.get_stage_asset("pop") is not None
+    sheet.get_by_role("button", name="Rename anyway").click()
+    expect(page.get_by_role("status").filter(has_text="Renamed to 'boop'.")).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    assert data.database.get_stage_asset("pop") is None
+    assert data.database.get_stage_asset("boop") is not None
+
+    # Deleting: the confirmation says what uses it.
+    page.get_by_role("button", name="Edit the asset logo").click()
+    page.get_by_role("dialog", name="logo").get_by_role("button", name="Delete").click()
+    confirm = page.get_by_role("dialog", name="Delete logo?")
+    expect(confirm).to_contain_text("The file is deleted for good.")
+    confirm.get_by_role("button", name="Delete").click()
+    expect(page.get_by_role("status").filter(has_text="'logo' deleted.")).to_be_visible()
+    expect(page.get_by_test_id("asset")).to_have_count(5)
+    assert data.database.get_stage_asset("logo") is None
+    assert not (constants.STAGE_ASSETS_DIRECTORY / logo.filename).exists()
+
+
+def test_replacing_an_asset_needs_a_confirmation(page: Page, data: E2EData) -> None:
+    page.goto("/admin/assets")
+    _upload(page, "chime", "chime.png", _png(), "image/png")
+    question: Final = page.get_by_test_id("asset-replace-question")
+    expect(question).to_contain_text("'chime' already exists")
+    expect(question).to_contain_text("deletes the old file for good")
+    chime = data.database.get_stage_asset("chime")
+    assert chime is not None and chime.kind == "sound"
+    assert_accessible(page)
+
+    # The chosen file is still in the form: confirming sends it again.
+    question.get_by_role("button", name="Replace 'chime'").click()
+    expect(page.get_by_role("status").filter(has_text="'chime' replaced.")).to_be_visible()
+    expect(question).to_have_count(0)
+    chime = data.database.get_stage_asset("chime")
+    assert chime is not None and chime.kind == "image"
+    assert not (constants.STAGE_ASSETS_DIRECTORY / "chime.wav").exists()
+    expect(page.get_by_test_id("asset")).to_have_count(3)
+
+
+def test_an_alert_without_its_gif_still_shows(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    """The overlay skips a missing asset; the rest of the alert shows (#348)."""
+    data.database.remove_stage_asset("sparkle")
+    overlay: Final = page.context.new_page()
+    before: Final = set(e2e_state.overlay_event_queues)
+    overlay.goto(e2e_state.overlay_url())
+    _wait_until(lambda: bool(set(e2e_state.overlay_event_queues) - before), "The overlay didn't connect")
+    overlay.wait_for_function("(() => { const s = window.overlayStage.status(); return s.renderer || s.error; })()")
+
+    page.goto("/admin/stage")
+    page.get_by_test_id("test-template").select_option("alert")
+    page.get_by_label("Text", exact=True).fill("Thanks!")
+    page.get_by_role("button", name="Show on the overlay").click()
+    expect(page.get_by_text("The asset 'sparkle' doesn't exist: the overlay skips it.")).to_be_visible()
+    overlay.wait_for_function(
+        "(() => { const e = window.overlayStage.elements(); return e.length === 1 && e[0].ready; })()",
+        polling=100,
+        timeout=5000,
+    )
