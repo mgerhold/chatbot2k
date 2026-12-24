@@ -94,6 +94,7 @@ _NAMESPACE_CATEGORIES: Final = {
     "sound": "Sound",
     "text": "Text checks",
     "redeem": "Redeem",
+    "lane": "Lanes",
 }
 # The order of the function categories in the toolbox, with their block styles (the colours of the theme).
 _CATEGORY_STYLES: Final = {
@@ -105,6 +106,7 @@ _CATEGORY_STYLES: Final = {
     "Discord": "action_blocks",
     "Text checks": "function_blocks",
     "Redeem": "event_blocks",
+    "Lanes": "function_blocks",
     UTILITIES: "function_blocks",
 }
 
@@ -119,6 +121,7 @@ _FUNCTION_SECTIONS: Final = {
     ),
     **dict.fromkeys(["abs", "round", "floor", "ceil", "sqrt", "pow", "min", "max"], "Math Functions"),
     **dict.fromkeys(["random", "timestamp", "date", "trigger"], "Utility Functions"),
+    "lane_busy": "Lane Functions",
     **dict.fromkeys(["chat_send", "discord_send"], "Chat Functions"),
     **dict.fromkeys(
         ["overlay_show", "overlay_hide", "overlay_wait", "overlay_persist", "overlay_connected", "sound_play"],

@@ -81,3 +81,23 @@
     description; right-click for help and "Show in toolbox". Ctrl + mouse wheel zooms.</p>
 <p class="lg:hidden">On larger screens, the script can also be built from blocks.</p>
 {%- endmacro %}
+
+{#- The script's run mode and lane (#342), next to its triggers: how its runs wait for each other. `known_lanes`: the
+    lanes other scripts use, offered as suggestions. -#}
+{% macro run_settings(id_prefix, form, errors, run_mode_choices, known_lanes) -%}
+{%- from "components/forms.html" import select_field, text_field -%}
+<fieldset class="flex flex-col gap-4" data-testid="script-run-settings">
+    <legend class="mb-2 text-h3">Lane</legend>
+    {{ select_field("run_mode", "Run mode", run_mode_choices, selected=form.run_mode, id=id_prefix ~ "-run-mode",
+                    error=errors.get("run_mode"),
+                    help="Parallel: every run starts at once. Queue: a run waits until the runs before it in the lane have finished. Drop if busy: a run is dropped while the lane is busy.") }}
+    {{ text_field("lane", "Lane", value=form.lane, id=id_prefix ~ "-lane", error=errors.get("lane"), optional=True,
+                  placeholder="e.g. alerts", mono=True,
+                  help="For Queue and Drop if busy. Scripts with the same lane wait for each other (e.g. all alerts in alerts). Moderators see and clear lanes on the Lanes page.",
+                  attrs={"maxlength": 50, "autocomplete": "off", "autocapitalize": "off", "spellcheck": "false",
+                         "list": id_prefix ~ "-lanes"}) }}
+    <datalist id="{{ id_prefix }}-lanes">
+        {%- for lane in known_lanes %}<option value="{{ lane }}"></option>{% endfor %}
+    </datalist>
+</fieldset>
+{%- endmacro %}

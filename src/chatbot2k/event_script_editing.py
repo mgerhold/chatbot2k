@@ -23,6 +23,9 @@ from chatbot2k.fake_events import FakeEventError
 from chatbot2k.fake_events import make_fake_event
 from chatbot2k.fake_events import run_fake_event
 from chatbot2k.fake_redeems import TimelineEntry
+from chatbot2k.lanes import RunMode
+from chatbot2k.lanes import RunSettings
+from chatbot2k.lanes import validate_run_settings
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import carry_over_store_values
 from chatbot2k.scripting_engine.compiler import compile_script
@@ -50,10 +53,19 @@ class EventScriptForm:
     # `TwitchEventKind` values.
     event_kinds: tuple[str, ...] = ()
     source_code: str = ""
+    # How the script's runs wait for each other (#342, see `chatbot2k.lanes`).
+    run_mode: str = RunMode.PARALLEL.value
+    lane: str = ""
 
     @classmethod
     def of(cls, script: Script, event_kinds: list[str]) -> "EventScriptForm":
-        return cls(name=script.name, event_kinds=tuple(event_kinds), source_code=script.source_code)
+        return cls(
+            name=script.name,
+            event_kinds=tuple(event_kinds),
+            source_code=script.source_code,
+            run_mode=script.run_mode,
+            lane=script.lane or "",
+        )
 
 
 @final
@@ -119,13 +131,24 @@ async def create(app_state: AppState, form: EventScriptForm) -> str:
     `EventScriptError`."""
     name: Final = _validate_name(app_state, form.name)
     kinds: Final = _validate_event_kinds(form.event_kinds)
-    errors: Final = {**(name if isinstance(name, dict) else {}), **(kinds if isinstance(kinds, dict) else {})}
+    run_settings: Final = validate_run_settings(form.run_mode, form.lane)
+    errors: Final = {
+        **(name if isinstance(name, dict) else {}),
+        **(kinds if isinstance(kinds, dict) else {}),
+        **(run_settings if isinstance(run_settings, dict) else {}),
+    }
     compiled: Final = await compile_script(
         name if isinstance(name, str) else "new", form.source_code, _trigger_kinds(app_state, None), app_state
     )
     if isinstance(compiled, CompileError):
         errors["source"] = "\n".join(compiled.messages)
-    if errors or not isinstance(name, str) or not isinstance(kinds, list) or isinstance(compiled, CompileError):
+    if (
+        errors
+        or not isinstance(name, str)
+        or not isinstance(kinds, list)
+        or not isinstance(run_settings, RunSettings)
+        or isinstance(compiled, CompileError)
+    ):
         raise EventScriptError(errors)
     app_state.database.add_event_script(
         name=name,
@@ -134,6 +157,7 @@ async def create(app_state: AppState, form: EventScriptForm) -> str:
         stores=compiled.stores,
         event_kinds=kinds,
     )
+    app_state.database.set_script_run_settings(name, run_mode=run_settings.mode.value, lane=run_settings.lane)
     return name
 
 
@@ -144,13 +168,22 @@ async def update(app_state: AppState, script_name: str, form: EventScriptForm) -
     if script is None:
         raise KeyError(script_name)
     kinds: Final = _validate_event_kinds(form.event_kinds)
-    errors: Final = dict(kinds) if isinstance(kinds, dict) else {}
+    run_settings: Final = validate_run_settings(form.run_mode, form.lane)
+    errors: Final = {
+        **(kinds if isinstance(kinds, dict) else {}),
+        **(run_settings if isinstance(run_settings, dict) else {}),
+    }
     compiled: Final = await compile_script(
         script_name, form.source_code, _trigger_kinds(app_state, script_name), app_state
     )
     if isinstance(compiled, CompileError):
         errors["source"] = "\n".join(compiled.messages)
-    if errors or not isinstance(kinds, list) or isinstance(compiled, CompileError):
+    if (
+        errors
+        or not isinstance(kinds, list)
+        or not isinstance(run_settings, RunSettings)
+        or isinstance(compiled, CompileError)
+    ):
         raise EventScriptError(errors)
     app_state.database.update_script(
         name=script_name,
@@ -160,6 +193,7 @@ async def update(app_state: AppState, script_name: str, form: EventScriptForm) -
         is_code_public=script.is_code_public,
     )
     app_state.database.set_event_triggers(script_name, kinds)
+    app_state.database.set_script_run_settings(script_name, run_mode=run_settings.mode.value, lane=run_settings.lane)
 
 
 def delete(app_state: AppState, script_name: str) -> None:

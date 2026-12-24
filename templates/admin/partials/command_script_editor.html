@@ -2,7 +2,7 @@
 {% from "components/forms.html" import text_field, checkbox, radio_group %}
 {% from "components/badges.html" import command_chip %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help with context %}
+{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings with context %}
 {#- The chat command script editor on its page (#436, admin/script_editor.html): adding (`script_name` is none) or
     editing. The layout is the one of the event script editor: the header, the code editor ("Blocks | Code") and the
     side panel (trigger, Commands page, test, help). Saving keeps the page (adding goes on to the new script's page);
@@ -46,6 +46,8 @@
                                      "spellcheck": "false"}) }}
                 {%- endif %}
             </fieldset>
+
+            {{ run_settings("command-script", form, errors, run_mode_choices, known_lanes) }}
 
             <fieldset class="flex flex-col gap-2">
                 <legend class="mb-2 text-h3">Commands page</legend>

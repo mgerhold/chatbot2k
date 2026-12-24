@@ -38,6 +38,7 @@ from chatbot2k.database.tables import DiscordLogin
 from chatbot2k.database.tables import DiscordScriptChannel
 from chatbot2k.database.tables import EmailVerificationToken
 from chatbot2k.database.tables import EntranceSound
+from chatbot2k.database.tables import LaneLimits
 from chatbot2k.database.tables import LimiterSetting
 from chatbot2k.database.tables import LiveNotificationChannel
 from chatbot2k.database.tables import MixerChannelSetting
@@ -143,6 +144,8 @@ def _reward_script(trigger: ScriptTrigger, reward: RewardTrigger, script: Script
         script_name=script.name,
         compile_error=script.compile_error,
         is_switched_off=script.is_switched_off,
+        run_mode=script.run_mode,
+        lane=script.lane,
         **{name: getattr(reward, name) for name in _REWARD_SETTINGS},
     )
 
@@ -683,6 +686,38 @@ class Database:
                 raise KeyError(f"Script '{name}' not found")
             script_object.blocks_layout = blocks_layout
             s.add(script_object)
+            s.commit()
+
+    def set_script_run_settings(self, name: str, *, run_mode: str, lane: Optional[str]) -> None:
+        """Saves how the script's runs wait for each other (`Script.run_mode`, `Script.lane`). Raises `KeyError`."""
+        with self._session() as s:
+            script_object: Final = s.get(Script, name)
+            if script_object is None:
+                raise KeyError(f"Script '{name}' not found")
+            script_object.run_mode = run_mode
+            script_object.lane = lane
+            s.add(script_object)
+            s.commit()
+
+    def get_lane_limits(self, name: str) -> Optional[LaneLimits]:
+        """The limits of the lane, or `None` if it has the defaults."""
+        with self._session() as s:
+            return s.get(LaneLimits, name)
+
+    def get_all_lane_limits(self) -> list[LaneLimits]:
+        """The lanes whose limits were changed, by name."""
+        with self._session() as s:
+            return list(s.exec(select(LaneLimits).order_by(col(LaneLimits.name))).all())
+
+    def set_lane_limits(self, name: str, *, max_waiting_runs: int, max_age_seconds: int) -> None:
+        """Saves the limits of the lane."""
+        with self._session() as s:
+            limits: Final = s.get(LaneLimits, name) or LaneLimits(
+                name=name, max_waiting_runs=max_waiting_runs, max_age_seconds=max_age_seconds
+            )
+            limits.max_waiting_runs = max_waiting_runs
+            limits.max_age_seconds = max_age_seconds
+            s.add(limits)
             s.commit()
 
     def get_scripts(self) -> list[Script]:

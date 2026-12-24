@@ -53,6 +53,7 @@ from chatbot2k.fake_events import MAX_FAKE_MESSAGE_LENGTH
 from chatbot2k.fake_events import MAX_FAKE_USER_LENGTH
 from chatbot2k.fake_events import FakeEventMode
 from chatbot2k.fake_events import fake_event_defaults
+from chatbot2k.lanes import RunMode
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.reward_scripts import RewardScriptService
@@ -66,6 +67,7 @@ from chatbot2k.routes.admin_reward_scripts import reward_cards
 from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
 from chatbot2k.routes.script_editor_page import TEST_MODES
 from chatbot2k.routes.script_editor_page import form_blocks_layout
+from chatbot2k.routes.script_editor_page import run_settings_context
 from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
 from chatbot2k.routes.script_editor_page import saved_and_redirected
@@ -266,6 +268,7 @@ def _command_editor_context(
 def _command_editor_errors(
     request: Request,
     templates: Jinja2Templates,
+    app_state: AppState,
     *,
     script_name: Optional[str],
     form: CommandScriptForm,
@@ -279,6 +282,7 @@ def _command_editor_errors(
         context={
             **_command_editor_context(script_name=script_name, form=form, errors=errors),
             "blocks_layout": blocks_layout,
+            **run_settings_context(app_state),
         },
         status_code=422,
     )
@@ -300,10 +304,16 @@ def _command(app_state: AppState, script_name: str) -> str:
     return command
 
 
-def _form(command: str, source_code: str, is_code_public: Optional[str]) -> CommandScriptForm:
-    # Browsers send line breaks as CRLF.
+def _form(
+    command: str, source_code: str, is_code_public: Optional[str], run_mode: str = "", lane: str = ""
+) -> CommandScriptForm:
     return CommandScriptForm(
-        command=command, source_code=source_code.replace("\r\n", "\n"), is_code_public=is_code_public is not None
+        command=command,
+        # Browsers send line breaks as CRLF.
+        source_code=source_code.replace("\r\n", "\n"),
+        is_code_public=is_code_public is not None,
+        run_mode=run_mode or RunMode.PARALLEL.value,
+        lane=lane,
     )
 
 
@@ -364,10 +374,12 @@ async def add_command_script(
     command: _Text = "",
     source_code: _Text = "",
     is_code_public: _Checkbox = None,
+    run_mode: _Text = "",
+    lane: _Text = "",
     blocks_layout: _Text = "",
 ) -> Response:
     """Adds the script; the editor goes on with the new script's page."""
-    form: Final = _form(command, source_code, is_code_public)
+    form: Final = _form(command, source_code, is_code_public, run_mode, lane)
     try:
         added: Final = await command_scripts.create(app_state, form)
     except CommandScriptError as e:
@@ -376,6 +388,7 @@ async def add_command_script(
         return _command_editor_errors(
             request,
             templates,
+            app_state,
             script_name=None,
             form=form,
             errors=e.errors,
@@ -397,11 +410,13 @@ async def update_command_script(
     name: _Text = "",
     source_code: _Text = "",
     is_code_public: _Checkbox = None,
+    run_mode: _Text = "",
+    lane: _Text = "",
     blocks_layout: _Text = "",
 ) -> Response:
     """Saves the script; the page stays as it is."""
     command: Final = _command(app_state, name)
-    form: Final = _form(command, source_code, is_code_public)
+    form: Final = _form(command, source_code, is_code_public, run_mode, lane)
     try:
         await command_scripts.update(app_state, name, form)
     except CommandScriptError as e:
@@ -410,6 +425,7 @@ async def update_command_script(
         return _command_editor_errors(
             request,
             templates,
+            app_state,
             script_name=name,
             form=form,
             errors=e.errors,
@@ -540,6 +556,7 @@ def _event_editor_page(
 def _event_editor_errors(
     request: Request,
     templates: Jinja2Templates,
+    app_state: AppState,
     *,
     script_name: Optional[str],
     form: EventScriptForm,
@@ -553,6 +570,7 @@ def _event_editor_errors(
         context={
             **_event_editor_context(script_name=script_name, form=form, errors=errors),
             "blocks_layout": blocks_layout,
+            **run_settings_context(app_state),
         },
         status_code=422,
     )
@@ -595,9 +613,17 @@ def _event_kinds(app_state: AppState, script_name: str) -> list[str]:
     return kinds
 
 
-def _event_form(name: str, event_kinds: list[str], source_code: str) -> EventScriptForm:
-    # Browsers send line breaks as CRLF.
-    return EventScriptForm(name=name, event_kinds=tuple(event_kinds), source_code=source_code.replace("\r\n", "\n"))
+def _event_form(
+    name: str, event_kinds: list[str], source_code: str, run_mode: str = "", lane: str = ""
+) -> EventScriptForm:
+    return EventScriptForm(
+        name=name,
+        event_kinds=tuple(event_kinds),
+        # Browsers send line breaks as CRLF.
+        source_code=source_code.replace("\r\n", "\n"),
+        run_mode=run_mode or RunMode.PARALLEL.value,
+        lane=lane,
+    )
 
 
 @router.get("/scripts/event/new", name="new_event_script_editor")
@@ -656,10 +682,12 @@ async def add_event_script(
     name: _Text = "",
     event_kinds: _Choices = [],  # noqa: B006 (FastAPI copies the default)
     source_code: _Text = "",
+    run_mode: _Text = "",
+    lane: _Text = "",
     blocks_layout: _Text = "",
 ) -> Response:
     """Adds the script; the editor goes on with the new script's page."""
-    form: Final = _event_form(name, event_kinds, source_code)
+    form: Final = _event_form(name, event_kinds, source_code, run_mode, lane)
     try:
         added: Final = await event_script_editing.create(app_state, form)
     except EventScriptError as e:
@@ -668,6 +696,7 @@ async def add_event_script(
         return _event_editor_errors(
             request,
             templates,
+            app_state,
             script_name=None,
             form=form,
             errors=e.errors,
@@ -687,11 +716,13 @@ async def update_event_script(
     name: _Text = "",
     event_kinds: _Choices = [],  # noqa: B006 (FastAPI copies the default)
     source_code: _Text = "",
+    run_mode: _Text = "",
+    lane: _Text = "",
     blocks_layout: _Text = "",
 ) -> Response:
     """Saves the script; the page stays as it is (no swap, so the block editor keeps its view)."""
     _event_kinds(app_state, name)
-    form: Final = _event_form(name, event_kinds, source_code)
+    form: Final = _event_form(name, event_kinds, source_code, run_mode, lane)
     try:
         await event_script_editing.update(app_state, name, form)
     except EventScriptError as e:
@@ -700,6 +731,7 @@ async def update_event_script(
         return _event_editor_errors(
             request,
             templates,
+            app_state,
             script_name=name,
             form=form,
             errors=e.errors,

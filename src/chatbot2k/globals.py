@@ -26,6 +26,8 @@ from chatbot2k.config import Config
 from chatbot2k.database.engine import Database
 from chatbot2k.dictionary import Dictionary
 from chatbot2k.entrance_sounds import EntranceSoundHandler
+from chatbot2k.lanes import LaneManager
+from chatbot2k.lanes import lane_limits_of
 from chatbot2k.meters import MeterRelay
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
@@ -66,6 +68,7 @@ class Globals(AppState):
         self._command_queue: Final = asyncio.Queue[Command]()
         self._is_shutting_down: Final = asyncio.Event()
         self._review_board: Final = ReviewBoard()
+        self._lanes: Final = LaneManager(lambda lane: lane_limits_of(self.database, lane))
         self._redemption_changes: Final = ChangeSignal()
         self._twitch_event_changes: Final = ChangeSignal()
         self._meter_relay: Final = MeterRelay()
@@ -147,6 +150,11 @@ class Globals(AppState):
     @override
     def review_board(self) -> ReviewBoard:
         return self._review_board
+
+    @property
+    @override
+    def lanes(self) -> LaneManager:
+        return self._lanes
 
     @property
     @override

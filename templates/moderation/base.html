@@ -21,6 +21,8 @@
                         active=(active_page == "pending_clips"), badge_html=pending_clips_badge(pending_clips_count)) }}
             {{ nav_item(request.app.url_path_for("moderation_tts"), "TTS Queue", "volume",
                         active=(active_page == "tts_queue"), badge_html=held_badge) }}
+            {{ nav_item(request.app.url_path_for("moderation_lanes"), "Lanes", "activity",
+                        active=(active_page == "lanes")) }}
             {%- if is_broadcaster %}
             <div class="mt-3 border-t border-divider pt-3">
                 {{ nav_item(request.app.url_path_for("admin_overview"), "Admin", "settings") }}
@@ -46,5 +48,7 @@
                        active=(active_page == "pending_clips"), badge_html=pending_clips_badge(pending_clips_count)) }}
     {{ bottom_nav_item("TTS Queue", "volume", href=request.app.url_path_for("moderation_tts"),
                        active=(active_page == "tts_queue"), badge_html=held_badge) }}
+    {{ bottom_nav_item("Lanes", "activity", href=request.app.url_path_for("moderation_lanes"),
+                       active=(active_page == "lanes")) }}
 </nav>
 {% endblock %}

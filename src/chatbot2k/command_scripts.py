@@ -33,6 +33,9 @@ from chatbot2k.fake_redeems import Tone
 from chatbot2k.fake_redeems import effect_entry
 from chatbot2k.fake_redeems import live_effect_entry
 from chatbot2k.fake_redeems import store_label
+from chatbot2k.lanes import RunMode
+from chatbot2k.lanes import RunSettings
+from chatbot2k.lanes import validate_run_settings
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.compiler import CompileError
@@ -66,10 +69,19 @@ class CommandScriptForm:
     command: str = ""
     source_code: str = ""
     is_code_public: bool = True
+    # How the script's runs wait for each other (#342, see `chatbot2k.lanes`).
+    run_mode: str = RunMode.PARALLEL.value
+    lane: str = ""
 
     @classmethod
     def of(cls, script: Script, command: str) -> "CommandScriptForm":
-        return cls(command=command, source_code=script.source_code, is_code_public=script.is_code_public)
+        return cls(
+            command=command,
+            source_code=script.source_code,
+            is_code_public=script.is_code_public,
+            run_mode=script.run_mode,
+            lane=script.lane or "",
+        )
 
 
 @final
@@ -149,12 +161,20 @@ async def create(app_state: AppState, form: CommandScriptForm) -> str:
     Raises `CommandScriptError`."""
     command: Final = _validate_new_command(app_state, form.command)
     errors: Final = {} if isinstance(command, str) else dict(command)
+    run_settings: Final = validate_run_settings(form.run_mode, form.lane)
+    if not isinstance(run_settings, RunSettings):
+        errors.update(run_settings)
     compiled: Final = await compile_command_script(
         app_state, command if isinstance(command, str) else "new", form.source_code
     )
     if isinstance(compiled, CompileError):
         errors["source"] = "\n".join(compiled.messages)
-    if errors or not isinstance(command, str) or isinstance(compiled, CompileError):
+    if (
+        errors
+        or not isinstance(command, str)
+        or not isinstance(run_settings, RunSettings)
+        or isinstance(compiled, CompileError)
+    ):
         raise CommandScriptError(errors)
     app_state.database.add_script(
         command=command,
@@ -163,6 +183,7 @@ async def create(app_state: AppState, form: CommandScriptForm) -> str:
         stores=compiled.stores,
         is_code_public=form.is_code_public,
     )
+    app_state.database.set_script_run_settings(command, run_mode=run_settings.mode.value, lane=run_settings.lane)
     app_state.reload_command_handlers()
     return command
 
@@ -172,11 +193,15 @@ async def update(app_state: AppState, script_name: str, form: CommandScriptForm)
     commands again. Raises `CommandScriptError` and `KeyError`."""
     if app_state.database.get_script(script_name) is None:
         raise KeyError(script_name)
+    run_settings: Final = validate_run_settings(form.run_mode, form.lane)
+    errors: Final = {} if isinstance(run_settings, RunSettings) else dict(run_settings)
     compiled: Final = await compile_command_script(
         app_state, script_name, form.source_code, _trigger_kinds(app_state, script_name)
     )
     if isinstance(compiled, CompileError):
-        raise CommandScriptError({"source": "\n".join(compiled.messages)})
+        errors["source"] = "\n".join(compiled.messages)
+    if errors or not isinstance(run_settings, RunSettings) or isinstance(compiled, CompileError):
+        raise CommandScriptError(errors)
     app_state.database.update_script(
         name=script_name,
         source_code=form.source_code,
@@ -184,6 +209,7 @@ async def update(app_state: AppState, script_name: str, form: CommandScriptForm)
         stores=carry_over_store_values(app_state.database.get_script_stores(script_name), compiled),
         is_code_public=form.is_code_public,
     )
+    app_state.database.set_script_run_settings(script_name, run_mode=run_settings.mode.value, lane=run_settings.lane)
     app_state.reload_command_handlers()
 
 

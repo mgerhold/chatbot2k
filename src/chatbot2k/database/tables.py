@@ -144,6 +144,11 @@ class Script(SQLModel, table=True):
     # Where the stacks of the block editor are and which blocks are collapsed (#436, JSON, see
     # `chatbot2k.visual_scripts.layout`): only for the code it was saved with. `None`: one stack.
     blocks_layout: Optional[str] = None
+    # How the script's runs wait for each other (#342, a `RunMode` value of `chatbot2k.lanes`, an editor setting):
+    # "parallel" (the default: every run starts at once), "queue" (wait for the runs before it in its lane) or
+    # "drop_if_busy" (don't run while its lane is busy). `lane` is the lane's name; `None` for "parallel".
+    run_mode: str = Field(default="parallel", sa_column_kwargs={"server_default": text("'parallel'")})
+    lane: Optional[str] = None
 
     stores: list["ScriptStore"] = Relationship(
         back_populates="script",
@@ -153,6 +158,19 @@ class Script(SQLModel, table=True):
         back_populates="script",
         sa_relationship_kwargs={"cascade": "all, delete-orphan"},
     )
+
+
+@final
+class LaneLimits(SQLModel, table=True):
+    """The limits of a lane (#342), changed on the Lanes page. Lanes without a row have the defaults
+    (`chatbot2k.lanes.DEFAULT_LANE_LIMITS`). A lane exists as long as a script names it; the row stays when no script
+    does anymore, so the limits come back with the lane."""
+
+    name: str = Field(primary_key=True)
+    # How many runs may wait in the lane; further runs are dropped.
+    max_waiting_runs: int
+    # How long a run may wait in the lane before it is dropped.
+    max_age_seconds: int
 
 
 @final
@@ -286,6 +304,10 @@ class RewardScript:
     compile_error: Optional[str] = None
     # Whether the script is switched off (`Script.is_switched_off`). Not saved from here.
     is_switched_off: bool = False
+    # How the script's runs wait for each other (`Script.run_mode`, `Script.lane`). Not saved from here (see
+    # `Database.set_script_run_settings()`).
+    run_mode: str = "parallel"
+    lane: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not self.script_name:
