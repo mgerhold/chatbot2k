@@ -134,16 +134,19 @@ def _mismatches(trigger: TriggerKind, workspace: dict[str, Json]) -> list[str]:
         elif not is_statement:
             found.append(f"{block_type} isn't a statement block")
         arguments = _arguments_of(definition)
+        item_count = cast(dict[str, int], block.get("extraState") or {}).get("itemCount", 0)
+        spec = items.get(block_type)
         for name, value in _fields(block).items():
             argument = arguments.get(name)
+            key_field = spec is not None and spec.get("keyField")
+            if key_field and re.fullmatch(rf"{key_field}\d+", name) and int(name[len(str(key_field)) :]) < item_count:
+                continue
             if argument is None or not str(argument["type"]).startswith("field_"):
                 found.append(f"{block_type} has no field {name}")
             elif argument["type"] == "field_dropdown":
                 options = [option[1] for option in cast(list[list[str]], argument["options"])]
                 if value not in options:
                     found.append(f"{block_type}: {value!r} isn't an option of {name}")
-        item_count = cast(dict[str, int], block.get("extraState") or {}).get("itemCount", 0)
-        spec = items.get(block_type)
         for name, connection in cast(dict[str, dict[str, Json]], block.get("inputs") or {}).items():
             child = cast(dict[str, Json], connection["block"])
             if block_type == "cb_if":
@@ -152,6 +155,8 @@ def _mismatches(trigger: TriggerKind, workspace: dict[str, Json]) -> list[str]:
             elif spec is not None and re.fullmatch(rf"{spec['prefix']}\d+", name) and name not in arguments:
                 in_range = int(name[len(str(spec["prefix"])) :]) < item_count
                 argument = {"type": "input_value", "check": spec.get("check")} if in_range else {}
+            elif spec is not None and spec.get("keyInput") and re.fullmatch(rf"{spec['keyInput']}\d+", name):
+                argument = {"type": "input_value"} if int(name[len(str(spec["keyInput"])) :]) < item_count else {}
             else:
                 argument = arguments.get(name, {})
             if argument.get("type") == "input_value":
@@ -280,6 +285,45 @@ _SUPPORTED: Final = [
     ),
     pytest.param("LET x = min(1, 2, 3) + max(4) + min([5, 6]);\nPRINT x;", id="variadic-min-and-max"),
     pytest.param("// first\nPRINT 1;\n// between\nPRINT 2;\n// last", id="comments-between-statements"),
+    # Records and maps (#332).
+    pytest.param(
+        "\n".join(
+            [
+                "TYPE Entry = {user: string, kind: string, amount: number};",
+                "TYPE Board = {entries: list<Entry>, by_kind: map<string, number>};",
+                "STORE history: list<Entry> = [];",
+                "STORE counts: map<string, number> = [:];",
+                "LET e = Entry {user: 'x', kind: 'gift', amount: 1};",
+                "e.amount = e.amount + 1;",
+                "history = history + [e];",
+                "history[0].user = upper(e.user);",
+                "counts[e.kind] = get(counts, e.kind, 0) + 1;",
+                "LET b = Board {entries: history, by_kind: counts};",
+                "PRINT b.entries[0].user + #b.by_kind['gift'];",
+            ]
+        ),
+        id="records",
+    ),
+    pytest.param(
+        "\n".join(
+            [
+                "LET texts = ['1000': 'Thanks!', '3000': 'WOW!'];",
+                "LET empty: map<number, bool> = [:];",
+                "LET c = true;",
+                "LET m = [(c ? 'x' : 'y'): c ? 1 : 2];",
+                "PRINT [c ? 1 : 2];",
+                "PRINT texts['1000'] + #has(texts, 'x') + #keys(m) + #values(without(m, 'x')) + #length(empty);",
+            ]
+        ),
+        id="maps",
+    ),
+    pytest.param(
+        "LET e = event();\n"
+        + "IF e.kind == 'cheer' and e.user.name != '' {\n"
+        + "    chat.send(e.user.name + ' ' + #e.bits);\n"
+        + "}",
+        id="event-record",
+    ),
 ]
 
 
@@ -488,6 +532,10 @@ def _arguments(function_name: str) -> str:
     if function_name in {"min", "max"}:
         # Untyped inputs (the function also takes a list), but numbers.
         return "1, 2"
+    # The map functions (#332) take a map and its keys and values.
+    maps: Final = {"has": "['a': 1], 'a'", "without": "['a': 1], 'a'", "get": "['a': 1], 'a', 0"}
+    if function_name in {*maps, "keys", "values"}:
+        return maps.get(function_name, "['a': 1]")
     return ", ".join(
         literals[parameter.type_name]
         for parameter in FUNCTION_BLOCKS[function_name].parameters
@@ -499,7 +547,7 @@ def _arguments(function_name: str) -> str:
 def test_every_typed_built_in_has_generated_blocks_that_survive_the_round_trip(function_name: str) -> None:
     function: Final = FUNCTION_BLOCKS[function_name]
     call: Final = f"{function.written_name}({_arguments(function_name)})"
-    source: Final = f"{call};" if function.result is None else f"{call};\nLET result = {call};\nPRINT result;"
+    source: Final = f"{call};" if not function.adaptive else f"{call};\nLET result = {call};\nPRINT result;"
     types: Final = _block_types(source)
     assert types >= {function.block_type}
     assert not types & _RAW_TYPES
@@ -604,9 +652,9 @@ def _function_names(trigger: Optional[TriggerKind]) -> set[str]:
 @pytest.mark.parametrize(
     ("trigger", "offered", "hidden"),
     [
-        (TriggerKind.COMMAND, {"chat_send", "random"}, {"event_user", "redeem_fulfill", "tts_say", "discord_send"}),
-        (TriggerKind.REWARD, {"redeem_fulfill", "tts_say", "discord_send"}, {"event_user"}),
-        (TriggerKind.EVENT, {"event_user", "tts_say", "discord_send"}, {"redeem_fulfill", "moderator_review"}),
+        (TriggerKind.COMMAND, {"chat_send", "random", "get"}, {"event", "redeem_fulfill", "tts_say", "discord_send"}),
+        (TriggerKind.REWARD, {"redeem_fulfill", "tts_say", "discord_send"}, {"event"}),
+        (TriggerKind.EVENT, {"event", "tts_say", "discord_send"}, {"redeem_fulfill", "moderator_review"}),
     ],
 )
 def test_the_toolbox_only_offers_the_functions_the_trigger_allows(
@@ -658,14 +706,16 @@ def test_blocks_from_the_toolbox_write_code() -> None:
 def test_the_toolbox_has_one_block_per_function() -> None:
     # #474: one block per function. The actions are offered as statements, the other functions as values.
     entries: Final = [entry for entry in _toolbox_entries(toolbox()) if str(entry["type"]).startswith("fn_")]
+    # The interim event functions of #340 are replaced by `event()` (#332): their blocks exist, but aren't offered.
+    interim: Final = {"event_type", "event_user", "event_user_login", "event_field"}
     assert sorted(str(entry["type"]) for entry in entries) == sorted(
-        function.block_type for function in FUNCTION_BLOCKS.values()
+        function.block_type for function in FUNCTION_BLOCKS.values() if function.function_name not in interim
     )
     statements: Final = {
         str(entry["type"]) for entry in entries if cast(dict[str, Json], entry.get("extraState") or {}).get("statement")
     }
     assert {"fn_tts_say", "fn_overlay_show", "fn_discord_send"} <= statements
-    values: Final = {"fn_overlay_connected", "fn_text_language", "fn_upper", "fn_event_user", "fn_chat_send_stmt"}
+    values: Final = {"fn_overlay_connected", "fn_text_language", "fn_upper", "fn_event", "fn_get", "fn_chat_send_stmt"}
     assert not values & statements
     assert [entry for entry in _toolbox_entries(toolbox()) if entry["type"] == "cb_call_script"] == [
         {"kind": "block", "type": "cb_call_script", "extraState": {"statement": True, "itemCount": 0}}
@@ -805,9 +855,15 @@ def test_literal_event_field_names_get_the_list_of_fields() -> None:
     # Other texts, and names that aren't fields (they don't compile), stay texts.
     assert "cb_event_field_name" not in _block_types("LET name = 'bits';\nPRINT event_field(name);")
     assert _round_trip("PRINT 'event_field'('bits');") == "PRINT 'event_field'('bits');"
+    # The toolbox offers `event()` with a field instead (#332).
     entries: Final = list(_toolbox_entries(toolbox(TriggerKind.EVENT)))
-    (event_field,) = [entry for entry in entries if entry["type"] == "fn_event_field"]
-    assert event_field["inputs"] == {"ARG0": {"shadow": {"type": "cb_event_field_name", "fields": {"FIELD": "user"}}}}
+    assert not [entry for entry in entries if entry["type"] == "fn_event_field"]
+    assert {
+        "kind": "block",
+        "type": "cb_field",
+        "fields": {"FIELD": "kind"},
+        "inputs": {"VALUE": {"block": {"type": "fn_event"}}},
+    } in entries
 
 
 def test_the_palette_has_the_event_fields_for_event_scripts() -> None:

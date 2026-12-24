@@ -22,6 +22,11 @@ from chatbot2k.scripting_engine.types.expressions import ParameterIdentifierExpr
 from chatbot2k.scripting_engine.types.expressions import StoreIdentifierExpression
 from chatbot2k.scripting_engine.types.expressions import VariableIdentifierExpression
 from chatbot2k.scripting_engine.types.value import BoolValue
+from chatbot2k.scripting_engine.types.value import ListValue
+from chatbot2k.scripting_engine.types.value import MapValue
+from chatbot2k.scripting_engine.types.value import NumberValue
+from chatbot2k.scripting_engine.types.value import RecordValue
+from chatbot2k.scripting_engine.types.value import Value
 
 
 class BaseStatement(BaseModel, ABC):
@@ -65,15 +70,78 @@ class PrintStatement(BaseStatement):
 
 
 @final
+class FieldStep(BaseModel):
+    """`.name` in the place of an assignment (#332): a field of a record."""
+
+    model_config = ConfigDict(frozen=True)
+
+    step: Literal["field"] = "field"
+    name: str
+
+
+@final
+class IndexStep(BaseModel):
+    """`[index]` in the place of an assignment (#332): an entry of a map (inserted or replaced) or an element of a list
+    (replaced; the index must exist)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    step: Literal["index"] = "index"
+    index: Expression
+
+
+type PlaceStep = Annotated[FieldStep | IndexStep, Discriminator("step")]
+
+
+def _updated(value: Value, steps: Sequence[PlaceStep], keys: Sequence[Optional[Value]], new: Value) -> Value:
+    """`value` with the part that `steps` lead to replaced by `new` (values are values: a new value is made)."""
+    if not steps:
+        return new
+    step: Final = steps[0]
+    key: Final = keys[0]
+    match step, value:
+        case FieldStep(name=name), RecordValue():
+            if name not in value.fields:
+                raise ExecutionError(f"A {value.get_data_type()} has no field '{name}'.")
+            return value.with_field(name, _updated(value.fields[name], steps[1:], keys[1:], new))
+        case IndexStep(), MapValue() if key is not None:
+            if len(steps) == 1:
+                return value.with_entry(key, new)
+            inner = value.get(key)
+            if inner is None:
+                raise ExecutionError(f"The map has no key '{key.to_string()}'.")
+            return value.with_entry(key, _updated(inner, steps[1:], keys[1:], new))
+        case IndexStep(), ListValue() if isinstance(key, NumberValue):
+            if not key.value.is_integer() or int(key.value) not in range(len(value.elements)):
+                msg = f"List index {key.to_string()} out of range for list of length {len(value.elements)}"
+                raise ExecutionError(msg)
+            index = int(key.value)
+            elements = list(value.elements)
+            elements[index] = _updated(elements[index], steps[1:], keys[1:], new)
+            return ListValue(element_type=value.element_type, elements=elements)
+        case _:
+            raise ExecutionError(f"Can't assign to a part of a {value.get_data_type()}.")
+
+
+@final
 class AssignmentStatement(BaseStatement):
     model_config = ConfigDict(frozen=True)
 
     kind: Literal[StatementKind.ASSIGNMENT] = StatementKind.ASSIGNMENT
     assignment_target: StoreIdentifierExpression | ParameterIdentifierExpression | VariableIdentifierExpression
+    # The fields and indices after the target (#332): `e.amount = 1;`, `counts['x'] = 2;`, `l[0].name = 'y';`. Empty
+    # when the whole variable, parameter or store is assigned.
+    path: list[PlaceStep] = []
     expression: Expression  # The rvalue.
+
+    @property
+    def index_expressions(self) -> list[Expression]:
+        return [step.index for step in self.path if isinstance(step, IndexStep)]
 
     @override
     async def execute(self, context: ExecutionContext) -> Optional[str]:
+        if self.path:
+            return await self._execute_path(context)
         match self.assignment_target:
             case StoreIdentifierExpression(store_name=store_name):
                 store_key: Final = StoreKey(
@@ -104,7 +172,6 @@ class AssignmentStatement(BaseStatement):
                     )
                     raise ExecutionError(msg)
                 context.parameters[parameter_name] = await self.expression.evaluate(context)
-                print(f"Assigned '{context.parameters[parameter_name]}' to parameter {parameter_name}")
                 return None
             case VariableIdentifierExpression(variable_name=variable_name):
                 if variable_name not in context.variables:
@@ -119,6 +186,29 @@ class AssignmentStatement(BaseStatement):
                     raise ExecutionError(msg)
                 context.variables[variable_name] = await self.expression.evaluate(context)
                 return None
+
+    async def _execute_path(self, context: ExecutionContext) -> Optional[str]:
+        # The indices first (left to right), then the value; the target is read last, so that the new value is put into
+        # its current value.
+        keys: Final[list[Optional[Value]]] = [
+            await step.index.evaluate(context) if isinstance(step, IndexStep) else None for step in self.path
+        ]
+        new_value: Final = await self.expression.evaluate(context)
+        match self.assignment_target:
+            case StoreIdentifierExpression(store_name=store_name):
+                store_key: Final = StoreKey(script_name=context.call_stack[-1], store_name=store_name)
+                current = context.stores.get(store_key)
+                if current is None:
+                    raise ExecutionError(f"Store '{store_name}' not found in script '{context.call_stack[-1]}'")
+                context.stores[store_key] = _updated(current, self.path, keys, new_value)
+            case VariableIdentifierExpression(variable_name=variable_name):
+                current = context.variables.get(variable_name)
+                if current is None:
+                    raise ExecutionError(f"Variable '{variable_name}' not defined")
+                context.variables[variable_name] = _updated(current, self.path, keys, new_value)
+            case ParameterIdentifierExpression(parameter_name=parameter_name):
+                raise ExecutionError(f"Parameter '{parameter_name}' is a string: it has no parts to assign to.")
+        return None
 
 
 @final

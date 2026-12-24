@@ -14,6 +14,7 @@ from chatbot2k.app_state import AppState
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.data_types import DataType
+from chatbot2k.scripting_engine.types.data_types import RecordType
 from chatbot2k.scripting_engine.types.execution_context import ExecutionContext
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.expressions import Expression
@@ -30,8 +31,8 @@ logger: Final = logging.getLogger(__name__)
 # AST changes; saved scripts with an older version are compiled again from their source code at startup (see
 # `chatbot2k.script_versions`). The source code is the truth, the saved AST only a cache.
 # 1: before language v2. 2: call statements, bare and namespaced calls of built-in functions (#329). 3: IF, WHILE,
-# BREAK and CONTINUE (#330).
-CURRENT_LANGUAGE_VERSION: Final = 3
+# BREAK and CONTINUE (#330). 4: TYPE declarations, records, maps and assignments to fields and entries (#332).
+CURRENT_LANGUAGE_VERSION: Final = 4
 
 
 @final
@@ -73,6 +74,8 @@ class Script(BaseModel):
     language_version: int = 1
     # Saved scripts from before the declaration existed have none: they are viewer scripts.
     permission: ScriptPermission = ScriptPermission.VIEWER
+    # The record types the script declares (`TYPE Entry = {...};`, #332), in the order of their declarations.
+    types: Annotated[list[RecordType], Field(default_factory=list)]
     stores: Annotated[list[Store], Field(default_factory=list)]  # Maybe empty.
     parameters: Annotated[list[Parameter], Field(default_factory=list)]  # Maybe empty.
     statements: Annotated[list[Statement], AfterValidator(is_not_empty)]

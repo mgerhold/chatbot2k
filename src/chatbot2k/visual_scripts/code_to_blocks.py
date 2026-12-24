@@ -100,10 +100,13 @@ OPERAND_ENDS: Final = frozenset(
         TokenType.BOOL_LITERAL,
         TokenType.RIGHT_PARENTHESIS,
         TokenType.RIGHT_SQUARE_BRACKET,
+        TokenType.RIGHT_CURLY_BRACKET,
     }
 )
-OPENING: Final = frozenset({TokenType.LEFT_PARENTHESIS, TokenType.LEFT_SQUARE_BRACKET})
-CLOSING: Final = frozenset({TokenType.RIGHT_PARENTHESIS, TokenType.RIGHT_SQUARE_BRACKET})
+# Braces are brackets too: of blocks and of record literals (`Entry {user: 'x'}`, #332), whose commas and colons are
+# inside them.
+OPENING: Final = frozenset({TokenType.LEFT_PARENTHESIS, TokenType.LEFT_SQUARE_BRACKET, TokenType.LEFT_CURLY_BRACKET})
+CLOSING: Final = frozenset({TokenType.RIGHT_PARENTHESIS, TokenType.RIGHT_SQUARE_BRACKET, TokenType.RIGHT_CURLY_BRACKET})
 # The keyword calls with their blocks and the names of their inputs.
 _KEYWORD_CALLS: Final = {
     TokenType.SPLIT: ("cb_split", "TEXT"),
@@ -247,6 +250,12 @@ class _Reader:
         self._tokens: Final = tokens
         # The source offsets of the binary operators whose result is a text: the `+` that join texts.
         self._text_operations: Final = text_operations
+        # The record types the script declares (`TYPE Entry = ...`, #332).
+        self._type_names: Final = frozenset(
+            self._lexeme(index + 1)
+            for index, token in enumerate(tokens)
+            if token.type == TokenType.TYPE and self._type(index + 1) == TokenType.IDENTIFIER
+        )
         # Names defined by the script: a call of one of them calls a script, not a built-in function.
         self._defined_names: Final = self._collect_defined_names()
 
@@ -339,6 +348,30 @@ class _Reader:
         msg: Final = f"no {token_type} in compiled code"
         raise AssertionError(msg)
 
+    def _is_record_brace(self, index: int) -> bool:
+        """Whether the `{` at `index` opens a record literal (after a type name: `Entry {`, `alerts.Entry {`), not a
+        block."""
+        if index < 1 or self._type(index - 1) != TokenType.IDENTIFIER:
+            return False
+        name: Final = self._lexeme(index - 1)
+        if name in self._type_names:
+            return True
+        return index >= 3 and self._type(index - 2) == TokenType.DOT and name[:1].isupper()
+
+    def _block_opening(self, first: int) -> int:
+        """The index of the `{` of the block after `IF`/`WHILE` and their condition (which may have record literals)."""
+        for index in self._depth_zero(first, len(self._tokens)):
+            if self._type(index) == TokenType.LEFT_CURLY_BRACKET and not self._is_record_brace(index):
+                return index
+        msg: Final = "no block in compiled code"
+        raise AssertionError(msg)
+
+    def _type_text(self, first: int, end: int) -> str:
+        """A type as written by the tokens `first` to before `end`, e.g. `map<string, list<Entry>>`."""
+        return "".join(
+            ", " if self._type(index) == TokenType.COMMA else self._lexeme(index) for index in range(first, end)
+        )
+
     def _raw_statement(self, first: int, last: int) -> Block:
         return {"type": "cb_raw_statement", "fields": {"CODE": self._text(first, last)}}
 
@@ -397,6 +430,17 @@ class _Reader:
                     {"type": "cb_store", "fields": {"NAME": self._lexeme(index + 1)}},
                     {"VALUE": self._expression(index + 3, end)},
                 )
+            case TokenType.STORE, TokenType.IDENTIFIER, TokenType.COLON:
+                equals = self._find(index + 3, TokenType.EQUALS)
+                block = _with_inputs(
+                    {
+                        "type": "cb_store_typed",
+                        "fields": {"NAME": self._lexeme(index + 1), "TYPE": self._type_text(index + 3, equals)},
+                    },
+                    {"VALUE": self._expression(equals + 1, end)},
+                )
+            case TokenType.TYPE, TokenType.IDENTIFIER, _:
+                block = self._type_declaration(index, end)
             case TokenType.PARAMS, _, _:
                 names = [
                     self._lexeme(token) for token in range(index + 1, end) if self._type(token) == TokenType.IDENTIFIER
@@ -409,9 +453,39 @@ class _Reader:
                     {"type": "cb_assign", "fields": {"NAME": self._lexeme(index)}},
                     {"VALUE": self._expression(index + 2, end)},
                 )
+            case TokenType.IDENTIFIER, _, _ if (equals := self._next(TokenType.EQUALS, index, end)) is not None:
+                # An assignment to a field, an entry or an item (#332): `e.amount = 1;`, `counts['x'] = 2;`.
+                block = _with_inputs(
+                    {"type": "cb_assign_place"},
+                    {"TARGET": self._expression(index, equals), "VALUE": self._expression(equals + 1, end)},
+                )
             case _:
                 block = self._call(index, end, statement=True)
         return block or self._raw_statement(index, end), after
+
+    def _type_declaration(self, index: int, end: int) -> Optional[Block]:
+        """`TYPE Name = {field: type, ...};` (from `index` to the `;` at `end`)."""
+        opening: Final = index + 3
+        if self._type(index + 2) != TokenType.EQUALS or self._type(opening) != TokenType.LEFT_CURLY_BRACKET:
+            return None
+        closing: Final = self._matching(opening)
+        # The fields end at the commas outside of `<…>` (`map<string, number>` is one type).
+        ranges: Final[list[tuple[int, int]]] = []
+        start = opening + 1
+        depth = 0
+        for token in range(opening + 1, closing):
+            depth += {TokenType.LESS_THAN: 1, TokenType.GREATER_THAN: -1}.get(self._type(token), 0)
+            if depth == 0 and self._type(token) == TokenType.COMMA:
+                ranges.append((start, token))
+                start = token + 1
+        if closing > start:
+            ranges.append((start, closing))
+        fields: Final[list[str]] = []
+        for first, stop in ranges:
+            if self._type(first) != TokenType.IDENTIFIER or self._type(first + 1) != TokenType.COLON:
+                return None
+            fields.append(f"{self._lexeme(first)}: {self._type_text(first + 2, stop)}")
+        return {"type": "cb_type", "fields": {"NAME": self._lexeme(index + 1), "FIELDS": ", ".join(fields)}}
 
     def _block_body(self, opening: int) -> tuple[Optional[Block], int]:
         """The statements of `{ ... }` starting at `opening`; returns their first block and the index of the `}`."""
@@ -425,7 +499,7 @@ class _Reader:
         keyword = index
         has_else = False
         while True:
-            opening = self._find(keyword + 1, TokenType.LEFT_CURLY_BRACKET)
+            opening = self._block_opening(keyword + 1)
             has_header_comment = has_header_comment or self._has_comment(keyword, opening)
             inputs[f"IF{branch}"] = self._expression(keyword + 1, opening)
             inputs[f"DO{branch}"], closing = self._block_body(opening)
@@ -448,7 +522,7 @@ class _Reader:
         return block, last + 1
 
     def _while(self, index: int) -> tuple[Block, int]:
-        opening: Final = self._find(index + 1, TokenType.LEFT_CURLY_BRACKET)
+        opening: Final = self._block_opening(index + 1)
         condition: Final = self._expression(index + 1, opening)
         body, closing = self._block_body(opening)
         if self._has_comment(index, opening):
@@ -495,6 +569,14 @@ class _Reader:
         if first_type in UNARY_TOKENS:
             return None
         last: Final = end - 1
+        if self._type(last) == TokenType.RIGHT_CURLY_BRACKET:
+            return self._record(first, last)
+        if self._type(last) == TokenType.IDENTIFIER and last - first >= 2 and self._type(last - 1) == TokenType.DOT:
+            # A field (#332): `e.user`, `event().user.name`.
+            return _with_inputs(
+                {"type": "cb_field", "fields": {"FIELD": self._lexeme(last)}},
+                {"VALUE": self._expression(first, last - 1)},
+            )
         if self._type(last) in CLOSING:
             opening = self._opening(last)
             if opening == first:
@@ -558,7 +640,55 @@ class _Reader:
         """The first `token_type` outside of brackets from `first` to before `end`."""
         return next((index for index in self._depth_zero(first, end) if self._type(index) == token_type), None)
 
+    def _record(self, first: int, closing: int) -> Optional[Block]:
+        """`Entry {user: 'x', amount: 1}` or `alerts.Entry {...}` (from `first` to the `}` at `closing`)."""
+        opening: Final = self._opening(closing)
+        if not self._is_record_brace(opening) or opening - 1 not in (first, first + 2):
+            return None
+        names: Final[list[str]] = []
+        values: Final[list[Optional[Block]]] = []
+        for start, stop in self._split_at_commas(opening + 1, closing):
+            if self._type(start) != TokenType.IDENTIFIER or self._type(start + 1) != TokenType.COLON:
+                return None
+            names.append(self._lexeme(start))
+            values.append(self._expression(start + 2, stop))
+        block: Final[Block] = {
+            "type": "cb_record",
+            "fields": {"TYPE": self._text(first, opening - 1), **{f"FIELD{i}": name for i, name in enumerate(names)}},
+            "extraState": {"itemCount": len(names)},
+        }
+        return _with_inputs(block, {f"ITEM{index}": value for index, value in enumerate(values)})
+
+    def _map_colon(self, first: int, end: int) -> Optional[int]:
+        """The `:` of a map entry from `first` to before `end`: the first one outside of brackets, unless a `?` comes
+        before it (then it belongs to a ternary, and the item is a list's)."""
+        for index in self._depth_zero(first, end):
+            if self._type(index) == TokenType.QUESTION_MARK:
+                return None
+            if self._type(index) == TokenType.COLON:
+                return index
+        return None
+
+    def _map(self, opening: int, closing: int) -> Optional[Block]:
+        """`['a': 1, 'b': 2]` or `[:]` (#332), or none if the brackets hold a list."""
+        if closing == opening + 2 and self._type(opening + 1) == TokenType.COLON:
+            return {"type": "cb_map", "extraState": {"itemCount": 0}}
+        ranges: Final = self._split_at_commas(opening + 1, closing)
+        if not ranges or self._map_colon(*ranges[0]) is None:
+            return None
+        inputs: Final[dict[str, Optional[Block]]] = {}
+        for index, (start, stop) in enumerate(ranges):
+            colon = self._map_colon(start, stop)
+            if colon is None:
+                return None
+            inputs[f"KEY{index}"] = self._expression(start, colon)
+            inputs[f"ITEM{index}"] = self._expression(colon + 1, stop)
+        return _with_inputs({"type": "cb_map", "extraState": {"itemCount": len(ranges)}}, inputs)
+
     def _list(self, opening: int, closing: int) -> Block:
+        map_block: Final = self._map(opening, closing)
+        if map_block is not None:
+            return map_block
         items: Final = [self._expression(start, stop) for start, stop in self._split_at_commas(opening + 1, closing)]
         return _with_inputs(
             {"type": "cb_list", "extraState": {"itemCount": len(items)}},
@@ -746,7 +876,7 @@ class _Reader:
             self._expression(start, stop) for start, stop in self._split_at_commas(opening + 1, end - 1)
         ]
         function: Final = FUNCTION_BLOCKS.get(function_name or "")
-        if function is not None and function.result is None and not statement:
+        if function is not None and not function.adaptive and not statement:
             # A function without a result only has a statement block; called by its quoted name, it compiles as a
             # value too (e.g. `cond ? 'redeem_fulfill'() : 'redeem_refund'('…')`), so it becomes raw code (#454).
             return None

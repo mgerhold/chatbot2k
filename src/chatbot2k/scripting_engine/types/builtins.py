@@ -34,11 +34,12 @@ from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.data_types import ListType
 from chatbot2k.scripting_engine.types.data_types import NumberType
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
-from chatbot2k.scripting_engine.types.value import BoolValue
 from chatbot2k.scripting_engine.types.value import ListValue
+from chatbot2k.scripting_engine.types.value import MapValue
 from chatbot2k.scripting_engine.types.value import NumberValue
 from chatbot2k.scripting_engine.types.value import StringValue
 from chatbot2k.scripting_engine.types.value import Value
+from chatbot2k.scripting_engine.types.value import values_equal
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.animations import AnimationPhase
 from chatbot2k.stage.animations import UnknownAnimationError
@@ -177,8 +178,10 @@ class _LengthFunction(BuiltinFunction):
                 return str(len(value.value))
             case ListValue():
                 return str(len(value.elements))
+            case MapValue():
+                return str(len(value.entries))
             case _:
-                msg: Final = f"'length' requires a string or list argument, got '{value.get_data_type()}'"
+                msg: Final = f"'length' requires a string, list or map argument, got '{value.get_data_type()}'"
                 raise ExecutionError(msg)
 
 
@@ -387,24 +390,7 @@ class _ContainsFunction(BuiltinFunction):
 
     @staticmethod
     def equals(lhs: Value, rhs: Value) -> bool:
-        match lhs, rhs:
-            case StringValue(), StringValue():
-                return lhs.value == rhs.value
-            case NumberValue(), NumberValue():
-                return lhs.value == rhs.value
-            case BoolValue(), BoolValue():
-                return lhs.value == rhs.value
-            case ListValue(), ListValue():
-                if lhs.get_data_type() != rhs.get_data_type():
-                    return False
-                if len(lhs.elements) != len(rhs.elements):
-                    return False
-                return all(
-                    _ContainsFunction.equals(left, right)
-                    for left, right in zip(lhs.elements, rhs.elements, strict=True)
-                )
-            case _:
-                raise AssertionError("Unreachable")
+        return lhs.get_data_type() == rhs.get_data_type() and values_equal(lhs, rhs)
 
 
 @final
@@ -1496,7 +1482,7 @@ REWARD_SCRIPT_ONLY_FUNCTIONS: Final = frozenset(
     }
 )
 # Functions that only event scripts may call (see `FUNCTION_TRIGGER_KINDS`).
-EVENT_SCRIPT_ONLY_FUNCTIONS: Final = frozenset({"event_type", "event_user", "event_user_login", "event_field"})
+EVENT_SCRIPT_ONLY_FUNCTIONS: Final = frozenset({"event", "event_type", "event_user", "event_user_login", "event_field"})
 # The functions that only scripts with certain triggers may call, with those kinds of triggers. The static checks allow
 # such a function only if every trigger of the script allows it. Every other function may be called by all scripts.
 FUNCTION_TRIGGER_KINDS: Final[dict[str, frozenset[TriggerKind]]] = {

@@ -113,9 +113,11 @@ def test_only_calls_can_be_statements(source: str) -> None:
         _parse(source)
 
 
-def test_only_names_can_be_assigned_to() -> None:
+def test_only_places_can_be_assigned_to() -> None:
+    # Elements, fields and entries are places since #332; the result of a call isn't.
+    _parse("LET xs = [1, 2]; xs[0] = 3;")
     with pytest.raises(NotAssignableError, match="line 1, column 18"):
-        _parse("LET xs = [1, 2]; xs[0] = 3;")
+        _parse("LET xs = [1, 2]; upper('a') = 'b';")
 
 
 @pytest.mark.parametrize(

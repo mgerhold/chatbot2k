@@ -18,14 +18,18 @@ from chatbot2k.scripting_engine.types.expressions import BinaryOperator
 from chatbot2k.scripting_engine.types.expressions import BoolLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import BuiltinCallExpression
 from chatbot2k.scripting_engine.types.expressions import CallOperationExpression
+from chatbot2k.scripting_engine.types.expressions import EmptyMapLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import Expression
+from chatbot2k.scripting_engine.types.expressions import FieldAccessExpression
 from chatbot2k.scripting_engine.types.expressions import FoldExpression
 from chatbot2k.scripting_engine.types.expressions import JoinExpression
 from chatbot2k.scripting_engine.types.expressions import ListComprehensionExpression
 from chatbot2k.scripting_engine.types.expressions import ListLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import ListOfEmptyListsLiteralExpression
+from chatbot2k.scripting_engine.types.expressions import MapLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import NumberLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import ParameterIdentifierExpression
+from chatbot2k.scripting_engine.types.expressions import RecordLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import SortExpression
 from chatbot2k.scripting_engine.types.expressions import SplitExpression
 from chatbot2k.scripting_engine.types.expressions import StoreIdentifierExpression
@@ -192,7 +196,10 @@ def _count_statement_decisions(statement: Statement) -> _DecisionCount:
             # Only inside `WHILE`, which must not decide anyway.
             return _NONE
         case PrintStatement() | AssignmentStatement() | VariableDefinitionStatement() | CallStatement():
-            return _count_expression_decisions(_statement_expression(statement))
+            count = _NONE
+            for expression in _statement_expressions(statement):
+                count = count.then(_count_expression_decisions(expression))
+            return count
 
 
 def _count_expression_decisions(expression: Expression) -> _DecisionCount:
@@ -201,18 +208,20 @@ def _count_expression_decisions(expression: Expression) -> _DecisionCount:
     return _count_decisions(expression)
 
 
-def _statement_expression(
+def _statement_expressions(
     statement: PrintStatement | AssignmentStatement | VariableDefinitionStatement | CallStatement,
-) -> Expression:
+) -> list[Expression]:
+    """The expressions of a simple statement, in evaluation order."""
     match statement:
         case PrintStatement(argument=expression):
-            return expression
+            return [expression]
         case AssignmentStatement(expression=expression):
-            return expression
+            # The indices of the place (`counts[key] = ...`) first.
+            return [*statement.index_expressions, expression]
         case VariableDefinitionStatement(initial_value=expression):
-            return expression
+            return [expression]
         case CallStatement(call=expression):
-            return expression
+            return [expression]
 
 
 def _expressions(statements: Iterable[Statement]) -> Iterator[Expression]:
@@ -229,7 +238,7 @@ def _expressions(statements: Iterable[Statement]) -> Iterator[Expression]:
             case BreakStatement() | ContinueStatement():
                 pass
             case PrintStatement() | AssignmentStatement() | VariableDefinitionStatement() | CallStatement():
-                yield _statement_expression(statement)
+                yield from _statement_expressions(statement)
 
 
 def _children(expression: Expression) -> list[Expression]:
@@ -243,8 +252,15 @@ def _children(expression: Expression) -> list[Expression]:
             | ParameterIdentifierExpression()
             | VariableIdentifierExpression()
             | ListOfEmptyListsLiteralExpression()
+            | EmptyMapLiteralExpression()
         ):
             return []
+        case RecordLiteralExpression(fields=fields):
+            return list(fields.values())
+        case FieldAccessExpression(operand=operand):
+            return [operand]
+        case MapLiteralExpression(entries=entries):
+            return [part for entry in entries for part in (entry.key, entry.value)]
         case UnaryOperationExpression(operand=operand):
             return [operand]
         case BinaryOperationExpression(left=left, right=right):

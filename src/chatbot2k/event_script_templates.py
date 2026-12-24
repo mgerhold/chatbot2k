@@ -31,7 +31,7 @@ EVENT_SCRIPT_TEMPLATES: Final = (
         title="Thank followers",
         description="Thanks each new follower in the chat.",
         event_kinds=(TwitchEventKind.FOLLOW,),
-        source_code="""LET who = event_user();
+        source_code="""LET who = event().user.name;
 chat.send('Welcome, ' + who + '! Thanks for the follow.');""",
     ),
     EventScriptTemplate(
@@ -39,13 +39,14 @@ chat.send('Welcome, ' + who + '! Thanks for the follow.');""",
         title="Cheer tiers",
         description="Thanks for cheers, the more bits the louder: big cheers are also read out.",
         event_kinds=(TwitchEventKind.CHEER,),
-        source_code="""LET bits = $event_field('bits');
-LET who = event_user() == '' ? 'Anonymous' : event_user();
+        source_code="""LET e = event();
+LET bits = e.bits;
+LET who = e.is_anonymous ? 'Anonymous' : e.user.name;
 IF bits >= 1000 {
-    chat.send('WOW! ' + who + ' cheered ' + event_field('bits') + ' bits! Thank you so much!');
-    LET result = tts.say(who + ' cheered ' + event_field('bits') + ' bits!');
+    chat.send('WOW! ' + who + ' cheered ' + #bits + ' bits! Thank you so much!');
+    LET result = tts.say(who + ' cheered ' + #bits + ' bits!');
 } ELSE IF bits >= 100 {
-    chat.send('Thank you for the ' + event_field('bits') + ' bits, ' + who + '!');
+    chat.send('Thank you for the ' + #bits + ' bits, ' + who + '!');
 } ELSE {
     chat.send('Thanks for the bits, ' + who + '!');
 }""",
@@ -55,23 +56,22 @@ IF bits >= 1000 {
         title="Welcome raiders",
         description="Welcomes the raiders and thanks the raiding channel.",
         event_kinds=(TwitchEventKind.RAID,),
-        source_code="""LET raider = event_user();
-LET viewers = event_field('viewers');
-chat.send('Welcome, raiders! Thank you for the raid with ' + viewers + ' viewers, ' + raider + '!');""",
+        source_code="""LET e = event();
+chat.send('Welcome, raiders! Thank you for the raid with ' + #e.viewers + ' viewers, ' + e.user.name + '!');""",
     ),
     EventScriptTemplate(
         id="sub-thanks",
         title="Thank subs and gifts",
         description="Thanks for new subs, resubs and gifted subs (the gifter, not each viewer who got one).",
         event_kinds=(TwitchEventKind.SUBSCRIBE, TwitchEventKind.RESUB_MESSAGE, TwitchEventKind.GIFT_SUBS),
-        source_code="""LET who = event_user();
-LET kind = event_type();
-IF kind == 'gift_subs' {
-    LET gifter = event_field('is_anonymous') == 'true' ? 'An anonymous gifter' : who;
-    chat.send(gifter + ' gifted ' + event_field('gift_count') + ' subs! Thank you!');
-} ELSE IF kind == 'resub_message' {
-    chat.send('Thanks for ' + event_field('months') + ' months, ' + who + '!');
-} ELSE IF event_field('is_gift') == 'false' {
+        source_code="""LET e = event();
+LET who = e.user.name;
+IF e.kind == 'gift_subs' {
+    LET gifter = e.is_anonymous ? 'An anonymous gifter' : who;
+    chat.send(gifter + ' gifted ' + #e.gift_count + ' subs! Thank you!');
+} ELSE IF e.kind == 'resub_message' {
+    chat.send('Thanks for ' + #e.months + ' months, ' + who + '!');
+} ELSE IF not e.is_gift {
     // A gift sends one sub per viewer who got one: the gifter is thanked for all of them above.
     chat.send('Thanks for the sub, ' + who + '!');
 }""",

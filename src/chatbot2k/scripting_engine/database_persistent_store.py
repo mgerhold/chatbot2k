@@ -1,17 +1,13 @@
 import json
-from typing import Annotated
 from typing import Final
 from typing import final
 from typing import override
 
-from pydantic import Discriminator
 from pydantic import TypeAdapter
 
 from chatbot2k.database.engine import Database
 from chatbot2k.scripting_engine.stores import BasicPersistentStore
 from chatbot2k.scripting_engine.stores import StoreKey
-from chatbot2k.scripting_engine.types.value import NumberValue
-from chatbot2k.scripting_engine.types.value import StringValue
 from chatbot2k.scripting_engine.types.value import Value
 
 
@@ -21,10 +17,8 @@ class DatabasePersistentStore(BasicPersistentStore):
 
     def __init__(self, database: Database) -> None:
         self._database: Final = database
-        # Use the union type directly for TypeAdapter. This is necessary to satisfy Pyright.
-        self._value_adapter: Final[TypeAdapter[Annotated[NumberValue | StringValue, Discriminator("kind")]]] = (
-            TypeAdapter(Annotated[NumberValue | StringValue, Discriminator("kind")])
-        )
+        # Every kind of value: also bools, lists, records and maps (#332).
+        self._value_adapter: Final = TypeAdapter[Value](Value)
 
     @override
     def read_values(self, keys: set[StoreKey]) -> dict[StoreKey, Value]:

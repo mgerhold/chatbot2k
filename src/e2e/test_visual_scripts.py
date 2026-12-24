@@ -349,6 +349,52 @@ def test_the_whole_language_opens_as_blocks(page: Page, viewport: Viewport) -> N
     expect(code).to_have_value(source)
 
 
+def test_records_and_maps_open_as_blocks(page: Page, viewport: Viewport) -> None:
+    if viewport.is_mobile:
+        return
+    source: Final = "\n".join(
+        [
+            "TYPE Entry = {name: string, amount: number};",
+            "STORE totals: map<string, number> = [:];",
+            "LET e = Entry {name: 'Bob', amount: 3};",
+            "LET m = ['a': 1, 'b': 2];",
+            "m['c'] = e.amount;",
+            "totals[e.name] = get(m, 'a', 0);",
+            "PRINT #e.amount;",
+        ]
+    )
+    workspace = _open_blocks(page, source)
+    canvas = workspace.locator(".blocklySvg .blocklyBlockCanvas")
+    # No raw code blocks: the declaration, the literals, the fields and the assignments have their blocks.
+    for label in ("type", "store", "set", "get("):
+        expect(canvas.get_by_text(label, exact=True).first).to_be_visible()
+    expect(canvas.get_by_text("code", exact=True)).to_have_count(0)
+    status = page.get_by_test_id("script-editor-status")
+    code = page.get_by_test_id("event-script-editor").get_by_label("Script", exact=True)
+
+    # A record's fields grow and shrink from its context menu (`{` is only the record's label).
+    for item in ("Add field", "Remove last field"):
+        canvas.get_by_text("{", exact=True).first.click(button="right")
+        page.get_by_role("menuitem", name=item).click()
+        if item.startswith("Add"):
+            expect(status).to_contain_text("A block has an empty slot")
+    expect(status).not_to_contain_text("A block has an empty slot")
+    page.get_by_test_id("event-script-editor").get_by_role("tab", name="Code").click()
+    expect(code).to_have_value(source)
+
+    # So do a map's entries.
+    map_source: Final = "LET m = ['a': 1];"
+    canvas = _open_blocks(page, map_source).locator(".blocklySvg .blocklyBlockCanvas")
+    for item in ("Add entry", "Remove last entry"):
+        canvas.get_by_text("[", exact=True).click(button="right")
+        page.get_by_role("menuitem", name=item).click()
+        if item.startswith("Add"):
+            expect(status).to_contain_text("A block has an empty slot")
+    expect(status).not_to_contain_text("A block has an empty slot")
+    page.get_by_test_id("event-script-editor").get_by_role("tab", name="Code").click()
+    expect(code).to_have_value(map_source)
+
+
 def test_every_editor_has_the_blocks_of_its_trigger_and_the_tab_used_last(page: Page, viewport: Viewport) -> None:
     if viewport.is_mobile:
         return

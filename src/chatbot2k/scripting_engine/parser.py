@@ -19,25 +19,34 @@ from chatbot2k.scripting_engine.types.ast import Store
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_NAMESPACES
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
 from chatbot2k.scripting_engine.types.builtin_signatures import NAMESPACED_BUILTINS
+from chatbot2k.scripting_engine.types.builtin_types import BUILTIN_RECORD_TYPES
 from chatbot2k.scripting_engine.types.builtins import BUILTIN_FUNCTIONS
 from chatbot2k.scripting_engine.types.data_types import BoolType
 from chatbot2k.scripting_engine.types.data_types import DataType
 from chatbot2k.scripting_engine.types.data_types import ListType
+from chatbot2k.scripting_engine.types.data_types import MapType
 from chatbot2k.scripting_engine.types.data_types import NumberType
+from chatbot2k.scripting_engine.types.data_types import RecordField
+from chatbot2k.scripting_engine.types.data_types import RecordType
 from chatbot2k.scripting_engine.types.data_types import StringType
 from chatbot2k.scripting_engine.types.expressions import BinaryOperationExpression
 from chatbot2k.scripting_engine.types.expressions import BinaryOperator
 from chatbot2k.scripting_engine.types.expressions import BoolLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import BuiltinCallExpression
 from chatbot2k.scripting_engine.types.expressions import CallOperationExpression
+from chatbot2k.scripting_engine.types.expressions import EmptyMapLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import Expression
+from chatbot2k.scripting_engine.types.expressions import FieldAccessExpression
 from chatbot2k.scripting_engine.types.expressions import FoldExpression
 from chatbot2k.scripting_engine.types.expressions import JoinExpression
 from chatbot2k.scripting_engine.types.expressions import ListComprehensionExpression
 from chatbot2k.scripting_engine.types.expressions import ListLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import ListOfEmptyListsLiteralExpression
+from chatbot2k.scripting_engine.types.expressions import MapLiteralEntry
+from chatbot2k.scripting_engine.types.expressions import MapLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import NumberLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import ParameterIdentifierExpression
+from chatbot2k.scripting_engine.types.expressions import RecordLiteralExpression
 from chatbot2k.scripting_engine.types.expressions import SortExpression
 from chatbot2k.scripting_engine.types.expressions import SplitExpression
 from chatbot2k.scripting_engine.types.expressions import StoreIdentifierExpression
@@ -51,7 +60,10 @@ from chatbot2k.scripting_engine.types.statements import AssignmentStatement
 from chatbot2k.scripting_engine.types.statements import BreakStatement
 from chatbot2k.scripting_engine.types.statements import CallStatement
 from chatbot2k.scripting_engine.types.statements import ContinueStatement
+from chatbot2k.scripting_engine.types.statements import FieldStep
 from chatbot2k.scripting_engine.types.statements import IfStatement
+from chatbot2k.scripting_engine.types.statements import IndexStep
+from chatbot2k.scripting_engine.types.statements import PlaceStep
 from chatbot2k.scripting_engine.types.statements import PrintStatement
 from chatbot2k.scripting_engine.types.statements import Statement
 from chatbot2k.scripting_engine.types.statements import VariableDefinitionStatement
@@ -84,7 +96,10 @@ class NotACallStatementError(ParserError):
 @final
 class NotAssignableError(ParserError):
     def __init__(self, token: Token) -> None:
-        super().__init__(f"Only variables, parameters and stores can be assigned to (at {_position(token)}).")
+        super().__init__(
+            "Only variables, parameters, stores and their fields and entries can be assigned to "
+            + f"(at {_position(token)})."
+        )
 
 
 @final
@@ -139,6 +154,56 @@ class ConditionTypeError(ParserError):
 
 
 @final
+class UnknownTypeError(ParserError):
+    def __init__(self, token: Token) -> None:
+        super().__init__(f"Unknown type '{token.source_location.lexeme}' at {_position(token)}.")
+
+
+@final
+class TypeDeclarationError(ParserError):
+    def __init__(self, message: str, token: Token) -> None:
+        super().__init__(f"{message} (at {_position(token)}).")
+
+
+@final
+class MisplacedDeclarationError(ParserError):
+    def __init__(self, token: Token) -> None:
+        super().__init__(
+            f"'{token.source_location.lexeme}' at {_position(token)} is out of order. A script declares, in this "
+            + "order: PERMISSION, TYPE, STORE, PARAMS, then the statements."
+        )
+
+
+@final
+class RecordLiteralError(ParserError):
+    def __init__(self, message: str, token: Token) -> None:
+        super().__init__(f"{message} (at {_position(token)}).")
+
+
+@final
+class UnknownFieldError(ParserError):
+    def __init__(self, data_type: DataType, field: str, token: Token) -> None:
+        if isinstance(data_type, RecordType):
+            fields = ", ".join(field.name for field in data_type.fields)
+            message = f"A {data_type} has no field '{field}' (at {_position(token)}). Its fields are: {fields}."
+        else:
+            message = f"A value of type '{data_type}' has no fields (at {_position(token)})."
+        super().__init__(message)
+
+
+@final
+class MapLiteralError(ParserError):
+    def __init__(self, message: str, token: Token) -> None:
+        super().__init__(f"{message} (at {_position(token)}).")
+
+
+@final
+class NameIsATypeError(ParserError):
+    def __init__(self, name: str) -> None:
+        super().__init__(f"'{name}' is the name of a type.")
+
+
+@final
 class UnknownPermissionError(ParserError):
     def __init__(self, token: Token) -> None:
         start_position: Final = token.source_location.range.start
@@ -154,7 +219,7 @@ class MisplacedPermissionError(ParserError):
         start_position: Final = token.source_location.range.start
         super().__init__(
             f"The permission declaration at line {start_position.line}, column {start_position.column} must come "
-            + "first, before 'STORE' and 'PARAMS'."
+            + "first, before 'TYPE', 'STORE' and 'PARAMS'."
         )
 
 
@@ -251,14 +316,14 @@ class TypeNotCallableError(ParserError):
 
 @final
 class EmptyListLiteralWithoutTypeAnnotationError(ParserError):
-    def __init__(self) -> None:
-        super().__init__("Empty list literal requires an explicit type annotation.")
+    def __init__(self, what: str = "list") -> None:
+        super().__init__(f"Empty {what} literal requires an explicit type annotation.")
 
 
 @final
 class EmptyListLiteralAssignmentToNonListError(ParserError):
-    def __init__(self, target_type: DataType) -> None:
-        super().__init__(f"Cannot assign empty list literal to target of type '{target_type}'.")
+    def __init__(self, target_type: DataType, what: str = "list") -> None:
+        super().__init__(f"Cannot assign empty {what} literal to target of type '{target_type}'.")
 
 
 @final
@@ -392,18 +457,23 @@ class Parser:
         self._current_index = 0
         # How many `WHILE` loops surround the statement being parsed (`BREAK` and `CONTINUE` need one).
         self._loop_depth = 0
+        # The record types the script declares (`TYPE`, #332), by name.
+        self._types: Final[dict[str, RecordType]] = {}
 
     def parse(self) -> Script:
         permission: Final = self._permission()
+        types: Final = self._type_declarations()
+        self._reject_misplaced()
         stores: Final = self._stores()
-        self._reject_late_permission()
+        self._reject_misplaced()
         parameters: Final = self._parameters(stores)
-        self._reject_late_permission()
+        self._reject_misplaced(after_parameters=True)
         statements: Final = self._statements(stores, parameters)
         return Script(
             name=self._script_name,
             language_version=CURRENT_LANGUAGE_VERSION,
             permission=permission,
+            types=types,
             stores=stores,
             parameters=parameters,
             statements=statements,
@@ -421,9 +491,49 @@ class Parser:
         self._expect(TokenType.SEMICOLON, "';' after permission declaration")
         return permission
 
-    def _reject_late_permission(self) -> None:
-        if self._current().type == TokenType.PERMISSION:
-            raise MisplacedPermissionError(self._current())
+    def _reject_misplaced(self, *, after_parameters: bool = False) -> None:
+        """A declaration after the declarations that must follow it."""
+        token: Final = self._current()
+        if token.type == TokenType.PERMISSION:
+            raise MisplacedPermissionError(token)
+        if token.type == TokenType.TYPE or (after_parameters and token.type in {TokenType.STORE, TokenType.PARAMS}):
+            raise MisplacedDeclarationError(token)
+
+    def _type_declarations(self) -> list[RecordType]:
+        """`TYPE Name = {field: type, ...};` (#332). A type can use the types declared before it."""
+        declared: Final[list[RecordType]] = []
+        while self._match(TokenType.TYPE) is not None:
+            name_token = self._expect(TokenType.IDENTIFIER, "the name of the type after 'TYPE'")
+            name = name_token.source_location.lexeme
+            if not name[0].isupper():
+                raise TypeDeclarationError(
+                    f"The name of a type must start with an uppercase letter: '{name}'", name_token
+                )
+            if name in BUILTIN_RECORD_TYPES:
+                raise TypeDeclarationError(f"'{name}' is the name of a built-in type", name_token)
+            if name in self._types:
+                raise TypeDeclarationError(f"The type '{name}' is already declared", name_token)
+            self._expect(TokenType.EQUALS, f"'=' after 'TYPE {name}'")
+            self._expect(TokenType.LEFT_CURLY_BRACKET, f"'{{' before the fields of '{name}'")
+            fields: list[RecordField] = []
+            while not (fields and self._current().type == TokenType.RIGHT_CURLY_BRACKET):
+                field_token = self._expect(TokenType.IDENTIFIER, f"the name of a field of '{name}'")
+                field_name = field_token.source_location.lexeme
+                if any(field.name == field_name for field in fields):
+                    raise TypeDeclarationError(f"'{name}' has the field '{field_name}' twice", field_token)
+                self._expect(TokenType.COLON, f"':' after the field '{field_name}'")
+                fields.append(RecordField(name=field_name, data_type=self._data_type()))
+                if self._match(TokenType.COMMA) is None:
+                    break
+            self._expect(TokenType.RIGHT_CURLY_BRACKET, f"'}}' after the fields of '{name}'")
+            self._expect(TokenType.SEMICOLON, "';' after the type declaration")
+            record_type = RecordType(name=name, fields=fields)
+            self._types[name] = record_type
+            declared.append(record_type)
+        return declared
+
+    def _record_type(self, name: str) -> Optional[RecordType]:
+        return self._types.get(name) or BUILTIN_RECORD_TYPES.get(name)
 
     def _stores(self) -> list[Store]:
         stores: Final[list[Store]] = []
@@ -439,6 +549,8 @@ class Parser:
         )
         if previous_definition is not None:
             raise StoreRedefinitionError(store_name)
+        self._ensure_not_a_type(store_name)
+        annotated_type: Final = self._data_type() if self._match(TokenType.COLON) is not None else None
         self._expect(TokenType.EQUALS, "'=' after store name")
         value: Final = self._expression(
             _ParseContext(
@@ -450,7 +562,7 @@ class Parser:
         )
         store: Final = Store(
             name=store_name,
-            value=value,
+            value=_initialized(value, annotated_type, store_name),
         )
         self._expect(TokenType.SEMICOLON, "';' after store declaration")
         return store
@@ -462,6 +574,7 @@ class Parser:
         while True:
             identifier_token = self._expect(TokenType.IDENTIFIER, "parameter name")
             parameter_name = identifier_token.source_location.lexeme
+            self._ensure_not_a_type(parameter_name)
             if next((store.name for store in stores if store.name == parameter_name), None) is not None:
                 raise ParameterShadowsStoreError(parameter_name)
             if next((parameter.name for parameter in parameters if parameter.name == parameter_name), None) is not None:
@@ -598,10 +711,42 @@ class Parser:
         start: Final = self._current()
         expression: Final = self._expression(context, Precedence.UNKNOWN, allows_no_value=True)
         if self._current().type == TokenType.EQUALS:
-            raise NotAssignableError(start)
+            return self._place_assignment(expression, start, context)
         if not isinstance(expression, CallOperationExpression | BuiltinCallExpression):
             raise NotACallStatementError(start)
         return CallStatement(call=expression)
+
+    def _place_assignment(
+        self,
+        target: Expression,
+        start: Token,
+        context: _ParseContext,
+    ) -> Statement:
+        """An assignment to a field or an entry (#332): `e.amount = 2;`, `counts['x'] = 1;`, `l[0].name = 'y';`."""
+        steps: Final[list[PlaceStep]] = []
+        root = target
+        while True:
+            match root:
+                case FieldAccessExpression(operand=operand, field_name=field_name):
+                    steps.append(FieldStep(name=field_name))
+                    root = operand
+                case SubscriptOperationExpression(operand=operand, index=index) if not isinstance(
+                    operand.get_data_type(), StringType
+                ):
+                    steps.append(IndexStep(index=index))
+                    root = operand
+                case StoreIdentifierExpression() | VariableIdentifierExpression() if steps:
+                    break
+                case _:
+                    raise NotAssignableError(start)
+        steps.reverse()
+        self._expect(TokenType.EQUALS, "'=' in assignment")
+        value: Final = self._expression(context, Precedence.UNKNOWN)
+        place_type: Final = target.get_data_type()
+        assigned: Final = _reified(value, place_type)
+        if assigned.get_data_type() != place_type:
+            raise AssignmentTypeError(place_type, assigned.get_data_type())
+        return AssignmentStatement(assignment_target=root, path=steps, expression=assigned)
 
     def _print_statement(
         self,
@@ -614,7 +759,7 @@ class Parser:
         except TypeError as e:
             raise ParserTypeError(str(e)) from e
         match expression_type:
-            case StringType() | NumberType() | BoolType() | ListType():
+            case StringType() | NumberType() | BoolType() | ListType() | RecordType() | MapType():
                 return PrintStatement(argument=expression)
             case _:
                 raise ParserTypeError(f"Invalid type for operation: '{expression_type}'.")
@@ -656,13 +801,8 @@ class Parser:
         self._expect(TokenType.EQUALS, "'=' in assignment")
         rvalue_expr: Expression = self._expression(context, Precedence.UNKNOWN)
 
-        # Handle empty list literals - they need to be reified with the target's type
-        if isinstance(rvalue_expr, ListOfEmptyListsLiteralExpression):
-            target_type: Final = lvalue.get_data_type()
-            if not isinstance(target_type, ListType):
-                # Empty list literal can only be assigned to list types
-                raise EmptyListLiteralAssignmentToNonListError(target_type)
-            rvalue_expr = _reify_list_of_empty_lists(rvalue_expr, target_type)
+        # Empty list and map literals get the type of the target.
+        rvalue_expr = _reified(rvalue_expr, lvalue.get_data_type())
 
         lvalue_type: Final = lvalue.get_data_type()
         rvalue_type: Final = rvalue_expr.get_data_type()
@@ -681,6 +821,7 @@ class Parser:
         self._expect(TokenType.LET, "'let' keyword")  # This is a double-check.
         identifier_token: Final = self._expect(TokenType.IDENTIFIER, "variable name")
         identifier_name: Final = identifier_token.source_location.lexeme
+        self._ensure_not_a_type(identifier_name)
         if next((store.name for store in context.stores if store.name == identifier_name), None) is not None:
             raise VariableShadowsStoreError(identifier_name)
         if (
@@ -705,28 +846,12 @@ class Parser:
             Precedence.UNKNOWN,
         )
 
-        # Empty list literals are a special case: They require an explicit type annotation.
-        if isinstance(initial_value, ListOfEmptyListsLiteralExpression):
-            if annotated_type is None:
-                raise EmptyListLiteralWithoutTypeAnnotationError()
-            if not isinstance(annotated_type, ListType):
-                raise InitializationTypeError(identifier_name, annotated_type, None)
-
-            definition = VariableDefinitionStatement(
-                variable_name=identifier_name,
-                data_type=annotated_type,
-                initial_value=_reify_list_of_empty_lists(initial_value, annotated_type),
-            )
-            context.variable_definitions.append(definition)
-            return definition
-
-        initial_value_type: Final = initial_value.get_data_type()
-        if annotated_type is not None and annotated_type != initial_value_type:
-            raise InitializationTypeError(identifier_name, annotated_type, initial_value_type)
-        definition = VariableDefinitionStatement(
+        # Empty list and map literals require an explicit type annotation.
+        typed_initial_value: Final = _initialized(initial_value, annotated_type, identifier_name)
+        definition: Final = VariableDefinitionStatement(
             variable_name=identifier_name,
-            data_type=initial_value_type,
-            initial_value=initial_value,
+            data_type=typed_initial_value.get_data_type(),
+            initial_value=typed_initial_value,
         )
         context.variable_definitions.append(definition)
         return definition
@@ -748,6 +873,24 @@ class Parser:
                 element_type: Final = self._data_type()
                 self._expect(TokenType.GREATER_THAN, "'>' in list type")
                 return ListType(of_type=element_type)
+            case TokenType.IDENTIFIER:
+                token: Final = self._advance()
+                name: Final = token.source_location.lexeme
+                if name == "map" and self._current().type == TokenType.LESS_THAN:
+                    # `map` is a type only here (a contextual word): v1 scripts may have a variable `map`.
+                    self._advance()
+                    key_token: Final = self._current()
+                    key_type: Final = self._data_type()
+                    if not isinstance(key_type, StringType | NumberType):
+                        raise MapLiteralError(f"The keys of a map are strings or numbers, not '{key_type}'", key_token)
+                    self._expect(TokenType.COMMA, "',' between the key type and the value type of a map")
+                    value_type: Final = self._data_type()
+                    self._expect(TokenType.GREATER_THAN, "'>' in map type")
+                    return MapType(key_type=key_type, value_type=value_type)
+                record_type: Final = self._record_type(name)
+                if record_type is None:
+                    raise UnknownTypeError(token)
+                return record_type
             case _:
                 raise ExpectedTokenError(self._current(), "data type")
 
@@ -785,9 +928,17 @@ class Parser:
     ) -> Expression:
         identifier_token: Final = self._expect(TokenType.IDENTIFIER, "identifier")  # This is a double-check.
         identifier_name: Final = identifier_token.source_location.lexeme
-        if self._current().type == TokenType.DOT:
-            # Variables have no fields (yet), so a name before '.' is a namespace, e.g. `chat.send(...)`.
+        if (
+            self._current().type == TokenType.DOT
+            and identifier_name in BUILTIN_NAMESPACES
+            and self._peek(2).type == TokenType.LEFT_PARENTHESIS
+        ):
+            # A field can't be called, so a namespace before `.name(` wins over a variable of the same name: a v1
+            # variable `text` doesn't hide `text.check(...)`.
             return self._namespaced_call(identifier_token, context)
+        record_type: Final = self._types.get(identifier_name)
+        if record_type is not None and self._current().type == TokenType.LEFT_CURLY_BRACKET:
+            return self._record_literal(record_type, context)
         store: Final = next(
             (store for store in context.stores if store.name == identifier_name),
             None,
@@ -812,11 +963,69 @@ class Parser:
                 variable_name=variable_definition.variable_name,
                 data_type=variable_definition.data_type,
             )
+        if self._current().type == TokenType.DOT:
+            # Not a variable: a namespace, e.g. `chat.send(...)`.
+            return self._namespaced_call(identifier_token, context)
+        if identifier_name in BUILTIN_RECORD_TYPES and self._current().type == TokenType.LEFT_CURLY_BRACKET:
+            raise RecordLiteralError(
+                f"The built-in type '{identifier_name}' can't be made with a literal", identifier_token
+            )
         if self._current().type == TokenType.LEFT_PARENTHESIS:
             # A bare call of a built-in function, e.g. `length(names)`. A variable of the same name hides it: calling
             # a string variable calls the function or script it names, as in v1.
             return self._builtin_call(identifier_name, identifier_name, identifier_token, context)
         raise UnknownVariableError(identifier_name)
+
+    def _record_literal(
+        self,
+        record_type: RecordType,
+        context: _ParseContext,
+    ) -> Expression:
+        """`Entry {user: 'x', amount: 1}` (#332): every field exactly once, in any order."""
+        opening: Final = self._expect(TokenType.LEFT_CURLY_BRACKET, f"'{{' after '{record_type}'")
+        values: Final[dict[str, Expression]] = {}
+        while self._current().type != TokenType.RIGHT_CURLY_BRACKET:
+            field_token = self._expect(TokenType.IDENTIFIER, f"the name of a field of '{record_type}'")
+            field_name = field_token.source_location.lexeme
+            field_type = record_type.field_type(field_name)
+            if field_type is None:
+                raise UnknownFieldError(record_type, field_name, field_token)
+            if field_name in values:
+                raise RecordLiteralError(f"The field '{field_name}' is given twice", field_token)
+            self._expect(TokenType.COLON, f"':' after the field '{field_name}'")
+            value = _reified(self._expression(context, Precedence.UNKNOWN), field_type)
+            if value.get_data_type() != field_type:
+                raise RecordLiteralError(
+                    f"The field '{field_name}' of '{record_type}' is a {field_type}, not a {value.get_data_type()}",
+                    field_token,
+                )
+            values[field_name] = value
+            if self._match(TokenType.COMMA) is None:
+                break
+        self._expect(TokenType.RIGHT_CURLY_BRACKET, f"'}}' after the fields of '{record_type}'")
+        missing: Final = [field.name for field in record_type.fields if field.name not in values]
+        if missing:
+            raise RecordLiteralError(
+                f"The '{record_type}' needs a value for every field; missing: {', '.join(missing)}", opening
+            )
+        return RecordLiteralExpression(
+            record_type=record_type, fields={field.name: values[field.name] for field in record_type.fields}
+        )
+
+    def _field_access(
+        self,
+        left_operand: Expression,
+        context: _ParseContext,
+    ) -> Expression:
+        """`e.user` (#332)."""
+        self._expect(TokenType.DOT, "'.'")  # This is a double-check.
+        field_token: Final = self._expect(TokenType.IDENTIFIER, "the name of a field after '.'")
+        field_name: Final = field_token.source_location.lexeme
+        operand_type: Final = _data_type_of(left_operand)
+        field_type: Final = operand_type.field_type(field_name) if isinstance(operand_type, RecordType) else None
+        if field_type is None:
+            raise UnknownFieldError(operand_type, field_name, field_token)
+        return FieldAccessExpression(operand=left_operand, field_name=field_name, data_type=field_type)
 
     def _namespaced_call(
         self,
@@ -852,10 +1061,17 @@ class Parser:
             raise UnknownFunctionError(written_name, name_token)
         self._expect(TokenType.LEFT_PARENTHESIS, f"'(' after '{written_name}'")
         arguments: Final = self._arguments(context)
+        if (
+            function_name == "get"
+            and len(arguments) == 3
+            and isinstance(map_type := arguments[0].get_data_type(), MapType)
+        ):
+            # The default of `get(map, key, [])` gets the type of the map's values.
+            arguments[2] = _reified(arguments[2], map_type.value_type)
         argument_types: Final[list[DataType]] = []
         for argument in arguments:
-            if isinstance(argument, ListOfEmptyListsLiteralExpression):
-                raise EmptyListLiteralWithoutTypeAnnotationError()
+            if _is_untyped(argument):
+                raise EmptyListLiteralWithoutTypeAnnotationError(_untyped_noun(argument))
             argument_types.append(argument.get_data_type())
         if not signature.accepts(argument_types):
             raise BuiltinArgumentTypeError(written_name, signature.parameters, argument_types, name_token)
@@ -863,7 +1079,7 @@ class Parser:
             function_name=function_name,
             written_name=written_name,
             arguments=arguments,
-            result_type=signature.result,
+            result_type=signature.result_for(argument_types),
         )
 
     def _arguments(
@@ -940,9 +1156,9 @@ class Parser:
     def _current(self) -> Token:
         return self._tokens[-1] if self._is_at_end() else self._tokens[self._current_index]
 
-    def _peek(self) -> Token:
-        """The token after the current one."""
-        return self._tokens[min(self._current_index + 1, len(self._tokens) - 1)]
+    def _peek(self, offset: int = 1) -> Token:
+        """The token `offset` tokens after the current one."""
+        return self._tokens[min(self._current_index + offset, len(self._tokens) - 1)]
 
     def _advance(self) -> Token:
         result: Final = self._current()
@@ -1027,12 +1243,19 @@ class Parser:
         self,
         context: _ParseContext,
     ) -> Expression:
-        self._expect(TokenType.LEFT_SQUARE_BRACKET, "'[' in list literal")  # This is a double-check.
+        opening: Final = self._expect(TokenType.LEFT_SQUARE_BRACKET, "'[' in list literal")  # This is a double-check.
+        if self._match(TokenType.COLON) is not None:
+            # `[:]`, the empty map (#332).
+            self._expect(TokenType.RIGHT_SQUARE_BRACKET, "']' after '[:' (the empty map)")
+            return EmptyMapLiteralExpression()
         elements: Final[list[Expression]] = []
         while True:
             if self._match(TokenType.RIGHT_SQUARE_BRACKET) is not None:
                 break
-            elements.append(self._expression(context, Precedence.UNKNOWN))
+            element = self._expression(context, Precedence.UNKNOWN)
+            if not elements and self._current().type == TokenType.COLON:
+                return self._map_literal(element, opening, context)
+            elements.append(element)
             if self._match(TokenType.COMMA) is None:
                 self._expect(TokenType.RIGHT_SQUARE_BRACKET, "']' after list literal elements")
                 break
@@ -1040,50 +1263,90 @@ class Parser:
         if not elements:
             return ListOfEmptyListsLiteralExpression(nested_empty_lists=[])
 
-        # If a list contains empty list literals, they are not considered during type checking.
-        # However, at least one non-empty element must be present to infer the list's element type.
-        temp_elements: Final[list[Expression]] = []  # May contain `ListOfEmptyListsLiteralExpression` objects.
+        # Empty list and map literals inside the list are not considered during type checking: they get the type of
+        # the other elements. At least one other element must be present to infer the list's element type.
         inferred_element_type: Optional[DataType] = None
         for element in elements:
-            match element:
-                case ListOfEmptyListsLiteralExpression():
-                    temp_elements.append(element)
-                case _:
-                    element_type = element.get_data_type()
-                    if inferred_element_type is None:
-                        inferred_element_type = element_type
-                    elif inferred_element_type != element_type:
-                        raise ListElementTypeMismatchError(inferred_element_type, element_type)
-                    temp_elements.append(element)
+            if _is_untyped(element):
+                continue
+            element_type = element.get_data_type()
+            if inferred_element_type is None:
+                inferred_element_type = element_type
+            elif inferred_element_type != element_type:
+                raise ListElementTypeMismatchError(inferred_element_type, element_type)
 
-        if all(isinstance(element, ListOfEmptyListsLiteralExpression) for element in temp_elements):
-            return ListOfEmptyListsLiteralExpression(
-                nested_empty_lists=cast(list[ListOfEmptyListsLiteralExpression], elements)
-            )
         if inferred_element_type is None:
-            raise AssertionError("The check above this line catches this.")
-
-        if any(isinstance(element, ListOfEmptyListsLiteralExpression) for element in temp_elements) and not isinstance(
-            inferred_element_type, ListType
-        ):
-            # There are list literals inside this list, but there's also a non-list element.
-            raise ListElementTypeMismatchError(
-                expected_type=ListType(of_type=inferred_element_type),
-                actual_type=inferred_element_type,
+            return ListOfEmptyListsLiteralExpression(
+                nested_empty_lists=cast(list[ListOfEmptyListsLiteralExpression | EmptyMapLiteralExpression], elements)
             )
         inferred_elements: Final[list[Expression]] = []
-        for temp_element in temp_elements:
-            match temp_element:
-                case ListOfEmptyListsLiteralExpression():
-                    if not isinstance(inferred_element_type, ListType):
-                        raise AssertionError("We checked this above.")
-                    # Promote to empty list of known type.
-                    inferred_elements.append(_reify_list_of_empty_lists(temp_element, data_type=inferred_element_type))
-                case _:
-                    inferred_elements.append(temp_element)
+        for element in elements:
+            if not _is_untyped(element):
+                inferred_elements.append(element)
+                continue
+            try:
+                inferred_elements.append(_reified(element, inferred_element_type))
+            except ParserError:
+                # There are empty literals inside this list, but also an element of another type.
+                expected: DataType = (
+                    ListType(of_type=inferred_element_type)
+                    if isinstance(element, ListOfEmptyListsLiteralExpression)
+                    else MapType(key_type=StringType(), value_type=inferred_element_type)
+                )
+                raise ListElementTypeMismatchError(expected_type=expected, actual_type=inferred_element_type) from None
         return ListLiteralExpression(
             elements=inferred_elements,
             element_type=inferred_element_type,
+        )
+
+    def _map_literal(
+        self,
+        first_key: Expression,
+        opening: Token,
+        context: _ParseContext,
+    ) -> Expression:
+        """`['a': 1, 'b': 2]` (#332), after the first key. A key with a ternary needs brackets:
+        `[(c ? 'x' : 'y'): 1]`."""
+        pairs: Final[list[tuple[Expression, Expression]]] = []
+        key = first_key
+        while True:
+            self._expect(TokenType.COLON, "':' after the key of a map entry")
+            pairs.append((key, self._expression(context, Precedence.UNKNOWN)))
+            if self._match(TokenType.COMMA) is None:
+                self._expect(TokenType.RIGHT_SQUARE_BRACKET, "']' after the entries of the map")
+                break
+            if self._match(TokenType.RIGHT_SQUARE_BRACKET) is not None:
+                break
+            key = self._expression(context, Precedence.UNKNOWN)
+        key_type: Optional[DataType] = None
+        value_type: Optional[DataType] = None
+        for key_expression, value_expression in pairs:
+            if _is_untyped(key_expression):
+                raise MapLiteralError("The keys of a map are strings or numbers", opening)
+            this_key_type = key_expression.get_data_type()
+            if not isinstance(this_key_type, StringType | NumberType):
+                raise MapLiteralError(f"The keys of a map are strings or numbers, not '{this_key_type}'", opening)
+            if key_type is not None and this_key_type != key_type:
+                raise MapLiteralError(f"All keys of a map have one type: '{key_type}' and '{this_key_type}'", opening)
+            key_type = this_key_type
+            if _is_untyped(value_expression):
+                continue
+            this_value_type = value_expression.get_data_type()
+            if value_type is not None and this_value_type != value_type:
+                raise MapLiteralError(
+                    f"All values of a map have one type: '{value_type}' and '{this_value_type}'", opening
+                )
+            value_type = this_value_type
+        if key_type is None:
+            raise AssertionError("A map literal has at least one entry here.")
+        if value_type is None:
+            raise MapLiteralError(
+                "The type of the map's values can't be deduced: give the map a type annotation", opening
+            )
+        return MapLiteralExpression(
+            key_type=key_type,
+            value_type=value_type,
+            entries=[MapLiteralEntry(key=key, value=_reified(value, value_type)) for key, value in pairs],
         )
 
     def _subscript_operator(
@@ -1108,6 +1371,12 @@ class Parser:
                     operand=left_operand,
                     index=index_expression,
                     data_type=element_type,
+                )
+            case MapType(key_type=key_type, value_type=value_type), _ if index_type == key_type:
+                return SubscriptOperationExpression(
+                    operand=left_operand,
+                    index=index_expression,
+                    data_type=value_type,
                 )
             case _, _:
                 raise SubscriptOperatorTypeError(operand_type, index_type)
@@ -1362,11 +1631,16 @@ class Parser:
             comparison_expression=comparison_expression,
         )
 
+    def _ensure_not_a_type(self, name: str) -> None:
+        if name in self._types:
+            raise NameIsATypeError(name)
+
     def _ensure_not_shadowed(
         self,
         identifier_name: str,
         context: _ParseContext,
     ) -> None:
+        self._ensure_not_a_type(identifier_name)
         if next((store.name for store in context.stores if store.name == identifier_name), None) is not None:
             raise VariableShadowsStoreError(identifier_name)
         if (
@@ -1413,7 +1687,7 @@ class Parser:
         TokenType.RIGHT_PARENTHESIS: _TableEntry.unused(),
         TokenType.LEFT_SQUARE_BRACKET: _TableEntry(_list_literal, _subscript_operator, Precedence.CALL),
         TokenType.RIGHT_SQUARE_BRACKET: _TableEntry.unused(),
-        TokenType.DOT: _TableEntry.unused(),
+        TokenType.DOT: _TableEntry(None, _field_access, Precedence.CALL),
         TokenType.LEFT_CURLY_BRACKET: _TableEntry.unused(),
         TokenType.RIGHT_CURLY_BRACKET: _TableEntry.unused(),
         TokenType.PERMISSION: _TableEntry.unused(),
@@ -1426,6 +1700,7 @@ class Parser:
         TokenType.WHILE: _TableEntry.unused(),
         TokenType.BREAK: _TableEntry.unused(),
         TokenType.CONTINUE: _TableEntry.unused(),
+        TokenType.TYPE: _TableEntry.unused(),
         TokenType.IDENTIFIER: _TableEntry(_identifier, None, Precedence.UNARY),
         TokenType.STRING_LITERAL: _TableEntry(_string_literal, None, Precedence.UNARY),
         TokenType.NUMBER_LITERAL: _TableEntry(_number_literal, None, Precedence.UNARY),
@@ -1455,20 +1730,61 @@ class Parser:
         raise AssertionError(msg)
 
 
-def _reify_list_of_empty_lists(
-    literal: ListOfEmptyListsLiteralExpression,
-    data_type: ListType,
-) -> ListLiteralExpression:
-    if isinstance(data_type.of_type, ListType):
-        sub_lists: Final[list[Expression]] = [
-            _reify_list_of_empty_lists(literal=sub_literal, data_type=data_type.of_type)
-            for sub_literal in literal.nested_empty_lists
-        ]
-        return ListLiteralExpression(elements=sub_lists, element_type=data_type.of_type)
-    elif literal.nested_empty_lists:
-        raise ExpectedEmptyListLiteralError(len(literal.nested_empty_lists))
-    else:
-        return ListLiteralExpression(elements=[], element_type=data_type.of_type)
+def _is_untyped(expression: Expression) -> bool:
+    """Whether the expression is an empty list or map literal (or a list of them), which gets its type from where it
+    is used."""
+    return isinstance(expression, ListOfEmptyListsLiteralExpression | EmptyMapLiteralExpression)
+
+
+def _untyped_noun(expression: Expression) -> str:
+    return "map" if isinstance(expression, EmptyMapLiteralExpression) else "list"
+
+
+def _data_type_of(expression: Expression) -> DataType:
+    if _is_untyped(expression):
+        raise EmptyListLiteralWithoutTypeAnnotationError(_untyped_noun(expression))
+    try:
+        return expression.get_data_type()
+    except TypeError as e:
+        raise ParserTypeError(str(e)) from e
+
+
+def _reified(expression: Expression, data_type: DataType) -> Expression:
+    """The expression with the type `data_type` if it is an empty list or map literal (`[]`, `[[], []]`, `[:]`), which
+    gets its type from where it is used; any other expression as it is."""
+    match expression:
+        case EmptyMapLiteralExpression():
+            if not isinstance(data_type, MapType):
+                raise EmptyListLiteralAssignmentToNonListError(data_type, "map")
+            return MapLiteralExpression(key_type=data_type.key_type, value_type=data_type.value_type, entries=[])
+        case ListOfEmptyListsLiteralExpression(nested_empty_lists=nested):
+            if not isinstance(data_type, ListType):
+                raise EmptyListLiteralAssignmentToNonListError(data_type)
+            if nested and not isinstance(data_type.of_type, ListType | MapType):
+                raise ExpectedEmptyListLiteralError(len(nested))
+            return ListLiteralExpression(
+                elements=[_reified(element, data_type.of_type) for element in nested], element_type=data_type.of_type
+            )
+        case _:
+            return expression
+
+
+def _initialized(value: Expression, annotated_type: Optional[DataType], name: str) -> Expression:
+    """The initial value of a variable or store, with the annotated type (if any). An empty list or map literal needs
+    the annotation."""
+    if annotated_type is None:
+        if _is_untyped(value):
+            raise EmptyListLiteralWithoutTypeAnnotationError(_untyped_noun(value))
+        return value
+    if _is_untyped(value):
+        try:
+            return _reified(value, annotated_type)
+        except EmptyListLiteralAssignmentToNonListError:
+            raise InitializationTypeError(name, annotated_type, None) from None
+    value_type: Final = value.get_data_type()
+    if value_type != annotated_type:
+        raise InitializationTypeError(name, annotated_type, value_type)
+    return value
 
 
 def _create_default_value_expression(data_type: DataType) -> Expression:
@@ -1481,3 +1797,10 @@ def _create_default_value_expression(data_type: DataType) -> Expression:
             return BoolLiteralExpression(value=False)
         case ListType(of_type=element_type):
             return ListLiteralExpression(elements=[], element_type=element_type)
+        case MapType(key_type=key_type, value_type=value_type):
+            return MapLiteralExpression(key_type=key_type, value_type=value_type, entries=[])
+        case RecordType(fields=fields):
+            return RecordLiteralExpression(
+                record_type=data_type,
+                fields={field.name: _create_default_value_expression(field.data_type) for field in fields},
+            )

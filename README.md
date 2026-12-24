@@ -328,9 +328,10 @@ code comes from a URL keep their compiled form, since the bot doesn't fetch code
 Each script can contain:
 
 1. **PERMISSION declaration** (optional) – Who may run the script from chat (see [Scripts and Triggers](#scripts-and-triggers))
-2. **STORE declarations** (optional) – Persistent variables saved in the database
-3. **PARAMS declarations** (optional) – Parameters users provide when invoking the command
-4. **Statements** – The actual code (variable definitions, assignments, calls, prints, `IF`, `WHILE`)
+2. **TYPE declarations** (optional) – [Record types](#records) of the script
+3. **STORE declarations** (optional) – Persistent variables saved in the database
+4. **PARAMS declarations** (optional) – Parameters users provide when invoking the command
+5. **Statements** – The actual code (variable definitions, assignments, calls, prints, `IF`, `WHILE`)
 
 ### Data Types
 
@@ -345,6 +346,49 @@ The language supports the following data types:
 - **List** – Ordered collections of same-typed elements
   - Syntax: `[1, 2, 3]`, `['a', 'b']`, `[[1, 2], [3, 4]]`
   - Type notation: `list<number>`, `list<string>`, `list<list<number>>`
+- **Record** – A value with named fields of fixed types, declared with `TYPE` (see [Records](#records))
+  - Syntax: `Entry { name: 'Bob', score: 3 }`, type notation: `Entry`
+- **Map** – Keys of one type (`string` or `number`) with values of one type (see [Maps](#maps))
+  - Syntax: `['bob': 3, 'alice': 5]`, `[:]` (empty), type notation: `map<string, number>`
+
+Lists, records and maps are values: assigning one to another variable or passing it to a function copies it, so
+changing the copy never changes the original.
+
+#### Records
+
+A script declares its record types with `TYPE` at the top, after `PERMISSION` and before `STORE`. A record literal
+names the type and gives **every** field (in any order); fields are read with `.`:
+
+```
+TYPE Entry = { name: string, score: number, tags: list<string> };
+LET e = Entry { name: 'Bob', score: 3, tags: [] };
+PRINT e.name + ': ' + #e.score;  // Bob: 3
+e.score = e.score + 1;           // changes only this field of e
+PRINT #e;                        // Entry {name: Bob, score: 4, tags: []}
+```
+
+Field types can be any type, also other records (declared above) and maps. Type names start with an uppercase letter
+and can't be the name of a variable, store or parameter of the script. `==` compares records field by field. The built-in record
+types `Viewer` and `TwitchEvent` (see [Event Script Functions](#event-script-functions)) can be used in annotations,
+but only the bot creates their values.
+
+#### Maps
+
+A map stores values under keys. All keys have the same type (`string` or `number`), and all values have the same type:
+
+```
+LET scores = ['bob': 3, 'alice': 5];
+LET empty: map<string, number> = [:];
+scores['carol'] = 1;              // adds a key or replaces its value
+PRINT scores['bob'];              // 3
+PRINT has(scores, 'dave');        // false
+PRINT get(scores, 'dave', 0);     // 0 (the default, since there is no key 'dave')
+```
+
+Reading a key that the map doesn't have (`scores['dave']`) stops the script with an error; use `has` or `get` for
+keys that may be missing. Maps remember the order in which keys were added; `keys` and `values` follow it. `==`
+compares maps by their keys and values, regardless of the order. The functions for maps are listed under
+[Map Functions](#map-functions).
 
 ### Reserved Keywords
 
@@ -352,8 +396,10 @@ The language supports the following data types:
 and     as      bool    BREAK   CONTINUE        ELSE    false   fold
 for     IF      if      join    LET     list    not     number
 or      PARAMS  PERMISSION      PRINT   sort    split   string
-STORE   true    WHILE   with    yeet
+STORE   true    TYPE    WHILE   with    yeet
 ```
+
+`map` is only special in type annotations (`map<string, number>`), so it can still be a name.
 
 The statement keywords (`LET`, `PRINT`, `IF`, `ELSE`, `WHILE`, ...) are uppercase; the lowercase `if` belongs to list
 comprehensions.
@@ -382,9 +428,11 @@ Persistent variables saved to the database:
 
 ```
 STORE <store_name> = <initial_value>;
+STORE <store_name>: <type> = <initial_value>;
 ```
 
 - Created once when the script is first added
+- A type annotation is needed when the type can't be seen from the value, e.g. `STORE scores: map<string, number> = [:];`
 - Scoped to the individual script
 - Can reference other stores defined earlier
 - Changes persist between invocations
@@ -445,10 +493,14 @@ LET empty_list: list<string> = [];
 
 #### Assignments
 
-Update stores, parameters, or variables:
+Update stores, parameters, or variables, or a part of them (an element of a list, a field of a record, the value
+under a key of a map):
 
 ```
 <name> = <expression>;
+<name>[<index>] = <expression>;
+<name>.<field> = <expression>;
+<name>[<key>].<field>[<index>] = <expression>;
 ```
 
 - Store changes persist to database
@@ -466,7 +518,14 @@ name = 'upper'(name);   // Modifies parameter value
 
 LET x = 10;
 x = x * 2;             // Updates local variable
+
+LET xs = [1, 2, 3];
+xs[0] = 10;            // [10, 2, 3]; the index must exist
+LET ages = ['bob': 30];
+ages['alice'] = 25;    // adds the key 'alice'
 ```
+
+The indices are evaluated first, then the value on the right.
 
 #### Call Statements
 
@@ -557,6 +616,8 @@ Output: `This command has been used 1 times!`
 - Strings: `'Hello'`, `'Line 1\nLine 2'`
 - Booleans: `true`, `false`
 - Lists: `[1, 2, 3]`, `['a', 'b']`, `[[1], [2]]`
+- Records: `Entry { name: 'Bob', score: 3 }` (see [Records](#records))
+- Maps: `['bob': 3, 'alice': 5]`, `[:]` (see [Maps](#maps))
 
 #### Operators
 
@@ -590,11 +651,14 @@ PRINT 'Hello' + ' ' + 'world';  // Hello world
 PRINT [1, 2] + [3, 4];          // [1, 2, 3, 4]
 ```
 
-**Subscript**: `string[index]` or `list[index]` (0-based)
+**Subscript**: `string[index]` or `list[index]` (0-based), `map[key]`
 ```
 PRINT 'Hello'[1];      // e
 PRINT [10, 20, 30][2]; // 30
+PRINT ['a': 1]['a'];   // 1
 ```
+
+**Field access**: `record.field`
 
 #### Conversion Operators
 
@@ -765,7 +829,14 @@ The quoted form only knows the flat names (`'chat.send'(...)` would call a scrip
 #### Type & Inspection
 
 - **`type(value)`** – Returns the type as a string (`'string'`, `'number'`, `'bool'`, `'list<type>'`)
-- **`length(value)`** – Returns the length of a string or list (a `number`)
+- **`length(value)`** – Returns the length of a string or list, or the number of keys of a map (a `number`)
+
+#### Map Functions
+
+- **`has(map, key)`** – Whether the map has the key (a `bool`)
+- **`get(map, key, default)`** – The value under the key, or `default` if the map doesn't have it
+- **`keys(map)`**, **`values(map)`** – The keys and the values as lists, in the order they were added
+- **`without(map, key)`** – A copy of the map without the key (the map itself doesn't change)
 
 #### String Functions
 
@@ -794,6 +865,7 @@ The quoted form only knows the flat names (`'chat.send'(...)` would call a scrip
 #### Utility Functions
 
 - **`random(min, max)`** – Random float between min and max
+- **`random_int(min, max)`** – Random whole number from min to max (both included)
 - **`timestamp()`** – Current Unix timestamp (seconds since epoch)
 - **`date(format)`** – Current UTC date/time (Python `strftime` format)
 - **`trigger()`** – The kind of trigger that started the run: `'command'`, `'reward'`, or `'event:'` and the
@@ -890,7 +962,7 @@ nothing.
 
 ```
 // An event script for follows
-LET card = overlay.show('alert', 'Thanks for the follow, ' + event_user() + '!');
+LET card = overlay.show('alert', 'Thanks for the follow, ' + event().user.name + '!');
 sound.play('chime');
 overlay.wait(card);   // the alert's 5 seconds; it leaves when the script ends
 ```
@@ -1031,23 +1103,17 @@ their line.
 bot was offline or restarted) is recorded as "Skipped (late)", since an alert for something that happened minutes ago
 would only confuse the stream. Events that were recorded before never run scripts again.
 
-These functions are only available in event scripts (scripts whose triggers are all Twitch events):
+This function is only available in event scripts (scripts whose triggers are all Twitch events):
 
-- **`event_type()`** – The kind of event: `'follow'`, `'subscribe'`, `'resub_message'`, `'gift_subs'`, `'cheer'`,
-  `'raid'`, `'hype_train_begin'`, `'hype_train_progress'`, `'hype_train_end'`, `'stream_online'` or
-  `'stream_offline'`
-- **`event_user()`**, **`event_user_login()`** – Display name and login of the viewer who caused the event (the
-  raiding broadcaster for raids); empty for anonymous gifts and cheers, hype trains and online/offline
-- **`event_field(name)`** – A field of the event (below). Every event has every field; fields that don't apply to its
-  kind are empty: `''`, `0` or `false`. It returns text, also when called bare: numbers as whole numbers (turn them into
-  numbers with `$`, e.g. `$event_field('months') >= 12`) and `true`/`false`. An unknown name fails (when saving, if
-  it's written as a literal).
+- **`event()`** – The event as a `TwitchEvent` record with the fields below, e.g. `event().kind`,
+  `event().user.name` or `event().bits`. Every event has every field; fields that don't apply to its kind are empty:
+  `''`, `0` or `false` (and the empty viewer, whose fields are all `''`). Numbers are `number`s and flags `bool`s.
 
 | Field | Kinds | Meaning |
 |---|---|---|
-| `kind` | all | The kind of event (as `'event_type'()`) |
+| `kind` | all | The kind of event: `'follow'`, `'subscribe'`, `'resub_message'`, `'gift_subs'`, `'cheer'`, `'raid'`, `'hype_train_begin'`, `'hype_train_progress'`, `'hype_train_end'`, `'stream_online'` or `'stream_offline'` |
 | `timestamp` | all | When Twitch sent the event (Unix timestamp) |
-| `user`, `user_login`, `user_id` | follows, subs, resubs, gift subs, cheers, raids | The viewer's display name, login and Twitch user ID |
+| `user` | follows, subs, resubs, gift subs, cheers, raids | The viewer who caused the event (the raiding broadcaster for raids), a `Viewer`; empty for anonymous gifts and cheers, hype trains and online/offline |
 | `is_anonymous` | gift subs, cheers | Whether the gift or cheer is anonymous |
 | `amount` | resubs, gift subs, cheers, raids | The main number: months, gifted subs, bits or raiders |
 | `tier` | subs, resubs, gift subs | 1, 2 or 3 (Prime subs are tier 1) |
@@ -1065,8 +1131,14 @@ These functions are only available in event scripts (scripts whose triggers are 
 | `ended_at`, `cooldown_ends_at` | hype train end | When it ended, and when the next one can start (Unix timestamps) |
 | `stream_type` | stream online | `'live'`, `'playlist'`, `'watch_party'`, `'premiere'` or `'rerun'` |
 
-These are interim functions: once the language has records, `event()` will return all of these fields as one record
-(`TwitchEvent`), with the same names.
+A **`Viewer`** record has the fields `key` (`'twitch:'` and the user ID; the same viewer always has the same key),
+`platform` (`'twitch'`), `id` (the Twitch user ID), `login`, `name` (the display name) and `level` (`'viewer'` for
+the viewers of events).
+
+The older forms still work, but are no longer offered in the block editor: **`event_type()`** (`event().kind`),
+**`event_user()`** and **`event_user_login()`** (`event().user.name` and `event().user.login`), and
+**`event_field(name)`**, which returns a field as text (numbers as whole numbers, flags as `true`/`false`; the user
+as the fields `user`, `user_login` and `user_id`).
 
 Event scripts can read texts out with **`'tts_say'`** (see [Reward Script Functions](#reward-script-functions)). The
 viewer's texts of resubs and cheers are viewer texts like a reward's text: `'tts_say'` checks every text against the
@@ -1074,13 +1146,12 @@ blocked terms of the **Text Moderation** page and returns `'blocked'` or `'uncer
 scripts can't ask a moderator (`'moderator_review'`), so a text that may contain a blocked term isn't read out.
 
 ```
-LET who = event_user();
-LET kind = event_type();
-LET thanks = kind == 'cheer' ? 'Thanks for the ' + event_field('bits') + ' bits, ' + who + '!'
+LET e = event();
+LET who = e.user.name;
+LET thanks = e.kind == 'cheer' ? 'Thanks for the ' + #e.bits + ' bits, ' + who + '!'
     : 'Thanks for the resub, ' + who + '!';
 chat.send(thanks);
-LET message = event_field('message');
-LET result = message == '' ? 'nothing' : tts.say(who + ' says: ' + message);
+LET result = e.message == '' ? 'nothing' : tts.say(who + ' says: ' + e.message);
 ```
 
 An event script with a `stream_offline` trigger can say goodbye on Discord (with a channel named `announcements` on

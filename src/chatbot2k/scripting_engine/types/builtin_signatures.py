@@ -19,14 +19,18 @@ from typing import Final
 from typing import Optional
 from typing import final
 
+from chatbot2k.scripting_engine.types.builtin_types import TWITCH_EVENT_TYPE
 from chatbot2k.scripting_engine.types.data_types import BoolType
 from chatbot2k.scripting_engine.types.data_types import DataType
 from chatbot2k.scripting_engine.types.data_types import ListType
+from chatbot2k.scripting_engine.types.data_types import MapType
 from chatbot2k.scripting_engine.types.data_types import NumberType
 from chatbot2k.scripting_engine.types.data_types import StringType
 
 # Whether a function takes arguments of these types.
 type _ArgumentCheck = Callable[[Sequence[DataType]], bool]
+# The result type of a generic function, from the types of its arguments (which it accepts).
+type _ResultOf = Callable[[Sequence[DataType]], DataType]
 
 _NUMBER: Final = NumberType()
 _STRING: Final = StringType()
@@ -45,6 +49,12 @@ class BuiltinSignature:
     # `None`: the function returns nothing.
     result: Optional[DataType]
     accepts: _ArgumentCheck
+    # For generic functions (`get(map, key, default)`): the result type from the argument types, instead of `result`.
+    result_of: Optional[_ResultOf] = None
+
+    def result_for(self, argument_types: Sequence[DataType]) -> Optional[DataType]:
+        """The result type of a call with arguments of these types (that the function accepts)."""
+        return self.result if self.result_of is None else self.result_of(argument_types)
 
 
 def _fixed(*types: DataType, optional: int = 0) -> _ArgumentCheck:
@@ -62,8 +72,35 @@ def _any_one(arguments: Sequence[DataType]) -> bool:
     return len(arguments) == 1
 
 
-def _string_or_list(arguments: Sequence[DataType]) -> bool:
-    return len(arguments) == 1 and isinstance(arguments[0], StringType | ListType)
+def _string_list_or_map(arguments: Sequence[DataType]) -> bool:
+    return len(arguments) == 1 and isinstance(arguments[0], StringType | ListType | MapType)
+
+
+def _map_and_key(arguments: Sequence[DataType]) -> bool:
+    match arguments:
+        case [MapType(key_type=key_type), key]:
+            return key == key_type
+        case _:
+            return False
+
+
+def _map_key_and_default(arguments: Sequence[DataType]) -> bool:
+    match arguments:
+        case [MapType(key_type=key_type, value_type=value_type), key, default]:
+            return key == key_type and default == value_type
+        case _:
+            return False
+
+
+def _one_map(arguments: Sequence[DataType]) -> bool:
+    return len(arguments) == 1 and isinstance(arguments[0], MapType)
+
+
+def _map_argument(arguments: Sequence[DataType]) -> MapType:
+    map_type: Final = arguments[0]
+    if not isinstance(map_type, MapType):
+        raise AssertionError("The argument check accepts only maps here.")
+    return map_type
 
 
 def _contains(arguments: Sequence[DataType]) -> bool:
@@ -83,15 +120,22 @@ def _numbers_or_list_of_numbers(arguments: Sequence[DataType]) -> bool:
 
 
 def _signature(
-    name: str, parameters: str, result: Optional[DataType], accepts: Optional[_ArgumentCheck] = None
+    name: str,
+    parameters: str,
+    result: Optional[DataType],
+    accepts: Optional[_ArgumentCheck] = None,
+    *,
+    result_of: Optional[_ResultOf] = None,
 ) -> BuiltinSignature:
-    return BuiltinSignature(name=name, parameters=parameters, result=result, accepts=accepts or _fixed())
+    return BuiltinSignature(
+        name=name, parameters=parameters, result=result, accepts=accepts or _fixed(), result_of=result_of
+    )
 
 
 _SIGNATURES: Final = [
     # Core functions.
     _signature("type", "(value)", _STRING, _any_one),
-    _signature("length", "(value: string | list)", _NUMBER, _string_or_list),
+    _signature("length", "(value: string | list | map)", _NUMBER, _string_list_or_map),
     _signature("upper", "(text: string)", _STRING, _fixed(_STRING)),
     _signature("lower", "(text: string)", _STRING, _fixed(_STRING)),
     _signature("trim", "(text: string)", _STRING, _fixed(_STRING)),
@@ -114,10 +158,37 @@ _SIGNATURES: Final = [
     _signature("min", "(numbers: number, ...) or (numbers: list<number>)", _NUMBER, _numbers_or_list_of_numbers),
     _signature("max", "(numbers: number, ...) or (numbers: list<number>)", _NUMBER, _numbers_or_list_of_numbers),
     _signature("random", "(min: number, max: number)", _NUMBER, _fixed(_NUMBER, _NUMBER)),
+    _signature("random_int", "(min: number, max: number)", _NUMBER, _fixed(_NUMBER, _NUMBER)),
     _signature("timestamp", "()", _NUMBER),
     _signature("date", "(format: string)", _STRING, _fixed(_STRING)),
     _signature("trigger", "()", _STRING),
     _signature("read_file", "(path: string)", _STRING, _fixed(_STRING)),
+    # Maps (#332).
+    _signature("has", "(map: map<K, V>, key: K)", _BOOL, _map_and_key),
+    _signature(
+        "get",
+        "(map: map<K, V>, key: K, default: V)",
+        None,
+        _map_key_and_default,
+        result_of=lambda arguments: _map_argument(arguments).value_type,
+    ),
+    _signature(
+        "keys",
+        "(map: map<K, V>)",
+        None,
+        _one_map,
+        result_of=lambda arguments: ListType(of_type=_map_argument(arguments).key_type),
+    ),
+    _signature(
+        "values",
+        "(map: map<K, V>)",
+        None,
+        _one_map,
+        result_of=lambda arguments: ListType(of_type=_map_argument(arguments).value_type),
+    ),
+    _signature("without", "(map: map<K, V>, key: K)", None, _map_and_key, result_of=lambda arguments: arguments[0]),
+    # The event of an event script as one record (#332).
+    _signature("event", "()", TWITCH_EVENT_TYPE),
     # Flat names of namespaced functions (`NAMESPACED_BUILTINS`).
     _signature("chat_send", "(text: string)", None, _fixed(_STRING)),
     _signature("discord_send", "(channel: string, text: string)", _STRING, _fixed(_STRING, _STRING)),
@@ -199,7 +270,7 @@ BUILTIN_NAMESPACES: Final = frozenset(
 # visual script editor (#436). The README's section "Built-in Functions" has the details.
 BUILTIN_DESCRIPTIONS: Final[dict[str, str]] = {
     "type": "The type of the value as text: 'string', 'number', 'bool' or 'list<type>'.",
-    "length": "The length of a text or a list.",
+    "length": "The length of a text, a list or a map (its number of entries).",
     "upper": "The text in uppercase.",
     "lower": "The text in lowercase.",
     "trim": "The text without leading and trailing whitespace.",
@@ -217,10 +288,17 @@ BUILTIN_DESCRIPTIONS: Final[dict[str, str]] = {
     "min": "The smallest of the numbers (or of a list of numbers).",
     "max": "The largest of the numbers (or of a list of numbers).",
     "random": "A random number between min and max.",
+    "random_int": "A random whole number from min to max (both included).",
     "timestamp": "The current Unix timestamp (seconds since 1970).",
     "date": "The current UTC date and time, formatted with a strftime format, e.g. '%H:%M'.",
     "trigger": "What started the run: 'command', 'reward', or 'event:' and the event's kind.",
     "read_file": "The content of a text file of the bot.",
+    "has": "Whether the map has an entry with the key.",
+    "get": "The value of the map's entry with the key, or the default if there is none.",
+    "keys": "The keys of the map, in the order they were added.",
+    "values": "The values of the map, in the order of their keys.",
+    "without": "A copy of the map without the entry with the key.",
+    "event": "The event the script runs for, as a TwitchEvent record (e.g. event().kind, event().user.name).",
     "chat_send": "Sends a chat message right away (before the script's output).",
     "discord_send": "Posts a message to a Discord channel right away.",
     "tts_say": "Reads the text out on the overlay (in the language, or the detected one) and waits until it is done.",
@@ -236,10 +314,10 @@ BUILTIN_DESCRIPTIONS: Final[dict[str, str]] = {
     "redeem_cost": "The cost of the reward in channel points.",
     "redeem_fulfill": "Marks the redemption as fulfilled.",
     "redeem_refund": "Refunds the channel points, with a reason.",
-    "event_type": "The kind of event, e.g. 'follow', 'cheer' or 'raid'.",
-    "event_user": "The display name of the viewer who caused the event.",
-    "event_user_login": "The login of the viewer who caused the event.",
-    "event_field": "A field of the event, e.g. 'bits', 'months' or 'viewers' (as text).",
+    "event_type": "The kind of event, e.g. 'follow', 'cheer' or 'raid' (older form of event().kind).",
+    "event_user": "The display name of the viewer who caused the event (older form of event().user.name).",
+    "event_user_login": "The login of the viewer who caused the event (older form of event().user.login).",
+    "event_field": "A field of the event, e.g. 'bits', 'months' or 'viewers' (as text; older form of event()).",
     "overlay_show": "Shows an element of a template on the overlay; returns its handle.",
     "overlay_hide": "Lets the element leave; whether it was still shown.",
     "overlay_wait": "Waits until the element has been shown for a while; whether it is still shown.",

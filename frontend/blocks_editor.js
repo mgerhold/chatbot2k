@@ -248,6 +248,7 @@ const DEFINING_FIELDS = {
     cb_let: ["NAME"],
     cb_let_typed: ["NAME"],
     cb_store: ["NAME"],
+    cb_store_typed: ["NAME"],
     cb_comprehension: ["NAME"],
     cb_fold: ["ACC", "NAME"],
     cb_sort: ["A", "B"],
@@ -356,21 +357,40 @@ const itemsMixin = {
         this.setItemCount_(Math.max(this.spec_().min, Number(state?.itemCount) || 0));
     },
     setItemCount_(count) {
-        const { prefix, min, labels, check, shadow } = this.spec_();
+        const { prefix, min, labels, check, shadow, keyField, keyInput } = this.spec_();
         // Inputs that go away leave their blocks on the workspace (unplugged), so nothing is lost.
         while (this.itemCount_ > Math.max(count, min)) {
-            const name = `${prefix}${this.itemCount_ - 1}`;
-            // An empty value (a shadow block) goes with its input.
-            const target = this.getInput(name)?.connection?.targetBlock();
-            if (target && !target.isShadow()) {
-                target.unplug();
+            const index = this.itemCount_ - 1;
+            for (const name of [`${prefix}${index}`, ...(keyInput ? [`${keyInput}${index}`] : [])]) {
+                // An empty value (a shadow block) goes with its input.
+                const target = this.getInput(name)?.connection?.targetBlock();
+                if (target && !target.isShadow()) {
+                    target.unplug();
+                }
+                this.removeInput(name);
             }
-            this.removeInput(name);
             this.itemCount_ -= 1;
         }
         while (this.itemCount_ < count) {
             const index = this.itemCount_;
-            const input = this.appendValueInput(`${prefix}${index}`).appendField(index === 0 ? labels[0] : labels[1]);
+            const label = index === 0 ? labels[0] : labels[1];
+            const names = [];
+            if (keyInput) {
+                // A map's entry: the key, then the value (`[ □ : □ , □ : □ ]`).
+                this.appendValueInput(`${keyInput}${index}`).appendField(label);
+                names.push(`${keyInput}${index}`);
+            }
+            const input = this.appendValueInput(`${prefix}${index}`);
+            if (keyInput) {
+                input.appendField(":");
+            } else if (keyField) {
+                // A record's field: its name, then the value (`Entry { name: □ , score: □ }`).
+                input.appendField(label).appendField(new Blockly.FieldTextInput("name"), `${keyField}${index}`);
+                input.appendField(":");
+            } else {
+                input.appendField(label);
+            }
+            names.push(`${prefix}${index}`);
             if (check) {
                 input.setCheck(check);
             }
@@ -381,7 +401,9 @@ const itemsMixin = {
             // Before the closing parenthesis of a function (`min( numbers □ , □ )`) and before the ⊕/⊖ buttons.
             for (const next of [FUNCTION_END_INPUT, ITEM_BUTTONS_INPUT]) {
                 if (this.getInput(next)) {
-                    this.moveInputBefore(`${prefix}${index}`, next);
+                    for (const name of names) {
+                        this.moveInputBefore(name, next);
+                    }
                     break;
                 }
             }

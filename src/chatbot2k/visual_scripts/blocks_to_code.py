@@ -76,14 +76,33 @@ _UNARY_OPERATORS: Final = {
     "cb_evaluate": "!",
 }
 _PERMISSIONS: Final = frozenset({"viewer", "moderator", "broadcaster"})
-_TYPE: Final = re.compile(r"(list<)*(string|number|bool)(>)*")
 _NAME: Final = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+# A type name, also of a library (`Entry`, `alerts.Entry`).
+_TYPE_NAME: Final = re.compile(r"([A-Za-z][A-Za-z0-9_]*\.)?[A-Z][A-Za-z0-9_]*")
+# The tokens of a type: `string`, `list<…>`, `map<…, …>`, `Entry`, `alerts.Entry`.
+_TYPE_TOKENS: Final = frozenset(
+    {
+        TokenType.STRING,
+        TokenType.NUMBER,
+        TokenType.BOOL,
+        TokenType.LIST,
+        TokenType.IDENTIFIER,
+        TokenType.LESS_THAN,
+        TokenType.GREATER_THAN,
+        TokenType.COMMA,
+        TokenType.DOT,
+        TokenType.END_OF_INPUT,
+    }
+)
 _STATEMENT_TYPES: Final = frozenset(
     {
         "cb_permission",
         "cb_store",
         "cb_params",
         "cb_let_typed",
+        "cb_type",
+        "cb_store_typed",
+        "cb_assign_place",
         "cb_let",
         "cb_assign",
         "cb_print",
@@ -123,6 +142,9 @@ _VALUE_TYPES: Final = frozenset(
         "cb_split",
         "cb_join",
         "cb_sort",
+        "cb_record",
+        "cb_field",
+        "cb_map",
     }
 )
 # The calls of other scripts are adaptive like the functions with a result (#474): a value, or a statement when their
@@ -228,6 +250,23 @@ def _item_count(block: _Object) -> int:
     return count if isinstance(count, int) and 0 <= count <= 1000 else 0
 
 
+def _type_text(text: str) -> Optional[str]:
+    """The type written in a field, normalised (`map<string, number>`); `None` if it isn't a type."""
+    compact: Final = re.sub(r"\s+", "", text)
+    try:
+        tokens: Final = Lexer(compact).tokenize()
+    except LexerError:
+        return None
+    if not compact or any(token.type not in _TYPE_TOKENS for token in tokens):
+        return None
+    depth = 0
+    for token in tokens:
+        depth += {TokenType.LESS_THAN: 1, TokenType.GREATER_THAN: -1}.get(token.type, 0)
+        if depth < 0:
+            return None
+    return compact.replace(",", ", ") if depth == 0 else None
+
+
 def raw_expression_precedence(code: str) -> int:
     """How tightly raw code binds as an operand: `LOWEST` if it has an operator outside of brackets (or doesn't lex),
     so it gets brackets; `UNARY` for a unary operation; otherwise it is a call, a subscript, a literal or a name."""
@@ -294,10 +333,15 @@ class _Writer:
                 names = [self._checked_name(name.strip()) for name in _text_field(block, "NAMES").split(",")]
                 self._line(indent, f"PARAMS {', '.join(names)};")
             case "cb_let_typed":
-                type_text = _text_field(block, "TYPE").replace(" ", "")
-                if not _TYPE.fullmatch(type_text) or type_text.count("<") != type_text.count(">"):
-                    self._problem(f"'{type_text}' isn't a type: use string, number, bool or list<…>.")
+                type_text = self._type(block)
                 self._line(indent, f"LET {self._name(block)}: {type_text} = {self._value(block, 'VALUE')};")
+            case "cb_store_typed":
+                type_text = self._type(block)
+                self._line(indent, f"STORE {self._name(block)}: {type_text} = {self._value(block, 'VALUE')};")
+            case "cb_type":
+                self._line(indent, f"TYPE {self._type_name(block, 'NAME')} = {{{self._type_fields(block)}}};")
+            case "cb_assign_place":
+                self._line(indent, f"{self._value(block, 'TARGET')} = {self._value(block, 'VALUE')};")
             case "cb_call_script":
                 # In a stack, an adaptive block is a statement (the editor says so in its extra state too).
                 self._line(indent, f"{self._script_call(block)};")
@@ -326,6 +370,33 @@ class _Writer:
                 self._line(indent, f"{self._call(block)};")
             case _:
                 self._problem(f"Unknown block '{block_type}' was left out.")
+
+    def _type(self, block: _Object) -> str:
+        written: Final = _text_field(block, "TYPE")
+        type_text: Final = _type_text(written)
+        if type_text is None:
+            self._problem(f"'{written}' isn't a type: use string, number, bool, list<…>, map<…, …> or a type's name.")
+            return written
+        return type_text
+
+    def _type_name(self, block: _Object, field_name: str) -> str:
+        name: Final = _text_field(block, field_name).strip()
+        if not _TYPE_NAME.fullmatch(name):
+            self._problem(f"'{name}' isn't a type's name: it starts with an uppercase letter.")
+        return name
+
+    def _type_fields(self, block: _Object) -> str:
+        """The fields of a `type` block (`user: string, amount: number`), normalised."""
+        written: Final = _text_field(block, "FIELDS")
+        fields: Final[list[str]] = []
+        for piece in re.split(r",(?![^<]*>)", written):
+            name, colon, type_text = piece.partition(":")
+            normalised = _type_text(type_text)
+            if not colon or not _NAME.fullmatch(name.strip()) or normalised is None:
+                self._problem(f"'{written}' aren't fields: write them like 'user: string, amount: number'.")
+                return written
+            fields.append(f"{name.strip()}: {normalised}")
+        return ", ".join(fields)
 
     def _raw_statement(self, code: str, indent: int) -> None:
         """Raw code exactly as written; only the first line gets the indentation of the place it is in."""
@@ -436,6 +507,26 @@ class _Writer:
                 return f"sort({self._value(block, 'LIST')}; {names} yeet {compare})", ATOM
             case "cb_call_script":
                 return self._script_call(block), ATOM
+            case "cb_field":
+                value = self._operand(block, "VALUE", lambda inner: inner < POSTFIX)
+                return f"{value}.{self._name(block, 'FIELD')}", POSTFIX
+            case "cb_record":
+                fields = [
+                    f"{self._name(block, f'FIELD{index}')}: {self._value(block, f'ITEM{index}')}"
+                    for index in range(_item_count(block))
+                ]
+                return f"{self._type_name(block, 'TYPE')} {{{', '.join(fields)}}}", ATOM
+            case "cb_map":
+                count = _item_count(block)
+                if count == 0:
+                    return "[:]", ATOM
+                # A key with a ternary needs brackets (its `:` would end the key).
+                entries = [
+                    f"{self._operand(block, f'KEY{index}', lambda inner: inner <= TERNARY)}: "
+                    + self._value(block, f"ITEM{index}")
+                    for index in range(count)
+                ]
+                return f"[{', '.join(entries)}]", ATOM
             case "cb_raw_expression":
                 code = _text_field(block, "CODE").strip()
                 if not code:

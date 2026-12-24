@@ -56,11 +56,13 @@ class FunctionBlock:
     category: str
     # Takes any number of arguments of the last parameter's type (`min(1, 2, 3)`): the block's inputs grow (`ITEMS`).
     variadic: bool = False
+    # The result's type depends on the arguments (`get(map, key, default)`, #332): `result` is `None` then.
+    generic_result: bool = False
 
     @property
     def adaptive(self) -> bool:
         """Whether the block is a value or a statement, depending on where it is (only with a result)."""
-        return self.result is not None
+        return self.result is not None or self.generic_result
 
     @property
     def block_type(self) -> str:
@@ -79,6 +81,8 @@ COMPARISON_OPERATORS: Final = {"==": "EQ", "!=": "NEQ", "<": "LT", "<=": "LTE", 
 LOGIC_OPERATORS: Final = {"and": "AND", "or": "OR"}
 
 _FLAT_CATEGORIES: Final = {
+    "event": "Event",
+    **dict.fromkeys(["has", "get", "keys", "values", "without"], "Maps"),
     "event_type": "Event",
     "event_user": "Event",
     "event_user_login": "Event",
@@ -107,8 +111,12 @@ _CATEGORY_STYLES: Final = {
     "Text checks": "function_blocks",
     "Redeem": "event_blocks",
     "Lanes": "function_blocks",
+    "Maps": "list_blocks",
     UTILITIES: "function_blocks",
 }
+# The interim event functions of #340, replaced by `event()` (#332): code that calls them still opens as blocks, but the
+# toolbox doesn't offer them anymore.
+_NOT_IN_TOOLBOX: Final = frozenset({"event_type", "event_user", "event_user_login", "event_field"})
 
 
 # The README, for the "Help" entry of the blocks' context menus.
@@ -120,7 +128,8 @@ _FUNCTION_SECTIONS: Final = {
         ["upper", "lower", "trim", "replace", "substring", "contains", "starts_with", "ends_with"], "String Functions"
     ),
     **dict.fromkeys(["abs", "round", "floor", "ceil", "sqrt", "pow", "min", "max"], "Math Functions"),
-    **dict.fromkeys(["random", "timestamp", "date", "trigger"], "Utility Functions"),
+    **dict.fromkeys(["random", "random_int", "timestamp", "date", "trigger"], "Utility Functions"),
+    **dict.fromkeys(["has", "get", "keys", "values", "without"], "Maps"),
     "lane_busy": "Lane Functions",
     **dict.fromkeys(["chat_send", "discord_send"], "Chat Functions"),
     **dict.fromkeys(
@@ -143,7 +152,7 @@ _FUNCTION_SECTIONS: Final = {
         ],
         "Reward Script Functions",
     ),
-    **dict.fromkeys(["event_type", "event_user", "event_user_login", "event_field"], "Event Script Functions"),
+    **dict.fromkeys(["event", "event_type", "event_user", "event_user_login", "event_field"], "Event Script Functions"),
 }
 
 
@@ -171,7 +180,8 @@ def _parameters(signature: BuiltinSignature) -> tuple[FunctionParameter, ...]:
     inner: Final = signature.parameters.split(")", 1)[0].removeprefix("(")
     has_alternatives: Final = ") or (" in signature.parameters
     parameters: Final[list[FunctionParameter]] = []
-    for piece in inner.split(","):
+    # The commas between the parameters, not those inside of types (`map<K, V>`).
+    for piece in re.split(r",(?![^<]*>)", inner):
         text = piece.strip()
         if not text or text == "...":
             continue
@@ -202,6 +212,7 @@ def _function_blocks() -> dict[str, FunctionBlock]:
             result=signature.result,
             category=category,
             variadic="..." in signature.parameters.split(")", 1)[0],
+            generic_result=signature.result_of is not None,
         )
     return blocks
 
@@ -311,6 +322,10 @@ def item_blocks() -> dict[str, Json]:
             "shadow": {"type": "cb_text", "fields": {"TEXT": ""}},
         },
         "cb_call_script": {"prefix": "ARG", "min": 0, "labels": ["with", ","], "noun": "argument"},
+        # Record literals: a field name before each value (#332).
+        "cb_record": {"prefix": "ITEM", "min": 0, "labels": ["", ","], "noun": "field", "keyField": "FIELD"},
+        # Map literals: a key before each value (#332).
+        "cb_map": {"prefix": "ITEM", "min": 0, "labels": ["", ","], "noun": "entry", "keyInput": "KEY"},
     }
     for function in FUNCTION_BLOCKS.values():
         if function.variadic:
@@ -330,8 +345,9 @@ _ADAPTIVE_NOTE: Final = "In a stack it is a statement (with ;): the result is di
 def _function_tooltip(function: FunctionBlock, signature: BuiltinSignature) -> str:
     """The signature with the types, e.g. "tts.say(text: string, language: string = detected) → string", and the
     description."""
+    result: Final = "the type of its values" if function.generic_result else _type_name(function.result)
     lines: Final = [
-        f"{function.written_name}{signature.parameters} → {_type_name(function.result)}",
+        f"{function.written_name}{signature.parameters} → {result}",
         BUILTIN_DESCRIPTIONS.get(function.function_name, ""),
     ]
     if function.adaptive:
@@ -675,10 +691,11 @@ _LANGUAGE_BLOCKS: Final[list[dict[str, Json]]] = [
             "message0": "%1 [ %2 ]",
             "args0": [
                 {"type": "input_value", "name": "VALUE"},
-                {"type": "input_value", "name": "INDEX", "check": "Number"},
+                {"type": "input_value", "name": "INDEX", "check": ["Number", "String"]},
             ],
             "style": "list_blocks",
-            "tooltip": "The item at the index (from 0) of a list, or the character of a text.",
+            "tooltip": "The item at the index (from 0) of a list, the character of a text, or the value of a "
+            + "map's key.",
         }
     ),
     _value(
@@ -766,6 +783,81 @@ _LANGUAGE_BLOCKS: Final[list[dict[str, Json]]] = [
         "tooltip": "The list, sorted. Without a comparison, numbers go from small to large; with one, a comes "
         + "before b when it is true.",
     },
+    _statement(
+        {
+            "type": "cb_type",
+            "message0": "type %1 = { %2 }",
+            "args0": [
+                {"type": "field_input", "name": "NAME", "text": "Entry"},
+                {"type": "field_input", "name": "FIELDS", "text": "name: string, amount: number"},
+            ],
+            "style": "variable_blocks",
+            "tooltip": "TYPE: a record type with named fields, e.g. user: string, amount: number (at the top, before "
+            + "the stores). Its name starts with an uppercase letter.",
+        }
+    ),
+    _statement(
+        {
+            "type": "cb_store_typed",
+            "message0": "store %1 : %2 = %3",
+            "args0": [
+                _NAME_FIELD,
+                {"type": "field_input", "name": "TYPE", "text": "map<string, number>"},
+                {"type": "input_value", "name": "VALUE"},
+            ],
+            "inputsInline": True,
+            "style": "variable_blocks",
+            "tooltip": "STORE with a type, e.g. for an empty list or map: list<Entry>, map<string, number>, …",
+        }
+    ),
+    _statement(
+        {
+            "type": "cb_assign_place",
+            "message0": "set %1 = %2",
+            "args0": [{"type": "input_value", "name": "TARGET"}, {"type": "input_value", "name": "VALUE"}],
+            "inputsInline": True,
+            "style": "variable_blocks",
+            "tooltip": "Assigns a new value to a field of a record (e.field), an entry of a map (m[key], added if "
+            + "it's missing) or an item of a list (l[index]).",
+        }
+    ),
+    {
+        "type": "cb_record",
+        "message0": "%1 {",
+        "args0": [{"type": "field_input", "name": "TYPE", "text": "Entry"}],
+        "message1": "} %1",
+        "args1": [{"type": "input_dummy", "name": FUNCTION_END_INPUT}],
+        "inputsInline": True,
+        "output": None,
+        "mutator": "cb_items",
+        "style": "variable_blocks",
+        "tooltip": "A record of a type declared with 'type': a value for every field. More or fewer fields: context "
+        + "menu.",
+    },
+    _value(
+        {
+            "type": "cb_field",
+            "message0": "%1 . %2",
+            "args0": [
+                {"type": "input_value", "name": "VALUE"},
+                {"type": "field_input", "name": "FIELD", "text": "name"},
+            ],
+            "style": "variable_blocks",
+            "tooltip": "A field of a record, e.g. event() . user, then . name.",
+        }
+    ),
+    {
+        "type": "cb_map",
+        "message0": "[",
+        "message1": "] %1",
+        "args1": [{"type": "input_dummy", "name": FUNCTION_END_INPUT}],
+        "inputsInline": True,
+        "output": None,
+        "mutator": "cb_items",
+        "style": "list_blocks",
+        "tooltip": "A map: values by their keys (texts or numbers). Without entries it is the empty map [:], which "
+        + "needs a type (let or store with a type). More or fewer entries: context menu.",
+    },
     _value(
         {
             "type": "cb_call_script",
@@ -813,7 +905,7 @@ _FIXED_HELP: Final = {
     "cb_to_bool": ("Conversion Operators", "→ bool"),
     "cb_evaluate": ("Conversion Operators", "string → string"),
     "cb_list": ("Literals", "→ list<the type of the items>"),
-    "cb_subscript": ("Operators", "list<T>[number] → T, string[number] → string"),
+    "cb_subscript": ("Operators", "list<T>[number] → T, string[number] → string, map<K, V>[K] → V"),
     "cb_range": ("Ranges", "number ..= number → list<number>"),
     "cb_comprehension": ("List Comprehensions", "→ list<the type of the value>"),
     "cb_fold": ("Fold Expressions", "→ the type of the start value"),
@@ -821,6 +913,12 @@ _FIXED_HELP: Final = {
     "cb_join": ("Collection Operations", "list<string>, string → string"),
     "cb_sort": ("Collection Operations", "list<T> → list<T>; the comparison is a bool"),
     "cb_call_script": ("Call Statements", "→ string (the output of the script)"),
+    "cb_type": ("Records", None),
+    "cb_store_typed": ("STORE Declarations", "The start value must have the written type."),
+    "cb_assign_place": ("Assignments", "The value must have the type of the field, entry or item."),
+    "cb_record": ("Records", "→ the record type"),
+    "cb_field": ("Records", "→ the type of the field"),
+    "cb_map": ("Maps", "→ map<the type of the keys, the type of the values>"),
 }
 
 
@@ -920,9 +1018,23 @@ def toolbox(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
                 _block(
                     "cb_let_typed", inputs={"VALUE": {"block": {"type": "cb_list", "extraState": {"itemCount": 0}}}}
                 ),
+                _block("cb_assign_place"),
                 _block("cb_store"),
+                _block(
+                    "cb_store_typed", inputs={"VALUE": {"block": {"type": "cb_map", "extraState": {"itemCount": 0}}}}
+                ),
                 _block("cb_params"),
                 _block("cb_permission"),
+            ],
+        },
+        {
+            "kind": "category",
+            "name": "Records",
+            "categorystyle": "variable_category",
+            "contents": [
+                _block("cb_type"),
+                _block("cb_record", extraState={"itemCount": 2}, fields={"FIELD0": "name", "FIELD1": "amount"}),
+                _block("cb_field"),
             ],
         },
         {
@@ -971,16 +1083,49 @@ def toolbox(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
                 _block("cb_sort"),
             ],
         },
+        {
+            "kind": "category",
+            "name": "Maps",
+            "categorystyle": "list_category",
+            "contents": [
+                _block(
+                    "cb_map",
+                    extraState={"itemCount": 1},
+                    inputs={
+                        "KEY0": {"shadow": {"type": "cb_text", "fields": {"TEXT": "key"}}},
+                        "ITEM0": {"shadow": {"type": "cb_number", "fields": {"NUM": 0}}},
+                    },
+                ),
+                _block("cb_map", extraState={"itemCount": 0}),
+            ],
+        },
     ]
     for category, style in _CATEGORY_STYLES.items():
         contents: list[Json] = []
         for function in FUNCTION_BLOCKS.values():
             if function.category != category or not _is_allowed(function, trigger):
                 continue
+            if function.function_name in _NOT_IN_TOOLBOX:
+                continue
             contents.append(_toolbox_function(function))
+            if function.function_name == "event":
+                # A field of the event, e.g. `event().user` (#332).
+                contents.append(
+                    _block(
+                        "cb_field", fields={"FIELD": "kind"}, inputs={"VALUE": {"block": {"type": function.block_type}}}
+                    )
+                )
         if category == UTILITIES:
             contents.append(_block("cb_call_script", extraState={STATEMENT_STATE: True, "itemCount": 0}))
         if not contents:
+            continue
+        fixed = next(
+            (item for item in categories if isinstance(item, dict) and item.get("name") == category),
+            None,
+        )
+        if fixed is not None and isinstance(fixed_contents := fixed.get("contents"), list):
+            # The functions of a topic that has fixed blocks too (e.g. "Maps") join them.
+            fixed_contents.extend(contents)
             continue
         categories.append(
             {

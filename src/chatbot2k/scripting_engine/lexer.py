@@ -18,6 +18,7 @@ _BUILTIN_KEYWORDS = {
     "WHILE": TokenType.WHILE,
     "BREAK": TokenType.BREAK,
     "CONTINUE": TokenType.CONTINUE,
+    "TYPE": TokenType.TYPE,
     "true": TokenType.BOOL_LITERAL,
     "false": TokenType.BOOL_LITERAL,
     "and": TokenType.AND,

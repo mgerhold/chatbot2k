@@ -45,6 +45,7 @@ class TokenType(Enum):
     WHILE = auto()
     BREAK = auto()
     CONTINUE = auto()
+    TYPE = auto()
 
     IDENTIFIER = auto()
     STRING_LITERAL = auto()

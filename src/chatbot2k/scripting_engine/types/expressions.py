@@ -24,15 +24,21 @@ from chatbot2k.scripting_engine.types.builtins import BUILTIN_FUNCTIONS
 from chatbot2k.scripting_engine.types.data_types import BoolType
 from chatbot2k.scripting_engine.types.data_types import DataType
 from chatbot2k.scripting_engine.types.data_types import ListType
+from chatbot2k.scripting_engine.types.data_types import MapType
 from chatbot2k.scripting_engine.types.data_types import NumberType
+from chatbot2k.scripting_engine.types.data_types import RecordType
 from chatbot2k.scripting_engine.types.data_types import StringType
 from chatbot2k.scripting_engine.types.execution_context import ExecutionContext
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
+from chatbot2k.scripting_engine.types.typed_builtins import TYPED_BUILTINS
 from chatbot2k.scripting_engine.types.value import BoolValue
 from chatbot2k.scripting_engine.types.value import ListValue
+from chatbot2k.scripting_engine.types.value import MapValue
 from chatbot2k.scripting_engine.types.value import NumberValue
+from chatbot2k.scripting_engine.types.value import RecordValue
 from chatbot2k.scripting_engine.types.value import StringValue
 from chatbot2k.scripting_engine.types.value import Value
+from chatbot2k.scripting_engine.types.value import values_equal
 
 
 @final
@@ -57,6 +63,10 @@ class ExpressionType(StrEnum):
     SPLIT_OPERATION = "split_operation"
     JOIN_OPERATION = "join_operation"
     SORT_OPERATION = "sort_operation"
+    RECORD_LITERAL = "record_literal"
+    FIELD_ACCESS = "field_access"
+    MAP_LITERAL = "map_literal"
+    EMPTY_MAP_LITERAL = "empty_map_literal"
 
 
 class BaseExpression(BaseModel, ABC):
@@ -293,7 +303,8 @@ class UnaryOperationExpression(BaseExpression):
                 return BoolType()
             case (UnaryOperator.TO_NUMBER, BoolType() | NumberType() | StringType()):
                 return NumberType()
-            case (UnaryOperator.TO_STRING, BoolType() | NumberType() | StringType()):
+            case (UnaryOperator.TO_STRING, _):
+                # Every type has a text (#332): lists, records and maps as `PRINT` shows them.
                 return StringType()
             case (UnaryOperator.TO_BOOL, BoolType() | NumberType() | StringType()):
                 return BoolType()
@@ -380,6 +391,8 @@ class UnaryOperationExpression(BaseExpression):
                 return StringValue(value=str(int(v)) if v.is_integer() else str(v))
             case (UnaryOperator.TO_STRING, StringValue(value=v)):
                 return StringValue(value=v)
+            case (UnaryOperator.TO_STRING, ListValue() | RecordValue() | MapValue()):
+                return StringValue(value=operand_value.to_string())
             case (UnaryOperator.TO_BOOL, BoolValue(value=v)):
                 return BoolValue(value=v)
             case (UnaryOperator.TO_BOOL, NumberValue(value=v)):
@@ -452,6 +465,9 @@ class BinaryOperationExpression(BaseExpression):
             ):
                 return BoolType()
             case (BoolType(), BinaryOperator.AND, BoolType()) | (BoolType(), BinaryOperator.OR, BoolType()):
+                return BoolType()
+            case (left_type, BinaryOperator.EQUALS | BinaryOperator.NOT_EQUALS, right_type) if left_type == right_type:
+                # Lists, records and maps compare deeply (#332).
                 return BoolType()
             case (
                 (NumberType(), BinaryOperator.ADD, NumberType())
@@ -544,6 +560,11 @@ class BinaryOperationExpression(BaseExpression):
                 | (StringValue(value=l), BinaryOperator.EQUALS, StringValue(value=r))
             ):
                 return BoolValue(value=l == r)
+            case (ListValue() | RecordValue() | MapValue(), BinaryOperator.EQUALS | BinaryOperator.NOT_EQUALS, _):
+                equal = left_value.get_data_type() == right_value.get_data_type() and values_equal(
+                    left_value, right_value
+                )
+                return BoolValue(value=equal if self.operator == BinaryOperator.EQUALS else not equal)
             case (
                 (BoolValue(value=l), BinaryOperator.NOT_EQUALS, BoolValue(value=r))
                 | (NumberValue(value=l), BinaryOperator.NOT_EQUALS, NumberValue(value=r))
@@ -744,6 +765,9 @@ class BuiltinCallExpression(BaseExpression):
         self,
         context: ExecutionContext,
     ) -> Value:
+        typed_builtin: Final = TYPED_BUILTINS.get(self.function_name)
+        if typed_builtin is not None:
+            return await typed_builtin(list(self.arguments), context)
         builtin_function: Final = BUILTIN_FUNCTIONS.get(self.function_name)
         if builtin_function is None:
             msg: Final = f"Unknown built-in function '{self.written_name}'."
@@ -757,8 +781,8 @@ class BuiltinCallExpression(BaseExpression):
                 return NumberValue(value=float(result))
             case BoolType():
                 return BoolValue(value=result == "true")
-            case ListType():
-                raise AssertionError("No built-in function returns a list.")
+            case ListType() | RecordType() | MapType():
+                raise AssertionError("Only typed built-in functions return lists, records or maps.")
 
 
 @final
@@ -772,7 +796,8 @@ class ListOfEmptyListsLiteralExpression(BaseExpression):
 
     model_config = ConfigDict(frozen=True)
     expression_type: Literal[ExpressionType.LIST_OF_EMPTY_LISTS_LITERAL] = ExpressionType.LIST_OF_EMPTY_LISTS_LITERAL
-    nested_empty_lists: list["ListOfEmptyListsLiteralExpression"]  # Empty if this is an empty list literal by itself.
+    # Empty if this is an empty list literal by itself. May hold empty maps (`[[:]]`), which also need a type.
+    nested_empty_lists: list["ListOfEmptyListsLiteralExpression | EmptyMapLiteralExpression"]
 
     @override
     def get_data_type(self) -> DataType:
@@ -848,6 +873,14 @@ class SubscriptOperationExpression(BaseExpression):
                     msg = f"List index {int_index} out of range for list of length {len(elements)}"
                     raise ExecutionError(msg)
                 return elements[int_index]
+            case (MapValue(), _):
+                value = operand_value.get(index_value)
+                if value is None:
+                    msg = (
+                        f"The map has no key {_key_text(index_value)}. Use has() or get() for keys that may be missing."
+                    )
+                    raise ExecutionError(msg)
+                return value
             case _, _:
                 msg = (
                     f"Subscript operation not supported for operand type '{operand_value.get_data_type()}' "
@@ -1210,6 +1243,106 @@ class SortExpression(BaseExpression):
         return ListValue(elements=sorted_elements, element_type=list_value.element_type)
 
 
+def _key_text(key: Value) -> str:
+    return f"'{key.to_string()}'" if isinstance(key, StringValue) else key.to_string()
+
+
+@final
+class RecordLiteralExpression(BaseExpression):
+    """`Entry {user: 'x', amount: 1}` (#332): a value for every field of the type, in the order of the type's fields."""
+
+    model_config = ConfigDict(frozen=True)
+
+    expression_type: Literal[ExpressionType.RECORD_LITERAL] = ExpressionType.RECORD_LITERAL
+    record_type: RecordType
+    fields: "dict[str, Expression]"
+
+    @override
+    def get_data_type(self) -> DataType:
+        return self.record_type
+
+    @override
+    async def evaluate(self, context: ExecutionContext) -> Value:
+        return RecordValue(
+            record_type=self.record_type,
+            fields={name: await value.evaluate(context) for name, value in self.fields.items()},
+        )
+
+
+@final
+class FieldAccessExpression(BaseExpression):
+    """`e.user` (#332): a field of a record."""
+
+    model_config = ConfigDict(frozen=True)
+
+    expression_type: Literal[ExpressionType.FIELD_ACCESS] = ExpressionType.FIELD_ACCESS
+    operand: "Expression"
+    field_name: str
+    data_type: DataType
+
+    @override
+    def get_data_type(self) -> DataType:
+        return self.data_type
+
+    @override
+    async def evaluate(self, context: ExecutionContext) -> Value:
+        record: Final = await self.operand.evaluate(context)
+        if not isinstance(record, RecordValue) or self.field_name not in record.fields:
+            msg: Final = f"A {record.get_data_type()} has no field '{self.field_name}'."
+            raise ExecutionError(msg)
+        return record.fields[self.field_name]
+
+
+@final
+class MapLiteralEntry(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    key: "Expression"
+    value: "Expression"
+
+
+@final
+class MapLiteralExpression(BaseExpression):
+    """`['a': 1, 'b': 2]` (#332). A key that comes again replaces the earlier value (at its place)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    expression_type: Literal[ExpressionType.MAP_LITERAL] = ExpressionType.MAP_LITERAL
+    key_type: DataType
+    value_type: DataType
+    entries: list[MapLiteralEntry]
+
+    @override
+    def get_data_type(self) -> DataType:
+        return MapType(key_type=self.key_type, value_type=self.value_type)
+
+    @override
+    async def evaluate(self, context: ExecutionContext) -> Value:
+        result = MapValue(key_type=self.key_type, value_type=self.value_type, entries=[])
+        for entry in self.entries:
+            key = await entry.key.evaluate(context)
+            result = result.with_entry(key, await entry.value.evaluate(context))
+        return result
+
+
+@final
+class EmptyMapLiteralExpression(BaseExpression):
+    """`[:]` (#332) while parsing: like an empty list, it gets its type from where it is used (an annotation, the target
+    of an assignment, ...). It is replaced by a `MapLiteralExpression` with that type and never evaluated."""
+
+    model_config = ConfigDict(frozen=True)
+
+    expression_type: Literal[ExpressionType.EMPTY_MAP_LITERAL] = ExpressionType.EMPTY_MAP_LITERAL
+
+    @override
+    def get_data_type(self) -> DataType:
+        raise ExecutionError("Unable to deduce the type of the empty map literal.")
+
+    @override
+    async def evaluate(self, context: ExecutionContext) -> Value:
+        raise AssertionError("The empty map literal must not be used without a type.")
+
+
 type Expression = Annotated[
     StringLiteralExpression
     | NumberLiteralExpression
@@ -1229,7 +1362,11 @@ type Expression = Annotated[
     | FoldExpression
     | SplitExpression
     | JoinExpression
-    | SortExpression,
+    | SortExpression
+    | RecordLiteralExpression
+    | FieldAccessExpression
+    | MapLiteralExpression
+    | EmptyMapLiteralExpression,
     Discriminator("expression_type"),
 ]
 
@@ -1253,3 +1390,7 @@ FoldExpression.model_rebuild()
 SplitExpression.model_rebuild()
 JoinExpression.model_rebuild()
 SortExpression.model_rebuild()
+RecordLiteralExpression.model_rebuild()
+FieldAccessExpression.model_rebuild()
+MapLiteralEntry.model_rebuild()
+MapLiteralExpression.model_rebuild()
