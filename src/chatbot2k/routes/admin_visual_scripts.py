@@ -21,6 +21,7 @@ from starlette.responses import Response
 from chatbot2k.app_state import AppState
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.scripting_engine.libraries import database_library_resolver
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.visual_scripts.blocks_to_code import blocks_to_code
@@ -64,12 +65,19 @@ async def visual_script_view(
 
 @router.post("/scripts/blocks/from-code", name="visual_script_from_code")
 async def visual_script_from_code(
-    source_code: Annotated[str, Form()] = "", layout: Annotated[str, Form()] = ""
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    source_code: Annotated[str, Form()] = "",
+    layout: Annotated[str, Form()] = "",
+    library: bool = False,
 ) -> JSONResponse:
     """The code as blocks, laid out as the script's stored `layout` says (if it belongs to this code); or (422) why
-    the code can't be opened as blocks."""
+    the code can't be opened as blocks. `library`: the code of a library script (#331)."""
     try:
-        workspace: Final = code_to_blocks(source_code.replace("\r\n", "\n"))
+        workspace: Final = code_to_blocks(
+            source_code.replace("\r\n", "\n"),
+            libraries=database_library_resolver(app_state.database),
+            is_library=library,
+        )
     except NotConvertibleError as e:
         return JSONResponse({"error": str(e)}, status_code=422)
     return JSONResponse({"workspace": apply_layout(workspace, layout) if layout else workspace})

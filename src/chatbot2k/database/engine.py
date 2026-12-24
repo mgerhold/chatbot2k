@@ -772,6 +772,23 @@ class Database:
             s.add_all(_store_rows(name, stores))
             s.commit()
 
+    def add_library_script(
+        self,
+        *,
+        name: str,
+        source_code: str,
+        script_json: str,
+        stores: list[ScriptStoreData],
+    ) -> None:
+        """Adds a library script (#331): a script without triggers, whose code other scripts import. It is never
+        public. Raises `ValueError` if a script with the name exists."""
+        with self._session() as s:
+            if s.get(Script, name) is not None:
+                raise ValueError(f"Script '{name}' already exists")
+            s.add(Script(name=name, source_code=source_code, script_json=script_json, is_code_public=False))
+            s.add_all(_store_rows(name, stores))
+            s.commit()
+
     def set_event_triggers(self, script_name: str, event_kinds: Iterable[str]) -> None:
         """Sets the kinds of events the script reacts to: adds and removes its Twitch event triggers (its other
         triggers stay). The script stays even without any trigger left. Raises `KeyError`."""

@@ -318,3 +318,58 @@ def test_a_script_is_switched_off_and_on_from_the_list(page: Page, data: E2EData
     expect(switch).to_be_checked()
     script = data.database.get_script("hello")
     assert script is not None and not script.is_switched_off
+
+
+def test_add_import_edit_and_delete_a_library_script(
+    page: Page, data: E2EData, expected_console_errors: list[str]
+) -> None:
+    """#331: a library is added on the Scripts page, a command imports it, a change that would break the command is
+    refused, and so is deleting the library while it is imported."""
+    data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
+    page.goto("/admin/scripts?trigger=library")
+    expect(page.get_by_text("No libraries yet")).to_be_visible()
+    page.get_by_test_id("add-library-script").first.click()
+    expect(page).to_have_url(re.compile(r"/admin/scripts/library/new$"))
+    expect(page.get_by_role("heading", name="Add library")).to_be_visible()
+    editor = page.get_by_test_id("library-script-editor")
+    editor.get_by_label("Name").fill("alerts")
+    # It starts with an example function.
+    expect(editor.get_by_label("Script", exact=True)).to_have_value(re.compile(r"FUNCTION greeting"))
+    assert_accessible(page)
+    editor.get_by_role("button", name="Add library").click()
+    expect(page).to_have_url(re.compile(r"/admin/scripts/library/edit\?name=alerts$"))
+    expect(page.get_by_role("status").filter(has_text="alerts added.")).to_be_visible()
+
+    # A command imports it; its test run calls the library's function.
+    page.goto("/admin/scripts/command/new")
+    command = page.get_by_test_id("command-script-editor")
+    command.get_by_label("Chat command").fill("!hello")
+    command.get_by_label("Script", exact=True).fill("IMPORT alerts;\nPRINT alerts.greeting('Bob');")
+    command.get_by_role("button", name="Run (test)").click()
+    expect(command.get_by_test_id("fake-redeem-result")).to_contain_text("Hello, Bob!")
+    command.get_by_role("button", name="Add command").click()
+    expect(page.get_by_role("status").filter(has_text="!hello added.")).to_be_visible()
+
+    page.goto("/admin/scripts?trigger=library")
+    card = page.get_by_test_id("library-script")
+    expect(card).to_have_count(1)
+    expect(card).to_contain_text("greeting()")
+    expect(card).to_contain_text("Imported by hello")
+    assert_accessible(page)
+
+    # A change that would break the command isn't saved.
+    page.get_by_role("link", name="Edit alerts").click()
+    editor.get_by_label("Script", exact=True).fill("FUNCTION welcome(name: string) ~> string {\n    RETURN name;\n}")
+    editor.get_by_role("button", name="Save library").click()
+    expect(editor).to_contain_text("wouldn't compile anymore")
+    expect(editor).to_contain_text("hello:")
+    library = data.database.get_script("alerts")
+    assert library is not None and "welcome" not in library.source_code
+
+    # Deleting it is refused while it is imported (409).
+    expected_console_errors.append("409")
+    page.goto("/admin/scripts/library/edit?name=alerts")
+    editor.get_by_role("button", name="Delete").click()
+    page.get_by_role("dialog", name="Delete alerts?").get_by_role("button", name="Delete").click()
+    expect(page.get_by_role("alert").or_(page.get_by_role("status")).filter(has_text="import")).to_be_visible()
+    assert data.database.get_script("alerts") is not None

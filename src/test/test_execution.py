@@ -298,6 +298,7 @@ async def _extract_store_data_from_script(
                 variables={},
                 call_script=call_script,
                 environment=_environment(MockStore(initial_data={})),
+                printed=[],
             )
         )
         data[key] = value

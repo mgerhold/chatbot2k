@@ -69,7 +69,7 @@ async def _update_reward(
     turning TTS on doesn't resume it. When the script is switched on while TTS is off, a TTS reward stays paused for
     TTS."""
     database: Final = app_state.database
-    stays_paused_for_tts: Final = not pause and is_tts_reward(reward_script) and not is_tts_enabled(database)
+    stays_paused_for_tts: Final = not pause and is_tts_reward(reward_script, database) and not is_tts_enabled(database)
     if pause and reward_script.is_paused_for_tts:
         reward_script.is_paused_for_tts = False
         reward_script.is_paused_while_off = True

@@ -7,6 +7,9 @@ A script that no longer compiles is disabled (`chatbot2k.database.tables.Script.
 fire, other scripts can't call it, and the admin area shows the error. Saving it with code that compiles enables it
 again. Its stores keep their values.
 
+Library scripts (#331) are compiled first, each after the libraries it imports, so that the scripts importing them are
+compiled against their new versions.
+
 Two kinds of scripts keep their saved AST instead, as long as it is still valid, since compiling them again could
 fail for reasons unrelated to the language: scripts whose source code is a URL (the bot doesn't fetch code at
 startup), and scripts without triggers (only other scripts call them; the checks depend on the kinds of triggers).
@@ -47,6 +50,53 @@ def saved_language_version(script_json: str) -> int:
     return version if isinstance(version, int) else 0
 
 
+def _saved_field(script_json: str, name: str) -> object:
+    try:
+        data: Final[object] = json.loads(script_json)
+    except ValueError:
+        return None
+    return cast(dict[str, object], data).get(name) if isinstance(data, dict) else None
+
+
+def is_saved_library(script: Script) -> bool:
+    """Whether the saved AST is the one of a library script (#331), without validating it."""
+    return _saved_field(script.script_json, "is_library") is True
+
+
+def _saved_imports(script: Script) -> set[str]:
+    imports: Final = _saved_field(script.script_json, "imports")
+    if not isinstance(imports, list):
+        return set()
+    names: Final[set[str]] = set()
+    for entry in cast(list[object], imports):
+        if isinstance(entry, dict) and isinstance(name := cast(dict[str, object], entry).get("name"), str):
+            names.add(name)
+    return names
+
+
+def _in_compile_order(scripts: list[Script]) -> list[Script]:
+    """Libraries first, each after the libraries it imports (as far as there is no cycle), then the other scripts."""
+    libraries: Final = {script.name: script for script in scripts if is_saved_library(script)}
+    ordered: Final[list[Script]] = []
+    visiting: Final[set[str]] = set()
+    done: Final[set[str]] = set()
+
+    def visit(script: Script) -> None:
+        if script.name in done or script.name in visiting:
+            return
+        visiting.add(script.name)
+        for name in sorted(_saved_imports(script)):
+            if name in libraries:
+                visit(libraries[name])
+        visiting.discard(script.name)
+        done.add(script.name)
+        ordered.append(script)
+
+    for library in libraries.values():
+        visit(library)
+    return ordered + [script for script in scripts if script.name not in libraries]
+
+
 def is_outdated(script: Script) -> bool:
     return saved_language_version(script.script_json) < CURRENT_LANGUAGE_VERSION
 
@@ -82,14 +132,15 @@ async def recompile_outdated_scripts(app_state: AppState) -> RecompileSummary:
     """Compiles every script with an outdated AST again from its source code (see the module's documentation)."""
     database: Final = app_state.database
     summary: Final = RecompileSummary()
-    for script in database.get_scripts():
+    for script in _in_compile_order(database.get_scripts()):
         if not is_outdated(script):
             continue
         kinds = frozenset(TriggerKind(trigger.kind) for trigger in database.get_script_triggers(script.name))
+        is_library = is_saved_library(script)
         compiled = (
             None
             if _is_url(script.source_code)
-            else await compile_script(script.name, script.source_code, kinds, app_state)
+            else await compile_script(script.name, script.source_code, kinds, app_state, is_library=is_library)
         )
         if compiled is not None and not isinstance(compiled, CompileError):
             database.save_recompiled_script(
@@ -99,7 +150,7 @@ async def recompile_outdated_scripts(app_state: AppState) -> RecompileSummary:
             )
             summary.recompiled.append(script.name)
             continue
-        if (_is_url(script.source_code) or not kinds) and _is_valid_ast(script.script_json):
+        if (_is_url(script.source_code) or (not kinds and not is_library)) and _is_valid_ast(script.script_json):
             summary.kept.append(script.name)
             continue
         error = (

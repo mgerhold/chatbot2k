@@ -54,11 +54,13 @@ from chatbot2k.fake_events import MAX_FAKE_USER_LENGTH
 from chatbot2k.fake_events import FakeEventMode
 from chatbot2k.fake_events import fake_event_defaults
 from chatbot2k.lanes import RunMode
+from chatbot2k.library_scripts import library_scripts
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.routes.admin_event_log import BOT_NOT_RUNNING
 from chatbot2k.routes.admin_event_log import get_event_script_handler
+from chatbot2k.routes.admin_library_scripts import LIBRARY_FILTER
 from chatbot2k.routes.admin_reward_scripts import get_reward_script_service
 from chatbot2k.routes.admin_reward_scripts import get_rewards_api
 from chatbot2k.routes.admin_reward_scripts import is_channel_connected
@@ -72,6 +74,7 @@ from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
 from chatbot2k.routes.script_editor_page import saved_and_redirected
 from chatbot2k.routes.script_editor_page import script_editor_page
+from chatbot2k.scripting_engine.libraries import importers
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script as ScriptAst
 from chatbot2k.tts.state import is_tts_enabled
@@ -83,6 +86,7 @@ from chatbot2k.types.template_contexts import CommandScriptCard
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import EventScriptCard
 from chatbot2k.types.template_contexts import EventScriptTemplateCard
+from chatbot2k.types.template_contexts import LibraryScriptCard
 from chatbot2k.types.template_contexts import ScriptFilterTab
 from chatbot2k.utils.htmx import HX_RESWAP_HEADER
 from chatbot2k.utils.htmx import Toast
@@ -164,6 +168,26 @@ def _template_cards() -> list[EventScriptTemplateCard]:
     ]
 
 
+def library_script_cards(app_state: AppState) -> list[LibraryScriptCard]:
+    """The library scripts (#331), by name."""
+    scripts: Final = app_state.database.get_scripts()
+    cards: Final[list[LibraryScriptCard]] = []
+    for script in library_scripts(app_state):
+        try:
+            functions = [function.name for function in ScriptAst.model_validate_json(script.script_json).functions]
+        except ValidationError:
+            functions = []
+        cards.append(
+            LibraryScriptCard(
+                script_name=script.name,
+                functions=functions,
+                importers=importers(script.name, scripts),
+                compile_error=script.compile_error,
+            )
+        )
+    return cards
+
+
 def _filters(app_state: AppState) -> list[ScriptFilterTab]:
     triggers: Final = app_state.database.get_script_triggers()
     return [
@@ -176,7 +200,19 @@ def _filters(app_state: AppState) -> list[ScriptFilterTab]:
             )
             for kind in TriggerKind
         ),
+        ScriptFilterTab(trigger=LIBRARY_FILTER, label="Libraries", count=len(library_scripts(app_state))),
     ]
+
+
+def _trigger_filter(text: Optional[str]) -> Optional[TriggerKind | str]:
+    """The filter of the Scripts page: a kind of trigger, "library", or `None` (all scripts; also for unknown
+    values)."""
+    if text == LIBRARY_FILTER:
+        return LIBRARY_FILTER
+    try:
+        return None if text is None else TriggerKind(text)
+    except ValueError:
+        return None
 
 
 async def _page(
@@ -185,7 +221,7 @@ async def _page(
     templates: Jinja2Templates,
     common_context: CommonContext,
     service: RewardScriptService,
-    trigger: Optional[TriggerKind],
+    trigger: Optional[TriggerKind | str],
 ) -> Response:
     shows_rewards: Final = trigger in (None, TriggerKind.REWARD)
     reward_fields: dict[str, object] = {}
@@ -208,11 +244,12 @@ async def _page(
         {
             **common_context.model_dump(),
             "active_page": AdminDashboardActivePage.SCRIPTS,
-            "trigger_filter": None if trigger is None else trigger.value,
+            "trigger_filter": None if trigger is None else str(trigger),
             "filters": _filters(app_state),
             "command_scripts": command_script_cards(app_state) if trigger in (None, TriggerKind.COMMAND) else [],
             "event_scripts": event_script_cards(app_state) if trigger in (None, TriggerKind.EVENT) else [],
             "event_script_templates": _template_cards() if trigger in (None, TriggerKind.EVENT) else [],
+            "library_scripts": library_script_cards(app_state) if trigger in (None, LIBRARY_FILTER) else [],
             **reward_fields,
         }
     )
@@ -226,9 +263,9 @@ async def admin_scripts(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
     service: Annotated[RewardScriptService, Depends(get_reward_script_service)],
-    trigger: Optional[TriggerKind] = None,
+    trigger: Optional[str] = None,
 ) -> Response:
-    return await _page(request, app_state, templates, common_context, service, trigger)
+    return await _page(request, app_state, templates, common_context, service, _trigger_filter(trigger))
 
 
 @router.get("/reward-scripts", name="admin_reward_scripts")

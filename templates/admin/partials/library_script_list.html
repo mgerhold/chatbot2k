@@ -1,0 +1,7 @@
+{% from "admin/partials/script_cards.html" import library_script_card with context %}
+{#- The library scripts (#331) as record cards; editing opens the editor's page. -#}
+<div id="library-script-list" class="grid gap-3 lg:grid-cols-2" data-library-items>
+    {%- for script in library_scripts %}
+    {{ library_script_card(script) }}
+    {%- endfor %}
+</div>

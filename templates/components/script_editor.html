@@ -29,16 +29,19 @@
     `id_prefix`: the ids of the parts (the code field is `<id_prefix>-source`). `trigger`: the kind of the script's
     trigger ("event", "command", "reward"); the toolbox only offers the functions it may call. `help_id`: the id of
     the help text of the code. `view`: the tab to open with ("blocks" or "code"), the one the user used last.
-    `blocks_layout`: where the blocks were left (`Script.blocks_layout`); saving sends the blocks as `blocks_layout`. -#}
+    `blocks_layout`: where the blocks were left (`Script.blocks_layout`); saving sends the blocks as `blocks_layout`.
+    `library`: the editor of a library script (#331), which has no statements. -#}
 {% macro script_code_editor(id_prefix, source_code, error=None, trigger="event", help_id=None, view="code",
-                            blocks_layout=None) -%}
+                            blocks_layout=None, library=False) -%}
+{#- A library script (#331, `library`) has no trigger: the toolbox offers every function. -#}
+{%- set kind_query = "?library=1" if library else "" -%}
 <div class="script-editor-main" data-blocks-editor data-view="code" data-initial-view="{{ view }}"
      data-blocks-layout="{{ blocks_layout or '' }}"
      data-source="{{ id_prefix }}-source"
      data-bundle-url="{{ asset_url('js/blocks_editor.bundle.js') }}" data-media-url="/static/blockly-media/"
-     data-palette-url="{{ request.app.url_path_for('visual_script_palette') }}?trigger={{ trigger }}"
-     data-from-code-url="{{ request.app.url_path_for('visual_script_from_code') }}"
-     data-to-code-url="{{ request.app.url_path_for('visual_script_to_code') }}"
+     data-palette-url="{{ request.app.url_path_for('visual_script_palette') }}{% if trigger %}?trigger={{ trigger }}{% endif %}"
+     data-from-code-url="{{ request.app.url_path_for('visual_script_from_code') }}{{ kind_query }}"
+     data-to-code-url="{{ request.app.url_path_for('visual_script_to_code') }}{{ kind_query }}"
      data-view-url="{{ request.app.url_path_for('visual_script_view') }}"
      data-testid="blocks-editor">
     <div class="blocks-tabs" role="tablist" aria-label="Edit the script as">

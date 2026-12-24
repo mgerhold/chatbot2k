@@ -18,7 +18,7 @@ def test_tokenize_can_analyze_all_token_types() -> None:
     source: Final = (
         r";=+-*%/()STORE PRINT some_identifier_123 'my string 🐍\'quoted\'\ntext on second line' 3.14 "
         + "LET PARAMS,$!:?true false== != < <= > >= ..= ..< and or not#[]string number bool list for as yeet "
-        + "fold with if split join sort PERMISSION . { } IF ELSE WHILE BREAK CONTINUE TYPE"
+        + "fold with if split join sort PERMISSION . { } IF ELSE WHILE BREAK CONTINUE TYPE FUNCTION RETURN IMPORT AS ~>"
     )
     tokens: Final = _tokenize_source(source)
 
@@ -265,9 +265,29 @@ def test_tokenize_can_analyze_all_token_types() -> None:
     assert tokens[59].source_location == SourceLocation(source, offset=264, length=4)
     assert tokens[59].source_location.lexeme == "TYPE"
 
-    assert tokens[60].type == TokenType.END_OF_INPUT
-    assert tokens[60].source_location == SourceLocation(source, offset=268, length=1)
-    assert tokens[60].source_location.lexeme == ""
+    assert tokens[60].type == TokenType.FUNCTION
+    assert tokens[60].source_location == SourceLocation(source, offset=269, length=8)
+    assert tokens[60].source_location.lexeme == "FUNCTION"
+
+    assert tokens[61].type == TokenType.RETURN
+    assert tokens[61].source_location == SourceLocation(source, offset=278, length=6)
+    assert tokens[61].source_location.lexeme == "RETURN"
+
+    assert tokens[62].type == TokenType.IMPORT
+    assert tokens[62].source_location == SourceLocation(source, offset=285, length=6)
+    assert tokens[62].source_location.lexeme == "IMPORT"
+
+    assert tokens[63].type == TokenType.AS_IMPORT
+    assert tokens[63].source_location == SourceLocation(source, offset=292, length=2)
+    assert tokens[63].source_location.lexeme == "AS"
+
+    assert tokens[64].type == TokenType.TILDE_GREATER_THAN
+    assert tokens[64].source_location == SourceLocation(source, offset=295, length=2)
+    assert tokens[64].source_location.lexeme == "~>"
+
+    assert tokens[65].type == TokenType.END_OF_INPUT
+    assert tokens[65].source_location == SourceLocation(source, offset=297, length=1)
+    assert tokens[65].source_location.lexeme == ""
 
 
 def test_invalid_escape_sequence_raises() -> None:

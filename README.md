@@ -263,8 +263,9 @@ Every script has **triggers**: what starts it. There are two kinds of triggers s
 - **Channel point reward** – the script runs when a viewer redeems the reward (see
   [Reward Script Functions](#reward-script-functions)). The reward's settings (title, cost, ...) belong to the trigger.
 
-The data model allows several triggers per script and several scripts per trigger; more kinds of triggers (Twitch
-events, long-running scripts, chat patterns, and library scripts without a trigger) are planned. The **Scripts** page
+The data model allows several triggers per script and several scripts per trigger; more kinds of triggers
+(long-running scripts, chat patterns) are planned. [Library scripts](#library-scripts) have no trigger: they hold
+functions, types and stores for other scripts. The **Scripts** page
 lists all scripts, with a filter by trigger kind (the rewards alone are also at `/admin/reward-scripts`). A command's
 editor has a **Test** section that runs the script (saved or not) with the arguments you enter and shows the answer,
 chat messages and changes of stored values, without sending anything to the chat or changing stored values. A command
@@ -328,10 +329,15 @@ code comes from a URL keep their compiled form, since the bot doesn't fetch code
 Each script can contain:
 
 1. **PERMISSION declaration** (optional) – Who may run the script from chat (see [Scripts and Triggers](#scripts-and-triggers))
-2. **TYPE declarations** (optional) – [Record types](#records) of the script
-3. **STORE declarations** (optional) – Persistent variables saved in the database
-4. **PARAMS declarations** (optional) – Parameters users provide when invoking the command
-5. **Statements** – The actual code (variable definitions, assignments, calls, prints, `IF`, `WHILE`)
+2. **IMPORT declarations** (optional) – The [library scripts](#library-scripts) the script uses
+3. **TYPE declarations** (optional) – [Record types](#records) of the script
+4. **STORE declarations** (optional) – Persistent variables saved in the database
+5. **PARAMS declarations** (optional) – Parameters users provide when invoking the command
+6. **FUNCTION definitions** (optional) – The script's own [functions](#functions)
+7. **Statements** – The actual code (variable definitions, assignments, calls, prints, `IF`, `WHILE`)
+
+The declarations come in this order. A script has at least one statement; only a [library](#library-scripts) has
+none.
 
 ### Data Types
 
@@ -393,10 +399,10 @@ compares maps by their keys and values, regardless of the order. The functions f
 ### Reserved Keywords
 
 ```
-and     as      bool    BREAK   CONTINUE        ELSE    false   fold
-for     IF      if      join    LET     list    not     number
-or      PARAMS  PERMISSION      PRINT   sort    split   string
-STORE   true    TYPE    WHILE   with    yeet
+and     as      AS      bool    BREAK   CONTINUE        ELSE    false
+fold    for     FUNCTION        IF      if      IMPORT  join    LET
+list    not     number  or      PARAMS  PERMISSION      PRINT   RETURN
+sort    split   string  STORE   true    TYPE    WHILE   with    yeet
 ```
 
 `map` is only special in type annotations (`map<string, number>`), so it can still be a name.
@@ -793,6 +799,77 @@ LET empty: list<number> = [];
 PRINT fold empty as 100, acc, n with acc + n;  // 100
 ```
 
+### Functions
+
+A script can define its own functions after `PARAMS`, before its statements. Each parameter has a type, and the type
+of the result comes after `~>`; a function without `~>` has no result:
+
+```
+FUNCTION greet(name: string, times: number) ~> string {
+    IF times <= 1 {
+        RETURN 'Hi ' + name + '!';
+    }
+    RETURN 'Hi ' + name + '! ' + greet(name, times - 1);
+}
+
+FUNCTION announce(text: string) {
+    PRINT upper(text);
+}
+
+announce(greet('Bob', 2));  // HI BOB! HI BOB!
+```
+
+- `RETURN value;` ends the function with its result; a function without a result ends with `RETURN;` or at its end.
+  Every way through a function with a result must end with `RETURN`, and code right after a `RETURN` is an error.
+  `RETURN` is only allowed in functions.
+- A function sees its parameters, the stores, the imported libraries and all functions of the script (also those
+  defined below it, so functions may call each other and themselves). It doesn't see the script's `PARAMS` or its
+  variables: pass what it needs as arguments.
+- Arguments are copied (lists, records and maps are values), so a function can't change the caller's variables; it can
+  change stores.
+- Names can't be reused: a function can't have the name of a built-in function, a store, a type or another function,
+  and its parameters can't have the names of stores.
+- `PRINT` inside a function adds to the output of the script that called it.
+- A function's calls count as steps, and recursion counts against the call depth (see [Limits](#limits)).
+- The functions that decide about a redemption (`redeem.fulfill`, `redeem.refund`, …) can only be called by the reward
+  script itself, not inside functions.
+
+### Library Scripts
+
+A **library script** has no trigger. It holds functions, types and stores that other scripts use, and contains only
+`IMPORT`, `TYPE`, `STORE` and `FUNCTION` declarations (no statements, `PARAMS` or `PERMISSION`). Libraries are added and
+edited on the **Scripts** page (section **Libraries**, also with blocks); they can't be run, and their code is never
+public. A script uses a library with `IMPORT` and calls its functions, and uses its types, by the library's name:
+
+```
+// The library script 'alerts':
+TYPE Entry = { user: string, amount: number };
+STORE total = 0;
+
+FUNCTION thank(entry: Entry) ~> string {
+    total = total + entry.amount;
+    RETURN 'Thanks, ' + entry.user + '! That makes ' + #total + '.';
+}
+```
+
+```
+IMPORT alerts;
+PARAMS user;
+PRINT alerts.thank(alerts.Entry { user: user, amount: 1 });
+```
+
+- `IMPORT alerts AS a;` uses the library by another name (`a.thank(…)`). The name can't be one of the built-in
+  namespaces (`chat`, `tts`, …).
+- The library's stores belong to the library: every script that imports it changes the same values through its
+  functions.
+- Imports aren't passed on: a script only sees the libraries it imports itself. A library may import other libraries,
+  but not in a circle.
+- Saving a library is refused if a script that imports it wouldn't compile anymore (the editor lists the scripts and
+  their errors); deleting a library that is imported is refused too. After a library is saved, the scripts that import
+  it are compiled again.
+- The checks of a script look into the library functions it calls: e.g. a chat command can't call a library function
+  that uses a reward's functions.
+
 ### Built-in Functions
 
 There are three ways to call a built-in function:
@@ -1173,8 +1250,8 @@ Many scripts can run at the same time without slowing down the rest of the bot (
   comparison of `sort` with a custom comparison, a check of a `WHILE` condition, an element of a list that a range, `+` on lists or the default `sort`
   creates, and the statements of called scripts. A script that takes more steps (e.g. a very large list) stops with an
   error. Unlike the time limit, the number of steps doesn't depend on how busy the bot is.
-- **Call depth:** scripts may call each other (or run code with `!`) at most 32 levels deep, so that an endless
-  recursion stops with a clear error.
+- **Call depth:** scripts and functions may call each other (or run code with `!`) at most 32 levels deep, so that an
+  endless recursion stops with a clear error.
 - **Taking turns:** every 20 steps a running script lets the rest of the bot run, so a long loop doesn't block it.
 - **Running at the same time:** at most 3 script runs compute at the same time; further runs wait for their turn
   (first come, first served). A script that waits for an effect (e.g. for its TTS) doesn't count, since waiting costs

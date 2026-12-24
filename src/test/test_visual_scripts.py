@@ -16,6 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.event_script_templates import EVENT_SCRIPT_TEMPLATES
 from chatbot2k.event_script_templates import EventScriptTemplate
@@ -23,6 +24,7 @@ from chatbot2k.routes import admin
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
 from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_DESCRIPTIONS
 from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
 from chatbot2k.types.user_info import UserInfo
@@ -37,7 +39,10 @@ from chatbot2k.visual_scripts.palette import block_definitions
 from chatbot2k.visual_scripts.palette import palette
 from chatbot2k.visual_scripts.palette import readme_anchor
 from chatbot2k.visual_scripts.palette import toolbox
+from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 from test.test_script_examples import _EXAMPLES  # type: ignore[reportPrivateUsage]
+from test.test_script_examples import EXAMPLE_LIBRARIES
+from test.test_script_examples import library_name
 
 _RAW_TYPES: Final = {"cb_raw_statement", "cb_raw_expression"}
 
@@ -52,11 +57,20 @@ def _ast(source: str) -> object:
             return [strip_lines(item) for item in value]  # type: ignore[reportUnknownVariableType]
         return value
 
-    return strip_lines(Parser("test", Lexer(source).tokenize()).parse().model_dump())
+    name: Final = library_name(source)
+    script: Final = Parser(
+        name or "test", Lexer(source).tokenize(), libraries=EXAMPLE_LIBRARIES.get, is_library=name is not None
+    ).parse()
+    return strip_lines(script.model_dump())
+
+
+def _to_blocks(source: str) -> dict[str, Json]:
+    """The blocks of `source`, which may import the libraries of the README's examples, or be one of them (#331)."""
+    return code_to_blocks(source, libraries=EXAMPLE_LIBRARIES.get, is_library=library_name(source) is not None)
 
 
 def _round_trip(source: str) -> str:
-    generated: Final = blocks_to_code(code_to_blocks(source))
+    generated: Final = blocks_to_code(_to_blocks(source))
     assert generated.problems == []
     return generated.code
 
@@ -79,7 +93,7 @@ def _fields(block: dict[str, Json]) -> dict[str, Json]:
 
 
 def _block_types(source: str) -> set[str]:
-    return {str(block["type"]) for block in _blocks(code_to_blocks(source))}
+    return {str(block["type"]) for block in _blocks(_to_blocks(source))}
 
 
 # `cb_if` is defined by the frontend: its inputs are `IF<n>` (bools), `DO<n>` and `ELSE` (statements).
@@ -181,7 +195,7 @@ def _mismatches(trigger: TriggerKind, workspace: dict[str, Json]) -> list[str]:
 def _assert_the_blocks_exist(source: str, triggers: Iterable[TriggerKind] = TriggerKind) -> None:
     """The blocks that code → blocks makes of `source` load in the editor of each of the trigger kinds (#454): they
     exist in its palette, with their inputs and fields, and fit together."""
-    workspace: Final = code_to_blocks(source)
+    workspace: Final = _to_blocks(source)
     for trigger in triggers:
         assert _mismatches(trigger, workspace) == [], trigger
 
@@ -323,6 +337,32 @@ _SUPPORTED: Final = [
         + "    chat.send(e.user.name + ' ' + #e.bits);\n"
         + "}",
         id="event-record",
+    ),
+    pytest.param(
+        "\n".join(
+            [
+                "TYPE Entry = {name: string, amount: number};",
+                "FUNCTION greet(name: string, times: number) ~> string {",
+                "    IF times <= 0 {",
+                "        RETURN '';",
+                "    }",
+                "    RETURN 'Hi ' + name + greet(name, times - 1);",
+                "}",
+                "FUNCTION shout(text: string) {",
+                "    PRINT upper(text);",
+                "    RETURN;",
+                "}",
+                "FUNCTION make(n: string) ~> Entry {",
+                "    RETURN Entry {name: n, amount: 1};",
+                "}",
+                "FUNCTION nothing() {",
+                "}",
+                "shout(greet('x', 2));",
+                "nothing();",
+                "PRINT make('a').name + greet(make('b').name, 1);",
+            ]
+        ),
+        id="functions",
     ),
 ]
 
@@ -680,7 +720,17 @@ def test_every_category_has_its_name_on_top(trigger: Optional[TriggerKind]) -> N
         assert all(isinstance(entry, dict) and entry["kind"] == "block" for entry in category["contents"][1:])
     # #466: the functions without a namespace (and the calls of other scripts) are the "Utilities".
     assert "Utilities" in names
-    assert "Functions" not in names
+    # "Functions" are the script's own functions (#331), not the built-in ones.
+    functions: Final = next(
+        category for category in contents if isinstance(category, dict) and category["name"] == "Functions"
+    )
+    assert isinstance(functions, dict) and isinstance(functions["contents"], list)
+    assert {str(entry["type"]) for entry in functions["contents"][1:] if isinstance(entry, dict)} == {
+        "cb_function",
+        "cb_return",
+        "cb_call_function",
+        "cb_import",
+    }
 
 
 def test_the_palette_route_filters_by_trigger(client: TestClient) -> None:
@@ -793,6 +843,9 @@ def client() -> TestClient:
     app: Final = FastAPI()
     app.include_router(admin.router)
     app.dependency_overrides[get_broadcaster_user] = lambda: UserInfo(id="1", login="streamer", display_name="Streamer")
+    # The conversion finds the libraries a script imports (#331) in the database.
+    app_state: Final = _app_state()
+    app.dependency_overrides[get_app_state] = lambda: app_state
     return TestClient(app)
 
 
@@ -1005,3 +1058,94 @@ def test_the_toolbox_offers_the_concatenation_block_for_texts() -> None:
     spec: Final = cast(dict[str, dict[str, Json]], palette()["items"])["cb_concat"]
     assert spec["min"] == 2
     assert spec["check"] == "String"
+
+
+def _library(name: str, source: str) -> Script:
+    return Parser(name, Lexer(source).tokenize(), libraries=lambda _: None, is_library=True).parse()
+
+
+_LIBRARIES: Final = {
+    "alerts": _library(
+        "alerts",
+        "TYPE Entry = {user: string, amount: number};\n"
+        + "STORE count = 0;\n"
+        + "FUNCTION thank(user: string) ~> string {\n    RETURN 'Thanks, ' + user;\n}\n"
+        + "FUNCTION log(user: string) {\n    count = count + 1;\n}",
+    )
+}
+
+
+def test_imports_and_library_functions_open_as_blocks() -> None:
+    """IMPORT, calls of a library's functions and its record types (#331)."""
+    source: Final = "\n".join(
+        [
+            "IMPORT alerts AS a;",
+            "LET e = a.Entry {user: 'x', amount: 1};",
+            "LET f: a.Entry = e;",
+            "a.log(f.user);",
+            "PRINT a.thank(e.user);",
+        ]
+    )
+    workspace: Final = code_to_blocks(source, libraries=_LIBRARIES.get)
+    types: Final = {str(block["type"]) for block in _blocks(workspace)}
+    assert not types & _RAW_TYPES
+    assert {"cb_import", "cb_call_function", "cb_record", "cb_let_typed"} <= types
+    imports: Final = [_fields(block) for block in _blocks(workspace) if block["type"] == "cb_import"]
+    assert imports == [{"NAME": "alerts", "ALIAS": "a"}]
+    generated: Final = blocks_to_code(workspace)
+    assert generated.problems == []
+    assert generated.code == source
+
+
+def test_a_library_opens_as_blocks() -> None:
+    source: Final = "IMPORT alerts;\nFUNCTION twice(user: string) ~> string {\n    RETURN alerts.thank(user) + '!';\n}"
+    workspace: Final = code_to_blocks(source, libraries=_LIBRARIES.get, is_library=True)
+    assert {"cb_import", "cb_function", "cb_return", "cb_call_function"} <= {
+        str(block["type"]) for block in _blocks(workspace)
+    }
+    assert blocks_to_code(workspace).code == source
+
+
+def test_function_blocks_write_code() -> None:
+    function: Final[dict[str, Json]] = {
+        "type": "cb_function",
+        "fields": {"NAME": "add", "PARAMS": " a:number,b :  list< string > ", "RETURNS": " number "},
+        "inputs": {
+            "BODY": {
+                "block": {
+                    "type": "cb_return",
+                    "inputs": {"VALUE": {"block": {"type": "cb_variable", "fields": {"NAME": "a"}}}},
+                }
+            }
+        },
+    }
+    assert blocks_to_code(_workspace(function)).code == (
+        "FUNCTION add(a: number, b: list<string>) ~> number {\n    RETURN a;\n}"
+    )
+    empty: Final[dict[str, Json]] = {"type": "cb_function", "fields": {"NAME": "f", "PARAMS": "", "RETURNS": ""}}
+    assert blocks_to_code(_workspace(empty)).code == "FUNCTION f() {\n}"
+    call: Final[dict[str, Json]] = {
+        "type": "cb_call_function",
+        "fields": {"NAME": "alerts.thank"},
+        "extraState": {"itemCount": 1, "statement": True},
+        "inputs": {"ARG0": {"block": {"type": "cb_text", "fields": {"TEXT": "x"}}}},
+    }
+    assert blocks_to_code(_workspace(call)).code == "alerts.thank('x');"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"type": "cb_function", "fields": {"NAME": "f", "PARAMS": "a", "RETURNS": ""}},
+        {"type": "cb_function", "fields": {"NAME": "f", "PARAMS": "", "RETURNS": "list<"}},
+        {"type": "cb_call_function", "fields": {"NAME": "a.b.c"}, "extraState": {"statement": True}},
+        {"type": "cb_import", "fields": {"NAME": "alerts", "ALIAS": "1x"}},
+    ],
+)
+def test_invalid_function_blocks_are_problems(block: dict[str, Json]) -> None:
+    assert blocks_to_code(_workspace(block)).problems
+
+
+def test_the_toolbox_offers_the_function_blocks() -> None:
+    types: Final = {str(entry["type"]) for entry in _toolbox_entries(toolbox()) if entry.get("kind") == "block"}
+    assert {"cb_function", "cb_return", "cb_call_function", "cb_import"} <= types

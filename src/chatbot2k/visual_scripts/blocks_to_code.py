@@ -97,6 +97,9 @@ _TYPE_TOKENS: Final = frozenset(
 _STATEMENT_TYPES: Final = frozenset(
     {
         "cb_permission",
+        "cb_import",
+        "cb_function",
+        "cb_return",
         "cb_store",
         "cb_params",
         "cb_let_typed",
@@ -147,9 +150,13 @@ _VALUE_TYPES: Final = frozenset(
         "cb_map",
     }
 )
-# The calls of other scripts are adaptive like the functions with a result (#474): a value, or a statement when their
-# extra state says so.
+# The calls of other scripts and of the script's (or a library's) functions are adaptive like the built-in functions
+# with a result (#474): a value, or a statement when their extra state says so.
 _SCRIPT_CALL: Final = "cb_call_script"
+_FUNCTION_CALL: Final = "cb_call_function"
+_ADAPTIVE_CALLS: Final = frozenset({_SCRIPT_CALL, _FUNCTION_CALL})
+# The name of a function, also of a library's (`greet`, `alerts.greet`, #331).
+_FUNCTION_NAME: Final = re.compile(r"([A-Za-z][A-Za-z0-9_]*\.)?[A-Za-z][A-Za-z0-9_]*")
 
 
 @final
@@ -194,7 +201,7 @@ def _function(block: _Object) -> Optional[FunctionBlock]:
 
 def _is_adaptive(block: _Object) -> bool:
     function: Final = _function(block)
-    return block.get("type") == _SCRIPT_CALL or (function is not None and function.adaptive)
+    return block.get("type") in _ADAPTIVE_CALLS or (function is not None and function.adaptive)
 
 
 def _says_statement(block: _Object) -> bool:
@@ -327,6 +334,17 @@ class _Writer:
             case "cb_permission":
                 level = _text_field(block, "LEVEL")
                 self._line(indent, f"PERMISSION {level if level in _PERMISSIONS else 'viewer'};")
+            case "cb_import":
+                alias = _text_field(block, "ALIAS").strip()
+                as_alias = f" AS {self._checked_name(alias)}" if alias else ""
+                self._line(indent, f"IMPORT {self._name(block)}{as_alias};")
+            case "cb_function":
+                self._function(block, indent)
+            case "cb_return":
+                value = self._optional(block, "VALUE")
+                self._line(indent, "RETURN;" if value is None else f"RETURN {value};")
+            case "cb_call_function":
+                self._line(indent, f"{self._function_call(block)};")
             case "cb_store":
                 self._line(indent, f"STORE {self._name(block)} = {self._value(block, 'VALUE')};")
             case "cb_params":
@@ -397,6 +415,32 @@ class _Writer:
                 return written
             fields.append(f"{name.strip()}: {normalised}")
         return ", ".join(fields)
+
+    def _function(self, block: _Object, indent: int) -> None:
+        """`FUNCTION name(a: string, b: number) ~> string { ... }` (#331)."""
+        written: Final = _text_field(block, "PARAMS")
+        parameters: Final[list[str]] = []
+        for piece in re.split(r",(?![^<]*>)", written) if written.strip() else []:
+            name, colon, type_text = piece.partition(":")
+            normalised = _type_text(type_text)
+            if not colon or not _NAME.fullmatch(name.strip()) or normalised is None:
+                self._problem(f"'{written}' aren't parameters: write them like 'user: string, amount: number'.")
+                parameters[:] = [written]
+                break
+            parameters.append(f"{name.strip()}: {normalised}")
+        returns_written: Final = _text_field(block, "RETURNS").strip()
+        returns: str = ""
+        if returns_written:
+            type_text = _type_text(returns_written)
+            if type_text is None:
+                self._problem(
+                    f"'{returns_written}' isn't a type: use string, number, bool, list<…>, map<…, …> or a type's name."
+                )
+                type_text = returns_written
+            returns = f" ~> {type_text}"
+        self._line(indent, f"FUNCTION {self._name(block)}({', '.join(parameters)}){returns} {{")
+        self.statements(_input(block, "BODY"), indent + 1)
+        self._line(indent, "}")
 
     def _raw_statement(self, code: str, indent: int) -> None:
         """Raw code exactly as written; only the first line gets the indentation of the place it is in."""
@@ -507,6 +551,8 @@ class _Writer:
                 return f"sort({self._value(block, 'LIST')}; {names} yeet {compare})", ATOM
             case "cb_call_script":
                 return self._script_call(block), ATOM
+            case "cb_call_function":
+                return self._function_call(block), ATOM
             case "cb_field":
                 value = self._operand(block, "VALUE", lambda inner: inner < POSTFIX)
                 return f"{value}.{self._name(block, 'FIELD')}", POSTFIX
@@ -561,6 +607,13 @@ class _Writer:
             self._problem("A 'call' block has no name.")
         arguments: Final = [self._value(block, f"ARG{index}") for index in range(_item_count(block))]
         return f"{_string_literal(name)}({', '.join(arguments)})"
+
+    def _function_call(self, block: _Object) -> str:
+        name: Final = _text_field(block, "NAME").strip()
+        if not _FUNCTION_NAME.fullmatch(name):
+            self._problem(f"'{name}' isn't a function's name: write it like greet, or alerts.greet for a library's.")
+        arguments: Final = [self._value(block, f"ARG{index}") for index in range(_item_count(block))]
+        return f"{name}({', '.join(arguments)})"
 
     def _call(self, block: _Object) -> str:
         block_type: Final = block.get("type")

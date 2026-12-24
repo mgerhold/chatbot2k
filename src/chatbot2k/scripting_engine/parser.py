@@ -8,10 +8,12 @@ from typing import Self
 from typing import cast
 from typing import final
 
+from chatbot2k.scripting_engine.libraries import LibraryResolver
 from chatbot2k.scripting_engine.precedence import Precedence
 from chatbot2k.scripting_engine.token import Token
 from chatbot2k.scripting_engine.token_types import TokenType
 from chatbot2k.scripting_engine.types.ast import CURRENT_LANGUAGE_VERSION
+from chatbot2k.scripting_engine.types.ast import Import
 from chatbot2k.scripting_engine.types.ast import Parameter
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.ast import ScriptPermission
@@ -38,6 +40,7 @@ from chatbot2k.scripting_engine.types.expressions import EmptyMapLiteralExpressi
 from chatbot2k.scripting_engine.types.expressions import Expression
 from chatbot2k.scripting_engine.types.expressions import FieldAccessExpression
 from chatbot2k.scripting_engine.types.expressions import FoldExpression
+from chatbot2k.scripting_engine.types.expressions import FunctionCallExpression
 from chatbot2k.scripting_engine.types.expressions import JoinExpression
 from chatbot2k.scripting_engine.types.expressions import ListComprehensionExpression
 from chatbot2k.scripting_engine.types.expressions import ListLiteralExpression
@@ -61,10 +64,13 @@ from chatbot2k.scripting_engine.types.statements import BreakStatement
 from chatbot2k.scripting_engine.types.statements import CallStatement
 from chatbot2k.scripting_engine.types.statements import ContinueStatement
 from chatbot2k.scripting_engine.types.statements import FieldStep
+from chatbot2k.scripting_engine.types.statements import FunctionDefinition
+from chatbot2k.scripting_engine.types.statements import FunctionParameter
 from chatbot2k.scripting_engine.types.statements import IfStatement
 from chatbot2k.scripting_engine.types.statements import IndexStep
 from chatbot2k.scripting_engine.types.statements import PlaceStep
 from chatbot2k.scripting_engine.types.statements import PrintStatement
+from chatbot2k.scripting_engine.types.statements import ReturnStatement
 from chatbot2k.scripting_engine.types.statements import Statement
 from chatbot2k.scripting_engine.types.statements import VariableDefinitionStatement
 from chatbot2k.scripting_engine.types.statements import WhileStatement
@@ -104,7 +110,7 @@ class NotAssignableError(ParserError):
 
 @final
 class NoValueError(ParserError):
-    def __init__(self, call: BuiltinCallExpression) -> None:
+    def __init__(self, call: "BuiltinCallExpression | FunctionCallExpression") -> None:
         super().__init__(
             f"'{call.written_name}' doesn't return a value, so it can only be called as a statement, "
             + f"e.g. {call.written_name}(...);"
@@ -170,7 +176,7 @@ class MisplacedDeclarationError(ParserError):
     def __init__(self, token: Token) -> None:
         super().__init__(
             f"'{token.source_location.lexeme}' at {_position(token)} is out of order. A script declares, in this "
-            + "order: PERMISSION, TYPE, STORE, PARAMS, then the statements."
+            + "order: PERMISSION, IMPORT, TYPE, STORE, PARAMS, FUNCTION, then the statements."
         )
 
 
@@ -204,6 +210,60 @@ class NameIsATypeError(ParserError):
 
 
 @final
+class NameTakenError(ParserError):
+    def __init__(self, name: str, what: str) -> None:
+        super().__init__(f"'{name}' is the name of {what}.")
+
+
+@final
+class LibraryImportError(ParserError):
+    def __init__(self, message: str, token: Token) -> None:
+        super().__init__(f"{message} (at {_position(token)}).")
+
+
+@final
+class LibraryContentError(ParserError):
+    def __init__(self, token: Token) -> None:
+        super().__init__(
+            f"A library script only declares IMPORT, TYPE, STORE and FUNCTION; '{token.source_location.lexeme}' at "
+            + f"{_position(token)} isn't allowed here."
+        )
+
+
+@final
+class FunctionDeclarationError(ParserError):
+    def __init__(self, message: str, token: Token) -> None:
+        super().__init__(f"{message} (at {_position(token)}).")
+
+
+@final
+class FunctionCallError(ParserError):
+    def __init__(self, message: str, token: Token) -> None:
+        super().__init__(f"{message} (at {_position(token)}).")
+
+
+@final
+class ReturnError(ParserError):
+    def __init__(self, message: str, token: Token) -> None:
+        super().__init__(f"{message} (at {_position(token)}).")
+
+
+@final
+class MissingReturnError(ParserError):
+    def __init__(self, function: FunctionDefinition) -> None:
+        super().__init__(
+            f"Not every path of the function '{function.name}' (line {function.line}) ends with 'RETURN'. A function "
+            + f"with a return type must return a {function.return_type} on every path."
+        )
+
+
+@final
+class UnreachableCodeError(ParserError):
+    def __init__(self, token: Token) -> None:
+        super().__init__(f"The statement at {_position(token)} can never run: it comes after 'RETURN'.")
+
+
+@final
 class UnknownPermissionError(ParserError):
     def __init__(self, token: Token) -> None:
         start_position: Final = token.source_location.range.start
@@ -219,7 +279,7 @@ class MisplacedPermissionError(ParserError):
         start_position: Final = token.source_location.range.start
         super().__init__(
             f"The permission declaration at line {start_position.line}, column {start_position.column} must come "
-            + "first, before 'TYPE', 'STORE' and 'PARAMS'."
+            + "first, before 'IMPORT', 'TYPE', 'STORE', 'PARAMS' and 'FUNCTION'."
         )
 
 
@@ -448,6 +508,8 @@ class Parser:
         tokens: list[Token],
         *,
         binary_operation_types: Optional[dict[int, DataType]] = None,
+        libraries: Optional[LibraryResolver] = None,
+        is_library: bool = False,
     ) -> None:
         """`binary_operation_types`: if given, the parser fills it with the type of each binary operation, by the source
         offset of its operator (the block editor tells text chains from number and list chains by it, #479)."""
@@ -459,23 +521,52 @@ class Parser:
         self._loop_depth = 0
         # The record types the script declares (`TYPE`, #332), by name.
         self._types: Final[dict[str, RecordType]] = {}
+        # Finds the libraries for `IMPORT` (#331); `None` where nothing can be imported (e.g. code evaluated with '!').
+        self._libraries: Final = libraries
+        # Whether the script is a library (#331): only `IMPORT`, `TYPE`, `STORE` and `FUNCTION`.
+        self._is_library: Final = is_library
+        # The imported libraries by the name the script uses for them (the alias, or the library's name).
+        self._imports: Final[dict[str, Script]] = {}
+        # The functions the script defines (#331), by name: known before their bodies are parsed.
+        self._functions: Final[dict[str, FunctionDefinition]] = {}
+        # The function whose body is being parsed (`RETURN` needs one).
+        self._function: Optional[FunctionDefinition] = None
+        # Whether the initial value of a store is being parsed (it can't call functions).
+        self._in_store_value = False
 
     def parse(self) -> Script:
+        if self._is_library and self._current().type in {TokenType.PERMISSION, TokenType.PARAMS}:
+            raise LibraryContentError(self._current())
         permission: Final = self._permission()
+        self._reject_misplaced(_PERMISSION_SECTION)
+        imports: Final = self._import_declarations()
+        self._reject_misplaced(_IMPORT_SECTION)
         types: Final = self._type_declarations()
-        self._reject_misplaced()
+        self._reject_misplaced(_TYPE_SECTION)
         stores: Final = self._stores()
-        self._reject_misplaced()
+        self._reject_misplaced(_STORE_SECTION)
+        if self._is_library and self._current().type == TokenType.PARAMS:
+            raise LibraryContentError(self._current())
         parameters: Final = self._parameters(stores)
-        self._reject_misplaced(after_parameters=True)
-        statements: Final = self._statements(stores, parameters)
+        self._reject_misplaced(_PARAMS_SECTION)
+        functions: Final = self._function_definitions(stores, parameters)
+        self._reject_misplaced(_FUNCTION_SECTION)
+        if self._is_library:
+            if not self._is_at_end():
+                raise LibraryContentError(self._current())
+            statements: list[Statement] = []
+        else:
+            statements = self._statements(stores, parameters)
         return Script(
             name=self._script_name,
             language_version=CURRENT_LANGUAGE_VERSION,
             permission=permission,
+            is_library=self._is_library,
+            imports=imports,
             types=types,
             stores=stores,
             parameters=parameters,
+            functions=functions,
             statements=statements,
         )
 
@@ -491,13 +582,165 @@ class Parser:
         self._expect(TokenType.SEMICOLON, "';' after permission declaration")
         return permission
 
-    def _reject_misplaced(self, *, after_parameters: bool = False) -> None:
-        """A declaration after the declarations that must follow it."""
+    def _reject_misplaced(self, done: int) -> None:
+        """A declaration after the declarations that must follow it: `done` is the section that was just parsed."""
         token: Final = self._current()
+        section: Final = _SECTIONS.get(token.type)
+        if section is None or section > done:
+            return
         if token.type == TokenType.PERMISSION:
             raise MisplacedPermissionError(token)
-        if token.type == TokenType.TYPE or (after_parameters and token.type in {TokenType.STORE, TokenType.PARAMS}):
-            raise MisplacedDeclarationError(token)
+        raise MisplacedDeclarationError(token)
+
+    def _import_declarations(self) -> list[Import]:
+        """`IMPORT name;` and `IMPORT name AS alias;` (#331)."""
+        imports: Final[list[Import]] = []
+        while (keyword := self._match(TokenType.IMPORT)) is not None:
+            name_token = self._expect(TokenType.IDENTIFIER, "the name of a library after 'IMPORT'")
+            name = name_token.source_location.lexeme
+            alias_token = (
+                self._expect(TokenType.IDENTIFIER, f"a name after 'IMPORT {name} AS'")
+                if self._match(TokenType.AS_IMPORT) is not None
+                else name_token
+            )
+            alias = alias_token.source_location.lexeme
+            self._expect(TokenType.SEMICOLON, "';' after the import")
+            if self._libraries is None:
+                raise LibraryImportError("Libraries can only be imported by saved scripts", keyword)
+            if alias in BUILTIN_NAMESPACES:
+                raise LibraryImportError(
+                    f"'{alias}' is the name of built-in functions: import the library under another name, e.g. "
+                    + f"'IMPORT {name} AS my_{alias};'",
+                    alias_token,
+                )
+            if any(existing.name == name for existing in imports):
+                raise LibraryImportError(f"The library '{name}' is imported twice", name_token)
+            if alias in self._imports:
+                raise LibraryImportError(f"Two libraries are imported as '{alias}'", alias_token)
+            if name == self._script_name:
+                raise LibraryImportError("A library can't import itself", name_token)
+            library = self._libraries(name)
+            if library is None:
+                raise LibraryImportError(f"There is no library script '{name}'", name_token)
+            if self._is_library and self._imports_transitively(library, self._script_name):
+                raise LibraryImportError(
+                    f"The library '{name}' imports '{self._script_name}' (directly or through other libraries): "
+                    + "libraries can't import each other in a cycle",
+                    name_token,
+                )
+            self._imports[alias] = library
+            imports.append(Import(name=name, alias=alias))
+        return imports
+
+    def _imports_transitively(self, library: Script, name: str) -> bool:
+        """Whether `library` imports the library `name`, directly or through other libraries."""
+        if self._libraries is None:
+            return False
+        seen: Final[set[str]] = set()
+        pending: Final = [library]
+        while pending:
+            current = pending.pop()
+            for imported in current.imports:
+                if imported.name == name:
+                    return True
+                if imported.name not in seen:
+                    seen.add(imported.name)
+                    found = self._libraries(imported.name)
+                    if found is not None:
+                        pending.append(found)
+        return False
+
+    def _function_definitions(self, stores: list[Store], parameters: list[Parameter]) -> list[FunctionDefinition]:
+        """`FUNCTION name(a: number) ~> string { ... }` (#331). All headers are read first, so that a function can call
+        the functions defined after it (and itself)."""
+        headers: Final[list[tuple[FunctionDefinition, int]]] = []
+        while self._current().type == TokenType.FUNCTION:
+            headers.append(self._function_header(stores, parameters))
+        for function, _ in headers:
+            for parameter in function.parameters:
+                if parameter.name in self._functions:
+                    raise NameTakenError(parameter.name, "a function")
+        end: Final = self._current_index
+        functions: Final[list[FunctionDefinition]] = []
+        for header, body_start in headers:
+            self._current_index = body_start
+            variables = [
+                VariableDefinitionStatement(
+                    variable_name=parameter.name,
+                    data_type=parameter.data_type,
+                    initial_value=_create_default_value_expression(parameter.data_type),
+                )
+                for parameter in header.parameters
+            ]
+            self._function = header
+            try:
+                body = self._block(_ParseContext(stores, [], variables), "FUNCTION")
+            finally:
+                self._function = None
+            function = header.model_copy(update={"body": body})
+            if function.return_type is not None and not _always_returns(body):
+                raise MissingReturnError(function)
+            functions.append(function)
+        self._current_index = end
+        return functions
+
+    def _function_header(self, stores: list[Store], parameters: list[Parameter]) -> tuple[FunctionDefinition, int]:
+        """The name, parameters and return type of a function; skips its body. Returns where the body starts."""
+        keyword: Final = self._expect(TokenType.FUNCTION, "'FUNCTION'")  # This is a double-check.
+        name_token: Final = self._expect(TokenType.IDENTIFIER, "the name of the function after 'FUNCTION'")
+        name: Final = name_token.source_location.lexeme
+        if name in BUILTIN_SIGNATURES or name in BUILTIN_FUNCTIONS:
+            raise FunctionDeclarationError(f"'{name}' is the name of a built-in function", name_token)
+        if name in self._functions:
+            raise FunctionDeclarationError(f"The function '{name}' is already defined", name_token)
+        self._ensure_name_free(name)
+        if any(store.name == name for store in stores):
+            raise NameTakenError(name, "a store")
+        if any(parameter.name == name for parameter in parameters):
+            raise NameTakenError(name, "a parameter")
+        self._expect(TokenType.LEFT_PARENTHESIS, f"'(' after 'FUNCTION {name}'")
+        function_parameters: Final[list[FunctionParameter]] = []
+        while self._current().type != TokenType.RIGHT_PARENTHESIS:
+            parameter_token = self._expect(TokenType.IDENTIFIER, f"the name of a parameter of '{name}'")
+            parameter_name = parameter_token.source_location.lexeme
+            if any(parameter.name == parameter_name for parameter in function_parameters):
+                raise FunctionDeclarationError(f"'{name}' has the parameter '{parameter_name}' twice", parameter_token)
+            self._ensure_name_free(parameter_name)
+            if parameter_name == name:
+                raise NameTakenError(parameter_name, "a function")
+            if any(store.name == parameter_name for store in stores):
+                raise NameTakenError(parameter_name, "a store")
+            if any(parameter.name == parameter_name for parameter in parameters):
+                raise NameTakenError(parameter_name, "a parameter of the script")
+            self._expect(TokenType.COLON, f"':' and the type of the parameter '{parameter_name}'")
+            function_parameters.append(FunctionParameter(name=parameter_name, data_type=self._data_type()))
+            if self._match(TokenType.COMMA) is None:
+                break
+        self._expect(TokenType.RIGHT_PARENTHESIS, f"')' after the parameters of '{name}'")
+        return_type: Final = self._data_type() if self._match(TokenType.TILDE_GREATER_THAN) is not None else None
+        body_start: Final = self._current_index
+        if self._current().type != TokenType.LEFT_CURLY_BRACKET:
+            raise ExpectedTokenError(self._current(), f"'{{' before the body of '{name}'")
+        depth = 0
+        while True:
+            token = self._advance()
+            if token.type == TokenType.LEFT_CURLY_BRACKET:
+                depth += 1
+            elif token.type == TokenType.RIGHT_CURLY_BRACKET:
+                depth -= 1
+                if depth == 0:
+                    break
+            elif token.type == TokenType.END_OF_INPUT:
+                raise ExpectedTokenError(token, f"'}}' at the end of the function '{name}'")
+        function: Final = FunctionDefinition(
+            name=name,
+            parameters=function_parameters,
+            return_type=return_type,
+            body=[],
+            line=keyword.source_location.range.start.line,
+        )
+        self._functions[name] = function
+        return function, body_start
 
     def _type_declarations(self) -> list[RecordType]:
         """`TYPE Name = {field: type, ...};` (#332). A type can use the types declared before it."""
@@ -527,7 +770,8 @@ class Parser:
                     break
             self._expect(TokenType.RIGHT_CURLY_BRACKET, f"'}}' after the fields of '{name}'")
             self._expect(TokenType.SEMICOLON, "';' after the type declaration")
-            record_type = RecordType(name=name, fields=fields)
+            # A library's types are known by the library's name (`alerts.Entry`) to the scripts that import it.
+            record_type = RecordType(name=name, origin=self._script_name if self._is_library else "", fields=fields)
             self._types[name] = record_type
             declared.append(record_type)
         return declared
@@ -552,14 +796,18 @@ class Parser:
         self._ensure_not_a_type(store_name)
         annotated_type: Final = self._data_type() if self._match(TokenType.COLON) is not None else None
         self._expect(TokenType.EQUALS, "'=' after store name")
-        value: Final = self._expression(
-            _ParseContext(
-                stores=stores,
-                parameters=[],
-                variable_definitions=[],
-            ),
-            Precedence.UNKNOWN,
-        )
+        self._in_store_value = True
+        try:
+            value: Final = self._expression(
+                _ParseContext(
+                    stores=stores,
+                    parameters=[],
+                    variable_definitions=[],
+                ),
+                Precedence.UNKNOWN,
+            )
+        finally:
+            self._in_store_value = False
         store: Final = Store(
             name=store_name,
             value=_initialized(value, annotated_type, store_name),
@@ -617,6 +865,8 @@ class Parser:
                 return self._while_statement(environment).model_copy(update={"line": line})
             case TokenType.BREAK | TokenType.CONTINUE:
                 statement = self._loop_control_statement()
+            case TokenType.RETURN:
+                statement = self._return_statement(environment)
             case TokenType.PRINT:
                 statement = self._print_statement(environment)
             case TokenType.IDENTIFIER if self._peek().type == TokenType.EQUALS:
@@ -660,6 +910,27 @@ class Parser:
             self._loop_depth -= 1
         return WhileStatement(condition=condition, body=body)
 
+    def _return_statement(self, context: _ParseContext) -> Statement:
+        """`RETURN value` or `RETURN` (without the ';'), only inside a function (#331)."""
+        keyword: Final = self._expect(TokenType.RETURN, "'RETURN'")  # This is a double-check.
+        function: Final = self._function
+        if function is None:
+            raise ReturnError("'RETURN' can only be used inside a function", keyword)
+        if self._current().type == TokenType.SEMICOLON:
+            if function.return_type is not None:
+                raise ReturnError(f"'{function.name}' must return a {function.return_type}", keyword)
+            return ReturnStatement()
+        if function.return_type is None:
+            raise ReturnError(
+                f"'{function.name}' has no return type, so it can't return a value (write '~> type' after its "
+                + "parameters)",
+                keyword,
+            )
+        value: Final = _reified(self._expression(context, Precedence.UNKNOWN), function.return_type)
+        if _is_untyped(value) or value.get_data_type() != function.return_type:
+            raise ReturnError(f"'{function.name}' returns a {function.return_type}, not a {_type_text(value)}", keyword)
+        return ReturnStatement(value=value)
+
     def _loop_control_statement(self) -> Statement:
         """`BREAK` or `CONTINUE` (without the ';'), only inside a `WHILE`."""
         token: Final = self._advance()
@@ -686,16 +957,22 @@ class Parser:
     ) -> list[Statement]:
         """`{ statements }` (may be empty). The variables defined inside end with the block, so sibling blocks and the
         statements after the block may define them again; inside, no name of the outside may be defined again."""
-        self._expect(
-            TokenType.LEFT_CURLY_BRACKET,
-            f"'{{' after the condition of '{keyword}'" if keyword != "ELSE" else "'{' after 'ELSE'",
-        )
+        match keyword:
+            case "ELSE":
+                expected = "'{' after 'ELSE'"
+            case "FUNCTION":
+                expected = "'{' before the body of the function"
+            case _:
+                expected = f"'{{' after the condition of '{keyword}'"
+        self._expect(TokenType.LEFT_CURLY_BRACKET, expected)
         defined_before: Final = len(context.variable_definitions)
         statements: Final[list[Statement]] = []
         try:
             while self._current().type != TokenType.RIGHT_CURLY_BRACKET:
                 if self._is_at_end():
                     raise ExpectedTokenError(self._current(), f"'}}' at the end of the block of '{keyword}'")
+                if statements and isinstance(statements[-1], ReturnStatement):
+                    raise UnreachableCodeError(self._current())
                 statements.append(self._statement(context))
         finally:
             del context.variable_definitions[defined_before:]
@@ -712,7 +989,7 @@ class Parser:
         expression: Final = self._expression(context, Precedence.UNKNOWN, allows_no_value=True)
         if self._current().type == TokenType.EQUALS:
             return self._place_assignment(expression, start, context)
-        if not isinstance(expression, CallOperationExpression | BuiltinCallExpression):
+        if not isinstance(expression, CallOperationExpression | BuiltinCallExpression | FunctionCallExpression):
             raise NotACallStatementError(start)
         return CallStatement(call=expression)
 
@@ -887,6 +1164,14 @@ class Parser:
                     value_type: Final = self._data_type()
                     self._expect(TokenType.GREATER_THAN, "'>' in map type")
                     return MapType(key_type=key_type, value_type=value_type)
+                if name in self._imports and self._current().type == TokenType.DOT:
+                    # A type of an imported library, e.g. `alerts.Entry` (#331).
+                    self._advance()
+                    type_token: Final = self._expect(TokenType.IDENTIFIER, f"the name of a type after '{name}.'")
+                    library_type: Final = _library_type(self._imports[name], type_token.source_location.lexeme)
+                    if library_type is None:
+                        raise UnknownTypeError(type_token)
+                    return library_type
                 record_type: Final = self._record_type(name)
                 if record_type is None:
                     raise UnknownTypeError(token)
@@ -919,7 +1204,7 @@ class Parser:
 
     @staticmethod
     def _ensure_value(expression: Expression) -> None:
-        if isinstance(expression, BuiltinCallExpression) and expression.returns_nothing:
+        if isinstance(expression, BuiltinCallExpression | FunctionCallExpression) and expression.returns_nothing:
             raise NoValueError(expression)
 
     def _identifier(
@@ -936,6 +1221,8 @@ class Parser:
             # A field can't be called, so a namespace before `.name(` wins over a variable of the same name: a v1
             # variable `text` doesn't hide `text.check(...)`.
             return self._namespaced_call(identifier_token, context)
+        if identifier_name in self._imports and self._current().type == TokenType.DOT:
+            return self._library_member(identifier_token, context)
         record_type: Final = self._types.get(identifier_name)
         if record_type is not None and self._current().type == TokenType.LEFT_CURLY_BRACKET:
             return self._record_literal(record_type, context)
@@ -970,11 +1257,70 @@ class Parser:
             raise RecordLiteralError(
                 f"The built-in type '{identifier_name}' can't be made with a literal", identifier_token
             )
+        function: Final = self._functions.get(identifier_name)
+        if function is not None and self._current().type == TokenType.LEFT_PARENTHESIS:
+            return self._function_call(function, None, identifier_name, identifier_token, context)
         if self._current().type == TokenType.LEFT_PARENTHESIS:
             # A bare call of a built-in function, e.g. `length(names)`. A variable of the same name hides it: calling
             # a string variable calls the function or script it names, as in v1.
             return self._builtin_call(identifier_name, identifier_name, identifier_token, context)
         raise UnknownVariableError(identifier_name)
+
+    def _library_member(self, alias_token: Token, context: _ParseContext) -> Expression:
+        """`alias.function(...)` or `alias.Type {...}`: a function or type of an imported library (#331)."""
+        alias: Final = alias_token.source_location.lexeme
+        library: Final = self._imports[alias]
+        self._expect(TokenType.DOT, "'.'")  # This is a double-check.
+        member_token: Final = self._expect(TokenType.IDENTIFIER, f"the name of a function or type after '{alias}.'")
+        member: Final = member_token.source_location.lexeme
+        written_name: Final = f"{alias}.{member}"
+        if self._current().type == TokenType.LEFT_CURLY_BRACKET:
+            library_type: Final = _library_type(library, member)
+            if library_type is None:
+                raise UnknownTypeError(member_token)
+            return self._record_literal(library_type, context)
+        function: Final = next((function for function in library.functions if function.name == member), None)
+        if function is None or self._current().type != TokenType.LEFT_PARENTHESIS:
+            raise FunctionCallError(f"The library '{library.name}' has no function '{member}'", member_token)
+        return self._function_call(function, library.name, written_name, member_token, context)
+
+    def _function_call(
+        self,
+        function: FunctionDefinition,
+        library: Optional[str],
+        written_name: str,
+        name_token: Token,
+        context: _ParseContext,
+    ) -> Expression:
+        """A call of a function of the script or of a library (#331); the current token is the '('."""
+        if self._in_store_value:
+            raise FunctionCallError(f"The initial value of a store can't call '{written_name}'", name_token)
+        self._expect(TokenType.LEFT_PARENTHESIS, f"'(' after '{written_name}'")
+        arguments: Final = self._arguments(context)
+        if len(arguments) != len(function.parameters):
+            raise FunctionCallError(
+                f"'{written_name}' takes {len(function.parameters)} argument"
+                + ("" if len(function.parameters) == 1 else "s")
+                + f" ({_parameters_text(function)}), but got {len(arguments)}",
+                name_token,
+            )
+        checked: Final[list[Expression]] = []
+        for parameter, argument in zip(function.parameters, arguments, strict=True):
+            value = _reified(argument, parameter.data_type)
+            if _is_untyped(value) or value.get_data_type() != parameter.data_type:
+                raise FunctionCallError(
+                    f"The parameter '{parameter.name}' of '{written_name}' is a {parameter.data_type}, not a "
+                    + _type_text(value),
+                    name_token,
+                )
+            checked.append(value)
+        return FunctionCallExpression(
+            function_name=function.name,
+            library=library,
+            written_name=written_name,
+            arguments=checked,
+            result_type=function.return_type,
+        )
 
     def _record_literal(
         self,
@@ -1632,8 +1978,17 @@ class Parser:
         )
 
     def _ensure_not_a_type(self, name: str) -> None:
+        """A new name (of a store, parameter, variable, ...) mustn't be the name of a type, a function or an imported
+        library."""
         if name in self._types:
             raise NameIsATypeError(name)
+        if name in self._functions:
+            raise NameTakenError(name, "a function")
+        if name in self._imports:
+            raise NameTakenError(name, "an imported library")
+
+    def _ensure_name_free(self, name: str) -> None:
+        self._ensure_not_a_type(name)
 
     def _ensure_not_shadowed(
         self,
@@ -1701,6 +2056,11 @@ class Parser:
         TokenType.BREAK: _TableEntry.unused(),
         TokenType.CONTINUE: _TableEntry.unused(),
         TokenType.TYPE: _TableEntry.unused(),
+        TokenType.FUNCTION: _TableEntry.unused(),
+        TokenType.RETURN: _TableEntry.unused(),
+        TokenType.IMPORT: _TableEntry.unused(),
+        TokenType.AS_IMPORT: _TableEntry.unused(),
+        TokenType.TILDE_GREATER_THAN: _TableEntry.unused(),
         TokenType.IDENTIFIER: _TableEntry(_identifier, None, Precedence.UNARY),
         TokenType.STRING_LITERAL: _TableEntry(_string_literal, None, Precedence.UNARY),
         TokenType.NUMBER_LITERAL: _TableEntry(_number_literal, None, Precedence.UNARY),
@@ -1728,6 +2088,49 @@ class Parser:
         missing_tokens: Final = set(TokenType) - set(_PARSER_TABLE)
         msg: Final = f"Parser table is missing entries for token types: {missing_tokens}"
         raise AssertionError(msg)
+
+
+# The sections of a script, in their order (`Parser._reject_misplaced`).
+_PERMISSION_SECTION: Final = 0
+_IMPORT_SECTION: Final = 1
+_TYPE_SECTION: Final = 2
+_STORE_SECTION: Final = 3
+_PARAMS_SECTION: Final = 4
+_FUNCTION_SECTION: Final = 5
+_SECTIONS: Final = {
+    TokenType.PERMISSION: _PERMISSION_SECTION,
+    TokenType.IMPORT: _IMPORT_SECTION,
+    TokenType.TYPE: _TYPE_SECTION,
+    TokenType.STORE: _STORE_SECTION,
+    TokenType.PARAMS: _PARAMS_SECTION,
+    TokenType.FUNCTION: _FUNCTION_SECTION,
+}
+
+
+def _library_type(library: Script, name: str) -> Optional[RecordType]:
+    return next((record_type for record_type in library.types if record_type.name == name), None)
+
+
+def _parameters_text(function: FunctionDefinition) -> str:
+    return ", ".join(f"{parameter.name}: {parameter.data_type}" for parameter in function.parameters)
+
+
+def _type_text(expression: Expression) -> str:
+    return _untyped_noun(expression) if _is_untyped(expression) else str(expression.get_data_type())
+
+
+def _always_returns(statements: list[Statement]) -> bool:
+    """Whether every path through the statements ends with `RETURN` (#331): the last statement is a `RETURN`, or an `IF`
+    with an `ELSE` whose branches all return. A `WHILE` never counts, also `WHILE true`."""
+    if not statements:
+        return False
+    match statements[-1]:
+        case ReturnStatement():
+            return True
+        case IfStatement(then_body=then_body, else_body=else_body):
+            return else_body is not None and _always_returns(then_body) and _always_returns(else_body)
+        case _:
+            return False
 
 
 def _is_untyped(expression: Expression) -> bool:

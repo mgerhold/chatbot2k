@@ -977,3 +977,27 @@ def test_a_text_concatenation_block_adds_and_removes_inputs(page: Page, viewport
     # Undo brings the input back with its text.
     page.keyboard.press("Control+z")
     expect(canvas.get_by_text("+", exact=True)).to_have_count(2)
+
+
+def test_functions_open_as_blocks(page: Page, viewport: Viewport) -> None:
+    """#331: functions, RETURN and calls of the script's functions have blocks; a call's arguments grow and shrink."""
+    if viewport.is_mobile:
+        return
+    source: Final = "\n".join(
+        [
+            "FUNCTION thank(name: string) ~> string {",
+            "    RETURN 'Thanks, ' + name + '!';",
+            "}",
+            "chat.send(thank(event().user.name));",
+        ]
+    )
+    workspace = _open_blocks(page, source)
+    canvas = workspace.locator(".blocklySvg .blocklyBlockCanvas")
+    for label in ("function", "return"):
+        expect(canvas.get_by_text(label, exact=True).first).to_be_visible()
+    expect(canvas.get_by_text("code", exact=True)).to_have_count(0)
+    status = page.get_by_test_id("script-editor-status")
+    expect(status).not_to_contain_text("A block has an empty slot")
+    code = page.get_by_test_id("event-script-editor").get_by_label("Script", exact=True)
+    page.get_by_test_id("event-script-editor").get_by_role("tab", name="Code").click()
+    expect(code).to_have_value(source)

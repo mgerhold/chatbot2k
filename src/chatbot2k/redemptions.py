@@ -310,7 +310,7 @@ class RedemptionHandler:
                     error=switched_off_message(reward_script.script_name),
                 )
                 return
-            if not self._tts_enabled() and is_tts_reward(reward_script):
+            if not self._tts_enabled() and is_tts_reward(reward_script, self._database):
                 # E.g. Twitch didn't pause the reward: nothing would be read out anyway, and moderators don't need to
                 # check the text (also not one that waited for them before the bot restarted).
                 if record.status == RedemptionStatus.HELD:

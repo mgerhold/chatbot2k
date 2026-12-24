@@ -46,6 +46,14 @@ class TokenType(Enum):
     BREAK = auto()
     CONTINUE = auto()
     TYPE = auto()
+    # Functions and library scripts (#331).
+    FUNCTION = auto()
+    RETURN = auto()
+    IMPORT = auto()
+    # The uppercase `AS` of `IMPORT lib AS alias`; the lowercase `as` of list comprehensions is `AS`.
+    AS_IMPORT = auto()
+    # `~>` before the return type of a function.
+    TILDE_GREATER_THAN = auto()
 
     IDENTIFIER = auto()
     STRING_LITERAL = auto()

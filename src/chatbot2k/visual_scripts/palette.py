@@ -322,6 +322,8 @@ def item_blocks() -> dict[str, Json]:
             "shadow": {"type": "cb_text", "fields": {"TEXT": ""}},
         },
         "cb_call_script": {"prefix": "ARG", "min": 0, "labels": ["with", ","], "noun": "argument"},
+        # Calls of the script's functions and of a library's (#331).
+        "cb_call_function": {"prefix": "ARG", "min": 0, "labels": ["", ","], "noun": "argument"},
         # Record literals: a field name before each value (#332).
         "cb_record": {"prefix": "ITEM", "min": 0, "labels": ["", ","], "noun": "field", "keyField": "FIELD"},
         # Map literals: a key before each value (#332).
@@ -869,6 +871,65 @@ _LANGUAGE_BLOCKS: Final[list[dict[str, Json]]] = [
             + f"output. {_ADAPTIVE_NOTE} More or fewer arguments: context menu.",
         }
     ),
+    _statement(
+        {
+            "type": "cb_import",
+            "message0": "import %1 as %2",
+            "args0": [
+                {"type": "field_input", "name": "NAME", "text": "library"},
+                {"type": "field_input", "name": "ALIAS", "text": ""},
+            ],
+            "style": "function_blocks",
+            "tooltip": "IMPORT: makes the functions, types and stores of a library script usable, as library.name "
+            + "(at the very top, after the permission). With a name after 'as', they are used by that name instead.",
+        }
+    ),
+    _statement(
+        {
+            "type": "cb_function",
+            "message0": "function %1 ( %2 ) ~> %3",
+            "args0": [
+                {"type": "field_input", "name": "NAME", "text": "greet"},
+                {"type": "field_input", "name": "PARAMS", "text": "name: string"},
+                {"type": "field_input", "name": "RETURNS", "text": "string"},
+            ],
+            "message1": "%1",
+            "args1": [{"type": "input_statement", "name": "BODY"}],
+            "style": "function_blocks",
+            "tooltip": "FUNCTION: a function with typed parameters (e.g. name: string, amount: number) and the type "
+            + "of its result after ~> (empty: no result). Every way through it ends with 'return'. It sees its "
+            + "parameters, the stores, the imports and the other functions (after the parameters of the script).",
+        }
+    ),
+    _statement(
+        {
+            "type": "cb_return",
+            "message0": "return %1",
+            "args0": [{"type": "input_value", "name": "VALUE"}],
+            "style": "function_blocks",
+            "tooltip": "RETURN: ends the function, with its result (empty for a function without a result).",
+        }
+    ),
+    _value(
+        {
+            "type": "cb_call_function",
+            "message0": "%1 ( %2",
+            "args0": [
+                {"type": "field_input", "name": "NAME", "text": "greet"},
+                {"type": "input_dummy", "name": "HEAD"},
+            ],
+            # The arguments come between the name and the `)` (frontend/blocks_editor.js).
+            "message1": "%1 %2",
+            "args1": [
+                {"type": "field_label", "name": FUNCTION_CLOSE_FIELD, "text": ")"},
+                {"type": "input_dummy", "name": FUNCTION_END_INPUT},
+            ],
+            "mutator": "cb_items_adaptive",
+            "style": "function_blocks",
+            "tooltip": "Calls a function of the script (e.g. greet), or of an imported library (e.g. alerts.greet), "
+            + f"and gives its result. {_ADAPTIVE_NOTE} More or fewer arguments: context menu.",
+        }
+    ),
 ]
 _FIXED_BLOCKS.extend(_LANGUAGE_BLOCKS)
 
@@ -919,6 +980,10 @@ _FIXED_HELP: Final = {
     "cb_record": ("Records", "→ the record type"),
     "cb_field": ("Records", "→ the type of the field"),
     "cb_map": ("Maps", "→ map<the type of the keys, the type of the values>"),
+    "cb_import": ("Library Scripts", None),
+    "cb_function": ("Functions", None),
+    "cb_return": ("Functions", "The value must have the function's result type."),
+    "cb_call_function": ("Functions", "→ the function's result type"),
 }
 
 
@@ -1035,6 +1100,17 @@ def toolbox(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
                 _block("cb_type"),
                 _block("cb_record", extraState={"itemCount": 2}, fields={"FIELD0": "name", "FIELD1": "amount"}),
                 _block("cb_field"),
+            ],
+        },
+        {
+            "kind": "category",
+            "name": "Functions",
+            "categorystyle": "function_category",
+            "contents": [
+                _block("cb_function"),
+                _block("cb_return"),
+                _block("cb_call_function", extraState={"itemCount": 1}),
+                _block("cb_import"),
             ],
         },
         {

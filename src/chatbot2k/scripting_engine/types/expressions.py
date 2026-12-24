@@ -67,6 +67,7 @@ class ExpressionType(StrEnum):
     FIELD_ACCESS = "field_access"
     MAP_LITERAL = "map_literal"
     EMPTY_MAP_LITERAL = "empty_map_literal"
+    FUNCTION_CALL = "function_call"
 
 
 class BaseExpression(BaseModel, ABC):
@@ -786,6 +787,59 @@ class BuiltinCallExpression(BaseExpression):
 
 
 @final
+class FunctionCallExpression(BaseExpression):
+    """A call of a function defined with `FUNCTION` (#331): of the script itself (`greet('Bob')`) or of an imported
+    library (`alerts.show_card(text)`). The parser checked the arguments against the parameters."""
+
+    model_config = ConfigDict(frozen=True)
+
+    expression_type: Literal[ExpressionType.FUNCTION_CALL] = ExpressionType.FUNCTION_CALL
+    function_name: str
+    # The name of the library script (not the alias it is imported as); `None` for a function of the script itself.
+    library: Optional[str] = None
+    # The name as written, for messages, e.g. "a.show_card".
+    written_name: str
+    arguments: "list[Expression]"
+    # `None`: the function returns nothing.
+    result_type: Optional[DataType] = None
+
+    @property
+    def returns_nothing(self) -> bool:
+        return self.result_type is None
+
+    @override
+    def get_data_type(self) -> DataType:
+        if self.result_type is None:
+            msg: Final = f"'{self.written_name}' doesn't return a value, so it can only be called as a statement."
+            raise TypeError(msg)
+        return self.result_type
+
+    @override
+    async def evaluate(
+        self,
+        context: ExecutionContext,
+    ) -> Value:
+        from chatbot2k.scripting_engine.libraries import load_library
+        from chatbot2k.scripting_engine.types.statements import call_function
+
+        module: Final = context.module if self.library is None else await load_library(self.library, context)
+        function: Final = None if module is None else module.functions.get(self.function_name)
+        if module is None or function is None:
+            raise ExecutionError(f"Unknown function '{self.written_name}'.")
+        if len(function.parameters) != len(self.arguments):
+            raise ExecutionError(
+                f"'{self.written_name}' takes {len(function.parameters)} arguments now, but got {len(self.arguments)}."
+            )
+        arguments: Final = [await argument.evaluate(context) for argument in self.arguments]
+        result: Final = await call_function(function, arguments, module, context)
+        if result is None:
+            if self.result_type is not None:
+                raise ExecutionError(f"'{self.written_name}' ended without returning a value.")
+            return StringValue(value="")
+        return result
+
+
+@final
 class ListOfEmptyListsLiteralExpression(BaseExpression):
     """
     Helper type to represent a list literal containing only empty lists during parsing.
@@ -1366,7 +1420,8 @@ type Expression = Annotated[
     | RecordLiteralExpression
     | FieldAccessExpression
     | MapLiteralExpression
-    | EmptyMapLiteralExpression,
+    | EmptyMapLiteralExpression
+    | FunctionCallExpression,
     Discriminator("expression_type"),
 ]
 
@@ -1383,6 +1438,7 @@ BinaryOperationExpression.model_rebuild()
 TernaryOperationExpression.model_rebuild()
 CallOperationExpression.model_rebuild()
 BuiltinCallExpression.model_rebuild()
+FunctionCallExpression.model_rebuild()
 SubscriptOperationExpression.model_rebuild()
 ListOfEmptyListsLiteralExpression.model_rebuild()
 ListComprehensionExpression.model_rebuild()

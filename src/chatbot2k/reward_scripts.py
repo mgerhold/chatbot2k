@@ -35,6 +35,7 @@ from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import carry_over_store_values
 from chatbot2k.scripting_engine.compiler import compile_script
+from chatbot2k.scripting_engine.libraries import database_library_resolver
 from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
@@ -325,7 +326,9 @@ class RewardScriptService:
         if reward_script.twitch_reward_id is None:
             raise SaveError({"twitch": "The reward doesn't exist on Twitch. Recreate it first."})
         # While TTS is off, visible TTS rewards stay paused (and are resumed when it is turned on again).
-        is_tts_reward: Final = reads_text_out(Script.model_validate_json(compiled.script_json))
+        is_tts_reward: Final = reads_text_out(
+            Script.model_validate_json(compiled.script_json), database_library_resolver(self._database)
+        )
         is_paused_for_tts: Final = (
             is_tts_reward
             and not is_tts_enabled(self._database)

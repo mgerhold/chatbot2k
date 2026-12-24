@@ -628,6 +628,27 @@ class EventScriptCard(BaseModel):
 
 
 @final
+class LibraryScriptCard(BaseModel):
+    """A library script (#331) in the list of the Scripts page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    script_name: str
+    # The functions it defines, e.g. "show_card".
+    functions: list[str]
+    # The scripts that import it (directly or through other libraries).
+    importers: list[str]
+    # Why the library is disabled (`Script.compile_error`).
+    compile_error: Optional[str] = None
+
+    @computed_field
+    @property
+    def dom_id(self) -> str:
+        """A stable HTML id for the library's card."""
+        return f"library-script-{self.script_name}"
+
+
+@final
 class ScriptFilterTab(BaseModel):
     """A tab of the filter by trigger kind on the Scripts page."""
 
@@ -646,11 +667,12 @@ class AdminScriptsContext(AdminContext):
 
     model_config = ConfigDict(frozen=True)
 
-    # A `TriggerKind` value, or `None` for all scripts.
+    # A `TriggerKind` value, "library" for the library scripts (#331), or `None` for all scripts.
     trigger_filter: Optional[str]
     filters: list[ScriptFilterTab]
     command_scripts: list[CommandScriptCard] = []
     event_scripts: list[EventScriptCard] = []
+    library_scripts: list[LibraryScriptCard] = []
     # "New from template" (#436), when event scripts are shown.
     event_script_templates: list[EventScriptTemplateCard] = []
     reward_scripts: list[RewardScriptCard] = []

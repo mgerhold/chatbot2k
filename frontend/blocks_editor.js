@@ -287,6 +287,12 @@ function definedNames(block) {
         for (const field of DEFINING_FIELDS[other.type] ?? []) {
             names.add(other.getFieldValue(field));
         }
+        if (other.type === "cb_function") {
+            // The parameters of a function (#331): `name: string, amount: number`.
+            for (const parameter of String(other.getFieldValue("PARAMS") ?? "").split(",")) {
+                names.add(parameter.split(":")[0].trim());
+            }
+        }
         if (other.type === "cb_params") {
             for (const name of String(other.getFieldValue("NAMES") ?? "").split(/[\s,]+/)) {
                 names.add(name);

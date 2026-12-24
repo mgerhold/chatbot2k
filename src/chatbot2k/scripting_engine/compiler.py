@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
+from typing import Optional
 from typing import Protocol
 from typing import final
 
@@ -14,6 +15,8 @@ from chatbot2k.scripting_engine.environment import ExecutionBudget
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.environment import UnavailableEffects
 from chatbot2k.scripting_engine.lexer import Lexer
+from chatbot2k.scripting_engine.libraries import LibraryResolver
+from chatbot2k.scripting_engine.libraries import database_library_resolver
 from chatbot2k.scripting_engine.parser import Parser
 from chatbot2k.scripting_engine.stores import AlwaysEmptyPersistentStore
 from chatbot2k.scripting_engine.stores import StoreKey
@@ -91,15 +94,24 @@ class CompileError:
 
 
 async def compile_script(
-    name: str, source_code: str, triggers: TriggerKind | Iterable[TriggerKind], app_state: AppState
+    name: str,
+    source_code: str,
+    triggers: TriggerKind | Iterable[TriggerKind],
+    app_state: AppState,
+    *,
+    is_library: bool = False,
+    libraries: Optional[LibraryResolver] = None,
 ) -> CompiledScript | CompileError:
-    """Parses and checks the script for the kinds of its triggers, and evaluates the initial values of its stores."""
+    """Parses and checks the script for the kinds of its triggers, and evaluates the initial values of its stores.
+    A library script (#331) has no triggers. `libraries` finds the libraries the script imports (by default, those
+    saved in the database)."""
+    resolver: Final = libraries if libraries is not None else database_library_resolver(app_state.database)
     try:
-        script: Final = Parser(name, Lexer(source_code).tokenize()).parse()
+        script: Final = Parser(name, Lexer(source_code).tokenize(), libraries=resolver, is_library=is_library).parse()
     except Exception as e:
         return CompileError(CompileErrorKind.SYNTAX, [str(e)])
 
-    problems: Final = check_script(script, triggers)
+    problems: Final = check_script(script, () if is_library else triggers, resolver)
     if problems:
         return CompileError(CompileErrorKind.CHECK, problems)
 
@@ -113,6 +125,7 @@ async def compile_script(
         parameters={},  # Parameter definitions don't access values.
         variables={},  # Variables can't be defined before stores.
         call_script=_script_caller,
+        printed=[],
         environment=ExecutionEnvironment(
             persistent_store=AlwaysEmptyPersistentStore(),
             effects=UnavailableEffects(),

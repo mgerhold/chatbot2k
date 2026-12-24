@@ -8,6 +8,7 @@ from typing import Optional
 from typing import final
 
 from chatbot2k.scripting_engine.event_data import EVENT_FIELDS
+from chatbot2k.scripting_engine.libraries import LibraryResolver
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.builtins import FUNCTION_TRIGGER_KINDS
@@ -22,6 +23,7 @@ from chatbot2k.scripting_engine.types.expressions import EmptyMapLiteralExpressi
 from chatbot2k.scripting_engine.types.expressions import Expression
 from chatbot2k.scripting_engine.types.expressions import FieldAccessExpression
 from chatbot2k.scripting_engine.types.expressions import FoldExpression
+from chatbot2k.scripting_engine.types.expressions import FunctionCallExpression
 from chatbot2k.scripting_engine.types.expressions import JoinExpression
 from chatbot2k.scripting_engine.types.expressions import ListComprehensionExpression
 from chatbot2k.scripting_engine.types.expressions import ListLiteralExpression
@@ -44,6 +46,7 @@ from chatbot2k.scripting_engine.types.statements import CallStatement
 from chatbot2k.scripting_engine.types.statements import ContinueStatement
 from chatbot2k.scripting_engine.types.statements import IfStatement
 from chatbot2k.scripting_engine.types.statements import PrintStatement
+from chatbot2k.scripting_engine.types.statements import ReturnStatement
 from chatbot2k.scripting_engine.types.statements import Statement
 from chatbot2k.scripting_engine.types.statements import VariableDefinitionStatement
 from chatbot2k.scripting_engine.types.statements import WhileStatement
@@ -77,7 +80,9 @@ _ONCE: Final = _DecisionCount(1, 1)
 _DECISION_FUNCTIONS_TEXT: Final = "'redeem_fulfill'() or 'redeem_refund'(reason)"
 
 
-def check_script(script: Script, triggers: TriggerKind | Iterable[TriggerKind]) -> list[str]:
+def check_script(
+    script: Script, triggers: TriggerKind | Iterable[TriggerKind], libraries: Optional[LibraryResolver] = None
+) -> list[str]:
     """
     Returns the problems found in the script (empty if there are none). `triggers` are the kinds of the script's
     triggers (one, or several).
@@ -91,6 +96,9 @@ def check_script(script: Script, triggers: TriggerKind | Iterable[TriggerKind]) 
     - The initial values of stores must not call any of these functions.
     - `'event_field'(name)` with a literal name must name a field that events have.
     - An event script gets no arguments, so it can't declare any.
+    - Functions (#331) can't decide about a redemption; the built-in functions that the script's functions and the
+      library functions it calls use (directly or through other functions) count as used by the script. Libraries
+      (`libraries` finds them) have no triggers: their built-in functions are only checked in the scripts that use them.
     """
     kinds: Final = frozenset({triggers}) if isinstance(triggers, TriggerKind) else frozenset(triggers)
     problems: Final[list[str]] = []
@@ -101,11 +109,22 @@ def check_script(script: Script, triggers: TriggerKind | Iterable[TriggerKind]) 
             f"The initial value of store '{store.name}' must not call '{name}'." for name in sorted(store_calls)
         )
     unknown_fields: Final = set[str]()
-    for expression in _expressions(script.statements):
+    for expression in _reachable_expressions(script, libraries):
         restricted_calls.update(_called_functions(expression) & FUNCTION_TRIGGER_KINDS.keys())
         unknown_fields.update(_literal_event_fields(expression) - EVENT_FIELDS.keys())
+    for function in script.functions:
+        decisions = {
+            name
+            for expression in _expressions(function.body)
+            for name in _called_functions(expression) & REDEMPTION_DECISION_FUNCTIONS
+        }
+        problems.extend(
+            f"The function '{function.name}' can't call '{name}': only the reward script itself decides about the "
+            + "redemption."
+            for name in sorted(decisions)
+        )
 
-    for name in sorted(restricted_calls):
+    for name in [] if script.is_library else sorted(restricted_calls):
         allowed = FUNCTION_TRIGGER_KINDS[name]
         if not kinds or not kinds <= allowed:
             problems.append(_not_allowed_message(name, allowed, kinds))
@@ -133,11 +152,56 @@ _SCRIPT_NOUNS: Final = {
 }
 
 
-def reads_text_out(script: Script) -> bool:
-    """Whether the script calls 'tts_say' (by its literal name), i.e. whether its reward is a TTS reward, which is
-    paused while TTS is off. A call with a computed name isn't seen here, but reads nothing out while TTS is off
-    either: 'tts_say' then returns 'skipped'."""
-    return any("tts_say" in _called_functions(expression) for expression in _expressions(script.statements))
+def reads_text_out(script: Script, libraries: Optional[LibraryResolver] = None) -> bool:
+    """Whether the script calls 'tts_say' (by its literal name, also in its functions and the library functions it
+    calls), i.e. whether its reward is a TTS reward, which is paused while TTS is off. A call with a computed name isn't
+    seen here, but reads nothing out while TTS is off either: 'tts_say' then returns 'skipped'."""
+    return any("tts_say" in _called_functions(expression) for expression in _reachable_expressions(script, libraries))
+
+
+def _reachable_expressions(script: Script, libraries: Optional[LibraryResolver]) -> Iterator[Expression]:
+    """The expressions of the script's statements and functions (#331), and of the library functions they call,
+    directly or through other library functions."""
+    seen: Final[set[tuple[str, str]]] = set()
+    pending: Final[list[tuple[Script, list[Expression]]]] = [
+        (
+            script,
+            [
+                *_expressions(script.statements),
+                *(expression for function in script.functions for expression in _expressions(function.body)),
+            ],
+        )
+    ]
+    while pending:
+        owner, expressions = pending.pop()
+        for expression in expressions:
+            yield expression
+            for library_name, function_name in _function_calls(expression):
+                if library_name is None:
+                    if owner is script:
+                        continue  # The script's own functions are all checked.
+                    library_name = owner.name
+                if (library_name, function_name) in seen or libraries is None:
+                    continue
+                seen.add((library_name, function_name))
+                library = owner if library_name == owner.name else libraries(library_name)
+                function = (
+                    None
+                    if library is None
+                    else next((function for function in library.functions if function.name == function_name), None)
+                )
+                if library is not None and function is not None:
+                    pending.append((library, list(_expressions(function.body))))
+
+
+def _function_calls(expression: Expression) -> set[tuple[Optional[str], str]]:
+    """The calls of functions defined with `FUNCTION` anywhere in the expression: (library, function)."""
+    calls: Final = set[tuple[Optional[str], str]]()
+    if isinstance(expression, FunctionCallExpression):
+        calls.add((expression.library, expression.function_name))
+    for child in _children(expression):
+        calls.update(_function_calls(child))
+    return calls
 
 
 @final
@@ -195,6 +259,9 @@ def _count_statement_decisions(statement: Statement) -> _DecisionCount:
         case BreakStatement() | ContinueStatement():
             # Only inside `WHILE`, which must not decide anyway.
             return _NONE
+        case ReturnStatement():
+            # Only inside functions, which must not decide anyway.
+            return _NONE
         case PrintStatement() | AssignmentStatement() | VariableDefinitionStatement() | CallStatement():
             count = _NONE
             for expression in _statement_expressions(statement):
@@ -237,6 +304,9 @@ def _expressions(statements: Iterable[Statement]) -> Iterator[Expression]:
                 yield from _expressions(body)
             case BreakStatement() | ContinueStatement():
                 pass
+            case ReturnStatement(value=value):
+                if value is not None:
+                    yield value
             case PrintStatement() | AssignmentStatement() | VariableDefinitionStatement() | CallStatement():
                 yield from _statement_expressions(statement)
 
@@ -269,7 +339,7 @@ def _children(expression: Expression) -> list[Expression]:
             return [condition, true_expr, false_expr]
         case CallOperationExpression(callee=callee, arguments=arguments):
             return [callee, *arguments]
-        case BuiltinCallExpression(arguments=arguments):
+        case BuiltinCallExpression(arguments=arguments) | FunctionCallExpression(arguments=arguments):
             return list(arguments)
         case ListLiteralExpression(elements=elements):
             return list(elements)

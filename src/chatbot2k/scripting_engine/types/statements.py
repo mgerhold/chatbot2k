@@ -16,6 +16,7 @@ from pydantic import Discriminator
 from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.data_types import DataType
 from chatbot2k.scripting_engine.types.execution_context import ExecutionContext
+from chatbot2k.scripting_engine.types.execution_context import ScriptModule
 from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.expressions import Expression
 from chatbot2k.scripting_engine.types.expressions import ParameterIdentifierExpression
@@ -51,6 +52,7 @@ class StatementKind(StrEnum):
     WHILE = "while"
     BREAK = "break"
     CONTINUE = "continue"
+    RETURN = "return"
 
 
 @final
@@ -297,6 +299,10 @@ class WhileStatement(BaseStatement):
                 return _joined(output, signal.output)
             except _Continue as signal:
                 result = signal.output
+            except _Return as signal:
+                # Leaves the loop and its function, with what the loop printed so far.
+                signal.output = _joined(output, signal.output)
+                raise
             output = _joined(output, result)
 
 
@@ -326,13 +332,30 @@ class ContinueStatement(BaseStatement):
         raise _Continue()
 
 
-class _LoopSignal(Exception):
-    """Raised by `BREAK` and `CONTINUE` up to their `WHILE`. Carries the output printed on the way (in the blocks that
-    the signal leaves early)."""
+@final
+class ReturnStatement(BaseStatement):
+    """`RETURN value;` or `RETURN;` (#331): ends the function (the parser only allows it inside one)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal[StatementKind.RETURN] = StatementKind.RETURN
+    value: Optional[Expression] = None
+
+    @override
+    async def execute(self, context: ExecutionContext) -> Optional[str]:
+        raise _Return(None if self.value is None else await self.value.evaluate(context))
+
+
+class _Signal(Exception):
+    """Raised by `BREAK` and `CONTINUE` up to their `WHILE`, and by `RETURN` up to its function. Carries the output
+    printed on the way (in the blocks that the signal leaves early)."""
 
     def __init__(self) -> None:
         super().__init__()
         self.output: Optional[str] = None
+
+
+class _LoopSignal(_Signal): ...
 
 
 @final
@@ -341,6 +364,78 @@ class _Break(_LoopSignal): ...
 
 @final
 class _Continue(_LoopSignal): ...
+
+
+@final
+class _Return(_Signal):
+    def __init__(self, value: Optional[Value]) -> None:
+        super().__init__()
+        self.value: Final = value
+
+
+@final
+class FunctionParameter(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    data_type: DataType
+
+
+@final
+class FunctionDefinition(BaseModel):
+    """`FUNCTION name(a: number, b: string) ~> string { ... }` (#331). `return_type` is `None` for a function without a
+    value."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    parameters: list[FunctionParameter]
+    return_type: Optional[DataType] = None
+    body: "list[Statement]"
+    # Where the definition starts in the source code (1-based).
+    line: Optional[int] = None
+
+
+async def call_function(
+    function: FunctionDefinition, arguments: list[Value], module: ScriptModule, context: ExecutionContext
+) -> Optional[Value]:
+    """Runs a function (#331) of `module` (the calling script's own, or a library's) inside the calling run: same
+    budgets, effects and stores; its parameters are its only variables. What it prints goes to the output of the
+    statement that called it. Returns its value (`None` for a function without a value)."""
+    is_library: Final = context.module is None or module.name != context.module.name
+    if is_library:
+        # The library's stores, unless the run has loaded them before.
+        missing: Final = {
+            key
+            for name in module.store_names
+            if (key := StoreKey(script_name=module.name, store_name=name)) not in context.stores
+        }
+        if missing:
+            context.stores.update(context.environment.persistent_store.read_values(missing))
+    frame: Final = ExecutionContext(
+        app_state=context.app_state,
+        # Another library's code reads and writes its own stores; its lines aren't the calling script's.
+        call_stack=[module.name] if is_library else context.call_stack,
+        stores=context.stores,
+        parameters={},
+        variables={parameter.name: value for parameter, value in zip(function.parameters, arguments, strict=True)},
+        call_script=context.call_script,
+        environment=context.environment,
+        printed=[],
+        module=module,
+    )
+    budget: Final = context.environment.budget
+    await budget.step()
+    result: Optional[Value] = None
+    with budget.call():
+        try:
+            output = await execute_statements(function.body, frame)
+        except _Return as signal:
+            output = signal.output
+            result = signal.value
+    if output is not None:
+        context.printed.append(output)
+    return result
 
 
 def _joined(first: Optional[str], second: Optional[str]) -> Optional[str]:
@@ -369,11 +464,21 @@ async def execute_statements(statements: "Sequence[Statement]", context: Executi
             if trace is not None:
                 trace.record(context.call_stack[0], statement.line)
             await context.environment.budget.step()
-            output = _joined(output, await statement.execute(context))
-    except _LoopSignal as signal:
-        signal.output = _joined(output, signal.output)
+            result = await statement.execute(context)
+            output = _joined(output, _joined(_take_printed(context), result))
+    except _Signal as signal:
+        signal.output = _joined(output, _joined(_take_printed(context), signal.output))
         raise
     return output
+
+
+def _take_printed(context: ExecutionContext) -> Optional[str]:
+    """What functions printed while the current statement ran (#331), which then belongs to its output."""
+    if not context.printed:
+        return None
+    printed: Final = "".join(context.printed)
+    context.printed.clear()
+    return printed
 
 
 async def execute_block(statements: "Sequence[Statement]", context: ExecutionContext) -> Optional[str]:
@@ -401,9 +506,11 @@ type Statement = Annotated[
     | IfStatement
     | WhileStatement
     | BreakStatement
-    | ContinueStatement,
+    | ContinueStatement
+    | ReturnStatement,
     Discriminator("kind"),
 ]
 
 IfStatement.model_rebuild()
 WhileStatement.model_rebuild()
+FunctionDefinition.model_rebuild()

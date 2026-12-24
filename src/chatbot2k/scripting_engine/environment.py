@@ -13,8 +13,10 @@ from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from contextlib import contextmanager
 from dataclasses import dataclass
+from dataclasses import field
 from dataclasses import replace
 from enum import StrEnum
+from typing import TYPE_CHECKING
 from typing import Final
 from typing import Optional
 from typing import final
@@ -27,6 +29,9 @@ from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.stage.script_effects import StageEffects
 from chatbot2k.stage.script_effects import UnavailableStageEffects
 from chatbot2k.tts.types import TtsLanguage
+
+if TYPE_CHECKING:
+    from chatbot2k.scripting_engine.types.execution_context import ScriptModule
 
 # How many messages one script run may send with 'chat_send' and 'discord_send' (together), so that a loop can't flood
 # the chat or Discord.
@@ -378,8 +383,8 @@ class ExecutionBudget:
         """Around running a script, also a called one: limits how deeply scripts call each other."""
         if self._call_depth >= self._max_call_depth:
             raise ExecutionError(
-                f"Scripts called each other more than {self._max_call_depth} levels deep. Is there an endless "
-                + "recursion?"
+                f"Scripts or functions called each other more than {self._max_call_depth} levels deep. Is there an "
+                + "endless recursion?"
             )
         self._call_depth += 1
         try:
@@ -470,6 +475,9 @@ class ExecutionEnvironment:
     # `'trigger'()` returns it. Scripts called by the script get the same. `None` where no trigger applies (e.g. the
     # initial values of stores).
     trigger: Optional[str] = None
+    # The libraries (#331) the run has loaded so far, by name (`chatbot2k.scripting_engine.libraries`): a run keeps the
+    # version of a library it started using. Shared with the scripts it calls.
+    libraries: "dict[str, ScriptModule]" = field(default_factory=dict[str, "ScriptModule"])
 
     def for_nested_script(self) -> "ExecutionEnvironment":
         """The environment for a script called by this one (or code evaluated by it)."""

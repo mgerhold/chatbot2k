@@ -103,6 +103,11 @@ def make_script_caller(app_state: AppState) -> ScriptCaller:
         if database_script.is_switched_off:
             raise ExecutionError(switched_off_message(script_name))
         script: Final = Script.model_validate_json(database_script.script_json)
+        if script.is_library:
+            raise ExecutionError(
+                f"'{script_name}' is a library script: it can't be run, but its functions can be called after "
+                + f"'IMPORT {script_name};'."
+            )
         # Note: `Script.execute()` performs an arity check.
         script_output: Final = await script.execute(
             list(args),

@@ -998,3 +998,85 @@ def test_problems_with_the_lane_come_back_in_the_editor(
     assert response.status_code == 422
     assert message in response.text
     assert app_state.database.get_script("counter") is None
+
+
+# --- Library scripts (#331) ---
+
+_LIBRARY: Final = "FUNCTION greet(name: string) ~> string {\n    RETURN 'Hi ' + name;\n}"
+
+
+def _add_library(client: TestClient, name: str = "greetings", source_code: str = _LIBRARY) -> Response:
+    return client.post("/admin/scripts/library/add", data={"name": name, "source_code": source_code}, headers=_HTMX)
+
+
+def test_a_library_is_added_listed_and_imported(client: TestClient, app_state: _AppState) -> None:
+    assert _add_library(client).status_code == 204
+    _add_command(client, "hello", "IMPORT greetings;\nPRINT greetings.greet('Bob');")
+
+    libraries: Final = client.get("/admin/scripts?trigger=library").text
+    assert len(find_all_by_test_id(libraries, "library-script")) == 1
+    assert "greet()" in libraries
+    assert "Imported by hello" in libraries
+    assert find_all_by_test_id(libraries, "command-script") == []
+    assert ">Libraries<" in libraries
+
+    editor: Final = client.get("/admin/scripts/library/edit?name=greetings")
+    assert editor.status_code == 200
+    assert "library=1" in editor.text
+    # A library has no trigger: it isn't a command.
+    assert app_state.database.get_script_triggers("greetings") == []
+
+
+@pytest.mark.parametrize(
+    ("name", "source_code", "message"),
+    [
+        ("Greetings", _LIBRARY, "starting with a letter"),
+        ("greetings", "PRINT 1;", "only declares IMPORT, TYPE, STORE and FUNCTION"),
+        ("greetings", "FUNCTION f() ~> number {\n}", "RETURN"),
+    ],
+)
+def test_problems_with_a_library_come_back_in_the_editor(
+    client: TestClient, name: str, source_code: str, message: str
+) -> None:
+    response: Final = _add_library(client, name, source_code)
+    assert response.status_code == 422
+    assert message in unescape(response.text)
+
+
+def test_saving_a_library_that_would_break_an_importer_is_refused(client: TestClient, app_state: _AppState) -> None:
+    assert _add_library(client).status_code == 204
+    _add_command(client, "hello", "IMPORT greetings;\nPRINT greetings.greet('Bob');")
+
+    refused: Final = client.post(
+        "/admin/scripts/library/update",
+        data={"name": "greetings", "source_code": "FUNCTION greet() ~> string {\n    RETURN 'Hi';\n}"},
+        headers=_HTMX,
+    )
+    assert refused.status_code == 422
+    assert "Not saved" in refused.text
+    assert "hello: " in refused.text
+    library = app_state.database.get_script("greetings")
+    assert library is not None and library.source_code == _LIBRARY
+
+    # A compatible change is saved.
+    compatible: Final = "FUNCTION greet(name: string) ~> string {\n    RETURN 'Hello ' + name;\n}"
+    saved: Final = client.post(
+        "/admin/scripts/library/update", data={"name": "greetings", "source_code": compatible}, headers=_HTMX
+    )
+    assert saved.status_code == 204
+    library = app_state.database.get_script("greetings")
+    assert library is not None and library.source_code == compatible
+
+
+def test_a_library_that_is_imported_cant_be_deleted(client: TestClient, app_state: _AppState) -> None:
+    assert _add_library(client).status_code == 204
+    _add_command(client, "hello", "IMPORT greetings;\nPRINT greetings.greet('Bob');")
+
+    refused: Final = client.post("/admin/scripts/library/delete", data={"name": "greetings"}, headers=_HTMX)
+    assert refused.status_code == 409
+    assert app_state.database.get_script("greetings") is not None
+
+    app_state.database.remove_script("hello")
+    deleted: Final = client.post("/admin/scripts/library/delete", data={"name": "greetings"}, headers=_HTMX)
+    assert deleted.status_code == 204
+    assert app_state.database.get_script("greetings") is None

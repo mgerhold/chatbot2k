@@ -84,7 +84,9 @@ class TtsSwitch:
         await self._tts_player.set_enabled(enabled)
         if not enabled:
             tts_rewards: Final = [
-                reward_script for reward_script in self._database.get_reward_scripts() if is_tts_reward(reward_script)
+                reward_script
+                for reward_script in self._database.get_reward_scripts()
+                if is_tts_reward(reward_script, self._database)
             ]
             self._withdraw_reviews({reward_script.id for reward_script in tts_rewards})
             return await self._update_rewards(tts_rewards, pause=True)

@@ -54,6 +54,7 @@ from chatbot2k.routes import admin_assets
 from chatbot2k.routes import admin_components
 from chatbot2k.routes import admin_discord_channels
 from chatbot2k.routes import admin_event_log
+from chatbot2k.routes import admin_library_scripts
 from chatbot2k.routes import admin_mixer
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import admin_scripts
@@ -3043,6 +3044,7 @@ router.include_router(admin_assets.router)
 router.include_router(admin_twitch_channel.router)
 router.include_router(admin_reward_scripts.router)
 router.include_router(admin_scripts.router)
+router.include_router(admin_library_scripts.router)
 router.include_router(admin_visual_scripts.router)
 router.include_router(admin_text_moderation.router)
 router.include_router(admin_event_log.router)

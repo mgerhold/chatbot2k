@@ -26,6 +26,7 @@ from typing import final
 
 from chatbot2k.scripting_engine.event_data import EVENT_FIELDS
 from chatbot2k.scripting_engine.lexer import Lexer
+from chatbot2k.scripting_engine.libraries import LibraryResolver
 from chatbot2k.scripting_engine.parser import Parser
 from chatbot2k.scripting_engine.token import Token
 from chatbot2k.scripting_engine.token_types import TokenType
@@ -180,12 +181,21 @@ def _without_sources(value: Json) -> None:
             _without_sources(item)
 
 
-def code_to_blocks(source: str) -> dict[str, Json]:
-    """The script as a Blockly workspace. Raises `NotConvertibleError` if it doesn't compile."""
+def code_to_blocks(
+    source: str, *, libraries: Optional[LibraryResolver] = None, is_library: bool = False
+) -> dict[str, Json]:
+    """The script as a Blockly workspace. Raises `NotConvertibleError` if it doesn't compile. `libraries` finds the
+    libraries it imports (#331); `is_library`: the code of a library script."""
     binary_operation_types: Final[dict[int, DataType]] = {}
     try:
         tokens: Final = Lexer(source).tokenize()
-        Parser("visual-script", tokens, binary_operation_types=binary_operation_types).parse()
+        Parser(
+            "visual-script",
+            tokens,
+            binary_operation_types=binary_operation_types,
+            libraries=libraries,
+            is_library=is_library,
+        ).parse()
     except Exception as e:  # noqa: BLE001 (like `compile_script`: type errors come as other exceptions too)
         raise NotConvertibleError(str(e)) from e
     text_joins: Final = frozenset(
@@ -258,6 +268,13 @@ class _Reader:
         )
         # Names defined by the script: a call of one of them calls a script, not a built-in function.
         self._defined_names: Final = self._collect_defined_names()
+        # The script's own functions and the names it imports libraries as (#331): their calls are `cb_call_function`.
+        self._function_names: Final = frozenset(
+            self._lexeme(index + 1)
+            for index, token in enumerate(tokens)
+            if token.type == TokenType.FUNCTION and self._type(index + 1) == TokenType.IDENTIFIER
+        )
+        self._import_names: Final = self._collect_import_names()
 
     def script(self) -> list[Block]:
         blocks, _ = self._statements(0, TokenType.END_OF_INPUT)
@@ -302,6 +319,14 @@ class _Reader:
                 names.add(self._lexeme(index + 1))
             elif token.type == TokenType.PARAMS:
                 in_parameters = True
+            elif token.type == TokenType.FUNCTION and self._type(index + 2) == TokenType.LEFT_PARENTHESIS:
+                # The parameters of a function (#331): `FUNCTION f(a: string, b: number)`.
+                closing = self._matching(index + 2)
+                names.update(
+                    self._lexeme(parameter)
+                    for parameter in range(index + 3, closing)
+                    if self._type(parameter) == TokenType.IDENTIFIER and self._type(parameter + 1) == TokenType.COLON
+                )
             elif token.type == TokenType.SEMICOLON:
                 in_parameters = False
             elif in_parameters and token.type == TokenType.IDENTIFIER:
@@ -313,6 +338,16 @@ class _Reader:
                     for following in range(index + 1, min(index + 6, len(self._tokens)))
                     if self._type(following) == TokenType.IDENTIFIER
                 )
+        return frozenset(names)
+
+    def _collect_import_names(self) -> frozenset[str]:
+        """The names the libraries are imported as: `IMPORT alerts;` → alerts, `IMPORT alerts AS a;` → a."""
+        names: Final[set[str]] = set()
+        for index, token in enumerate(self._tokens):
+            if token.type != TokenType.IMPORT or self._type(index + 1) != TokenType.IDENTIFIER:
+                continue
+            aliased = self._type(index + 2) == TokenType.AS_IMPORT and self._type(index + 3) == TokenType.IDENTIFIER
+            names.add(self._lexeme(index + 3 if aliased else index + 1))
         return frozenset(names)
 
     def _depth_zero(self, first: int, end: int) -> Iterator[int]:
@@ -394,6 +429,8 @@ class _Reader:
                 return self._if(index)
             case TokenType.WHILE:
                 return self._while(index)
+            case TokenType.FUNCTION:
+                return self._function(index)
             case _:
                 pass
         end: Final = self._find(index, TokenType.SEMICOLON)
@@ -406,6 +443,15 @@ class _Reader:
                 block = {"type": "cb_break"}
             case TokenType.CONTINUE, _, _:
                 block = {"type": "cb_continue"}
+            case TokenType.RETURN, _, _:
+                value = self._expression(index + 1, end) if end > index + 1 else None
+                block = _with_inputs({"type": "cb_return"}, {"VALUE": value})
+            case TokenType.IMPORT, TokenType.IDENTIFIER, _:
+                aliased = self._type(index + 2) == TokenType.AS_IMPORT
+                block = {
+                    "type": "cb_import",
+                    "fields": {"NAME": self._lexeme(index + 1), "ALIAS": self._lexeme(index + 3) if aliased else ""},
+                }
             case TokenType.PRINT, _, _:
                 block = _with_inputs({"type": "cb_print"}, {"VALUE": self._expression(index + 1, end)})
             case TokenType.LET, TokenType.IDENTIFIER, TokenType.EQUALS:
@@ -528,6 +574,37 @@ class _Reader:
         if self._has_comment(index, opening):
             return self._raw_statement(index, closing), closing + 1
         return _with_inputs({"type": "cb_while"}, {"CONDITION": condition, "DO": body}), closing + 1
+
+    def _function(self, index: int) -> tuple[Block, int]:
+        """`FUNCTION name(a: string, b: number) ~> string { ... }` (#331)."""
+        opening: Final = index + 2
+        closing: Final = self._matching(opening)
+        parameters: Final[list[str]] = []
+        for start, stop in self._split_at_commas(opening + 1, closing):
+            parameters.append(f"{self._lexeme(start)}: {self._type_text(start + 2, stop)}")
+        # The body's `{` comes right after the return type (which has no braces; a record type's name before it
+        # would look like a record literal to `_block_opening`).
+        body_opening: Final = next(
+            token
+            for token in range(closing + 1, len(self._tokens))
+            if self._type(token) == TokenType.LEFT_CURLY_BRACKET
+        )
+        returns: Final = (
+            self._type_text(closing + 2, body_opening)
+            if self._type(closing + 1) == TokenType.TILDE_GREATER_THAN
+            else ""
+        )
+        body, body_closing = self._block_body(body_opening)
+        if self._has_comment(index, body_opening):
+            return self._raw_statement(index, body_closing), body_closing + 1
+        block: Final = _with_inputs(
+            {
+                "type": "cb_function",
+                "fields": {"NAME": self._lexeme(index + 1), "PARAMS": ", ".join(parameters), "RETURNS": returns},
+            },
+            {"BODY": body},
+        )
+        return block, body_closing + 1
 
     # ------------------------------------------------------------------ expressions
 
@@ -837,6 +914,13 @@ class _Reader:
             {"A": self._expression(first, operator), "B": self._expression(operator + 1, end)},
         )
 
+    def _is_user_function(self, first: int) -> bool:
+        """Whether the call at `first` calls a function of the script (`greet(…)`) or of a library (`alerts.greet(…)`):
+        the script's own functions come before the built-in ones, and a library's name is never a built-in namespace."""
+        if self._type(first + 1) == TokenType.DOT:
+            return self._lexeme(first) in self._import_names
+        return self._lexeme(first) in self._function_names
+
     def _literal_or_name(self, index: int) -> Optional[Block]:
         lexeme: Final = self._lexeme(index)
         match self._type(index):
@@ -875,6 +959,16 @@ class _Reader:
         arguments: Final[list[Optional[Block]]] = [
             self._expression(start, stop) for start, stop in self._split_at_commas(opening + 1, end - 1)
         ]
+        if not quoted and self._is_user_function(first):
+            # A function of the script or of an imported library (#331): its name as written and the arguments.
+            return _with_inputs(
+                {
+                    "type": "cb_call_function",
+                    "fields": {"NAME": written_name},
+                    "extraState": {"itemCount": len(arguments), **({STATEMENT_STATE: True} if statement else {})},
+                },
+                {f"ARG{index}": argument for index, argument in enumerate(arguments)},
+            )
         function: Final = FUNCTION_BLOCKS.get(function_name or "")
         if function is not None and not function.adaptive and not statement:
             # A function without a result only has a statement block; called by its quoted name, it compiles as a

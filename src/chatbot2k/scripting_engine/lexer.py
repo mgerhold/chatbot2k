@@ -19,6 +19,10 @@ _BUILTIN_KEYWORDS = {
     "BREAK": TokenType.BREAK,
     "CONTINUE": TokenType.CONTINUE,
     "TYPE": TokenType.TYPE,
+    "FUNCTION": TokenType.FUNCTION,
+    "RETURN": TokenType.RETURN,
+    "IMPORT": TokenType.IMPORT,
+    "AS": TokenType.AS_IMPORT,
     "true": TokenType.BOOL_LITERAL,
     "false": TokenType.BOOL_LITERAL,
     "and": TokenType.AND,
@@ -141,6 +145,16 @@ class Lexer:
                         continue
                     msg = f"Unexpected character '{self._current()}' after '..'."
                     raise LexerError(msg, self._current_source_location)
+                case "~":
+                    start_offset = self._current_offset
+                    self._advance()
+                    if self._current() != ">":
+                        raise LexerError(
+                            "Expected '>' after '~' (the return type of a function: '~>').",
+                            self._current_source_location,
+                        )
+                    self._advance()
+                    tokens.append(self._create_token(TokenType.TILDE_GREATER_THAN, start_offset))
                 case "!":
                     start_offset = self._current_offset
                     self._advance()

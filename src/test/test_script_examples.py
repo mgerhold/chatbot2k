@@ -6,6 +6,7 @@ import importlib.util
 import re
 from pathlib import Path
 from typing import Final
+from typing import Optional
 
 import pytest
 
@@ -15,13 +16,18 @@ from chatbot2k.routes.admin_reward_scripts import NEW_REWARD_SCRIPT_SOURCE
 from chatbot2k.routes.admin_scripts import NEW_COMMAND_SCRIPT_SOURCE
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
+from chatbot2k.scripting_engine.lexer import Lexer
+from chatbot2k.scripting_engine.parser import Parser
 from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.scripting_engine.types.ast import Script
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 
 _ROOT: Final = Path(__file__).resolve().parents[2]
 # Code blocks that show the syntax with placeholders (e.g. `<expression>`), or that aren't scripts.
 _PLACEHOLDER: Final = re.compile(r"(?<!\w)<\w+>")
 _NOT_SCRIPTS: Final = ("!command ", "and ", "split(", "join(", "sort(")
+# A README example of a library script (#331) starts with this comment; the other examples may import it.
+_LIBRARY_HEADER: Final = re.compile(r"\A// The library script '([a-z][a-z0-9_]*)':\n")
 
 
 def _readme_examples() -> list[str]:
@@ -29,6 +35,24 @@ def _readme_examples() -> list[str]:
     section: Final = readme.split("\n## Scripting Language\n", 1)[1].split("\n## ", 1)[0]
     blocks: Final = re.findall(r"^```[a-z]*\n(.*?)^```", section, flags=re.DOTALL | re.MULTILINE)
     return [block for block in blocks if not _PLACEHOLDER.search(block) and not block.lstrip().startswith(_NOT_SCRIPTS)]
+
+
+def library_name(source_code: str) -> Optional[str]:
+    """The name of the library script an example is (`None` if it isn't one)."""
+    match: Final = _LIBRARY_HEADER.match(source_code)
+    return match.group(1) if match else None
+
+
+def _example_libraries() -> dict[str, Script]:
+    return {
+        name: Parser(name, Lexer(example).tokenize(), libraries=lambda _: None, is_library=True).parse()
+        for example in _readme_examples()
+        if (name := library_name(example)) is not None
+    }
+
+
+# The library scripts of the README's examples, by name.
+EXAMPLE_LIBRARIES: Final = _example_libraries()
 
 
 def _benchmark_scenarios() -> list[str]:
@@ -73,5 +97,13 @@ def test_the_readme_has_examples_of_every_kind() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_code", _EXAMPLES)
 async def test_every_example_compiles(source_code: str) -> None:
-    compiled: Final = await compile_script("example", source_code, _trigger(source_code), _app_state())
+    name: Final = library_name(source_code)
+    compiled: Final = await compile_script(
+        name or "example",
+        source_code,
+        _trigger(source_code),
+        _app_state(),
+        is_library=name is not None,
+        libraries=EXAMPLE_LIBRARIES.get,
+    )
     assert not isinstance(compiled, CompileError), f"{compiled}\n\n{source_code}"

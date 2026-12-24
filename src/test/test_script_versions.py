@@ -11,14 +11,17 @@ import pytest
 from sqlmodel import SQLModel
 
 from chatbot2k import command_scripts
+from chatbot2k import library_scripts
 from chatbot2k.command_handlers.loader import load_commands
 from chatbot2k.command_handlers.loader import make_script_caller
 from chatbot2k.command_scripts import CommandScriptForm
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.event_scripts import EventScriptsOutcome
+from chatbot2k.library_scripts import LibraryForm
 from chatbot2k.redemptions import REASON_FAILED
 from chatbot2k.redemptions import RedemptionStatus
+from chatbot2k.script_versions import is_saved_library
 from chatbot2k.script_versions import recompile_outdated_scripts
 from chatbot2k.script_versions import saved_language_version
 from chatbot2k.scripting_engine.compiler import CompileError
@@ -287,3 +290,35 @@ async def test_a_disabled_reward_script_is_refunded(database: Database) -> None:
     assert record.reason == REASON_FAILED
     assert record.error is not None and "disabled" in record.error
     assert setup.effects == []
+
+
+@pytest.mark.asyncio
+async def test_libraries_are_compiled_again_before_the_scripts_that_import_them(
+    app_state: _AppState, database: Database, newer_language: int
+) -> None:
+    """#331: a script is compiled against the libraries it imports, so they come first (each after its own imports)."""
+    await library_scripts.create(
+        app_state,  # type: ignore[arg-type]
+        LibraryForm(name="zbase", source_code="FUNCTION two() ~> number {\n    RETURN 2;\n}"),
+    )
+    await library_scripts.create(
+        app_state,  # type: ignore[arg-type]
+        LibraryForm(
+            name="alerts", source_code="IMPORT zbase;\nFUNCTION four() ~> number {\n    RETURN zbase.two() * 2;\n}"
+        ),
+    )
+    await _add_command(app_state, "four", "IMPORT alerts;\nPRINT alerts.four();")
+    for name in ("zbase", "alerts", "four"):
+        script = database.get_script(name)
+        assert script is not None
+        database.save_recompiled_script(name, script_json=_without_version(script.script_json), stores=[])
+
+    summary: Final = await recompile_outdated_scripts(app_state)  # type: ignore[arg-type]
+
+    assert summary.recompiled == ["zbase", "alerts", "four"]
+    assert summary.disabled == []
+    for name in ("zbase", "alerts", "four"):
+        script = database.get_script(name)
+        assert script is not None and saved_language_version(script.script_json) == newer_language
+    library: Final = database.get_script("alerts")
+    assert library is not None and is_saved_library(library)

@@ -57,6 +57,21 @@
 {% endcall %}
 {%- endmacro %}
 
+{#- A library script (#331): no triggers and no switch (it only runs when other scripts call its functions). -#}
+{% macro library_script_card(script) -%}
+{% call record(request.app.url_path_for("library_script_editor") ~ "?name=" ~ (script.script_name | urlencode),
+               "Edit " ~ script.script_name, search=script.script_name ~ " " ~ (script.functions | join(" ")),
+               testid="library-script", edit_page=True, id=script.dom_id) %}
+<div class="flex flex-col gap-2">
+    <span class="font-mono font-medium break-words">{{ script.script_name }}</span>
+    <div class="flex flex-wrap gap-2">
+        {%- for function in script.functions %}{{ pill(function ~ "()", tone="info") }}{% endfor %}
+        {%- if script.importers %}{{ pill("Imported by " ~ (script.importers | join(", "))) }}{% else %}{{ pill("Not imported") }}{% endif %}
+        {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}</div>
+</div>
+{% endcall %}
+{%- endmacro %}
+
 {% macro reward_script_card(reward, oob=False) -%}
 {% call record(request.app.url_path_for("reward_script_editor", reward_script_id=reward.id), "Edit " ~ reward.title,
                search=reward.title, testid="reward-script", edit_page=True, id=reward.dom_id,

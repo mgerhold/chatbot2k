@@ -15,6 +15,8 @@
 {%- set shows_commands = trigger_filter is none or trigger_filter == "command" -%}
 {%- set shows_rewards = trigger_filter is none or trigger_filter == "reward" -%}
 {%- set shows_events = trigger_filter is none or trigger_filter == "event" -%}
+{%- set shows_libraries = trigger_filter is none or trigger_filter == "library" -%}
+{%- set add_library_url = request.app.url_path_for("new_library_script_editor") -%}
 {%- set add_command_url = request.app.url_path_for("new_command_script_editor") -%}
 {%- set add_event_url = request.app.url_path_for("new_event_script_editor") -%}
 {%- set add_reward_url = request.app.url_path_for("new_reward_script_editor") -%}
@@ -24,7 +26,7 @@
             <p class="eyebrow">Broadcaster / Automation</p>
             <h1 class="text-h1 lg:text-display">Scripts</h1>
             <p class="text-fg-secondary">Scripts written in the bot's scripting language, and what starts them: a chat
-                command, a Twitch event or a channel point reward.</p>
+                command, a Twitch event or a channel point reward. Libraries hold functions for the other scripts.</p>
         </div>
         <div class="flex flex-wrap gap-2">
             {%- if shows_commands %}
@@ -35,6 +37,9 @@
             {{ button("New from template", icon="code",
                       attrs={"data-dialog-open": "event-script-templates", "aria-haspopup": "dialog",
                              "data-testid": "new-event-script-from-template"}) }}
+            {%- endif %}
+            {%- if shows_libraries %}
+            {{ button("Add library", variant=("primary" if trigger_filter == "library" else "secondary"), icon="plus", href=add_library_url, attrs={"data-testid": "add-library-script"}) }}
             {%- endif %}
             {%- if shows_rewards %}
             {{ button("Add reward", variant="primary", icon="plus", disabled=not is_channel_connected,
@@ -105,6 +110,25 @@
         {%- endfor %}
     </ul>
     {% endcall %}
+    {%- endif %}
+
+    {%- if shows_libraries %}
+    <section class="flex flex-col gap-4" aria-labelledby="library-scripts-heading" data-library data-noun="library">
+        <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-h2" id="library-scripts-heading">Libraries</h2>
+            <span class="pill" data-library-count>{{ library_scripts | length }} librar{{ "y" if library_scripts | length == 1 else "ies" }}</span>
+        </div>
+        <p class="text-small text-fg-secondary">Functions, types and stores that other scripts import
+            (<code>IMPORT alerts;</code>), e.g. to show the same alert from several scripts. Libraries have no
+            triggers: they only run when a script calls their functions.</p>
+
+        {% include "admin/partials/library_script_list.html" %}
+
+        <div data-library-empty{% if library_scripts %} hidden{% endif %}>
+            {{ empty_state("No libraries yet", "Add a library with functions that several scripts use.",
+                           icon_name="code", action_label="Add library", action_href=add_library_url) }}
+        </div>
+    </section>
     {%- endif %}
 
     {%- if shows_rewards %}
