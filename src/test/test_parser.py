@@ -4,7 +4,7 @@ import pytest
 
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import DuplicateParameterNameError
-from chatbot2k.scripting_engine.parser import ExpectedTokenError
+from chatbot2k.scripting_engine.parser import MisplacedDeclarationError
 from chatbot2k.scripting_engine.parser import ParameterShadowsStoreError
 from chatbot2k.scripting_engine.parser import Parser
 from chatbot2k.scripting_engine.parser import StoreRedefinitionError
@@ -709,7 +709,7 @@ def test_parser_parses_parameters_with_stores() -> None:
 
 def test_parser_does_not_allow_parameters_before_stores() -> None:
     """Test that stores must come before parameters."""
-    with pytest.raises(ExpectedTokenError, match="Expected statement"):
+    with pytest.raises(MisplacedDeclarationError, match="out of order"):
         _ = _parse_source("PARAMS name; STORE value = 42; PRINT value;")
 
 

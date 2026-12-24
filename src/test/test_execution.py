@@ -847,7 +847,10 @@ async def _create_callable_script(script_name: str, source: str) -> CallableScri
         # String functions - length
         ("PRINT 'length'('hello');", _Success("5")),
         ("PRINT 'length'('');", _Success("0")),
-        ("PRINT 'length'(42);", _Error(ExecutionError, "'length' requires a string or list argument, got 'number'")),
+        (
+            "PRINT 'length'(42);",
+            _Error(ExecutionError, "'length' requires a string, list or map argument, got 'number'"),
+        ),
         # String functions - upper
         ("PRINT 'upper'('hello');", _Success("HELLO")),
         ("PRINT 'upper'('HeLLo');", _Success("HELLO")),

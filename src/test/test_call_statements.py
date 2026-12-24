@@ -33,6 +33,7 @@ from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.expressions import BuiltinCallExpression
 from chatbot2k.scripting_engine.types.expressions import CallOperationExpression
 from chatbot2k.scripting_engine.types.statements import CallStatement
+from chatbot2k.scripting_engine.types.typed_builtins import TYPED_BUILTINS
 from test.mock_store import MockStore
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 
@@ -172,7 +173,10 @@ async def test_typed_calls_return_typed_values(source: str, expected: str) -> No
 @pytest.mark.parametrize(
     ("source", "message"),
     [
-        ("PRINT length(1);", r"'length' takes \(value: string \| list\), but got \(number\) at line 1, column 7\."),
+        (
+            "PRINT length(1);",
+            r"'length' takes \(value: string \| list \| map\), but got \(number\) at line 1, column 7\.",
+        ),
         ("PRINT upper('a', 'b');", r"'upper' takes \(text: string\), but got \(string, string\)"),
         ("PRINT contains([1], 'a');", r"'contains' takes .*, but got \(list<number>, string\)"),
         ("PRINT min([1], 2);", r"'min' takes"),
@@ -221,14 +225,16 @@ async def test_a_variable_does_not_hide_a_namespace() -> None:
 
 
 def test_every_signature_and_namespaced_name_belongs_to_a_built_in_function() -> None:
-    assert set(BUILTIN_SIGNATURES) <= set(BUILTIN_FUNCTIONS)
+    # The typed built-ins without a v1 name (#332, e.g. `has`, `event`) can't be called in the quoted form.
+    assert set(BUILTIN_SIGNATURES) <= set(BUILTIN_FUNCTIONS) | set(TYPED_BUILTINS)
+    assert not set(TYPED_BUILTINS) & set(BUILTIN_FUNCTIONS)
     assert set(NAMESPACED_BUILTINS.values()) <= set(BUILTIN_SIGNATURES)
     assert all(name.split(".")[0] in BUILTIN_NAMESPACES for name in NAMESPACED_BUILTINS)
 
 
 def test_every_built_in_function_has_a_signature() -> None:
     # So that every built-in function can be called bare (a new one needs a signature, too).
-    assert set(BUILTIN_FUNCTIONS) == set(BUILTIN_SIGNATURES)
+    assert set(BUILTIN_FUNCTIONS) | set(TYPED_BUILTINS) == set(BUILTIN_SIGNATURES)
 
 
 # --- Static checks ---

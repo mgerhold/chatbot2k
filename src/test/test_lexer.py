@@ -18,7 +18,7 @@ def test_tokenize_can_analyze_all_token_types() -> None:
     source: Final = (
         r";=+-*%/()STORE PRINT some_identifier_123 'my string 🐍\'quoted\'\ntext on second line' 3.14 "
         + "LET PARAMS,$!:?true false== != < <= > >= ..= ..< and or not#[]string number bool list for as yeet "
-        + "fold with if split join sort PERMISSION . { } IF ELSE WHILE BREAK CONTINUE"
+        + "fold with if split join sort PERMISSION . { } IF ELSE WHILE BREAK CONTINUE TYPE"
     )
     tokens: Final = _tokenize_source(source)
 
@@ -261,9 +261,13 @@ def test_tokenize_can_analyze_all_token_types() -> None:
     assert tokens[58].source_location == SourceLocation(source, offset=255, length=8)
     assert tokens[58].source_location.lexeme == "CONTINUE"
 
-    assert tokens[59].type == TokenType.END_OF_INPUT
-    assert tokens[59].source_location == SourceLocation(source, offset=263, length=1)
-    assert tokens[59].source_location.lexeme == ""
+    assert tokens[59].type == TokenType.TYPE
+    assert tokens[59].source_location == SourceLocation(source, offset=264, length=4)
+    assert tokens[59].source_location.lexeme == "TYPE"
+
+    assert tokens[60].type == TokenType.END_OF_INPUT
+    assert tokens[60].source_location == SourceLocation(source, offset=268, length=1)
+    assert tokens[60].source_location.lexeme == ""
 
 
 def test_invalid_escape_sequence_raises() -> None:
