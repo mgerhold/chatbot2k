@@ -65,6 +65,8 @@ _PRECEDENCE_BY_OPERATOR: Final = {
     "/": 8,
     "%": 8,
 }
+_CONCAT_PRECEDENCE: Final = _PRECEDENCE_BY_OPERATOR["+"]
+_CONCAT_MIN_ITEMS: Final = 2
 _UNARY_OPERATORS: Final = {
     "cb_not": "not ",
     "cb_negate": "-",
@@ -102,6 +104,7 @@ _VALUE_TYPES: Final = frozenset(
         "cb_bool",
         "cb_variable",
         "cb_arithmetic",
+        "cb_concat",
         "cb_compare",
         "cb_logic",
         "cb_not",
@@ -383,6 +386,15 @@ class _Writer:
             case "cb_arithmetic" | "cb_compare" | "cb_logic":
                 operator = _OPERATORS.get(_text_field(block, "OP"), "+")
                 return self._binary(block, "A", operator, "B", _PRECEDENCE_BY_OPERATOR[operator])
+            case "cb_concat":
+                # Texts: the grouping doesn't change the result, so a part needs brackets only if it binds less
+                # tightly than `+` (#479).
+                count = max(_CONCAT_MIN_ITEMS, _item_count(block))
+                parts = [
+                    self._operand(block, f"ITEM{index}", lambda inner: inner < _CONCAT_PRECEDENCE)
+                    for index in range(count)
+                ]
+                return " + ".join(parts), _CONCAT_PRECEDENCE
             case "cb_range":
                 operator = "..<" if _text_field(block, "OP") == "EXCLUSIVE" else "..="
                 return self._binary(block, "FROM", operator, "TO", RANGE_PRECEDENCE)

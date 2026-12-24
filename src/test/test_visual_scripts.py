@@ -150,7 +150,8 @@ def _mismatches(trigger: TriggerKind, workspace: dict[str, Json]) -> list[str]:
                 argument = {"type": "input_value", "check": "Boolean"} if name.startswith("IF") else {}
                 argument = argument or {"type": "input_statement"}
             elif spec is not None and re.fullmatch(rf"{spec['prefix']}\d+", name) and name not in arguments:
-                argument = {"type": "input_value"} if int(name[len(str(spec["prefix"])) :]) < item_count else {}
+                in_range = int(name[len(str(spec["prefix"])) :]) < item_count
+                argument = {"type": "input_value", "check": spec.get("check")} if in_range else {}
             else:
                 argument = arguments.get(name, {})
             if argument.get("type") == "input_value":
@@ -816,3 +817,135 @@ def test_the_palette_has_the_event_fields_for_event_scripts() -> None:
     assert fields["bits"]["kinds"] == ["cheer"]
     assert "follow" in cast(list[str], fields["user"]["kinds"])
     assert palette(TriggerKind.COMMAND)["eventFields"] == []
+
+
+# ------------------------------------------------------------------ text concatenation (#479)
+
+
+def _concatenations(source: str) -> list[dict[str, Json]]:
+    return [block for block in _blocks(code_to_blocks(source)) if block["type"] == "cb_concat"]
+
+
+def _item_types(block: dict[str, Json]) -> list[str]:
+    inputs: Final = cast(dict[str, dict[str, dict[str, Json]]], block.get("inputs") or {})
+    count: Final = cast(dict[str, int], block["extraState"])["itemCount"]
+    return [str(inputs[f"ITEM{index}"]["block"]["type"]) for index in range(count)]
+
+
+def test_a_text_chain_becomes_one_concatenation_block() -> None:
+    source: Final = "PARAMS name;\nPRINT name + ' says: ' + upper(name);"
+    (block,) = _concatenations(source)
+    assert _item_types(block) == ["cb_variable", "cb_text", "fn_upper"]
+    assert "cb_arithmetic" not in _block_types(source)
+    assert _round_trip(source) == source
+    assert _mismatches(TriggerKind.COMMAND, code_to_blocks(source)) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "PARAMS result;\nchat.send('Sorry, that did not work (' + (result + ').'));",
+            "PARAMS result;\nchat.send('Sorry, that did not work (' + result + ').');",
+        ),
+        ("PRINT ('a' + 'b') + ('c' + ('d' + 'e'));", "PRINT 'a' + 'b' + 'c' + 'd' + 'e';"),
+    ],
+)
+def test_bracketed_text_chains_are_merged(source: str, expected: str) -> None:
+    (block,) = _concatenations(source)
+    assert len(_item_types(block)) == expected.count(" + ") + 1
+    assert _round_trip(source) == expected
+
+
+def test_a_chain_of_text_variables_is_a_concatenation_too() -> None:
+    # Only the parser's types tell that these are texts.
+    source: Final = "LET greeting = 'Hi';\nLET name = 'you';\nPRINT greeting + name;"
+    (block,) = _concatenations(source)
+    assert _item_types(block) == ["cb_variable", "cb_variable"]
+    assert _round_trip(source) == source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "LET a = 1;\nLET b = 2;\nPRINT a + b + 3;",
+        "LET a = 1;\nPRINT a + (2 + 3);",
+        "LET a = [1];\nPRINT a + [2] + [3];",
+        "LET a = ['x'];\nPRINT a + (['y'] + ['z']);",
+    ],
+)
+def test_number_and_list_chains_stay_arithmetic(source: str) -> None:
+    assert _concatenations(source) == []
+    assert "cb_arithmetic" in _block_types(source)
+    assert _round_trip(source) == source
+
+
+def test_parts_of_a_text_chain_keep_their_own_blocks() -> None:
+    # A number sum inside a text chain stays a `+` block (in brackets); conditions and text operators around it work.
+    source: Final = (
+        "LET n = 1;\nPRINT 'n: ' + #(n + 2) + (n > 1 ? 's' : '') + '!';\n"
+        + "IF 'a' + 'b' == 'ab' {\n    PRINT ('a' + 'b')[0] + 'c';\n}"
+    )
+    concatenations: Final = _concatenations(source)
+    assert [_item_types(block) for block in concatenations] == [
+        ["cb_text", "cb_to_text", "cb_ternary", "cb_text"],
+        ["cb_text", "cb_text"],
+        ["cb_subscript", "cb_text"],
+        ["cb_text", "cb_text"],
+    ]
+    assert "cb_arithmetic" in _block_types(source)
+    assert _round_trip(source) == source
+
+
+def test_concatenation_blocks_write_code() -> None:
+    def text(value: str) -> dict[str, Json]:
+        return {"block": {"type": "cb_text", "fields": {"TEXT": value}}}
+
+    nested: Final[dict[str, Json]] = {
+        "type": "cb_concat",
+        "extraState": {"itemCount": 2},
+        "inputs": {"ITEM0": text("b"), "ITEM1": text("c")},
+    }
+    ternary: Final[dict[str, Json]] = {
+        "type": "cb_ternary",
+        "inputs": {
+            "IF": {"block": {"type": "cb_bool", "fields": {"BOOL": "TRUE"}}},
+            "THEN": text("x"),
+            "ELSE": text("y"),
+        },
+    }
+    generated: Final = blocks_to_code(
+        _workspace(
+            {
+                "type": "cb_print",
+                "inputs": {
+                    "VALUE": {
+                        "block": {
+                            "type": "cb_concat",
+                            "extraState": {"itemCount": 4},
+                            "inputs": {
+                                "ITEM0": {"block": ternary},
+                                "ITEM1": {"block": nested},
+                                "ITEM2": {"shadow": {"type": "cb_text", "fields": {"TEXT": ""}}},
+                            },
+                        }
+                    }
+                },
+            }
+        )
+    )
+    # No brackets around a nested concatenation; a ternary needs them. The empty fourth input is a problem.
+    assert generated.code == "PRINT (true ? 'x' : 'y') + 'b' + 'c' + '' + ;"
+    assert generated.problems == ["A block has an empty slot: drop a value into it."]
+
+
+def test_the_toolbox_offers_the_concatenation_block_for_texts() -> None:
+    (text,) = [
+        category for category in cast(list[dict[str, Json]], toolbox()["contents"]) if category.get("name") == "Text"
+    ]
+    types: Final = [entry["type"] for entry in _toolbox_entries(text["contents"])]
+    assert "cb_concat" in types
+    assert "cb_arithmetic" not in types
+    spec: Final = cast(dict[str, dict[str, Json]], palette()["items"])["cb_concat"]
+    assert spec["min"] == 2
+    assert spec["check"] == "String"

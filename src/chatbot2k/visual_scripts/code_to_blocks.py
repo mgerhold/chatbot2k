@@ -10,6 +10,10 @@ statement with a comment inside it becomes a raw block as a whole.
 Expressions are split at the operator with the lowest precedence outside of brackets (the rightmost one, as the
 operators are left-associative), the same tree the parser builds. The split only needs to be right for valid code,
 which the parser has checked.
+
+A chain of texts joined with `+` becomes one `cb_concat` block (#479), also when parts of it are in brackets
+(`a + (b + c)`): for texts, the grouping doesn't change the result. The parser tells which `+` join texts (it knows the
+types, also of variables); `+` of numbers and lists stays `cb_arithmetic`.
 """
 
 import re
@@ -26,6 +30,8 @@ from chatbot2k.scripting_engine.parser import Parser
 from chatbot2k.scripting_engine.token import Token
 from chatbot2k.scripting_engine.token_types import TokenType
 from chatbot2k.scripting_engine.types.builtin_signatures import NAMESPACED_BUILTINS
+from chatbot2k.scripting_engine.types.data_types import DataType
+from chatbot2k.scripting_engine.types.data_types import StringType
 from chatbot2k.scripting_engine.types.expressions import StringLiteralExpression
 from chatbot2k.visual_scripts.palette import ARITHMETIC_OPERATORS
 from chatbot2k.visual_scripts.palette import COMPARISON_OPERATORS
@@ -142,11 +148,17 @@ _INPUT_CHECKS, _OUTPUT_CHECKS = _connection_checks()
 # `cb_if` is defined by the frontend: its conditions are bools.
 _IF_CONDITION: Final = re.compile(r"IF\d+")
 _BOOLEAN: Final = frozenset({"Boolean"})
+# The inputs of `cb_concat` take texts, also those the frontend adds (the definition has the first two).
+_CONCAT: Final = "cb_concat"
+_CONCAT_ITEM: Final = re.compile(r"ITEM\d+")
+_STRING: Final = frozenset({"String"})
 
 
 def _input_check(block_type: str, input_name: str) -> Optional[frozenset[str]]:
     if block_type == "cb_if":
         return _BOOLEAN if _IF_CONDITION.fullmatch(input_name) else None
+    if block_type == _CONCAT and _CONCAT_ITEM.fullmatch(input_name):
+        return _STRING
     return _INPUT_CHECKS.get(block_type, {}).get(input_name)
 
 
@@ -167,12 +179,16 @@ def _without_sources(value: Json) -> None:
 
 def code_to_blocks(source: str) -> dict[str, Json]:
     """The script as a Blockly workspace. Raises `NotConvertibleError` if it doesn't compile."""
+    binary_operation_types: Final[dict[int, DataType]] = {}
     try:
         tokens: Final = Lexer(source).tokenize()
-        Parser("visual-script", tokens).parse()
+        Parser("visual-script", tokens, binary_operation_types=binary_operation_types).parse()
     except Exception as e:  # noqa: BLE001 (like `compile_script`: type errors come as other exceptions too)
         raise NotConvertibleError(str(e)) from e
-    blocks: Final = _Reader(source, tokens).script()
+    text_joins: Final = frozenset(
+        offset for offset, data_type in binary_operation_types.items() if isinstance(data_type, StringType)
+    )
+    blocks: Final = _Reader(source, tokens, text_joins).script()
     for block in blocks:
         _without_sources(block)
     top: Final = _chain(blocks)
@@ -226,9 +242,11 @@ def _with_inputs(block: Block, inputs: Mapping[str, Optional[Block]]) -> Block:
 
 @final
 class _Reader:
-    def __init__(self, source: str, tokens: list[Token]) -> None:
+    def __init__(self, source: str, tokens: list[Token], text_operations: frozenset[int]) -> None:
         self._source: Final = source
         self._tokens: Final = tokens
+        # The source offsets of the binary operators whose result is a text: the `+` that join texts.
+        self._text_operations: Final = text_operations
         # Names defined by the script: a call of one of them calls a script, not a built-in function.
         self._defined_names: Final = self._collect_defined_names()
 
@@ -628,8 +646,50 @@ class _Reader:
             {"LIST": self._expression(first + 2, semicolon), "COMPARE": self._expression(semicolon + 5, closing)},
         )
 
+    def _is_text_join(self, index: int) -> bool:
+        return self._type(index) == TokenType.PLUS and self._start(index) in self._text_operations
+
+    def _text_chain(self, first: int, end: int) -> Optional[list[tuple[int, int]]]:
+        """The parts of the tokens `first` to before `end` if they are a chain of texts joined with `+` (with the parts
+        of chains in brackets, which are merged), or none. In a text chain, every operator outside of brackets is such
+        a `+`: `+` doesn't mix types, and the other operators don't give texts."""
+        parts: Final[list[tuple[int, int]]] = []
+        start = first
+        for index in self._depth_zero(first, end):
+            token_type = self._type(index)
+            if token_type in GREEDY_KEYWORDS:
+                return None
+            if index == first or self._type(index - 1) not in OPERAND_ENDS:
+                continue
+            if self._is_text_join(index):
+                parts.append((start, index))
+                start = index + 1
+            elif token_type in BINARY_PRECEDENCE or token_type in TERNARY_TOKENS:
+                return None
+        if not parts:
+            return None
+        parts.append((start, end))
+        merged: Final[list[tuple[int, int]]] = []
+        for part_first, part_end in parts:
+            bracketed = (
+                self._type(part_first) == TokenType.LEFT_PARENTHESIS
+                and part_end - part_first > 2
+                and self._matching(part_first) == part_end - 1
+            )
+            inner = self._text_chain(part_first + 1, part_end - 1) if bracketed else None
+            merged.extend(inner if inner is not None else [(part_first, part_end)])
+        return merged
+
+    def _concatenation(self, parts: list[tuple[int, int]]) -> Block:
+        return _with_inputs(
+            {"type": _CONCAT, "extraState": {"itemCount": len(parts)}},
+            {f"ITEM{index}": self._expression(start, stop) for index, (start, stop) in enumerate(parts)},
+        )
+
     def _binary(self, first: int, operator: int, end: int) -> Block:
         token_type: Final = self._type(operator)
+        if self._is_text_join(operator) and (parts := self._text_chain(first, end)) is not None:
+            return self._concatenation(parts)
         if token_type in {TokenType.DOT_DOT_EQUALS, TokenType.DOT_DOT_LESS_THAN}:
             inclusive = token_type == TokenType.DOT_DOT_EQUALS
             return _with_inputs(
