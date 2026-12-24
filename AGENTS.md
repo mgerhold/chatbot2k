@@ -16,6 +16,12 @@ describes the project itself; this file describes how changes get made.
 - **Stacks:** split large work into stacked PRs (each based on the branch of the one below; the lowest on `main`) and
   say so in each description, with the merge order. After a lower PR changes, restack the upper ones
   (`git rebase --onto`).
+- **Parallel work goes into one stack:** when several agents work at the same time and their PRs touch the same
+  files (especially the built `static/css/app.css` and `static/js/*.bundle.js`, `README.md`, or Alembic migrations),
+  don't open them as independent PRs on `main`. Each merge would leave the others conflicting (or, for migrations,
+  with two heads that GitHub doesn't flag). Fix the order up front (the first PR on `main`, the next on its branch,
+  and so on), or restack them before marking them ready, and give one merge order. PRs that touch entirely different
+  files can stay independent.
 - Reference the issue: "Closes #n" when the PR finishes it, otherwise "Part of #n".
 - If `gh pr edit` fails, edit the description with `gh api -X PATCH repos/mgerhold/chatbot2k/pulls/<n> -f body=...`.
 
