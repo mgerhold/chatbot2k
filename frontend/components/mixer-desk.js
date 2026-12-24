@@ -5,7 +5,8 @@
 // mixer-meters.js, the test buttons post with htmx.
 //
 // The fader has a taper like a mixing desk (position 0–100 → dB; see `chatbot2k.utils.desk_fader`, which does the
-// same conversion: keep the two in step). Double-clicking the fader or the gain knob sets it back to 0 dB.
+// same conversion: keep the two in step). Double-clicking or Ctrl+clicking (⌘ on a Mac) the fader or the gain knob
+// sets it back to 0 dB; Ctrl+click works anywhere on the fader's area (track, cap, scale and meter, #463).
 //
 // The gain knob turns by dragging up (more) and down (less), relative to where it was: a click alone changes nothing,
 // so the gain can't jump. Its range input stays underneath for the keyboard and screen readers, but doesn't take the
@@ -191,7 +192,7 @@ function initGainKnob(strip, input) {
     // being rounded away pixel by pixel).
     let drag = null;
     knob.addEventListener("pointerdown", (event) => {
-        if (event.button !== 0 || drag !== null) {
+        if (event.button !== 0 || drag !== null || isResetClick(event)) {
             return;
         }
         // (No text selection while dragging; the browser doesn't focus anything itself then, so focus the slider
@@ -222,9 +223,50 @@ function initGainKnob(strip, input) {
     knob.addEventListener("pointerup", endDrag);
     knob.addEventListener("pointercancel", endDrag);
     knob.addEventListener("lostpointercapture", endDrag);
-    knob.addEventListener("dblclick", () => {
+    const reset = () => {
         input.value = "0";
         save(strip, { input_gain_db: renderGain(strip, input) });
+    };
+    knob.addEventListener("dblclick", reset);
+    onResetClick(knob, () => {
+        input.focus({ preventScroll: true });
+        reset();
+    });
+}
+
+// Ctrl+click, or ⌘+click on a Mac.
+function isResetClick(event) {
+    return event.button === 0 && (event.ctrlKey || event.metaKey);
+}
+
+// Ctrl+click on a control sets it back (#463). Handled when the button goes down, on the whole area, before the
+// browser's own handling: a range input would otherwise jump to the pointer (or start dragging its thumb) first, so
+// the result depended on where exactly the click was. (The mouse events that follow are cancelled, too, and macOS's
+// context menu for Ctrl+click.)
+function onResetClick(area, reset) {
+    area.addEventListener(
+        "pointerdown",
+        (event) => {
+            if (isResetClick(event)) {
+                event.preventDefault();
+                reset();
+            }
+        },
+        { capture: true },
+    );
+    area.addEventListener(
+        "mousedown",
+        (event) => {
+            if (isResetClick(event)) {
+                event.preventDefault();
+            }
+        },
+        { capture: true },
+    );
+    area.addEventListener("contextmenu", (event) => {
+        if (event.ctrlKey) {
+            event.preventDefault();
+        }
     });
 }
 
@@ -242,9 +284,14 @@ function initStrip(strip) {
     }
     const fader = strip.querySelector("[data-strip-fader]");
     fader.addEventListener("input", () => save(strip, { volume: renderFader(strip, fader) }));
-    fader.addEventListener("dblclick", () => {
+    const resetFader = () => {
         fader.value = String(ZERO_DB_POSITION);
         save(strip, { volume: renderFader(strip, fader) });
+    };
+    fader.addEventListener("dblclick", resetFader);
+    onResetClick(fader.closest(".strip-fader"), () => {
+        fader.focus({ preventScroll: true });
+        resetFader();
     });
     initValueEntry(strip.querySelector("[data-strip-fader-value]"), faderConversion(fader));
     initToggle(strip, strip.querySelector("[data-strip-mute]"), "is_muted", "muted");
@@ -308,7 +355,7 @@ function anchorOf(popover) {
     return popover.closest(".effect-slot") ?? popover.closest(".strip-nameplate");
 }
 
-function placePopover(popover) {
+function placePopover(popover, opening = false) {
     if (phone.matches) {
         popover.style.left = "";
         popover.style.top = "";
@@ -326,7 +373,15 @@ function placePopover(popover) {
     const width = popover.offsetWidth;
     const left = rect.right + 12 + width < window.innerWidth ? rect.right + 12 : rect.left - 12 - width;
     popover.style.left = `${Math.max(12, left)}px`;
-    popover.style.top = `${Math.max(12, Math.min(rect.top - 8, window.innerHeight - popover.offsetHeight - 12))}px`;
+    // Level with the top of its anchor; if it doesn't fit below that when it opens, level with the anchor's bottom
+    // until it closes (so it still follows the strip while the page scrolls, #463: the icon picker is tall), and
+    // always on the screen.
+    const height = popover.offsetHeight;
+    if (opening) {
+        popover.dataset.placeAbove = String(rect.top - 8 + height > window.innerHeight - 12);
+    }
+    const top = popover.dataset.placeAbove === "true" ? rect.bottom + 8 - height : rect.top - 8;
+    popover.style.top = `${Math.max(12, Math.min(top, window.innerHeight - height - 12))}px`;
 }
 
 const openPopovers = new Set();
@@ -364,7 +419,7 @@ export function initMixerDeskContent(root) {
                 }
                 if (event.newState === "open") {
                     openPopovers.add(event.target);
-                    placePopover(event.target);
+                    placePopover(event.target, true);
                 } else {
                     openPopovers.delete(event.target);
                 }
@@ -388,12 +443,14 @@ export function initMixerDeskContent(root) {
 }
 
 // Adding, renaming or deleting a group swaps the desk (#456): keyboard focus goes back to the element that had it
-// (by id, e.g. a group's name field), else to the plus that adds a group, instead of getting lost.
+// (by its id, or the dialog it opens: e.g. a group's pen after renaming it, #463), else to the plus that adds a group,
+// instead of getting lost. An element in a closed dialog gives the focus to the button that opens the dialog.
 function initDeskSwaps() {
-    let focusedId = null;
+    let focused = null;
     document.body.addEventListener("htmx:beforeSwap", (event) => {
         if (event.detail.target?.id === "mixer-desk-area") {
-            focusedId = document.activeElement?.id || null;
+            const active = document.activeElement;
+            focused = active ? { id: active.id || null, dialogOpen: active.dataset?.dialogOpen ?? null } : null;
         }
     });
     document.body.addEventListener("htmx:afterSettle", (event) => {
@@ -403,8 +460,17 @@ function initDeskSwaps() {
         if (document.activeElement && document.activeElement !== document.body) {
             return;
         }
-        const target = (focusedId && document.getElementById(focusedId)) || document.getElementById("mixer-add-group-button");
-        target?.focus({ preventScroll: true });
-        focusedId = null;
+        let target = null;
+        if (focused?.id) {
+            target = document.getElementById(focused.id);
+        } else if (focused?.dialogOpen) {
+            target = document.querySelector(`[data-dialog-open="${CSS.escape(focused.dialogOpen)}"]`);
+        }
+        const closedDialog = target?.closest("dialog:not([open])");
+        if (closedDialog) {
+            target = document.querySelector(`[data-dialog-open="${CSS.escape(closedDialog.id)}"]`);
+        }
+        (target ?? document.getElementById("mixer-add-group-button"))?.focus({ preventScroll: true });
+        focused = null;
     });
 }

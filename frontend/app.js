@@ -31,6 +31,7 @@ import { initReviewQueueContent, initReviewQueues } from "./components/review-qu
 import { initSecretToggles } from "./components/secret-field.js";
 import { initSettingsFormContent, initSettingsForms } from "./components/settings-form.js";
 import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
+import { initStageArrival } from "./components/stage-arrival.js";
 import { showInitialToasts, showToast, showToastAfterRedirect } from "./components/toast.js";
 import { initTwitchLookupContent } from "./components/twitch-lookup.js";
 import { initUnsavedChanges, initUnsavedChangesContent } from "./components/unsaved-changes.js";
@@ -72,6 +73,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initLiveReloads();
     initBusyRequests();
     initKeepSelection();
+    initStageArrival();
 
     document.body.addEventListener("toast", (event) => showToast(event.detail));
     document.body.addEventListener("toastAfterRedirect", (event) => showToastAfterRedirect(event.detail));

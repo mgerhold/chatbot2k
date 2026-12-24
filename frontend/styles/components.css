@@ -1961,6 +1961,46 @@
         background: var(--cb-raised);
     }
 
+    /* Arrived at from the Audio Mixer (#463): the layer breathes once, so the eye finds it
+       (frontend/components/stage-arrival.js). Without motion: a steady highlight that fades. */
+    .stage-layer[data-arrived] {
+        animation: cb-arrival-breath 1.6s ease-in-out 1;
+    }
+
+    @keyframes cb-arrival-breath {
+        0%,
+        100% {
+            transform: scale(1);
+            box-shadow: 0 0 0 0 transparent;
+            border-color: var(--cb-divider);
+        }
+
+        35% {
+            transform: scale(1.015);
+            box-shadow: 0 0 0 4px color-mix(in oklab, var(--cb-accent) 35%, transparent);
+            border-color: var(--cb-accent);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .stage-layer[data-arrived] {
+            animation-name: cb-arrival-glow;
+        }
+
+        @keyframes cb-arrival-glow {
+            0%,
+            50% {
+                border-color: var(--cb-accent);
+                box-shadow: 0 0 0 2px color-mix(in oklab, var(--cb-accent) 35%, transparent);
+            }
+
+            100% {
+                border-color: var(--cb-divider);
+                box-shadow: 0 0 0 0 transparent;
+            }
+        }
+    }
+
     .stage-layer-hidden {
         border-style: dashed;
         background: transparent;
@@ -2003,15 +2043,19 @@
         display: flex;
         flex-direction: column;
         gap: 12px;
-        padding: 12px;
+        padding: 12px 12px 0;
     }
 
+    /* (The bottom padding is the room of the sideways scrollbar, #463: browsers whose scrollbars float over the
+       content draw it there, below the strips instead of over their nameplates.) */
     .desk-strips {
         display: flex;
         gap: 8px;
+        padding-bottom: 12px;
         overflow-x: auto;
         overscroll-behavior-x: contain;
         scroll-snap-type: x proximity;
+        scrollbar-color: var(--cb-border) transparent;
     }
 
     .desk-channels {
@@ -2406,6 +2450,7 @@
     /* A native range input, turned vertical (bottom = off), with a wide flat cap like a desk fader. */
     .desk-fader {
         --range-fill: 0%;
+        --fader-track: var(--cb-raised);
         appearance: none;
         writing-mode: vertical-lr;
         direction: rtl;
@@ -2420,14 +2465,14 @@
         width: 6px;
         height: 100%;
         border-radius: 9999px;
-        background: linear-gradient(to top, var(--cb-accent) var(--range-fill), var(--cb-raised) var(--range-fill));
+        background: linear-gradient(to top, var(--cb-accent) var(--range-fill), var(--fader-track) var(--range-fill));
         box-shadow: inset 0 0 0 1px var(--cb-divider);
     }
 
     .desk-fader::-moz-range-track {
         width: 6px;
         border-radius: 9999px;
-        background: var(--cb-raised);
+        background: var(--fader-track);
     }
 
     .desk-fader::-moz-range-progress {
@@ -2447,6 +2492,10 @@
             linear-gradient(var(--cb-fg) 0 0) center / 70% 2px no-repeat,
             linear-gradient(to bottom, var(--cb-raised), var(--cb-surface));
         box-shadow: var(--shadow-raised);
+        transition:
+            border-color var(--cb-duration-standard) ease-out,
+            box-shadow var(--cb-duration-standard) ease-out,
+            transform var(--cb-duration-standard) ease-out;
     }
 
     .desk-fader::-moz-range-thumb {
@@ -2457,6 +2506,30 @@
         background:
             linear-gradient(var(--cb-fg) 0 0) center / 70% 2px no-repeat,
             linear-gradient(to bottom, var(--cb-raised), var(--cb-surface));
+        transition:
+            border-color var(--cb-duration-standard) ease-out,
+            box-shadow var(--cb-duration-standard) ease-out,
+            transform var(--cb-duration-standard) ease-out;
+    }
+
+    /* Hovered (#463): the cap lifts a little and takes the accent, the track lightens. (Durations are 0 with reduced
+       motion.) Anywhere on the fader's area, like Ctrl+click. */
+    .strip-fader:hover .desk-fader {
+        --fader-track: color-mix(in oklab, var(--cb-raised) 80%, var(--cb-fg-muted));
+    }
+
+    .strip-fader:hover .desk-fader::-webkit-slider-thumb {
+        border-color: var(--cb-accent);
+        box-shadow:
+            var(--shadow-raised),
+            0 0 0 3px color-mix(in oklab, var(--cb-accent) 22%, transparent);
+        transform: scale(1.06);
+    }
+
+    .strip-fader:hover .desk-fader::-moz-range-thumb {
+        border-color: var(--cb-accent);
+        box-shadow: 0 0 0 3px color-mix(in oklab, var(--cb-accent) 22%, transparent);
+        transform: scale(1.06);
     }
 
     .desk-fader:focus-visible {
@@ -2560,7 +2633,7 @@
         line-height: 1.25;
     }
 
-    /* A group's name with the × that deletes it (#456). */
+    /* A name with its action (#463): a group's pen (rename or delete), a layer's link to the Stage page. */
     .strip-name-row {
         display: flex;
         align-items: center;
@@ -2576,7 +2649,7 @@
         white-space: nowrap;
     }
 
-    .strip-delete {
+    .strip-name-action {
         display: inline-flex;
         flex: none;
         align-items: center;
@@ -2591,12 +2664,12 @@
         cursor: pointer;
     }
 
-    .strip-delete:hover {
+    .strip-name-action:hover {
         border-color: var(--cb-border);
-        color: var(--cb-danger);
+        color: var(--cb-accent);
     }
 
-    .strip-delete:focus-visible {
+    .strip-name-action:focus-visible {
         outline: 2px solid var(--cb-focus);
         outline-offset: 1px;
     }
@@ -2662,10 +2735,17 @@
         outline-offset: 1px;
     }
 
+    /* (Room for 7 icons a row; the picker scrolls when it doesn't fit the screen.) */
+    .icon-picker {
+        width: 384px;
+    }
+
     .icon-picker-grid {
         display: grid;
         grid-template-columns: repeat(auto-fill, 44px);
+        justify-content: center;
         gap: 6px;
+        padding: 8px 16px 16px;
     }
 
     .icon-picker-choice {
@@ -2679,6 +2759,11 @@
         background: var(--cb-background);
         color: var(--cb-fg-secondary);
         cursor: pointer;
+    }
+
+    .icon-picker-choice:hover {
+        border-color: var(--cb-border);
+        color: var(--cb-fg);
     }
 
     .icon-picker-choice[aria-pressed="true"] {
