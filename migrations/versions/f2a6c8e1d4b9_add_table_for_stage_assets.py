@@ -2,7 +2,7 @@
 pop), as if they had been uploaded; add the warnings of event script runs (missing assets)
 
 Revision ID: f2a6c8e1d4b9
-Revises: e3a7c5d9b281
+Revises: f4c1d8a7b302
 Create Date: 2026-12-24 21:00:00.000000
 
 """
@@ -19,7 +19,7 @@ from chatbot2k import constants
 
 # revision identifiers, used by Alembic.
 revision: str = "f2a6c8e1d4b9"
-down_revision: str | Sequence[str] | None = "e3a7c5d9b281"
+down_revision: str | Sequence[str] | None = "f4c1d8a7b302"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

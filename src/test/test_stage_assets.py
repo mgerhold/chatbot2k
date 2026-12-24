@@ -289,7 +289,7 @@ def test_deleting_an_asset(client: TestClient, database: Database, assets_direct
 
 # --- The migration ----------------------------------------------------------------------------------------------------
 
-_BEFORE: Final = "e3a7c5d9b281"
+_BEFORE: Final = "f4c1d8a7b302"
 _REVISION: Final = "f2a6c8e1d4b9"
 _MIGRATIONS: Final = Path(__file__).resolve().parents[2] / "migrations"
 
