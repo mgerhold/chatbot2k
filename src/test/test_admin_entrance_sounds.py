@@ -142,7 +142,7 @@ def test_edit_editor_shows_the_current_sound(client: TestClient) -> None:
     assert "Edit entrance sound" in html
     assert "data-twitch-lookup" not in html
     assert "Replace with" in html
-    # One Save (#475): a new file is optional; closing with unsaved changes asks first.
+    # One form (#475; Apply and OK, #485): a new file is optional; closing with unsaved changes asks first.
     (form,) = find_all_by_test_id(html, "entrance-sound-form")
     assert form["hx-post"] == "/admin/entrance-sounds/100/update"
     assert "data-unsaved-warning" in form
@@ -244,6 +244,25 @@ def test_saving_without_a_new_file_keeps_the_old_one(client: TestClient, app_sta
     assert response.status_code == 200
     assert response.headers["HX-Reswap"] == "none"
     assert _sounds(app_state) == {"100": "friend.mp3"}
+
+
+def test_ok_closes_the_sheet_once_saved(client: TestClient) -> None:
+    """#485: OK sends `close`, Apply doesn't; only a successful save with OK closes the sheet."""
+    applied = client.post("/admin/entrance-sounds/100/update", headers=_HTMX)
+    assert "closeDialogs" not in applied.headers["HX-Trigger"]
+
+    response = client.post("/admin/entrance-sounds/100/update", data={"close": "1"}, headers=_HTMX)
+    assert response.status_code == 200
+    assert "closeDialogs" in response.headers["HX-Trigger"]
+
+    failed = client.post(
+        "/admin/entrance-sounds/100/update",
+        data={"close": "1"},
+        files={"file": ("notes.txt", b"not a clip", "text/plain")},
+        headers=_HTMX,
+    )
+    assert failed.status_code == 422
+    assert "closeDialogs" not in failed.headers.get("HX-Trigger", "")
 
 
 def test_replace_with_a_bad_file_keeps_the_old_one(client: TestClient, app_state: _AppState, clips: Path) -> None:

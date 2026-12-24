@@ -34,8 +34,11 @@
     (`frontend/components/placement-editor.js`). The box may reach past the canvas edges (#475): the frame has a margin
     around the canvas, so its handles stay reachable.
 
-    It has no form of its own (#475): it goes into the edit sheet's form, whose one Save button saves it along with
-    the clip's other settings.
+    On wide screens (#485), the frame, its help and the player are on the left and the fields on the right, one row
+    per value; the edit sheet is wider then (`.dialog:has(.placement-editor)` in frontend/styles/components.css).
+
+    It has no form of its own (#475): it goes into the edit sheet's form, whose Apply and OK buttons (#485) save it
+    along with the clip's other settings.
 
     Randomized placement (#457): "Random" next to X, Y, the size, the rotation or the crop turns its fields into a
     range (from / to); the frame draws the area the video can land in, and a dashed box for the upper ends (a dashed
@@ -57,6 +60,8 @@
         <p class="field-help">How the video shows on the overlay (1920×1080), on the layer its sound is routed to:
             cropped, fitted into the box and rotated around its center. Without a placement it fills the screen.</p>
     </div>
+    <div class="placement-columns">
+    <div class="placement-preview flex flex-col gap-3">
     <div class="placement-stage" data-placement-stage aria-hidden="true">
     <div class="placement-canvas" data-placement-canvas>
         <div class="placement-area" data-placement-area data-testid="placement-area" hidden></div>
@@ -97,6 +102,7 @@
         15°), the bars on the picture's edges to crop it. With random values, the dashed box "to" stands for their
         upper ends: drag its tag, its corner or its knob; a random crop's dashed frame has edges to drag.</p>
     {%- if caller is defined %}{{ caller() }}{% endif %}
+    </div>
     <div class="flex flex-col gap-4" data-placement-form>
         {#- (name, label, value, upper end or none, min, max, step, unit, the toggle's name) #}
         {%- set rows = [
@@ -162,6 +168,7 @@
                                                            "hx-disabled-elt": "this",
                                                            "hx-swap": "none", "data-placement-preview": ""}) }}
         </div>
+    </div>
     </div>
 </section>
 {%- endmacro %}

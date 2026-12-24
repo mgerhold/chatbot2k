@@ -5,8 +5,8 @@
 {% from "components/overlays.html" import confirm_dialog %}
 {% from "components/placement.html" import placement_editor %}
 {#- Content of the edit sheet of a soundboard clip (#clip-editor-panel): rename, volume, placement of a video (#432),
-    delete. One form with one Save button for the name, the volume and the placement (#475); closing the sheet with
-    unsaved changes asks first (frontend/components/unsaved-changes.js).
+    delete. One form for the name, the volume and the placement (#475), saved with Apply (the sheet stays open) or OK
+    (it closes once saved; #485); closing the sheet with unsaved changes asks first (frontend/components/unsaved-changes.js).
 
     clip:           SoundboardCommand
     name_value:     the name in the field (after a failed rename)
@@ -24,7 +24,7 @@
     {{ alert("Name not saved", rename_error, tone="danger", urgent=True) }}
     {%- endif %}
     <form method="post" action="{{ save_url }}" hx-post="{{ save_url }}" hx-target="#clip-editor-panel"
-          hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" data-name-form
+          hx-swap="innerHTML" hx-disabled-elt="find [data-sheet-apply], find [data-sheet-ok]" class="flex flex-col gap-4" data-name-form
           data-unsaved-warning{% if rename_error is defined and rename_error %} data-dirty="true"{% endif %}
           data-testid="clip-editor-form">
         <div class="field">
@@ -63,7 +63,11 @@
             {{ button("Delete clip", variant="danger", class="mr-auto",
                       attrs={"data-dialog-open": "clip-delete", "aria-haspopup": "dialog"}) }}
             {{ button("Cancel", variant="ghost", attrs={"data-dialog-close": ""}) }}
-            {{ button("Save", variant="primary", type="submit", attrs={"data-name-submit": ""}) }}
+            {#- Apply saves and keeps the sheet open, OK saves and closes it (#485; the server closes it once saved). Enter
+                in a field applies (the first submit button). #}
+            {{ button("Apply", type="submit", attrs={"data-name-submit": "", "data-sheet-apply": ""}) }}
+            {{ button("OK", variant="primary", type="submit",
+                      attrs={"name": "close", "value": "1", "data-name-submit": "", "data-sheet-ok": ""}) }}
         </div>
     </form>
 </div>
