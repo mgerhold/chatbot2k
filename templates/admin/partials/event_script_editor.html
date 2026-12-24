@@ -39,7 +39,7 @@
             <div data-testid="script-triggers">
                 {{ checkbox_group("event_kinds", "Twitch events", event_kinds, selected=form.event_kinds, columns=True,
                                   error=errors.get("event_kinds"),
-                                  help="The script runs when one of them comes in. 'event_type'() tells which one it was.") }}
+                                  help="The script runs when one of them comes in. event().kind tells which one it was.") }}
             </div>
 
             {{ run_settings("event-script", form, errors, run_mode_choices, known_lanes) }}
@@ -66,8 +66,8 @@
 
             <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="event-script-help-heading">
                 <h2 class="text-h3 text-fg" id="event-script-help-heading">Help</h2>
-                <p id="event-script-source-help">Read the event with 'event_type'(), 'event_user'() and
-                    'event_field'(name), e.g. 'event_field'('months'). Send chat messages with 'chat_send'(text), post
+                <p id="event-script-source-help">Read the event with event(), e.g. event().kind, event().user.name or
+                    event().months. Send chat messages with 'chat_send'(text), post
                     to Discord with 'discord_send'(channel, text) and read texts out with 'tts_say'(text): the script's
                     output isn't sent to the chat, but shown in the Event Log.</p>
                 <p>Events that arrive more than 30 seconds late (e.g. after the bot restarted) don't run scripts. The

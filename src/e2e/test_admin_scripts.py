@@ -127,7 +127,7 @@ def test_add_edit_and_delete_an_event_script(page: Page, data: E2EData) -> None:
     editor = page.get_by_test_id("event-script-editor")
     expect(page.get_by_role("heading", name="Add event script")).to_be_visible()
     # A new script starts with an example that reads the event.
-    expect(editor.get_by_label("Script", exact=True)).to_have_value(re.compile("event_user"))
+    expect(editor.get_by_label("Script", exact=True)).to_have_value(re.compile(r"event\(\)\.user"))
     editor.get_by_label("Name").fill("follow-alert")
     editor.get_by_label("Script", exact=True).fill("PRINT 'redeem_user'();")
     editor.get_by_role("button", name="Add event script").click()
@@ -280,7 +280,7 @@ def test_an_event_script_starts_from_a_template(page: Page, data: E2EData) -> No
     expect(editor.get_by_label("Name")).to_have_value("raid-welcome")
     expect(editor.get_by_label("Raids")).to_be_checked()
     expect(editor.get_by_label("Follows")).not_to_be_checked()
-    expect(editor.get_by_label("Script", exact=True)).to_have_value(re.compile(r"event_field\('viewers'\)"))
+    expect(editor.get_by_label("Script", exact=True)).to_have_value(re.compile(r"e\.viewers"))
 
     editor.get_by_role("button", name="Add event script").click()
     expect(page.get_by_role("status").filter(has_text="raid-welcome added.")).to_be_visible()

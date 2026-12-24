@@ -139,7 +139,7 @@ _STREAM_TYPES: Final = (
 
 _USER: Final = FakeEventField("user", "Viewer", FieldInput.TEXT, "TestViewer")
 _ANONYMOUS: Final = FakeEventField(
-    "is_anonymous", "Anonymous", FieldInput.CHECKBOX, "", help="'event_user'() is empty then."
+    "is_anonymous", "Anonymous", FieldInput.CHECKBOX, "", help="event().user is empty then."
 )
 _TIER: Final = FakeEventField("tier", "Tier", FieldInput.CHOICE, "1", choices=_TIERS)
 _MESSAGE: Final = FakeEventField(

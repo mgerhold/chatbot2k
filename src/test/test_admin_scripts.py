@@ -395,7 +395,7 @@ def test_adding_an_event_script_adds_a_trigger_per_kind_of_event(client: TestCli
     # The editor is a page of its own (#436), in the menu's Automation group.
     editor: Final = client.get("/admin/scripts/event/new")
     assert editor.status_code == 200
-    assert "LET who = event_user();" in editor.text
+    assert "LET who = event().user.name;" in editor.text
     assert "Add event script</title>" in editor.text
     assert 'href="/admin/scripts?trigger=event"' in editor.text
 
