@@ -5,8 +5,8 @@
 {% from "components/overlays.html" import confirm_dialog %}
 {% from "components/placement.html" import placement_editor %}
 {#- Content of the entrance sound sheet (#record-editor-panel): adding (`sound` is none: Twitch user lookup and
-    file) or editing (listen, replace the file, place a video on the overlay (#432), delete). Editing has one Save
-    button for the placement and a new file (#475); closing the sheet with unsaved changes asks first
+    file) or editing (listen, replace the file, place a video on the overlay (#432), delete). Editing saves the placement and a new file
+    (#475) with Apply (the sheet stays open) or OK (it closes once saved; #485); closing the sheet with unsaved changes asks first
     (frontend/components/unsaved-changes.js). `entrance_sounds`: after a new file, the list is updated out of band. -#}
 {%- set editing = sound is not none -%}
 {#- A playable video: its player is part of the placement editor (#457). -#}
@@ -21,7 +21,7 @@
 <div class="dialog-body" data-testid="entrance-sound-editor">
     <form method="post" action="{{ action }}" enctype="multipart/form-data" hx-post="{{ action }}"
           hx-encoding="multipart/form-data" hx-target="#record-editor-panel" hx-swap="innerHTML"
-          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" novalidate
+          hx-disabled-elt="{{ 'find [data-sheet-apply], find [data-sheet-ok]' if editing else 'find button[type=submit]' }}" class="flex flex-col gap-4" novalidate
           {%- if editing %} data-unsaved-warning{% if errors %} data-dirty="true"{% endif %} data-testid="entrance-sound-form"{% endif %}>
         {%- if editing %}
         <div class="field">
@@ -64,7 +64,9 @@
             {%- endif %}
             {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
             {%- if editing %}
-            {{ button("Save", variant="primary", type="submit") }}
+            {#- Apply saves and keeps the sheet open, OK saves and closes it (#485; the server closes it once saved). #}
+            {{ button("Apply", type="submit", attrs={"data-sheet-apply": ""}) }}
+            {{ button("OK", variant="primary", type="submit", attrs={"name": "close", "value": "1", "data-sheet-ok": ""}) }}
             {%- else %}
             {{ button("Add", variant="primary", type="submit", attrs={"data-requires-twitch-user": ""}) }}
             {%- endif %}

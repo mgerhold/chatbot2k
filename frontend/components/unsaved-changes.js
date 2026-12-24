@@ -24,7 +24,12 @@ function markSaved() {
         form.dataset.dirty = "false";
         // The saved values were valid: the errors of an earlier attempt are out of date.
         for (const message of form.querySelectorAll(".field-message-error:not([data-blocks-message])")) {
-            message.remove();
+            if (message.matches("[data-file-error]")) {
+                // (A file field's message stays, hidden: frontend/components/file-input.js shows it again.)
+                message.hidden = true;
+            } else {
+                message.remove();
+            }
         }
         for (const field of form.querySelectorAll('[aria-invalid="true"]')) {
             field.removeAttribute("aria-invalid");

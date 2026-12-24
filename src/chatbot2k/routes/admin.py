@@ -1545,11 +1545,11 @@ async def update_soundboard_command(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
-    """Saves the edit sheet of a soundboard clip with its one Save button (#475): the name, the volume (`volume_db`, the
-    fader's position) and, for a video, the placement. With htmx, a new name brings the sheet back for the new name
-    (and replaces the clip's row in the library); otherwise the sheet stays as it is and only the row is replaced. A
-    name that can't be used brings the sheet back with the error and the unsaved values (422); nothing is saved
-    then."""
+    """Saves the edit sheet of a soundboard clip (#475): the name, the volume (`volume_db`, the fader's position) and,
+    for a video, the placement. Saved with OK (`close` is sent), the sheet closes; with Apply it stays open (#485).
+    With htmx, a new name brings the sheet back for the new name (and replaces the clip's row in the library);
+    otherwise the sheet stays as it is and only the row is replaced. A name that can't be used brings the sheet back
+    with the error and the unsaved values (422); nothing is saved then, and the sheet stays open."""
     command: Final = _find_soundboard_command(app_state, old_command_name)
     if command is None:
         raise HTTPException(status_code=404, detail=f"!{old_command_name} doesn't exist anymore.")
@@ -1638,7 +1638,14 @@ async def update_soundboard_command(
         )
         response.headers[HX_RESWAP_HEADER] = "none"
     trigger_event(response, CHANGES_SAVED_EVENT)
+    if _closes_sheet(form):
+        close_dialogs(response)
     return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=f"!{new_command_name} saved."))
+
+
+def _closes_sheet(form: FormData) -> bool:
+    """Whether an edit sheet was saved with OK (it closes once saved) rather than Apply (it stays open; #485)."""
+    return form.get("close") is not None
 
 
 def _form_volume(form: FormData, saved: float) -> Optional[float]:
@@ -2399,10 +2406,11 @@ async def update_entrance_sound(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     file: Annotated[Optional[UploadFile], File()] = None,
 ) -> Response:
-    """Saves the edit sheet of an entrance sound with its one Save button (#475): the placement of a video, and a new
-    file if one was chosen (it keeps the placement, #432). With htmx, a new file brings the sheet back for it (and
-    updates the list); otherwise the sheet stays as it is. A file that can't be used brings the sheet back with the
-    error and the unsaved placement (422); nothing is saved then."""
+    """Saves the edit sheet of an entrance sound (#475): the placement of a video, and a new file if one was chosen (it
+    keeps the placement, #432). Saved with OK (`close` is sent), the sheet closes; with Apply it stays open (#485).
+    With htmx, a new file brings the sheet back for it (and updates the list); otherwise the sheet stays as it is. A
+    file that can't be used brings the sheet back with the error and the unsaved placement (422); nothing is saved
+    then, and the sheet stays open."""
     sound: Final = await _find_entrance_sound(app_state, twitch_user_id)
     old_entry: Final = _require_entrance_sound_entry(app_state, twitch_user_id)
     form: Final = await request.form()
@@ -2457,6 +2465,8 @@ async def update_entrance_sound(
         # The sheet stays (a playing video goes on playing).
         response = Response(status_code=200, headers={HX_RESWAP_HEADER: "none"})
     trigger_event(response, CHANGES_SAVED_EVENT)
+    if _closes_sheet(form):
+        close_dialogs(response)
     return trigger_toast(
         response, Toast(kind=ToastKind.SUCCESS, message=f"Entrance sound for {sound.twitch_display_name} saved.")
     )
