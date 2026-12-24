@@ -1698,7 +1698,8 @@ def _placement_saved_response() -> Response:
 
 
 async def _preview_placement(app_state: AppState, preview: ClipPreview) -> Response:
-    """Shows the video on the overlays (and the Stage page's preview) without its sound, with a frame around its box."""
+    """Plays the video on the overlays (and silently on the Stage page's preview) with a frame around its box, with its
+    sound through the strip of its layer (#464). Pressed again, it plays once more, alongside."""
     await app_state.publish_overlay_event(ClipPreviewEvent(clip_preview=preview))
     if not app_state.stage.overlay_count(app_state.overlay_event_queues):
         return trigger_toast(
@@ -1711,7 +1712,7 @@ async def _preview_placement(app_state: AppState, preview: ClipPreview) -> Respo
         )
     return trigger_toast(
         Response(status_code=200),
-        Toast(kind=ToastKind.INFO, message=f"Showing {preview.label} on the overlay, without sound."),
+        Toast(kind=ToastKind.INFO, message=f"Showing {preview.label} on the overlay."),
     )
 
 
@@ -1753,6 +1754,7 @@ async def preview_soundboard_clip_placement(
         app_state,
         ClipPreview(
             clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{command.filename}",
+            volume=command.volume,
             sound_kind=SoundKind.SOUNDBOARD,
             placement=placement.pick(),
             label=f"!{command.name}",

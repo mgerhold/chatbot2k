@@ -26,6 +26,8 @@ class ClipPreview(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     clip_url: str
+    # The clip's volume: the preview plays with sound, through the strip of its layer (#464).
+    volume: float = 1.0
     sound_kind: SoundKind
     placement: Optional[PlacementPick] = None
     # Shown on the frame, e.g. "!bonk".
@@ -34,7 +36,7 @@ class ClipPreview(BaseModel):
 
 @final
 class ClipPreviewEvent(BaseModel):
-    """Shows a video clip on the overlay without its sound, with a frame around its box, while its placement is
-    edited (#432)."""
+    """Plays a video clip on the overlay with a frame around its box, while its placement is edited (#432). It plays
+    with its sound, like a real play (#464); each preview is a play of its own, so several can run at once."""
 
     clip_preview: ClipPreview

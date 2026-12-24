@@ -9,7 +9,7 @@
 //   stage.hideElement(id, exit)  // `element_hide`
 //   stage.setElements(elements)  // `stage_elements` (the persistent elements, after connecting)
 //   stage.showClip(clip)         // a soundboard or entrance video on its layer (#432, elements.js)
-//   stage.previewClip(preview)   // `clip_preview`: a video without sound, with a frame, while it's placed
+//   stage.previewClip(preview)   // `clip_preview`: a video with a frame, while it's placed (#464: with sound)
 //
 // `connectMedia(video, volume, layerId, kind)` routes the sound of a video through the mixer (overlay.html) and returns
 // a function that disconnects it.

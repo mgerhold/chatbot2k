@@ -335,17 +335,20 @@ def test_invalid_placements_are_refused(app_state: _AppState, url: str, form: di
 
 
 def test_the_preview_shows_the_unsaved_box_on_the_overlay(app_state: _AppState) -> None:
+    app_state.database.update_soundboard_command_volume(name="wave", volume=0.25)
     queue: Final = app_state.connect_overlay()
     client: Final = _make_client(app_state)
 
     response: Final = client.post("/admin/soundboard/placement/wave/preview", data=_BOX_FORM, headers=_HTMX)
 
     assert response.status_code == 200
-    assert _toast(response.headers)["message"] == "Showing !wave on the overlay, without sound."
+    assert _toast(response.headers)["message"] == "Showing !wave on the overlay."
+    # With its sound, at the clip's volume (#464).
     assert _drain(queue) == [
         ClipPreviewEvent(
             clip_preview=ClipPreview(
                 clip_url="/static/soundboard/wave.webm",
+                volume=0.25,
                 sound_kind=SoundKind.SOUNDBOARD,
                 placement=_BOX.pick(),
                 label="!wave",
@@ -360,6 +363,7 @@ def test_the_preview_shows_the_unsaved_box_on_the_overlay(app_state: _AppState) 
     assert isinstance(event, ClipPreviewEvent)
     assert event.clip_preview.sound_kind == SoundKind.ENTRANCE_SOUND
     assert event.clip_preview.clip_url == "/static/soundboard/friend.webm"
+    assert event.clip_preview.volume == 1.0
 
 
 def test_the_preview_without_an_overlay_says_so(app_state: _AppState) -> None:
@@ -524,6 +528,20 @@ def test_every_play_draws_new_random_values(app_state: _AppState) -> None:
     assert len(placements) == 20
     assert all(placement is not None and 100 <= placement.x <= 900 for placement in placements)
     assert len({placement.x for placement in placements if placement is not None}) > 1
+
+
+def test_every_preview_draws_new_random_values(app_state: _AppState) -> None:
+    queue: Final = app_state.connect_overlay()
+    client: Final = _make_client(app_state)
+
+    for _ in range(20):
+        client.post("/admin/soundboard/placement/wave/preview", data=_RANGES_FORM, headers=_HTMX)
+
+    # Each press is a preview of its own (#464): the overlay plays them alongside, each in its own drawn place.
+    previews: Final = [event.clip_preview for event in _drain(queue) if isinstance(event, ClipPreviewEvent)]
+    assert len(previews) == 20
+    assert all(preview.placement is not None and 100 <= preview.placement.x <= 900 for preview in previews)
+    assert len({preview.placement.x for preview in previews if preview.placement is not None}) > 1
 
 
 def test_the_sheet_shows_the_ranges_and_one_view_for_preview_and_placement(app_state: _AppState) -> None:
