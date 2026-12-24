@@ -40,6 +40,8 @@ from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.discord_messages import discord_sender
+from chatbot2k.lanes import DropReason
+from chatbot2k.lanes import lane_ticket
 from chatbot2k.moderation.input_check import InputVerdict
 from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.moderation.input_check import ask_automod
@@ -87,8 +89,22 @@ REASON_REFUSED: Final = "A moderator didn't allow your text."
 REASON_NOT_REVIEWED: Final = "No moderator could check your text in time."
 REASON_TTS_OFF: Final = "TTS was turned off."
 REASON_SWITCHED_OFF: Final = "The reward is switched off."
+# The run was dropped from its lane (#342), e.g. the lane was busy, or a moderator cleared it.
+REASON_BUSY: Final = "It's busy right now, try again later."
+REASON_CLEARED: Final = "A moderator cleared the waiting runs."
 # Why moderators are asked when the script asks them (`moderator_review`).
 REVIEW_REASON_SCRIPT: Final = "The reward script asked a moderator."
+
+
+def _drop_reason(dropped: Optional[DropReason]) -> str:
+    """What the viewer is told when the script didn't decide: why its run was dropped from its lane, if it was."""
+    match dropped:
+        case None:
+            return REASON_FAILED
+        case DropReason.CLEARED:
+            return REASON_CLEARED
+        case DropReason.BUSY | DropReason.FULL | DropReason.TOO_OLD:
+            return REASON_BUSY
 
 
 def reason_too_long(max_length: int) -> str:
@@ -392,6 +408,7 @@ class RedemptionHandler:
             return await self._review(record, text, reason=REVIEW_REASON_SCRIPT, by_script=True)
 
         error: Optional[str] = None
+        dropped: Optional[DropReason] = None
         try:
             result = await run_reward_script(
                 Script.model_validate_json(reward_script.script_json),
@@ -403,9 +420,17 @@ class RedemptionHandler:
                 timeout_seconds=self._timeout_seconds(),
                 max_steps=self._max_steps(),
                 approved_texts=approved_texts,
+                lane=lane_ticket(
+                    self._app_state.lanes,
+                    self._database,
+                    reward_script.script_name,
+                    trigger=f"Reward “{reward_script.title}”",
+                    user=redemption.user_display_name,
+                ),
             )
             decision = result.decision
             error = result.error
+            dropped = result.dropped
         except Exception as e:
             logger.exception(f"Running the reward script of “{reward_script.title}” failed.")
             decision = None
@@ -417,7 +442,7 @@ class RedemptionHandler:
             await self._finish(
                 record,
                 fulfill=False,
-                reason=REASON_FAILED,
+                reason=_drop_reason(dropped),
                 error=error or "The script didn't fulfill or refund the redemption.",
             )
             return

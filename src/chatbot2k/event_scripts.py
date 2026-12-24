@@ -40,6 +40,7 @@ from chatbot2k.database.engine import EventScript
 from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.discord_messages import discord_sender
 from chatbot2k.event_log import EventLog
+from chatbot2k.lanes import lane_ticket
 from chatbot2k.script_versions import disabled_message
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import LiveEffects
@@ -272,6 +273,13 @@ class EventScriptHandler:
                     timeout_seconds=self._timeout_seconds(),
                     max_steps=self._max_steps(),
                     cheermote_prefixes=cheermote_prefixes,
+                    lane=lane_ticket(
+                        self._app_state.lanes,
+                        self._database,
+                        name,
+                        trigger=f"Event: {event.kind.value}",
+                        user=None if event.user is None else event.user.display_name,
+                    ),
                 )
         except Exception as e:
             logger.exception(f"Running the event script “{name}” failed.")

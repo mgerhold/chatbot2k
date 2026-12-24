@@ -736,6 +736,72 @@ class TtsQueueView(BaseModel):
 
 
 @final
+class LaneRunCard(BaseModel):
+    """A run in a lane (#342), on the Lanes page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    script_name: str
+    # What started it, e.g. "!hello", "Reward “Hydrate”", "Event: follow".
+    trigger: str
+    user: Optional[str]
+    # When it started waiting (or started, for the running run), formatted.
+    time: str
+
+
+@final
+class LaneCard(BaseModel):
+    """A lane on the Lanes page: what runs and what waits."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    running: Optional[LaneRunCard]
+    waiting: list[LaneRunCard]
+    max_waiting_runs: int
+    max_age_seconds: int
+    # The scripts in the lane, with their run modes ("Queue", "Drop if busy").
+    scripts: list[tuple[str, str]]
+
+
+@final
+class DroppedRunCard(BaseModel):
+    """A run that was dropped from its lane, or cancelled when its lane was cleared."""
+
+    model_config = ConfigDict(frozen=True)
+
+    script_name: str
+    trigger: str
+    user: Optional[str]
+    message: str
+    time: str
+
+
+@final
+class LanesView(BaseModel):
+    """What the Lanes page shows live (and reloads when something changes)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    lanes: list[LaneCard]
+    recent_drops: list[DroppedRunCard]
+
+
+@final
+class LaneLimitsForm(BaseModel):
+    """The limits of a lane in the Lanes page's "Limits" section, as entered, with the errors by field name."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    max_waiting_runs: str
+    max_age_seconds: str
+    is_default: bool
+    errors: dict[str, str] = {}
+
+
+@final
 class ModerationActivePage(StrEnum):
     """The pages of the moderator area (#320)."""
 
@@ -743,6 +809,7 @@ class ModerationActivePage(StrEnum):
     # The same value as on the broadcaster's page: both use `admin/pending_clips.html`.
     PENDING_CLIPS = "pending_clips"
     TTS_QUEUE = "tts_queue"
+    LANES = "lanes"
 
 
 class ModerationContext(CommonContext):
@@ -758,6 +825,16 @@ class ModerationTtsContext(ModerationContext):
     model_config = ConfigDict(frozen=True)
 
     queue: TtsQueueView
+
+
+@final
+class ModerationLanesContext(ModerationContext):
+    model_config = ConfigDict(frozen=True)
+
+    lanes: LanesView
+    limits: list[LaneLimitsForm]
+    default_max_waiting_runs: int
+    default_max_age_seconds: int
 
 
 @final

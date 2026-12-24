@@ -18,6 +18,10 @@ from sqlmodel import SQLModel
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
+from chatbot2k.lanes import LaneDroppedError
+from chatbot2k.lanes import RunMode
+from chatbot2k.lanes import RunOrigin
+from chatbot2k.lanes import RunSettings
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.moderation.checks import TermMatch
 from chatbot2k.moderation.input_check import AUTOMOD_HOLD_REASON
@@ -26,6 +30,8 @@ from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.moderation.text_moderation import add_term
 from chatbot2k.moderation.twitch_moderation import TwitchModerationApi
 from chatbot2k.redemptions import REASON_BLOCKED
+from chatbot2k.redemptions import REASON_BUSY
+from chatbot2k.redemptions import REASON_CLEARED
 from chatbot2k.redemptions import REASON_FAILED
 from chatbot2k.redemptions import REASON_MISSED
 from chatbot2k.redemptions import REASON_NOT_REVIEWED
@@ -672,3 +678,73 @@ async def test_a_redemption_whose_script_waited_for_a_moderator_is_refunded_afte
     record: Final = setup.record()
     assert (record.status, record.reason) == (RedemptionStatus.REFUNDED, REASON_MISSED)
     assert setup.twitch.completed == {"redemption-1": False}
+
+
+# --- Lanes (#342) ---
+
+
+async def _occupy(setup: _Setup, lane: str) -> tuple[asyncio.Event, asyncio.Task[None]]:
+    """Something runs in the lane until the returned event is set."""
+    release: Final = asyncio.Event()
+
+    async def work() -> None:
+        await release.wait()
+
+    task: Final = asyncio.create_task(
+        setup.app_state.lanes.run(RunSettings(RunMode.QUEUE, lane), RunOrigin("other", "!other"), work)
+    )
+    for _ in range(5):
+        await asyncio.sleep(0)
+    return release, task
+
+
+@pytest.mark.asyncio
+async def test_a_redemption_dropped_from_its_busy_lane_is_refunded(setup: _Setup) -> None:
+    reward_script: Final = await setup.add_reward(_TTS_SCRIPT, run_mode="drop_if_busy", lane="alerts")
+    assert setup.database.get_reward_script(reward_script.id) is not None
+    release, task = await _occupy(setup, "alerts")
+
+    setup.redeem(reward_script)
+    await setup.handler.wait_until_idle()
+    release.set()
+    await task
+
+    assert setup.effects[0].recorded == []
+    record: Final = setup.record()
+    assert record.status == RedemptionStatus.REFUNDED
+    assert record.reason == REASON_BUSY
+    assert record.error == "Dropped: the lane “alerts” was busy."
+    assert setup.twitch.completed == {"redemption-1": False}
+
+
+@pytest.mark.asyncio
+async def test_a_queued_redemption_runs_after_the_lane_is_free_or_is_refunded_when_it_is_cleared(
+    setup: _Setup,
+) -> None:
+    reward_script: Final = await setup.add_reward(_TTS_SCRIPT, run_mode="queue", lane="alerts")
+    release, task = await _occupy(setup, "alerts")
+
+    setup.redeem(reward_script, "redemption-1")
+    for _ in range(100):
+        if setup.app_state.lanes.view("alerts").waiting:
+            break
+        await asyncio.sleep(0.001)
+    assert [run.origin.user for run in setup.app_state.lanes.view("alerts").waiting] == ["Viewer"]
+    release.set()
+    await task
+    await setup.handler.wait_until_idle()
+    assert setup.record("redemption-1").status == RedemptionStatus.FULFILLED
+
+    release, task = await _occupy(setup, "alerts")
+    setup.redeem(reward_script, "redemption-2")
+    for _ in range(100):
+        if setup.app_state.lanes.view("alerts").waiting:
+            break
+        await asyncio.sleep(0.001)
+    assert setup.app_state.lanes.clear("alerts") == (1, 1)
+    await setup.handler.wait_until_idle()
+    with pytest.raises(LaneDroppedError):
+        await task
+    record: Final = setup.record("redemption-2")
+    assert record.status == RedemptionStatus.REFUNDED
+    assert record.reason == REASON_CLEARED

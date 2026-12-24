@@ -1,0 +1,40 @@
+{% extends "moderation/base.html" %}
+
+{% block title %}{{ bot_name }} — Lanes{% endblock %}
+
+{% block dashboard_content %}
+<div class="flex w-full max-w-[70ch] flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Moderators / Scripts</p>
+        <h1 class="text-h1 lg:text-display">Lanes</h1>
+        <p class="text-fg-secondary">Scripts in a lane run one after another, e.g. alerts. What runs and what waits,
+            live. Clearing a lane drops its waiting runs and cancels the running one. Redemptions that didn't run are
+            refunded.</p>
+    </header>
+    {#- Reloaded whenever the lanes change (frontend/components/live-reload.js). -#}
+    <div id="lanes" class="flex flex-col gap-6" data-live-reload
+         data-events-url="{{ request.app.url_path_for('moderation_lanes_events') }}"
+         hx-get="{{ request.app.url_path_for('moderation_lanes_content') }}" hx-trigger="live-reload"
+         hx-swap="innerHTML">
+        {% include "moderation/partials/lanes.html" %}
+    </div>
+
+    {%- if limits %}
+    <section class="flex flex-col gap-3" aria-labelledby="lane-limits-heading" data-testid="lane-limits">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h2" id="lane-limits-heading">Limits</h2>
+            <p class="text-small text-fg-secondary">How many runs may wait in a lane, and for how long; further runs
+                are dropped. Unless changed: {{ default_max_waiting_runs }} runs, {{ default_max_age_seconds }}
+                seconds.{% if not is_broadcaster %} The broadcaster changes them.{% endif %}</p>
+        </div>
+        <ul class="flex flex-col gap-3">
+            {%- for form in limits %}
+            <li class="card" data-testid="lane-limits-item" data-lane="{{ form.name }}">
+                {%- with can_edit = is_broadcaster %}{% include "moderation/partials/lane_limits.html" %}{% endwith %}
+            </li>
+            {%- endfor %}
+        </ul>
+    </section>
+    {%- endif %}
+</div>
+{% endblock %}

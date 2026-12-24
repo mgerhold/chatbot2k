@@ -158,6 +158,8 @@ _SIGNATURES: Final = [
     _signature("overlay_persist", "(handle: string)", _BOOL, _fixed(_STRING)),
     _signature("overlay_connected", "()", _BOOL),
     _signature("sound_play", "(sound: string)", None, _fixed(_STRING)),
+    # Lanes (#342).
+    _signature("lane_busy", "(lane: string)", _BOOL, _fixed(_STRING)),
 ]
 
 BUILTIN_SIGNATURES: Final[dict[str, BuiltinSignature]] = {signature.name: signature for signature in _SIGNATURES}
@@ -185,6 +187,7 @@ NAMESPACED_BUILTINS: Final[dict[str, str]] = {
     "overlay.persist": "overlay_persist",
     "overlay.connected": "overlay_connected",
     "sound.play": "sound_play",
+    "lane.busy": "lane_busy",
 }
 
 # The names of the built-in namespaces, also those of planned functions (libraries can't be imported under them).
@@ -243,4 +246,5 @@ BUILTIN_DESCRIPTIONS: Final[dict[str, str]] = {
     "overlay_persist": "Keeps the element after the script has ended; whether it is still shown.",
     "overlay_connected": "Whether an overlay is connected.",
     "sound_play": "Plays a sound in the mixer channel 'Overlay'.",
+    "lane_busy": "Whether a run is running or waiting in the lane (its own lane, too).",
 }

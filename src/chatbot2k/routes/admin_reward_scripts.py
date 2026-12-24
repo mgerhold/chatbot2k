@@ -37,6 +37,7 @@ from chatbot2k.fake_redeems import FakeRedeem
 from chatbot2k.fake_redeems import FakeRedeemBusyError
 from chatbot2k.fake_redeems import TimelineEntry
 from chatbot2k.fake_redeems import run_fake_redeem
+from chatbot2k.lanes import RunMode
 from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.moderation.reviews import REVIEWS_PATH
 from chatbot2k.moderation.reviews import ReviewDecision
@@ -55,6 +56,7 @@ from chatbot2k.routes.admin_event_log import get_event_script_handler
 from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
 from chatbot2k.routes.script_editor_page import TEST_MODES
 from chatbot2k.routes.script_editor_page import form_blocks_layout
+from chatbot2k.routes.script_editor_page import run_settings_context
 from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
 from chatbot2k.routes.script_editor_page import saved_and_redirected
@@ -185,6 +187,8 @@ def _form(
     check_terms: Optional[str],
     remove_links: Optional[str],
     remove_noise: Optional[str],
+    run_mode: str = "",
+    lane: str = "",
 ) -> RewardScriptForm:
     return RewardScriptForm(
         title=title,
@@ -203,6 +207,8 @@ def _form(
         check_terms=check_terms is not None,
         remove_links=remove_links is not None,
         remove_noise=remove_noise is not None,
+        run_mode=run_mode or RunMode.PARALLEL.value,
+        lane=lane,
     )
 
 
@@ -248,6 +254,7 @@ def _editor_context(
 def _editor_errors(
     request: Request,
     templates: Jinja2Templates,
+    app_state: AppState,
     *,
     reward_script_id: Optional[str],
     form: RewardScriptForm,
@@ -262,6 +269,7 @@ def _editor_errors(
         context={
             **_editor_context(reward_script_id=reward_script_id, form=form, errors=errors),
             "blocks_layout": blocks_layout,
+            **run_settings_context(app_state),
         },
         status_code=422,
     )
@@ -377,6 +385,8 @@ async def add_reward_script(
     check_terms: _Checkbox = None,
     remove_links: _Checkbox = None,
     remove_noise: _Checkbox = None,
+    run_mode: _Text = "",
+    lane: _Text = "",
     blocks_layout: _Text = "",
 ) -> Response:
     """Creates the reward on Twitch (hidden) and saves the reward script, then goes on to its editor page. Problems
@@ -397,6 +407,8 @@ async def add_reward_script(
         check_terms,
         remove_links,
         remove_noise,
+        run_mode,
+        lane,
     )
     try:
         reward_script: Final = await service.create(form)
@@ -406,6 +418,7 @@ async def add_reward_script(
         return _editor_errors(
             request,
             templates,
+            app_state,
             reward_script_id=None,
             form=form,
             errors=e.errors,
@@ -440,6 +453,8 @@ async def update_reward_script(
     check_terms: _Checkbox = None,
     remove_links: _Checkbox = None,
     remove_noise: _Checkbox = None,
+    run_mode: _Text = "",
+    lane: _Text = "",
     blocks_layout: _Text = "",
 ) -> Response:
     script_name: Final = _get(app_state, reward_script_id).script_name
@@ -459,6 +474,8 @@ async def update_reward_script(
         check_terms,
         remove_links,
         remove_noise,
+        run_mode,
+        lane,
     )
     try:
         reward_script: Final = await service.update(reward_script_id, form)
@@ -468,6 +485,7 @@ async def update_reward_script(
         return _editor_errors(
             request,
             templates,
+            app_state,
             reward_script_id=reward_script_id,
             form=form,
             errors=e.errors,

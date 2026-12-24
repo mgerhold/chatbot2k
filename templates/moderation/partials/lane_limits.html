@@ -1,0 +1,27 @@
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import text_field %}
+{#- The limits of one lane (`form`, a `LaneLimitsForm`): a form for the broadcaster (`can_edit`), the values for
+    moderators. Saving replaces it. -#}
+{%- set id = "lane-limits-" ~ form.name -%}
+<div id="{{ id }}" class="flex flex-col gap-3">
+    <p class="font-medium font-mono">{{ form.name }}</p>
+    {%- if can_edit %}
+    <form class="flex flex-col gap-3" method="post" action="{{ request.app.url_path_for('set_lane_limits') }}"
+          hx-post="{{ request.app.url_path_for('set_lane_limits') }}" hx-target="#{{ id }}" hx-swap="outerHTML"
+          hx-disabled-elt="find button" novalidate>
+        <input type="hidden" name="lane" value="{{ form.name }}">
+        <div class="flex flex-wrap gap-3">
+            {{ text_field("max_waiting_runs", "Waiting runs", value=form.max_waiting_runs, type="number",
+                          id=id ~ "-waiting", error=form.errors.get("max_waiting_runs"),
+                          attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
+            {{ text_field("max_age_seconds", "Maximum wait (seconds)", value=form.max_age_seconds, type="number",
+                          id=id ~ "-age", error=form.errors.get("max_age_seconds"),
+                          attrs={"min": "1", "inputmode": "numeric", "autocomplete": "off"}) }}
+        </div>
+        <div>{{ button("Save limits", type="submit", attrs={"aria-label": "Save the limits of " ~ form.name}) }}</div>
+    </form>
+    {%- else %}
+    <p class="text-small text-fg-secondary">At most {{ form.max_waiting_runs }} waiting runs, each for at most
+        {{ form.max_age_seconds }} seconds{% if form.is_default %} (the defaults){% endif %}.</p>
+    {%- endif %}
+</div>

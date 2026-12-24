@@ -11,6 +11,8 @@ from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
 from chatbot2k.fake_events import FakeEventMode
+from chatbot2k.lanes import RUN_MODE_CHOICES
+from chatbot2k.lanes import known_lanes
 from chatbot2k.routes.admin_visual_scripts import script_editor_view
 from chatbot2k.types.template_contexts import AdminContext
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
@@ -30,6 +32,11 @@ TEST_MODES: Final = [
 ]
 # Why a test can't run on stream: the bot's chat connection and TTS queue run in its main loop.
 ON_STREAM_NEEDS_THE_BOT: Final = "The bot isn't running, so nothing can happen on stream. Try again in a moment."
+
+
+def run_settings_context(app_state: AppState) -> dict[str, object]:
+    """What the editors' lane fields need (#342, `run_settings` in components/script_editor.html)."""
+    return {"run_mode_choices": RUN_MODE_CHOICES, "known_lanes": known_lanes(app_state.database)}
 
 
 def script_editor_page(
@@ -56,6 +63,7 @@ def script_editor_page(
             "editor_template": editor_template,
             "script_editor_view": script_editor_view(app_state, common_context.current_user),
             "blocks_layout": blocks_layout,
+            **run_settings_context(app_state),
             **editor_context,
         },
     )

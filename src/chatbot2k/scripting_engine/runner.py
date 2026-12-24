@@ -12,6 +12,9 @@ from typing import Optional
 from typing import final
 
 from chatbot2k.app_state import AppState
+from chatbot2k.lanes import DropReason
+from chatbot2k.lanes import LaneDroppedError
+from chatbot2k.lanes import LaneTicket
 from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
 from chatbot2k.scripting_engine.environment import DEFAULT_SCRIPT_RUN_LIMITER
 from chatbot2k.scripting_engine.environment import Effects
@@ -125,6 +128,8 @@ class RewardScriptResult:
     error: Optional[str]
     # The line of the reward script that ran when it failed or timed out, if known.
     error_line: Optional[int] = None
+    # Why the run was dropped from its lane (or cancelled, if the lane was cleared while it ran), see `chatbot2k.lanes`.
+    dropped: Optional[DropReason] = None
 
 
 async def run_reward_script(
@@ -139,9 +144,11 @@ async def run_reward_script(
     max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
     max_steps: int = DEFAULT_MAX_STEPS,
     approved_texts: Sequence[str] = (),
+    lane: Optional[LaneTicket] = None,
 ) -> RewardScriptResult:
     """Runs a reward script for a redemption. Errors are returned in the result, not raised. `approved_texts` are texts
-    a moderator allowed (e.g. the viewer's text), which the text checks skip."""
+    a moderator allowed (e.g. the viewer's text), which the text checks skip. With `lane`, the run goes through the
+    script's lane (#342); without, it starts at once (e.g. test runs)."""
     context: Final = RedemptionContext(redemption, approved_texts=approved_texts)
     trace: Final = ExecutionTrace(script.name)
     environment: Final = ExecutionEnvironment(
@@ -152,8 +159,9 @@ async def run_reward_script(
         trace=trace,
         trigger=TriggerKind.REWARD,
     )
-    try:
-        output: Final = await run_script(
+
+    async def run() -> Optional[str]:
+        return await run_script(
             script,
             arguments=[],
             environment=environment,
@@ -161,6 +169,17 @@ async def run_reward_script(
             app_state=app_state,
             timeout_seconds=timeout_seconds,
             max_waiting_seconds=max_waiting_seconds,
+        )
+
+    try:
+        output: Final = await (run() if lane is None else lane.run(run))
+    except LaneDroppedError as error:
+        return RewardScriptResult(
+            output=None,
+            decision=context.decision,
+            error=str(error),
+            error_line=trace.line if error.started else None,
+            dropped=error.reason,
         )
     except ScriptTimeoutError as error:
         return RewardScriptResult(
@@ -179,6 +198,8 @@ class EventScriptResult:
     error: Optional[str]
     # The line of the event script that ran when it failed or timed out, if known.
     error_line: Optional[int] = None
+    # Why the run was dropped from its lane (or cancelled, if the lane was cleared while it ran), see `chatbot2k.lanes`.
+    dropped: Optional[DropReason] = None
 
 
 def event_trigger(event: TwitchEvent) -> str:
@@ -198,9 +219,11 @@ async def run_event_script(
     max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
     max_steps: int = DEFAULT_MAX_STEPS,
     cheermote_prefixes: frozenset[str] = DEFAULT_CHEERMOTE_PREFIXES,
+    lane: Optional[LaneTicket] = None,
 ) -> EventScriptResult:
     """Runs an event script for a Twitch event. Errors are returned in the result, not raised. `cheermote_prefixes` are
-    the cheermotes removed from the `message` field of cheers."""
+    the cheermotes removed from the `message` field of cheers. With `lane`, the run goes through the script's lane
+    (#342); without, it starts at once (e.g. test runs)."""
     trace: Final = ExecutionTrace(script.name)
     environment: Final = ExecutionEnvironment(
         persistent_store=persistent_store,
@@ -210,8 +233,9 @@ async def run_event_script(
         trace=trace,
         trigger=event_trigger(event),
     )
-    try:
-        output: Final = await run_script(
+
+    async def run() -> Optional[str]:
+        return await run_script(
             script,
             arguments=[],
             environment=environment,
@@ -219,6 +243,13 @@ async def run_event_script(
             app_state=app_state,
             timeout_seconds=timeout_seconds,
             max_waiting_seconds=max_waiting_seconds,
+        )
+
+    try:
+        output: Final = await (run() if lane is None else lane.run(run))
+    except LaneDroppedError as error:
+        return EventScriptResult(
+            output=None, error=str(error), error_line=trace.line if error.started else None, dropped=error.reason
         )
     except ScriptTimeoutError as error:
         return EventScriptResult(output=None, error=f"Timed out: {error}", error_line=trace.line)

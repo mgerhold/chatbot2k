@@ -264,6 +264,26 @@ only be used if **every** trigger of the script allows it; this is checked when 
 returns the kind of trigger that started the run: `'command'` or `'reward'` (scripts called by other scripts get the
 trigger of the script that started the run).
 
+**Lanes and run modes.** Each script has a **run mode**, set in its editor next to the triggers (the field
+**Lane**). It decides how the script's runs wait for each other, whatever started them (chat command, reward or
+Twitch event):
+
+- **Parallel** (the default, also for all scripts from before): every run starts at once.
+- **Queue**: a run waits in the script's **lane** until the runs before it in that lane have finished, first come, first
+  served. Scripts with the same lane wait for each other: e.g. all alerts in the lane `alerts` play one after another,
+  while a confetti effect without a lane starts at once.
+- **Drop if busy**: a run is dropped while something runs or waits in the script's lane.
+
+A lane exists as long as a script names it (lowercase letters, digits, `-` and `_`). By default, at most **20 runs**
+wait in a lane, each for at most **5 minutes**; further or older runs are dropped. The broadcaster changes these limits
+per lane on the **Lanes** page (in the menu's Live group, next to TTS Queue), where moderators and the broadcaster also
+see what runs and waits in each lane, and **clear** a lane: its waiting runs are dropped and its running run is
+cancelled. Every dropped run is logged and listed there: a dropped reward is refunded ("It's busy right now, try again
+later." or "A moderator cleared the waiting runs."), a dropped event script shows why in the Event Log, and a dropped
+chat command doesn't answer. The editors' test runs don't wait in lanes. The TTS queue is separate: a run that reads a
+text out waits for it there, inside its lane. `lane.busy(name)` tells a script whether a lane is busy (see
+[Lane Functions](#lane-functions)).
+
 **Who may run a script from chat.** A script declares it at its very top, before `STORE` and `PARAMS`:
 
 ```
@@ -781,6 +801,20 @@ PRINT substring('hello', 2);          // llo
 PRINT min(5, 3, 8);                   // 3
 PRINT sqrt(16);                       // 4
 PRINT date('%Y-%m-%d');               // 2026-01-02
+```
+
+#### Lane Functions
+
+- **`lane.busy(name)`** – Whether something runs or waits in the lane (see
+  [Scripts and Triggers](#scripts-and-triggers)): a `bool` (`'true'`/`'false'` when quoted). A run in the lane sees
+  itself, so a script's own lane is always busy while it runs; a lane that no script uses is never busy.
+
+```
+IF lane.busy('alerts') {
+    PRINT 'An alert is playing, please wait a moment.';
+} ELSE {
+    PRINT 'No alert is playing.';
+}
 ```
 
 #### Chat Functions

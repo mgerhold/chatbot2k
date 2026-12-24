@@ -26,6 +26,9 @@ from chatbot2k.channel_rewards import TwitchRewardsError
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.database.tables import RewardScript
+from chatbot2k.lanes import RunMode
+from chatbot2k.lanes import RunSettings
+from chatbot2k.lanes import validate_run_settings
 from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.scripting_engine.analysis import reads_text_out
 from chatbot2k.scripting_engine.compiler import CompiledScript
@@ -80,6 +83,9 @@ class RewardScriptForm:
     check_terms: bool = True
     remove_links: bool = True
     remove_noise: bool = True
+    # How the script's runs wait for each other (#342, see `chatbot2k.lanes`).
+    run_mode: str = RunMode.PARALLEL.value
+    lane: str = ""
 
     @classmethod
     def of(cls, reward_script: RewardScript) -> "RewardScriptForm":
@@ -102,6 +108,8 @@ class RewardScriptForm:
             check_terms=reward_script.check_terms,
             remove_links=reward_script.remove_links,
             remove_noise=reward_script.remove_noise,
+            run_mode=reward_script.run_mode,
+            lane=reward_script.lane or "",
         )
 
 
@@ -279,7 +287,7 @@ class RewardScriptService:
         """Creates the reward on Twitch (hidden from viewers until the broadcaster makes it visible) and saves the
         reward script. Raises `SaveError`."""
         reward_script_id: Final = uuid4().hex
-        settings, checks, compiled = await self._validate(
+        settings, checks, run_settings, compiled = await self._validate(
             reward_script_name(reward_script_id), replace(form, is_enabled=False, is_paused=False)
         )
         try:
@@ -306,13 +314,14 @@ class RewardScriptService:
         )
         _apply_text_checks(reward_script, checks)
         self._database.add_reward_script(reward_script, compiled.stores)
+        self._save_run_settings(reward_script, run_settings)
         return reward_script
 
     async def update(self, reward_script_id: str, form: RewardScriptForm) -> RewardScript:
         """Updates the reward on Twitch and saves the reward script. Stores keep their values if their type stays the
         same. Raises `SaveError` and `KeyError` (if the reward script doesn't exist)."""
         reward_script: Final = self._get(reward_script_id)
-        settings, checks, compiled = await self._validate(reward_script.script_name, form)
+        settings, checks, run_settings, compiled = await self._validate(reward_script.script_name, form)
         if reward_script.twitch_reward_id is None:
             raise SaveError({"twitch": "The reward doesn't exist on Twitch. Recreate it first."})
         # While TTS is off, visible TTS rewards stay paused (and are resumed when it is turned on again).
@@ -347,6 +356,7 @@ class RewardScriptService:
         self._database.update_reward_script(
             reward_script, keep_store_values(self._database, reward_script_id, compiled)
         )
+        self._save_run_settings(reward_script, run_settings)
         return reward_script
 
     async def delete(self, reward_script_id: str) -> None:
@@ -401,14 +411,24 @@ class RewardScriptService:
             raise KeyError(reward_script_id)
         return reward_script
 
+    def _save_run_settings(self, reward_script: RewardScript, run_settings: RunSettings) -> None:
+        self._database.set_script_run_settings(
+            reward_script.script_name, run_mode=run_settings.mode.value, lane=run_settings.lane
+        )
+        reward_script.run_mode = run_settings.mode.value
+        reward_script.lane = run_settings.lane
+
     async def _validate(
         self, script_name: str, form: RewardScriptForm
-    ) -> tuple[RewardSettings, TextChecks, CompiledScript]:
+    ) -> tuple[RewardSettings, TextChecks, RunSettings, CompiledScript]:
         settings: Final = validate_settings(form)
         errors: Final = {} if isinstance(settings, RewardSettings) else dict(settings)
         checks: Final = validate_text_checks(form)
         if not isinstance(checks, TextChecks):
             errors.update(checks)
+        run_settings: Final = validate_run_settings(form.run_mode, form.lane)
+        if not isinstance(run_settings, RunSettings):
+            errors.update(run_settings)
         compiled: Final = await compile_script(script_name, form.source_code, TriggerKind.REWARD, self._app_state)
         if isinstance(compiled, CompileError):
             errors["source"] = "\n".join(compiled.messages)
@@ -416,10 +436,11 @@ class RewardScriptService:
             errors
             or not isinstance(settings, RewardSettings)
             or not isinstance(checks, TextChecks)
+            or not isinstance(run_settings, RunSettings)
             or isinstance(compiled, CompileError)
         ):
             raise SaveError(errors)
-        return settings, checks, compiled
+        return settings, checks, run_settings, compiled
 
     def _compare(self, reward_script: RewardScript, rewards: ChannelRewards) -> RewardScriptStatus:
         reward: Final = next(

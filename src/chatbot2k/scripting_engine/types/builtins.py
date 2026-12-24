@@ -1401,6 +1401,27 @@ class _SoundPlayFunction(BuiltinFunction):
         return ""
 
 
+@final
+class _LaneBusyFunction(BuiltinFunction):
+    """Whether a run is running or waiting in the lane (#342): 'true' or 'false'. A run in the lane sees itself, so
+    `lane.busy` of its own lane is always true. Lanes no script uses are never busy."""
+
+    @property
+    @override
+    def name(self) -> str:
+        return "lane_busy"
+
+    @property
+    @override
+    def arity(self) -> int | _Variadic:
+        return 1
+
+    @override
+    async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
+        lane: Final = await _evaluate_string(self.name, args[0], context)
+        return "true" if context.app_state.lanes.is_busy(lane) else "false"
+
+
 _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _TypeFunction(),
     _LengthFunction(),
@@ -1450,6 +1471,7 @@ _BUILTIN_FUNCTION_LIST: list[BuiltinFunction] = [
     _OverlayPersistFunction(),
     _OverlayConnectedFunction(),
     _SoundPlayFunction(),
+    _LaneBusyFunction(),
 ]
 
 # Functions that only reward scripts may call (see `FUNCTION_TRIGGER_KINDS`).

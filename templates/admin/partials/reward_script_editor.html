@@ -2,7 +2,7 @@
 {% from "components/feedback.html" import alert %}
 {% from "components/forms.html" import text_field, textarea_field, checkbox, select_field, radio_group %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help with context %}
+{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings with context %}
 {#- The reward script editor on its page (#436, admin/script_editor.html): adding (`reward_script_id` is none) or
     editing. The layout is the one of the other script editors: the header, the code editor ("Blocks | Code") and the
     side panel (the reward's settings, the test, help). Saving creates or updates the reward on Twitch and keeps the
@@ -89,6 +89,8 @@
                                   attrs={"min": "1", "max": max_input_length, "inputmode": "numeric", "autocomplete": "off"}) }}
                 </div>
             </fieldset>
+
+            {{ run_settings("reward-script", form, errors, run_mode_choices, known_lanes) }}
 
             {%- if editing %}
             <fieldset class="flex flex-col gap-2">
