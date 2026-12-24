@@ -220,10 +220,28 @@ const ifBlock = {
     },
 };
 
-// Blocks whose inputs grow: lists (`[a, b, c]`), calls of other scripts and variadic functions (`min(1, 2, 3)`).
-// Their shape is their extra state ({itemCount}); inputs are added and removed from the context menu. The palette
-// says per block type how the inputs are named and labelled (`item_blocks()` in visual_scripts/palette.py).
+// Blocks whose inputs grow: lists (`[a, b, c]`), calls of other scripts, variadic functions (`min(1, 2, 3)`) and
+// joined texts (`a + b + c`, #479). Their shape is their extra state ({itemCount}); inputs are added and removed from
+// the context menu, and with ⊕/⊖ buttons on blocks whose spec says `buttons`. The palette says per block type how the
+// inputs are named, labelled and checked, and the empty value of new inputs (`item_blocks()` in
+// visual_scripts/palette.py).
 let itemSpecs = {};
+
+// The input with the ⊕/⊖ buttons, and their fields.
+const ITEM_BUTTONS_INPUT = "ITEM_BUTTONS";
+const ADD_ITEM_FIELD = "ADD_ITEM";
+const REMOVE_ITEM_FIELD = "REMOVE_ITEM";
+const BUTTON_SIZE = 16;
+
+// A round button with a plus or a minus as an SVG data URL (Blockly draws images, not text, as clickable fields).
+function buttonImage(withPlus) {
+    const colour = token("--cb-fg") || "#888888";
+    const vertical = withPlus ? '<path d="M8 4.5v7"/>' : "";
+    const svg =
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="${colour}" ` +
+        `stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6.75"/><path d="M4.5 8h7"/>${vertical}</svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
 
 // The fields of the blocks that define names: the variable dropdowns offer them (`field_cb_variable`).
 const DEFINING_FIELDS = {
@@ -338,28 +356,68 @@ const itemsMixin = {
         this.setItemCount_(Math.max(this.spec_().min, Number(state?.itemCount) || 0));
     },
     setItemCount_(count) {
-        const { prefix, min, labels } = this.spec_();
+        const { prefix, min, labels, check, shadow } = this.spec_();
         // Inputs that go away leave their blocks on the workspace (unplugged), so nothing is lost.
         while (this.itemCount_ > Math.max(count, min)) {
             const name = `${prefix}${this.itemCount_ - 1}`;
-            this.getInput(name)?.connection?.targetBlock()?.unplug();
+            // An empty value (a shadow block) goes with its input.
+            const target = this.getInput(name)?.connection?.targetBlock();
+            if (target && !target.isShadow()) {
+                target.unplug();
+            }
             this.removeInput(name);
             this.itemCount_ -= 1;
         }
         while (this.itemCount_ < count) {
             const index = this.itemCount_;
-            this.appendValueInput(`${prefix}${index}`).appendField(index === 0 ? labels[0] : labels[1]);
-            // Before the closing parenthesis of a function (`min( numbers □ , □ )`).
-            if (this.getInput(FUNCTION_END_INPUT)) {
-                this.moveInputBefore(`${prefix}${index}`, FUNCTION_END_INPUT);
+            const input = this.appendValueInput(`${prefix}${index}`).appendField(index === 0 ? labels[0] : labels[1]);
+            if (check) {
+                input.setCheck(check);
+            }
+            // A new input of a block in the workspace starts with an empty value (loaded blocks bring their own).
+            if (shadow && !this.isInFlyout && this.addingItems_) {
+                input.connection.setShadowState(shadow);
+            }
+            // Before the closing parenthesis of a function (`min( numbers □ , □ )`) and before the ⊕/⊖ buttons.
+            for (const next of [FUNCTION_END_INPUT, ITEM_BUTTONS_INPUT]) {
+                if (this.getInput(next)) {
+                    this.moveInputBefore(`${prefix}${index}`, next);
+                    break;
+                }
             }
             this.itemCount_ += 1;
         }
+        this.updateItemButtons_();
+    },
+    // ⊕ adds an input, ⊖ removes the last one (not shown when the block has as few inputs as it may).
+    updateItemButtons_() {
+        const { min, noun, buttons } = this.spec_();
+        if (!buttons) {
+            return;
+        }
+        if (!this.getInput(ITEM_BUTTONS_INPUT)) {
+            const click = (change) => () => {
+                if (!this.isInFlyout) {
+                    this.changeItemCount_(this.itemCount_ + change);
+                }
+            };
+            const button = (withPlus, label, change) =>
+                new Blockly.FieldImage(buttonImage(withPlus), BUTTON_SIZE, BUTTON_SIZE, label, click(change));
+            this.appendDummyInput(ITEM_BUTTONS_INPUT)
+                .appendField(button(false, `Remove the last ${noun}`, -1), REMOVE_ITEM_FIELD)
+                .appendField(button(true, `Add ${noun}`, 1), ADD_ITEM_FIELD);
+        }
+        this.getField(REMOVE_ITEM_FIELD)?.setVisible(this.itemCount_ > min);
     },
     changeItemCount_(count) {
         const before = JSON.stringify(this.saveExtraState());
         Blockly.Events.setGroup(true);
-        this.setItemCount_(count);
+        this.addingItems_ = true;
+        try {
+            this.setItemCount_(count);
+        } finally {
+            this.addingItems_ = false;
+        }
         const after = JSON.stringify(this.saveExtraState());
         const BlockChange = Blockly.Events.get(Blockly.Events.BLOCK_CHANGE);
         Blockly.Events.fire(new BlockChange(this, "mutation", null, before, after));
@@ -384,6 +442,8 @@ const itemsMixin = {
 function itemsInit() {
     // The inputs from the block's definition (e.g. the first parameter of `min`) count as items.
     this.itemCount_ = this.spec_().min;
+    this.addingItems_ = false;
+    this.updateItemButtons_();
 }
 
 // The label with the closing parenthesis of a function's block (`function_label()` in visual_scripts/palette.py).
