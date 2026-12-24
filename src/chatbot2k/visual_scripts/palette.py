@@ -5,8 +5,10 @@ The statements and operators are fixed blocks. The built-in functions get their 
 read like their code (#466), e.g. `tts.say( text ‘…’ , language … );`: the name as written, the parameters' names, and a
 `;` on the statement blocks.
 
-Every function with a result has two blocks: a value block (`fn_<name>`) and a statement block (`fn_<name>_stmt`, a
-call statement whose result is discarded). Functions without a result only have the statement block.
+Every function has one block (#474). A function with a result has an adaptive block (`fn_<name>`): it is a value block
+in an input and a statement block (a call whose result is discarded) in a stack, and switches when it is moved
+(frontend/blocks_editor.js); its extra state `{"statement": true}` says that it is a statement. A function without a
+result only has a statement block (`fn_<name>_stmt`). The calls of other scripts (`cb_call_script`) are adaptive too.
 """
 
 import re
@@ -56,12 +58,13 @@ class FunctionBlock:
     variadic: bool = False
 
     @property
-    def value_type(self) -> str:
-        return f"fn_{self.function_name}"
+    def adaptive(self) -> bool:
+        """Whether the block is a value or a statement, depending on where it is (only with a result)."""
+        return self.result is not None
 
     @property
-    def statement_type(self) -> str:
-        return f"fn_{self.function_name}_stmt"
+    def block_type(self) -> str:
+        return f"fn_{self.function_name}" if self.adaptive else f"fn_{self.function_name}_stmt"
 
     def accepts_written_name(self, name: str) -> bool:
         """Whether a call of the function can be written this way: flat, namespaced, or quoted (`'upper'`)."""
@@ -201,14 +204,13 @@ def _function_blocks() -> dict[str, FunctionBlock]:
 
 
 FUNCTION_BLOCKS: Final = _function_blocks()
-# The function blocks by their types: only the blocks that exist (no value block for a function without a result).
-FUNCTION_BLOCKS_BY_TYPE: Final = {
-    block_type: function
-    for function in FUNCTION_BLOCKS.values()
-    for block_type in (
-        (function.value_type, function.statement_type) if function.result is not None else (function.statement_type,)
-    )
-}
+FUNCTION_BLOCKS_BY_TYPE: Final = {function.block_type: function for function in FUNCTION_BLOCKS.values()}
+
+# The mutators of the adaptive blocks (frontend/blocks_editor.js): `cb_adaptive`, and `cb_items_adaptive` for those
+# whose inputs grow too (`cb_items`).
+ADAPTIVE_MUTATORS: Final = frozenset({"cb_adaptive", "cb_items_adaptive"})
+# The extra state of an adaptive block that is a statement.
+STATEMENT_STATE: Final = "statement"
 
 
 def _check(type_name: Optional[str]) -> Optional[str]:
@@ -228,16 +230,19 @@ def _output_check(data_type: Optional[DataType]) -> Optional[str]:
 
 
 # The label with the function's name (`FUNCTION_NAME_FIELD`), which the frontend sets to the name as written in the code
-# (the block's `data`, e.g. the flat `chat_send`); and the dummy input with the closing parenthesis, before which the
-# frontend adds the inputs of variadic functions (`FUNCTION_END_INPUT`).
+# (the block's `data`, e.g. the flat `chat_send`); the dummy input with the closing parenthesis, before which the
+# frontend adds the inputs of variadic functions (`FUNCTION_END_INPUT`); and the label with the closing parenthesis
+# (`FUNCTION_CLOSE_FIELD`). The last label of the block ends with `;` when it is a statement: the frontend switches it
+# on the adaptive blocks.
 FUNCTION_NAME_FIELD: Final = "FUNCTION"
 FUNCTION_END_INPUT: Final = "END"
+FUNCTION_CLOSE_FIELD: Final = "CLOSE"
 
 
 def function_label(function: FunctionBlock, *, statement: bool) -> tuple[str, list[Json]]:
     """The message and the arguments of a function's block, which read like the call in code: e.g.
     `tts.say( text %2 , language %3 );` (`%1` is the name). The inputs are `ARG0`, `ARG1`, …; the parameters without a
-    type (`None`) take any value."""
+    type (`None`) take any value. `statement`: with the `;`."""
     end: Final = ";" if statement else ""
     arguments: Final[list[Json]] = []
     if not function.parameters and not function.variadic:
@@ -254,65 +259,69 @@ def function_label(function: FunctionBlock, *, statement: bool) -> tuple[str, li
             argument["check"] = check
         arguments.append(argument)
         parts.append(f"{', ' if index else ''}{parameter.name} %{len(arguments)}")
+    arguments.append({"type": "field_label", "name": FUNCTION_CLOSE_FIELD, "text": f"){end}"})
     arguments.append({"type": "input_dummy", "name": FUNCTION_END_INPUT})
-    parts.append(f"){end} %{len(arguments)}")
+    parts.append(f"%{len(arguments) - 1} %{len(arguments)}")
     return " ".join(parts), arguments
 
 
-def _function_definition(function: FunctionBlock, *, statement: bool) -> dict[str, Json]:
-    message, arguments = function_label(function, statement=statement)
+def _function_definition(function: FunctionBlock) -> dict[str, Json]:
+    """The block of a function: an adaptive one, defined as a value block (the frontend makes it a statement when its
+    extra state says so), or a statement block for a function without a result."""
+    message, arguments = function_label(function, statement=not function.adaptive)
     signature: Final = BUILTIN_SIGNATURES[function.function_name]
     definition: Final[dict[str, Json]] = {
-        "type": function.statement_type if statement else function.value_type,
+        "type": function.block_type,
         "message0": message,
         "args0": arguments,
         "inputsInline": True,
         "style": _CATEGORY_STYLES[function.category],
-        "tooltip": _function_tooltip(function, signature, statement=statement),
+        "tooltip": _function_tooltip(function, signature),
         "helpUrl": _help_url(function_section(function.function_name)),
     }
-    if function.variadic:
-        definition["mutator"] = "cb_items"
-    if statement:
+    if function.adaptive:
+        definition["output"] = _output_check(function.result)
+        definition["mutator"] = "cb_items_adaptive" if function.variadic else "cb_adaptive"
+    else:
         definition["previousStatement"] = None
         definition["nextStatement"] = None
-    else:
-        definition["output"] = _output_check(function.result)
+        if function.variadic:
+            definition["mutator"] = "cb_items"
     return definition
 
 
 def item_blocks() -> dict[str, Json]:
-    """The blocks whose inputs grow (`cb_items` in the frontend, extra state `{"itemCount": n}`): the input names'
-    prefix, the inputs from the definition (`min`, never removed), and the labels of the first and the other inputs."""
-    arguments: Final[dict[str, Json]] = {"prefix": "ARG", "min": 0, "labels": ["with", ","], "noun": "argument"}
+    """The blocks whose inputs grow (`cb_items` and `cb_items_adaptive` in the frontend, extra state
+    `{"itemCount": n}`): the input names' prefix, the inputs from the definition (`min`, never removed), and the labels
+    of the first and the other inputs."""
     blocks: Final[dict[str, Json]] = {
         "cb_list": {"prefix": "ITEM", "min": 0, "labels": ["", ","], "noun": "item"},
-        "cb_call_script": arguments,
-        "cb_call_script_stmt": arguments,
+        "cb_call_script": {"prefix": "ARG", "min": 0, "labels": ["with", ","], "noun": "argument"},
     }
     for function in FUNCTION_BLOCKS.values():
         if function.variadic:
-            spec: dict[str, Json] = {
+            blocks[function.block_type] = {
                 "prefix": "ARG",
                 "min": len(function.parameters),
                 "labels": [",", ","],
                 "noun": "argument",
             }
-            blocks[function.statement_type] = spec
-            if function.result is not None:
-                blocks[function.value_type] = spec
     return blocks
 
 
-def _function_tooltip(function: FunctionBlock, signature: BuiltinSignature, *, statement: bool) -> str:
+# The note on the adaptive blocks.
+_ADAPTIVE_NOTE: Final = "In a stack it is a statement (with ;): the result is discarded."
+
+
+def _function_tooltip(function: FunctionBlock, signature: BuiltinSignature) -> str:
     """The signature with the types, e.g. "tts.say(text: string, language: string = detected) → string", and the
     description."""
     lines: Final = [
         f"{function.written_name}{signature.parameters} → {_type_name(function.result)}",
         BUILTIN_DESCRIPTIONS.get(function.function_name, ""),
     ]
-    if statement and function.result is not None:
-        lines.append("As a statement: the result is discarded.")
+    if function.adaptive:
+        lines.append(_ADAPTIVE_NOTE)
     return "\n".join(line for line in lines if line)
 
 
@@ -735,22 +744,10 @@ _LANGUAGE_BLOCKS: Final[list[dict[str, Json]]] = [
             "type": "cb_call_script",
             "message0": "call %1",
             "args0": [{"type": "field_input", "name": "NAME", "text": "!command"}],
-            "mutator": "cb_items",
+            "mutator": "cb_items_adaptive",
             "style": "function_blocks",
             "tooltip": "Calls another script (e.g. '!greet') or a function by its quoted name, and gives its "
-            + "output. More or fewer arguments: context menu.",
-        }
-    ),
-    _statement(
-        {
-            "type": "cb_call_script_stmt",
-            "message0": "call %1",
-            "args0": [{"type": "field_input", "name": "NAME", "text": "!command"}],
-            "inputsInline": True,
-            "mutator": "cb_items",
-            "style": "function_blocks",
-            "tooltip": "Calls another script (e.g. '!greet') or a function by its quoted name; its output is "
-            + "discarded. More or fewer arguments: context menu.",
+            + f"output. {_ADAPTIVE_NOTE} More or fewer arguments: context menu.",
         }
     ),
 ]
@@ -796,7 +793,6 @@ _FIXED_HELP: Final = {
     "cb_join": ("Collection Operations", "list<string>, string → string"),
     "cb_sort": ("Collection Operations", "list<T> → list<T>; the comparison is a bool"),
     "cb_call_script": ("Call Statements", "→ string (the output of the script)"),
-    "cb_call_script_stmt": ("Call Statements", None),
 }
 
 
@@ -807,10 +803,7 @@ def block_definitions() -> list[Json]:
         heading, types = _FIXED_HELP[str(definition["type"])]
         tooltip = str(definition["tooltip"]) + (f"\n{types}" if types else "")
         definitions.append({**definition, "tooltip": tooltip, "helpUrl": _help_url(heading)})
-    for function in FUNCTION_BLOCKS.values():
-        definitions.append(_function_definition(function, statement=True))
-        if function.result is not None:
-            definitions.append(_function_definition(function, statement=False))
+    definitions.extend(_function_definition(function) for function in FUNCTION_BLOCKS.values())
     return definitions
 
 
@@ -824,7 +817,17 @@ def _shadow(type_name: Optional[str]) -> Optional[dict[str, Json]]:
             return None
 
 
-def _toolbox_function(function: FunctionBlock, block_type: str) -> dict[str, Json]:
+# The functions of the action categories that only tell something: in the toolbox as values, like the other queries.
+_QUERIES: Final = frozenset({"overlay_connected"})
+
+
+def _offered_as_statement(function: FunctionBlock) -> bool:
+    """Whether the toolbox shows an adaptive block as a statement: the actions (chat, TTS, overlay, sound, Discord),
+    which are mostly called for what they do. The others (e.g. `text.language`, `upper`) are values there."""
+    return _CATEGORY_STYLES[function.category] == "action_blocks" and function.function_name not in _QUERIES
+
+
+def _toolbox_function(function: FunctionBlock) -> dict[str, Json]:
     """A function block in the toolbox, with empty literals in its required inputs."""
     inputs: Final[dict[str, Json]] = {}
     if function.function_name == EVENT_FIELD_FUNCTION:
@@ -835,7 +838,9 @@ def _toolbox_function(function: FunctionBlock, block_type: str) -> dict[str, Jso
         shadow = None if parameter.optional else _shadow(parameter.type_name)
         if shadow is not None:
             inputs[f"ARG{index}"] = shadow
-    entry: Final[dict[str, Json]] = {"kind": "block", "type": block_type}
+    entry: Final[dict[str, Json]] = {"kind": "block", "type": function.block_type}
+    if function.adaptive and _offered_as_statement(function):
+        entry["extraState"] = {STATEMENT_STATE: True}
     if inputs:
         entry["inputs"] = inputs
     return entry
@@ -944,12 +949,9 @@ def toolbox(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
         for function in FUNCTION_BLOCKS.values():
             if function.category != category or not _is_allowed(function, trigger):
                 continue
-            if function.result is None or category != UTILITIES:
-                contents.append(_toolbox_function(function, function.statement_type))
-            if function.result is not None:
-                contents.append(_toolbox_function(function, function.value_type))
+            contents.append(_toolbox_function(function))
         if category == UTILITIES:
-            contents.extend([_block("cb_call_script_stmt"), _block("cb_call_script")])
+            contents.append(_block("cb_call_script", extraState={STATEMENT_STATE: True, "itemCount": 0}))
         if not contents:
             continue
         categories.append(

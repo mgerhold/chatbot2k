@@ -38,6 +38,8 @@ from chatbot2k.visual_scripts.palette import ARITHMETIC_OPERATORS
 from chatbot2k.visual_scripts.palette import COMPARISON_OPERATORS
 from chatbot2k.visual_scripts.palette import FUNCTION_BLOCKS_BY_TYPE
 from chatbot2k.visual_scripts.palette import LOGIC_OPERATORS
+from chatbot2k.visual_scripts.palette import STATEMENT_STATE
+from chatbot2k.visual_scripts.palette import FunctionBlock
 
 type _Object = Mapping[str, object]
 
@@ -80,7 +82,6 @@ _STATEMENT_TYPES: Final = frozenset(
         "cb_store",
         "cb_params",
         "cb_let_typed",
-        "cb_call_script_stmt",
         "cb_let",
         "cb_assign",
         "cb_print",
@@ -119,9 +120,11 @@ _VALUE_TYPES: Final = frozenset(
         "cb_split",
         "cb_join",
         "cb_sort",
-        "cb_call_script",
     }
 )
+# The calls of other scripts are adaptive like the functions with a result (#474): a value, or a statement when their
+# extra state says so.
+_SCRIPT_CALL: Final = "cb_call_script"
 
 
 @final
@@ -159,16 +162,31 @@ def is_statement_block(block: object) -> bool:
     return _is_statement(_mapping(block))
 
 
-def _is_statement(block: _Object) -> bool:
+def _function(block: _Object) -> Optional[FunctionBlock]:
     block_type: Final = block.get("type")
-    function: Final = FUNCTION_BLOCKS_BY_TYPE.get(block_type) if isinstance(block_type, str) else None
-    return block_type in _STATEMENT_TYPES or (function is not None and block_type == function.statement_type)
+    return FUNCTION_BLOCKS_BY_TYPE.get(block_type) if isinstance(block_type, str) else None
+
+
+def _is_adaptive(block: _Object) -> bool:
+    function: Final = _function(block)
+    return block.get("type") == _SCRIPT_CALL or (function is not None and function.adaptive)
+
+
+def _says_statement(block: _Object) -> bool:
+    return _mapping(block.get("extraState")).get(STATEMENT_STATE) is True
+
+
+def _is_statement(block: _Object) -> bool:
+    if _is_adaptive(block):
+        return _says_statement(block)
+    function: Final = _function(block)
+    return block.get("type") in _STATEMENT_TYPES or function is not None
 
 
 def _is_value(block: _Object) -> bool:
-    block_type: Final = block.get("type")
-    function: Final = FUNCTION_BLOCKS_BY_TYPE.get(block_type) if isinstance(block_type, str) else None
-    return block_type in _VALUE_TYPES or (function is not None and block_type == function.value_type)
+    if _is_adaptive(block):
+        return not _says_statement(block)
+    return block.get("type") in _VALUE_TYPES
 
 
 def _field(block: _Object, name: str) -> object:
@@ -277,7 +295,8 @@ class _Writer:
                 if not _TYPE.fullmatch(type_text) or type_text.count("<") != type_text.count(">"):
                     self._problem(f"'{type_text}' isn't a type: use string, number, bool or list<…>.")
                 self._line(indent, f"LET {self._name(block)}: {type_text} = {self._value(block, 'VALUE')};")
-            case "cb_call_script_stmt":
+            case "cb_call_script":
+                # In a stack, an adaptive block is a statement (the editor says so in its extra state too).
                 self._line(indent, f"{self._script_call(block)};")
             case "cb_let":
                 self._line(indent, f"LET {self._name(block)} = {self._value(block, 'VALUE')};")
@@ -300,7 +319,7 @@ class _Writer:
                 self._line(indent, f"WHILE {self._value(block, 'CONDITION')} {{")
                 self.statements(_input(block, "DO"), indent + 1)
                 self._line(indent, "}")
-            case str() if _is_statement(block):
+            case str() if _function(block) is not None:
                 self._line(indent, f"{self._call(block)};")
             case _:
                 self._problem(f"Unknown block '{block_type}' was left out.")
@@ -410,7 +429,8 @@ class _Writer:
                 if not code:
                     self._problem("A code block is empty.")
                 return code, raw_expression_precedence(code)
-            case str() as block_type if block_type in FUNCTION_BLOCKS_BY_TYPE and not _is_statement(block):
+            case str() if (function := _function(block)) is not None and function.adaptive:
+                # In an input, an adaptive block is a value.
                 return self._call(block), ATOM
             case block_type:
                 self._problem(f"Unknown block '{block_type}' was left out.")

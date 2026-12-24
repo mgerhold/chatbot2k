@@ -29,6 +29,7 @@ from chatbot2k.types.user_info import UserInfo
 from chatbot2k.visual_scripts.blocks_to_code import blocks_to_code
 from chatbot2k.visual_scripts.code_to_blocks import NotConvertibleError
 from chatbot2k.visual_scripts.code_to_blocks import code_to_blocks
+from chatbot2k.visual_scripts.palette import ADAPTIVE_MUTATORS
 from chatbot2k.visual_scripts.palette import FUNCTION_BLOCKS
 from chatbot2k.visual_scripts.palette import README_URL
 from chatbot2k.visual_scripts.palette import Json
@@ -118,13 +119,19 @@ def _mismatches(trigger: TriggerKind, workspace: dict[str, Json]) -> list[str]:
         if definition is None:
             found.append(f"unknown block {block_type}")
             return
+        # An adaptive block (#474) is defined as a value block; its extra state makes it a statement.
+        is_statement = (
+            cast(dict[str, Json], block.get("extraState") or {}).get("statement") is True
+            if definition.get("mutator") in ADAPTIVE_MUTATORS
+            else "previousStatement" in definition
+        )
         if position == "value":
-            if "output" not in definition:
+            if is_statement or "output" not in definition:
                 found.append(f"{block_type} isn't a value block")
             output = _checks(definition.get("output"))
             if check is not None and output is not None and not output & check:
                 found.append(f"{block_type} ({output}) doesn't fit an input for {check}")
-        elif "previousStatement" not in definition:
+        elif not is_statement:
             found.append(f"{block_type} isn't a statement block")
         arguments = _arguments_of(definition)
         for name, value in _fields(block).items():
@@ -153,7 +160,7 @@ def _mismatches(trigger: TriggerKind, workspace: dict[str, Json]) -> list[str]:
             else:
                 found.append(f"{block_type} has no input {name}")
         if "next" in block:
-            if position == "value" or "nextStatement" not in definition:
+            if position == "value" or not is_statement:
                 found.append(f"{block_type} can't have a block below it")
             visit_chain(cast(dict[str, Json], cast(dict[str, Json], block["next"])["block"]))
 
@@ -435,6 +442,12 @@ def test_the_check_of_the_blocks_finds_what_blockly_refuses() -> None:
             },
             "next": {"block": {"type": "cb_bool", "fields": {"BOOL": "MAYBE"}}},
         },
+        # Adaptive blocks (#474): a statement in an input, and a value in a stack.
+        {
+            "type": "cb_print",
+            "inputs": {"VALUE": {"block": {"type": "fn_tts_say", "extraState": {"statement": True}}}},
+            "next": {"block": {"type": "fn_upper"}},
+        },
     )
     assert _mismatches(TriggerKind.REWARD, workspace) == [
         "unknown block fn_redeem_fulfill",
@@ -442,6 +455,8 @@ def test_the_check_of_the_blocks_finds_what_blockly_refuses() -> None:
         "fn_chat_send_stmt has no input ARG1",
         "cb_bool isn't a statement block",
         "cb_bool: 'MAYBE' isn't an option of BOOL",
+        "fn_tts_say isn't a value block",
+        "fn_upper isn't a statement block",
     ]
 
 
@@ -485,9 +500,12 @@ def test_every_typed_built_in_has_generated_blocks_that_survive_the_round_trip(f
     call: Final = f"{function.written_name}({_arguments(function_name)})"
     source: Final = f"{call};" if function.result is None else f"{call};\nLET result = {call};\nPRINT result;"
     types: Final = _block_types(source)
-    assert function.statement_type in types
-    assert (function.value_type in types) == (function.result is not None)
+    assert types >= {function.block_type}
     assert not types & _RAW_TYPES
+    # One block per function (#474): the statement of a function with a result is its adaptive block as a statement.
+    calls: Final = [block for block in _blocks(code_to_blocks(source)) if block["type"] == function.block_type]
+    statement_states: Final = [cast(dict[str, Json], block.get("extraState") or {}).get("statement") for block in calls]
+    assert statement_states == ([True, None] if function.adaptive else [None])
     code: Final = _round_trip(source)
     assert _ast(code) == _ast(source)
 
@@ -496,16 +514,20 @@ def test_the_palette_has_blocks_for_every_typed_built_in() -> None:
     definitions: Final = [definition for definition in block_definitions() if isinstance(definition, dict)]
     types: Final = [str(definition["type"]) for definition in definitions]
     assert len(types) == len(set(types))
-    for function in FUNCTION_BLOCKS.values():
-        assert function.statement_type in types
-        assert (function.value_type in types) == (function.result is not None)
+    # One block per function (#474).
+    assert {function.block_type for function in FUNCTION_BLOCKS.values()} <= set(types)
+    assert not [block_type for block_type in types if block_type.endswith("_stmt") and block_type[:-5] in types]
     by_type: Final = {str(definition["type"]): definition for definition in definitions}
+    for function in FUNCTION_BLOCKS.values():
+        definition = by_type[function.block_type]
+        assert ("output" in definition) == function.adaptive
+        assert ("previousStatement" in definition) == (not function.adaptive)
+        assert (definition.get("mutator") in ADAPTIVE_MUTATORS) == function.adaptive
     # The blocks read like their code (#466): the name as written, the parameters, and `;` on statements.
     assert _label(by_type["fn_overlay_show"]) == "overlay.show( template □ , text □ , animation □ , layer □ )"
     assert by_type["fn_overlay_show"]["output"] == "String"
     assert _label(by_type["fn_chat_send_stmt"]) == "chat.send( text □ );"
     assert _label(by_type["fn_tts_say"]) == "tts.say( text □ , language □ )"
-    assert _label(by_type["fn_tts_say_stmt"]) == "tts.say( text □ , language □ );"
     assert _label(by_type["fn_redeem_user"]) == "redeem.user()"
     assert _label(by_type["fn_redeem_fulfill_stmt"]) == "redeem.fulfill();"
     assert _label(by_type["fn_event_field"]) == "event_field( name □ )"
@@ -551,9 +573,10 @@ def test_every_block_has_help_and_shows_its_types() -> None:
     assert tooltips["fn_tts_say"].splitlines() == [
         "tts.say(text: string, language: string = detected) → string",
         BUILTIN_DESCRIPTIONS["tts_say"],
+        "In a stack it is a statement (with ;): the result is discarded.",
     ]
     assert tooltips["fn_chat_send_stmt"].startswith("chat.send(text: string) → nothing\n")
-    assert tooltips["fn_tts_say_stmt"].endswith("As a statement: the result is discarded.")
+    assert "statement" not in tooltips["fn_chat_send_stmt"]
     assert tooltips["cb_compare"].endswith("two values of the same type → bool")
 
 
@@ -574,11 +597,7 @@ def _workspace(*blocks: dict[str, Json]) -> dict[str, Json]:
 
 def _function_names(trigger: Optional[TriggerKind]) -> set[str]:
     types: Final = {str(entry["type"]) for entry in _toolbox_entries(toolbox(trigger))}
-    return {
-        function.function_name
-        for function in FUNCTION_BLOCKS.values()
-        if function.value_type in types or function.statement_type in types
-    }
+    return {function.function_name for function in FUNCTION_BLOCKS.values() if function.block_type in types}
 
 
 @pytest.mark.parametrize(
@@ -635,11 +654,67 @@ def test_blocks_from_the_toolbox_write_code() -> None:
     assert blocks_to_code(workspace).code == "chat.send('a');\nPRINT 'b';"
 
 
+def test_the_toolbox_has_one_block_per_function() -> None:
+    # #474: one block per function. The actions are offered as statements, the other functions as values.
+    entries: Final = [entry for entry in _toolbox_entries(toolbox()) if str(entry["type"]).startswith("fn_")]
+    assert sorted(str(entry["type"]) for entry in entries) == sorted(
+        function.block_type for function in FUNCTION_BLOCKS.values()
+    )
+    statements: Final = {
+        str(entry["type"]) for entry in entries if cast(dict[str, Json], entry.get("extraState") or {}).get("statement")
+    }
+    assert {"fn_tts_say", "fn_overlay_show", "fn_discord_send"} <= statements
+    values: Final = {"fn_overlay_connected", "fn_text_language", "fn_upper", "fn_event_user", "fn_chat_send_stmt"}
+    assert not values & statements
+    assert [entry for entry in _toolbox_entries(toolbox()) if entry["type"] == "cb_call_script"] == [
+        {"kind": "block", "type": "cb_call_script", "extraState": {"statement": True, "itemCount": 0}}
+    ]
+
+
+def _upper(**extra: Json) -> dict[str, Json]:
+    return {"type": "fn_upper", "inputs": {"ARG0": {"block": {"type": "cb_text", "fields": {"TEXT": "a"}}}}, **extra}
+
+
+def _script_call(name: str, **extra: Json) -> dict[str, Json]:
+    return {"type": "cb_call_script", "fields": {"NAME": name}, "extraState": {"itemCount": 0, **extra}}
+
+
+def test_an_adaptive_block_is_a_statement_in_a_stack_and_a_value_in_an_input() -> None:
+    # #474: the extra state says which it is; a value at the top of a stack is left out.
+    generated: Final = blocks_to_code(
+        _workspace(
+            {
+                "type": "cb_print",
+                "inputs": {"VALUE": {"block": _upper()}},
+                "next": {"block": _upper(extraState={"statement": True})},
+            },
+            {**_upper(), "y": 100},
+            {
+                **_script_call("!a", statement=True),
+                "y": 200,
+                "next": {"block": {"type": "cb_print", "inputs": {"VALUE": {"block": _script_call("!b")}}}},
+            },
+        )
+    )
+    assert generated.code == "PRINT upper('a');\nupper('a');\n'!a'();\nPRINT '!b'();"
+    assert generated.problems == ["A value block that isn't connected to anything was left out."]
+    # Code → blocks: the same block, with the extra state of a statement where the call is one.
+    blocks: Final = list(_blocks(code_to_blocks("upper('a');\nPRINT upper('b');\n'!a'();\nPRINT '!b'();")))
+    states: Final = [
+        (block["type"], cast(dict[str, Json], block.get("extraState") or {}).get("statement"))
+        for block in blocks
+        if block["type"] in {"fn_upper", "cb_call_script"}
+    ]
+    assert sorted(states, key=str) == sorted(
+        [("fn_upper", True), ("fn_upper", None), ("cb_call_script", True), ("cb_call_script", None)], key=str
+    )
+
+
 def test_problems_are_reported() -> None:
     generated: Final = blocks_to_code(
         _workspace(
             {"type": "cb_let", "fields": {"NAME": "1x"}},
-            {"type": "fn_tts_say_stmt", "y": 50},
+            {"type": "fn_tts_say", "y": 50, "extraState": {"statement": True}},
             {"type": "cb_number", "y": 100, "fields": {"NUM": 1}},
             {"type": "no_such_block", "y": 150},
         )

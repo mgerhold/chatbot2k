@@ -19,7 +19,9 @@ let isSetUp = false;
 let mounted = null;
 
 // The colours of the block categories: CSS custom properties of the design tokens (`--cb-block-<name>`, in
-// frontend/styles/blocks-editor.css), so they follow the page's theme. The block texts are dark.
+// frontend/styles/blocks-editor.css), so they follow the page's theme. They are the accents (#474): a block is the
+// surface colour tinted with its category's colour (`--cb-block-tint`), with an edge in that colour, like the app's
+// cards; the block texts have the page's text colour.
 const BLOCK_CATEGORIES = [
     "control",
     "logic",
@@ -38,12 +40,41 @@ function token(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
+// A colour as [r, g, b], from "#rrggbb", "#rgb" or "rgb(r, g, b)" (the forms custom properties come in).
+function channels(colour) {
+    const hex = /^#([\da-f]{3}|[\da-f]{6})$/iu.exec(colour);
+    if (hex) {
+        const digits = hex[1].length === 3 ? [...hex[1]].map((digit) => digit + digit).join("") : hex[1];
+        return [0, 2, 4].map((index) => parseInt(digits.slice(index, index + 2), 16));
+    }
+    const numbers = colour.match(/[\d.]+/gu)?.slice(0, 3).map(Number);
+    return numbers?.length === 3 ? numbers : [0, 0, 0];
+}
+
+// `weight` of `colour` and the rest of `base`, as "#rrggbb" (Blockly doesn't read CSS colour functions).
+function mix(colour, base, weight) {
+    const a = channels(colour);
+    const b = channels(base);
+    return `#${a
+        .map((value, index) => Math.round(value * weight + b[index] * (1 - weight)))
+        .map((value) => value.toString(16).padStart(2, "0"))
+        .join("")}`;
+}
+
 function theme() {
     const blockStyles = {};
     const categoryStyles = {};
+    const surface = token("--cb-surface");
+    const tint = parseFloat(token("--cb-block-tint")) / 100 || 0.2;
     for (const name of BLOCK_CATEGORIES) {
         const colour = token(`--cb-block-${name}`);
-        blockStyles[`${name}_blocks`] = { colourPrimary: colour };
+        blockStyles[`${name}_blocks`] = {
+            colourPrimary: mix(colour, surface, tint),
+            // The empty values in the inputs of blocks from the toolbox (shadow blocks).
+            colourSecondary: mix(colour, surface, tint / 2),
+            // The edge.
+            colourTertiary: colour,
+        };
         categoryStyles[`${name}_category`] = { colour };
     }
     return Blockly.Theme.defineTheme("chatbot2k", {
@@ -355,6 +386,205 @@ function itemsInit() {
     this.itemCount_ = this.spec_().min;
 }
 
+// The label with the closing parenthesis of a function's block (`function_label()` in visual_scripts/palette.py).
+const FUNCTION_CLOSE_FIELD = "CLOSE";
+
+// One block per function with a result (#474): a value block in an input (`f(x)`), a statement block in a stack
+// (`f(x);`). The palette defines it as a value block; its extra state `{statement: true}` makes it a statement. While it
+// is dragged, it has the connections of both (`AdaptiveDragStrategy`), and becomes what fits where it is dropped.
+const adaptiveMixin = {
+    saveExtraState() {
+        return this.isStatement_ ? { statement: true } : null;
+    },
+    loadExtraState(state) {
+        this.setStatement_(Boolean(state?.statement));
+    },
+    // `output`: the connection of a value; `stack`: those of a statement (above and below).
+    setConnections_(output, stack) {
+        if (output && !this.outputConnection) {
+            this.setOutput(true, this.outputCheck_);
+        } else if (!output && this.outputConnection) {
+            this.setOutput(false);
+        }
+        if (stack && !this.previousConnection) {
+            this.setPreviousStatement(true);
+            this.setNextStatement(true);
+        } else if (!stack && this.previousConnection) {
+            this.setPreviousStatement(false);
+            this.setNextStatement(false);
+        }
+    },
+    setStatement_(statement) {
+        this.isStatement_ = statement;
+        this.setConnections_(!statement, statement);
+        this.showSemicolon_(statement);
+    },
+    // The `;` shows which it is: at the end of the last label of a function (`f(x);`, `f();`), and as a label of its
+    // own on the calls of scripts (`call !greet with … ;`).
+    showSemicolon_(statement) {
+        const label = this.getField(FUNCTION_CLOSE_FIELD) ?? this.getField(FUNCTION_NAME_FIELD);
+        if (label) {
+            const text = String(label.getValue()).replace(/;$/u, "");
+            label.setValue(statement ? `${text};` : text);
+        } else if (statement && !this.getInput(FUNCTION_END_INPUT)) {
+            this.appendDummyInput(FUNCTION_END_INPUT).appendField(";");
+        } else if (!statement && this.getInput(FUNCTION_END_INPUT)) {
+            this.removeInput(FUNCTION_END_INPUT);
+        }
+    },
+};
+
+function adaptiveInit() {
+    this.isStatement_ = false;
+    this.adapting_ = false;
+    this.outputCheck_ = this.outputConnection?.getCheck() ?? null;
+    this.setDragStrategy?.(new AdaptiveDragStrategy(this));
+}
+
+// Blocks whose inputs grow and that are adaptive: variadic functions (`min(1, 2, 3)`) and the calls of other scripts.
+const itemsAdaptiveMixin = {
+    ...itemsMixin,
+    ...adaptiveMixin,
+    saveExtraState() {
+        return { ...itemsMixin.saveExtraState.call(this), ...adaptiveMixin.saveExtraState.call(this) };
+    },
+    loadExtraState(state) {
+        itemsMixin.loadExtraState.call(this, state);
+        adaptiveMixin.loadExtraState.call(this, state);
+    },
+};
+
+function itemsAdaptiveInit() {
+    itemsInit.call(this);
+    adaptiveInit.call(this);
+}
+
+// The place a dragged block would go is shown by a copy of it there (an insertion marker). An adaptive block's copy has
+// the form the block gets at that place (#474), and the dragged block's `;` shows it too.
+class AdaptivePreviewer extends Blockly.InsertionMarkerPreviewer {
+    // Whether the dragged adaptive block would become a statement (null: it isn't adaptive, or stays what it is).
+    static formAt(draggedConn) {
+        if (!draggedConn.getSourceBlock().adapting_) {
+            return null;
+        }
+        switch (draggedConn.type) {
+            case Blockly.ConnectionType.OUTPUT_VALUE:
+                return false;
+            case Blockly.ConnectionType.PREVIOUS_STATEMENT:
+            case Blockly.ConnectionType.NEXT_STATEMENT:
+                return true;
+            default:
+                return null;
+        }
+    }
+
+    previewConnection(draggedConn, staticConn) {
+        this.markerStatement_ = AdaptivePreviewer.formAt(draggedConn);
+        super.previewConnection(draggedConn, staticConn);
+        this.showForm_(draggedConn);
+    }
+
+    previewReplacement(draggedConn, staticConn, replacedBlock) {
+        this.markerStatement_ = AdaptivePreviewer.formAt(draggedConn);
+        super.previewReplacement(draggedConn, staticConn, replacedBlock);
+        this.showForm_(draggedConn);
+    }
+
+    // After the preview (which hides the last one first).
+    showForm_(draggedConn) {
+        const block = draggedConn.getSourceBlock();
+        if (block.adapting_) {
+            block.showSemicolon_(this.markerStatement_ ?? block.isStatement_);
+            this.adaptingBlock_ = block;
+        }
+    }
+
+    hidePreview() {
+        super.hidePreview();
+        if (this.adaptingBlock_ && !this.adaptingBlock_.isDeadOrDying()) {
+            this.adaptingBlock_.showSemicolon_(this.adaptingBlock_.isStatement_);
+        }
+        this.adaptingBlock_ = null;
+    }
+
+    serializeBlockToInsertionMarker(block) {
+        const json = super.serializeBlockToInsertionMarker(block);
+        if (block.adapting_) {
+            const statement = this.markerStatement_ ?? block.isStatement_;
+            json.extraState = { ...json.extraState, statement };
+        }
+        return json;
+    }
+
+    // The copy of an adaptive block has fewer connections than the dragged block: they are matched by their kind (or
+    // the name of their input).
+    getMatchingConnection(orig, marker, origConn) {
+        if (!orig.adapting_) {
+            return super.getMatchingConnection(orig, marker, origConn);
+        }
+        for (const kind of ["outputConnection", "previousConnection", "nextConnection"]) {
+            if (origConn === orig[kind]) {
+                return marker[kind] ?? null;
+            }
+        }
+        const input = orig.inputList.find((candidate) => candidate.connection === origConn);
+        return (input && marker.getInput(input.name)?.connection) ?? null;
+    }
+}
+
+// While an adaptive block is dragged, it has the connections of a value and of a statement: Blockly offers the nearest
+// place that fits either, and the block becomes what that place needs when it is dropped there. Dropped anywhere else,
+// it stays what it was. A statement with blocks below it can't become a value.
+class AdaptiveDragStrategy extends Blockly.dragging.BlockDragStrategy {
+    startDrag(event) {
+        const dragged = super.startDrag(event);
+        // From the toolbox: the new block on the workspace is dragged, with its own strategy.
+        if (dragged !== this.block) {
+            return dragged;
+        }
+        const block = this.block;
+        this.startStatement = block.isStatement_;
+        this.adapting = true;
+        block.adapting_ = true;
+        block.setConnections_(!block.getNextBlock(), true);
+        // Connections don't move while their block is dragged: the new ones get their place at the start of the drag,
+        // like the others (the drag adds how far the block has moved).
+        Blockly.renderManagement.triggerQueuedRenders();
+        for (const connection of block.getConnections_(false)) {
+            connection.moveToOffset(this.startLoc);
+        }
+        this.cacheAllConnectionPairs();
+        return dragged;
+    }
+
+    endDrag(event, disposition) {
+        if (this.adapting && disposition !== Blockly.DragDisposition.DELETE) {
+            const block = this.block;
+            const local = this.connectionCandidate?.local;
+            let statement = block.isStatement_;
+            if (local && local === block.outputConnection) {
+                statement = false;
+            } else if (local && (local === block.previousConnection || local === block.nextConnection)) {
+                statement = true;
+            }
+            // Before the connection is made: the connections that aren't needed go (none of them is connected).
+            block.adapting_ = false;
+            block.setStatement_(statement);
+        }
+        this.adapting = false;
+        super.endDrag(event, disposition);
+    }
+
+    revertDrag() {
+        super.revertDrag();
+        if (this.adapting) {
+            this.adapting = false;
+            this.block.adapting_ = false;
+            this.block.setStatement_(this.startStatement);
+        }
+    }
+}
+
 // "Show in toolbox": opens the category of the block's type and points at the block there.
 function categoryOf(toolbox, type) {
     return toolbox?.getToolboxItems().find((item) => {
@@ -513,8 +743,6 @@ function keepFlyoutOpen(workspace) {
     workspace.addChangeListener((event) => {
         if (event.type === Blockly.Events.TOOLBOX_ITEM_SELECT || event.type === Blockly.Events.VIEWPORT_CHANGE) {
             place();
-        } else if (event.type === Blockly.Events.BLOCK_DRAG) {
-            workspace.getInjectionDiv().classList.toggle("blocks-dragging", event.isStart);
         }
     });
     // Esc closes the category, unless it closes a menu or an editor first (Blockly does that).
@@ -553,6 +781,8 @@ async function setUp(paletteUrl) {
         Blockly.fieldRegistry.register("field_cb_variable", FieldVariable);
         Blockly.fieldRegistry.register("field_cb_event_field", FieldEventField);
         Blockly.Extensions.registerMutator("cb_items", itemsMixin, itemsInit);
+        Blockly.Extensions.registerMutator("cb_adaptive", adaptiveMixin, adaptiveInit);
+        Blockly.Extensions.registerMutator("cb_items_adaptive", itemsAdaptiveMixin, itemsAdaptiveInit);
         Blockly.common.defineBlocksWithJsonArray(palette.blocks);
         ifTexts = palette.ifBlock ?? ifTexts;
         Blockly.Blocks.cb_if = ifBlock;
@@ -625,10 +855,17 @@ export async function mountBlocksEditor(root) {
         toolbox: palette.toolbox,
         theme: theme(),
         renderer: "chatbot2k",
-        plugins: { metricsManager: OverlayFlyoutMetrics, flyoutsVerticalToolbox: OverlayFlyout },
+        plugins: {
+            metricsManager: OverlayFlyoutMetrics,
+            flyoutsVerticalToolbox: OverlayFlyout,
+            connectionPreviewer: AdaptivePreviewer,
+        },
         media: mediaUrl,
         sounds: false,
-        trashcan: false,
+        // The trash can (#474) only shows while a block is dragged (blocks-editor.css), and keeps nothing: undo brings
+        // deleted blocks back.
+        trashcan: true,
+        maxTrashcanContents: 0,
         grid: { spacing: 24, length: 2, colour: token("--cb-divider"), snap: true },
         // The wheel scrolls; Ctrl (or ⌘) + wheel zooms, in small steps.
         zoom: { controls: true, wheel: true, startScale: 0.9, scaleSpeed: 1.1 },
@@ -636,6 +873,12 @@ export async function mountBlocksEditor(root) {
     });
 
     const closeFlyout = keepFlyoutOpen(workspace);
+    // While a block is dragged: the open category fades out, and the trash can shows (blocks-editor.css).
+    workspace.addChangeListener((event) => {
+        if (event.type === Blockly.Events.BLOCK_DRAG) {
+            workspace.getInjectionDiv().classList.toggle("blocks-dragging", event.isStart);
+        }
+    });
     // Pasted and duplicated blocks keep how their function's name was written.
     workspace.addChangeListener((event) => {
         if (event.type === Blockly.Events.BLOCK_CREATE) {

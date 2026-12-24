@@ -4,10 +4,12 @@
  * Not in a cascade layer: Blockly injects its styles without one, and those would beat any layered rule.
  */
 
-/* The colours of the block categories (read by the theme in frontend/blocks_editor.js): the design tokens where the
-   palette has one (accent, warning, info, success, danger, the text colours), and pastels of the same lightness for
-   the others. In the light theme the same hues a little deeper: the blocks stand out from the light workspace, and the
-   dark block texts keep a contrast of at least 4.5:1. */
+/* The colours of the block categories (read by the theme in frontend/blocks_editor.js), as accents (#474): a block is
+   the surface tinted with its category's colour (`--cb-block-tint` of it), with an edge in that colour, like the app's
+   cards (surface and border). The accents are the design tokens where the palette has one (accent, warning, info,
+   success, danger, the text colours), and colours of the same lightness for the others; in the light theme the deep
+   colours of the light palette. The texts on the blocks have the page's text colour, with a contrast of at least 4.5:1
+   to every block (e2e: test_the_block_texts_are_readable). */
 :root,
 [data-theme="dark"] {
     --cb-block-control: var(--cb-accent);
@@ -21,29 +23,59 @@
     --cb-block-list: #f3c1e4;
     --cb-block-comment: var(--cb-fg-secondary);
     --cb-block-raw: var(--cb-fg-muted);
-    /* The text on the blocks. */
-    --cb-block-fg: var(--cb-on-accent);
+    --cb-block-tint: 22%;
+    /* The text on the blocks, and the background of the fields that can be edited (texts, numbers, lists). */
+    --cb-block-fg: var(--cb-fg);
+    --cb-block-field: var(--cb-background);
 }
 
 [data-theme="light"] {
-    --cb-block-control: #b98cf2;
-    --cb-block-logic: #d0aef6;
-    --cb-block-variable: #efbb66;
-    --cb-block-math: #93b5f4;
-    --cb-block-text: #80d39c;
-    --cb-block-event: #f6938e;
-    --cb-block-action: #6dcbae;
-    --cb-block-function: #adbef1;
-    --cb-block-list: #e9a6d5;
-    --cb-block-comment: #c3b7d3;
-    --cb-block-raw: #a497b6;
-    --cb-block-fg: #211038;
+    --cb-block-control: var(--cb-accent);
+    --cb-block-logic: #8a4fd4;
+    --cb-block-variable: var(--cb-warning);
+    --cb-block-math: var(--cb-info);
+    --cb-block-text: var(--cb-success);
+    --cb-block-event: var(--cb-danger);
+    --cb-block-action: #1d6b58;
+    --cb-block-function: #3f54a6;
+    --cb-block-list: #9b2c7b;
+    --cb-block-comment: var(--cb-fg-muted);
+    --cb-block-raw: var(--cb-fg-secondary);
+    --cb-block-tint: 12%;
+    --cb-block-fg: var(--cb-fg);
+    --cb-block-field: var(--cb-surface);
 }
 
-/* Dark text on the pastel blocks. */
+/* The texts on the blocks. */
 .blocks-workspace .injectionDiv .blocklyBlockCanvas .blocklyText,
 .blocks-workspace .injectionDiv .blocklyFlyout .blocklyText {
     fill: var(--cb-block-fg);
+}
+
+/* The fields that can be edited: the page's background in the block (Blockly: translucent white). */
+.blocks-workspace .injectionDiv .blocklyEditableField > rect,
+.blocks-workspace .injectionDiv .blocklyNonEditableField > rect {
+    fill: var(--cb-block-field);
+    fill-opacity: 1;
+}
+
+.blocks-workspace .injectionDiv .blocklyEditableField:not(.blocklyEditing):hover > rect {
+    stroke: var(--cb-focus);
+}
+
+/* The arrows of the dropdowns: Blockly gives them the block's colour. */
+.blocks-workspace .injectionDiv .blocklyDropdownText tspan,
+.blocks-workspace .injectionDiv .blocklyDropdownArrow {
+    fill: var(--cb-fg-secondary) !important;
+}
+
+/* The trash can (#474): only while a block is dragged; dropping the block on it deletes it. */
+.blocks-workspace .injectionDiv .blocklyTrash {
+    visibility: hidden;
+}
+
+.blocks-workspace .injectionDiv.blocks-dragging .blocklyTrash {
+    visibility: visible;
 }
 
 /* The toolbox: the categories as in the app's navigation, the open one joined to the flyout (same background). */
