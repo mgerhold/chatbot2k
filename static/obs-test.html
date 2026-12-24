@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <!--
+        OBS connection test (#360). Open it in an OBS browser source as `/static/obs-test.html#obs=<password>`.
+        The obs-websocket password stays in the URL fragment, which the browser never sends to the server. The page
+        only talks to obs-websocket on this PC: the policy below allows no connection back to the server (no fetch,
+        no form, no beacon), and the script only sends read requests. Nothing in OBS is changed.
+    -->
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src ws://localhost:* ws://127.0.0.1:*; form-action 'none'; base-uri 'none'">
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex">
+    <title>OBS connection test</title>
+    <style>
+        html, body { margin: 0; background: transparent; }
+        body {
+            font: 28px/1.4 system-ui, sans-serif;
+            color: #f4f4f5;
+        }
+        main {
+            margin: 40px;
+            padding: 32px 40px;
+            max-width: 1760px;
+            background: rgba(24, 24, 27, 0.92);
+            border-radius: 16px;
+        }
+        h1 { margin: 0 0 8px; font-size: 40px; }
+        #verdict { margin: 0 0 24px; font-size: 36px; font-weight: 600; }
+        #verdict.ok { color: #4ade80; }
+        #verdict.failed { color: #f87171; }
+        #verdict.running { color: #facc15; }
+        table { border-collapse: collapse; }
+        th { text-align: left; font-weight: 500; color: #a1a1aa; padding: 2px 32px 2px 0; vertical-align: top; }
+        td { padding: 2px 0; }
+        ol { margin: 0; padding-left: 1.4em; columns: 2; }
+        .current { color: #4ade80; font-weight: 600; }
+        #log { margin-top: 24px; font-size: 22px; color: #a1a1aa; white-space: pre-wrap; }
+        button { font: inherit; margin-top: 24px; padding: 8px 24px; }
+    </style>
+</head>
+<body>
+<main>
+    <h1>OBS connection test (read-only)</h1>
+    <p id="verdict" class="running" data-testid="verdict">Starting…</p>
+    <table>
+        <tbody id="facts" data-testid="facts"></tbody>
+    </table>
+    <button id="again" type="button">Run again</button>
+    <div id="log" data-testid="log"></div>
+</main>
+<script src="/static/obs-test.js"></script>
+</body>
+</html>
