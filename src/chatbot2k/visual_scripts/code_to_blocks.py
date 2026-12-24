@@ -32,6 +32,7 @@ from chatbot2k.visual_scripts.palette import COMPARISON_OPERATORS
 from chatbot2k.visual_scripts.palette import EVENT_FIELD_FUNCTION
 from chatbot2k.visual_scripts.palette import FUNCTION_BLOCKS
 from chatbot2k.visual_scripts.palette import LOGIC_OPERATORS
+from chatbot2k.visual_scripts.palette import STATEMENT_STATE
 from chatbot2k.visual_scripts.palette import Json
 from chatbot2k.visual_scripts.palette import block_definitions
 
@@ -695,18 +696,24 @@ class _Reader:
             # Another script (or a call that doesn't fit the function's block): the quoted name and the arguments.
             return _with_inputs(
                 {
-                    "type": "cb_call_script_stmt" if statement else "cb_call_script",
+                    "type": "cb_call_script",
                     "fields": {"NAME": function_name},
-                    "extraState": {"itemCount": len(arguments)},
+                    "extraState": {"itemCount": len(arguments), **({STATEMENT_STATE: True} if statement else {})},
                 },
                 {f"ARG{index}": argument for index, argument in enumerate(arguments)},
             )
         if function.function_name == EVENT_FIELD_FUNCTION and len(arguments) == 1:
             arguments[0] = _event_field_name(arguments[0])
-        block: Final[Block] = {"type": function.statement_type if statement else function.value_type}
+        block: Final[Block] = {"type": function.block_type}
         if written_name != function.written_name:
             # Blocks remember how the call was written (e.g. the flat `chat_send`, or quoted), so the code stays.
             block["data"] = written_name
+        extra_state: Final[dict[str, Json]] = {}
         if function.variadic:
-            block["extraState"] = {"itemCount": max(len(arguments), len(function.parameters))}
+            extra_state["itemCount"] = max(len(arguments), len(function.parameters))
+        if statement and function.adaptive:
+            # The adaptive block of a function with a result, as a statement (#474).
+            extra_state[STATEMENT_STATE] = True
+        if extra_state:
+            block["extraState"] = extra_state
         return _with_inputs(block, {f"ARG{index}": argument for index, argument in enumerate(arguments)})

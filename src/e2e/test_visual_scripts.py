@@ -455,9 +455,13 @@ def test_the_blocks_follow_the_light_theme(page: Page, viewport: Viewport) -> No
         return
     workspace = _open_blocks(page, "LET who = event_user();")
     let_block = workspace.locator(".blocklyBlockCanvas .blocklyPath").first
-    expect(let_block).to_have_attribute("fill", "#f7ce8b")
+    # #474: the surface tinted with the category's colour (22 % of the warning colour in the dark theme, 12 % in the
+    # light one), with an edge in that colour.
+    expect(let_block).to_have_attribute("fill", "#4b3f3b")
+    expect(let_block).to_have_attribute("stroke", "#f7ce8b")
     page.evaluate("document.documentElement.dataset.theme = 'light'")
-    expect(let_block).to_have_attribute("fill", "#efbb66")
+    expect(let_block).to_have_attribute("fill", "#efeae1")
+    expect(let_block).to_have_attribute("stroke", "#795008")
     if _SCREENSHOTS:
         page.screenshot(path=f"{_SCREENSHOTS}/blocks-editor-light.png")
 
@@ -565,13 +569,16 @@ def test_blocks_read_like_their_code(page: Page, viewport: Viewport) -> None:
     canvas.get_by_text("chat_send(", exact=True).click(button="right")
     page.get_by_role("menuitem", name="Duplicate").click()
     expect(canvas.get_by_text("chat_send(", exact=True)).to_have_count(2)
-    # The flyout: the category's name on top; the value and the statement block of a function differ by the `;`.
+    # The flyout: the category's name on top, and one block per function (#474): the checks of texts as values, the
+    # actions as statements (with `;`).
     workspace.get_by_role("treeitem", name="Text checks").click()
     flyout = workspace.locator(".blocklyToolboxFlyout")
     expect(flyout.locator(".blocks-flyout-heading")).to_have_text("Text checks")
-    expect(flyout.get_by_text("text.language(", exact=True)).to_have_count(2)
-    # text.check, text.clean and text.language (text.review is only for reward scripts).
-    expect(flyout.get_by_text(");", exact=True)).to_have_count(3)
+    expect(flyout.get_by_text("text.language(", exact=True)).to_have_count(1)
+    expect(flyout.get_by_text(");", exact=True)).to_have_count(0)
+    workspace.get_by_role("treeitem", name="TTS").click()
+    expect(flyout.get_by_text("tts.say(", exact=True)).to_have_count(1)
+    expect(flyout.get_by_text(");", exact=True)).to_have_count(1)
     page.get_by_test_id("event-script-editor").get_by_role("tab", name="Code").click()
     code = page.get_by_test_id("event-script-editor").get_by_label("Script", exact=True)
     expect(code).to_have_value(
@@ -604,15 +611,11 @@ def test_an_open_category_stays_open(page: Page, viewport: Viewport) -> None:
     expect(flyout).to_be_visible()
     expect(close).to_be_visible()
 
-    # The value block of `text.language` docks into the LET (the value `1` is replaced and left beside it).
+    # The block of `text.language` docks into the LET (the value `1` is replaced and left beside it).
     one = canvas.get_by_text("1", exact=True).bounding_box()
     assert one is not None
-    language_value = (
-        flyout.locator(".blocklyDraggable")
-        .filter(has=page.get_by_text("text.language(", exact=True))
-        .filter(has_not=page.get_by_text(");", exact=True))
-    )
-    _drag(page, language_value.first, one["x"], one["y"] + one["height"] / 2)
+    language = flyout.locator(".blocklyDraggable").filter(has=page.get_by_text("text.language(", exact=True))
+    _drag(page, language, one["x"], one["y"] + one["height"] / 2)
     code = page.get_by_test_id("event-script-editor").get_by_label("Script", exact=True)
     expect(canvas.get_by_text("text.language(", exact=True)).to_have_count(1)
     expect(flyout).to_be_visible()
@@ -642,8 +645,129 @@ def test_an_open_category_stays_open(page: Page, viewport: Viewport) -> None:
     expect(flyout).to_be_hidden()
 
 
+def _code(page: Page) -> str:
+    """The code the blocks wrote (after the editor's delay)."""
+    page.wait_for_timeout(600)
+    return page.get_by_test_id("event-script-editor").get_by_label("Script", exact=True).input_value()
+
+
+def test_a_function_block_is_a_value_or_a_statement_where_it_is_dropped(page: Page, viewport: Viewport) -> None:
+    # #474: one block per function. It is a value in an input and a statement (with `;`) in a stack, and switches when
+    # it is moved from one to the other.
+    if viewport.is_mobile:
+        return
+    workspace = _open_blocks(page, "LET x = 1;\nPRINT x;")
+    canvas = workspace.locator(".blocklySvg .blocklyBlockCanvas")
+    flyout = workspace.locator(".blocklyToolboxFlyout")
+    workspace.get_by_role("treeitem", name="Text checks").click()
+    one = canvas.get_by_text("1", exact=True).bounding_box()
+    assert one is not None
+    # From the toolbox into the LET: a value.
+    language = flyout.locator(".blocklyDraggable").filter(has=page.get_by_text("text.language(", exact=True))
+    _drag(page, language, one["x"], one["y"] + one["height"] / 2)
+    expect(canvas.get_by_text("text.language(", exact=True)).to_have_count(1)
+    assert _code(page) == "LET x = text.language('');\nPRINT x;"
+    expect(canvas.get_by_text(");", exact=True)).to_have_count(0)
+    workspace.get_by_role("button", name="Close the category").click()
+
+    # Out of the LET, below the PRINT: a statement.
+    label = canvas.get_by_text("text.language(", exact=True)
+    print_box = canvas.get_by_text("print", exact=True).bounding_box()
+    assert print_box is not None
+    _drag(page, label, print_box["x"] - 12, print_box["y"] + 30)
+    expect(canvas.get_by_text(");", exact=True)).to_have_count(1)
+    assert _code(page) == "LET x = ;\nPRINT x;\ntext.language('');"
+
+    # Back into the empty LET: a value again.
+    let_box = canvas.get_by_text("let", exact=True).bounding_box()
+    equals_box = canvas.get_by_text("=", exact=True).bounding_box()
+    assert let_box is not None and equals_box is not None
+    _drag(page, label, equals_box["x"] + equals_box["width"] + 4, let_box["y"] + let_box["height"] / 2)
+    expect(canvas.get_by_text(");", exact=True)).to_have_count(0)
+    assert _code(page) == "LET x = text.language('');\nPRINT x;"
+
+    # An action comes from the toolbox as a statement, and becomes a value in an input too.
+    workspace.get_by_role("treeitem", name="TTS").click()
+    say = flyout.locator(".blocklyDraggable").filter(has=page.get_by_text("tts.say(", exact=True))
+    expect(say.get_by_text(");", exact=True)).to_have_count(1)
+    print_box = canvas.get_by_text("print", exact=True).bounding_box()
+    x_box = canvas.locator(".blocklyDropdownText").filter(has_text="x").bounding_box()
+    assert print_box is not None and x_box is not None
+    _drag(page, say, x_box["x"] - 4, print_box["y"] + print_box["height"] / 2)
+    assert _code(page) == "LET x = text.language('');\nPRINT tts.say('');"
+    expect(canvas.get_by_text(");", exact=True)).to_have_count(0)
+
+
+def test_a_dragged_block_can_be_dropped_on_the_trash_can(page: Page, viewport: Viewport) -> None:
+    # #474: the trash can shows while a block is dragged; dropping the block on it deletes it.
+    if viewport.is_mobile:
+        return
+    workspace = _open_blocks(page, "PRINT 1;\nPRINT 2;")
+    canvas = workspace.locator(".blocklySvg .blocklyBlockCanvas")
+    trash = workspace.locator(".blocklyTrash")
+    expect(trash).to_be_hidden()
+    block = canvas.get_by_text("2", exact=True)
+    box = block.bounding_box()
+    assert box is not None
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 40, box["y"] + 40, steps=5)
+    expect(trash).to_be_visible()
+    if _SCREENSHOTS:
+        page.screenshot(path=f"{_SCREENSHOTS}/blocks-editor-trash.png")
+    trash_box = trash.bounding_box()
+    assert trash_box is not None
+    page.mouse.move(trash_box["x"] + trash_box["width"] / 2, trash_box["y"] + trash_box["height"] / 2, steps=20)
+    page.mouse.up()
+    expect(trash).to_be_hidden()
+    expect(canvas.get_by_text("2", exact=True)).to_have_count(0)
+    assert _code(page) == "PRINT 1;\nPRINT ;"
+
+
+_BLOCK_COLOURS: Final = """async (url) => {
+    const { Blockly } = await import(url);
+    const workspace = Blockly.getMainWorkspace();
+    const text = workspace.getParentSvg().querySelector(".blocklyBlockCanvas .blocklyText");
+    const styles = workspace.getTheme().blockStyles;
+    // The categories of frontend/blocks_editor.js (the theme has Blockly's own ones too).
+    const categories = ["control", "logic", "variable", "math", "text", "event", "action", "function", "list",
+        "comment", "raw"];
+    return {
+        text: getComputedStyle(text).fill,
+        fills: Object.fromEntries(
+            categories.flatMap((name) => [
+                [name, styles[`${name}_blocks`].colourPrimary],
+                [`${name} (empty value)`, styles[`${name}_blocks`].colourSecondary],
+            ]),
+        ),
+    };
+}"""
+
+
+def test_the_block_texts_are_readable(page: Page, viewport: Viewport) -> None:
+    # #474: the texts on the blocks of every category have a contrast of at least 4.5:1 (WCAG AA), in both themes.
+    if viewport.is_mobile:
+        return
+    workspace = _open_blocks(page, "PRINT 1;")
+    url = page.locator("[data-blocks-editor]").get_attribute("data-bundle-url")
+    for theme in ("dark", "light"):
+        page.evaluate(f"document.documentElement.dataset.theme = '{theme}'")
+        page.wait_for_timeout(100)
+        colours = page.evaluate(_BLOCK_COLOURS, url)
+        assert len(colours["fills"]) >= 22
+        for name, fill in colours["fills"].items():
+            assert _contrast(colours["text"], _rgb(fill)) >= 4.5, (theme, name, fill, colours["text"])
+        if _SCREENSHOTS:
+            workspace.screenshot(path=f"{_SCREENSHOTS}/blocks-editor-colours-{theme}.png")
+
+
+def _rgb(colour: str) -> str:
+    """ "#rrggbb" as "rgb(r, g, b)"."""
+    return f"rgb({int(colour[1:3], 16)}, {int(colour[3:5], 16)}, {int(colour[5:7], 16)})"
+
+
 # Every value block of the palette (with a definition: the frontend's `cb_if` is a statement) docks into the untyped
-# value inputs, and into the inputs of its own type (#466).
+# value inputs, and into the inputs of its own type (#466); the adaptive ones (#474) dock below a statement too.
 _DOCKING: Final = """async (url) => {
     const { Blockly } = await import(url);
     const workspace = Blockly.getMainWorkspace();
@@ -675,11 +799,35 @@ _DOCKING: Final = """async (url) => {
         value.dispose();
         target.dispose();
     }
+    // An adaptive block (#474) as a statement: below another statement.
+    function tryStack(type) {
+        const above = workspace.newBlock("cb_print");
+        const statement = workspace.newBlock(type);
+        statement.loadExtraState({ ...statement.saveExtraState(), statement: true });
+        above.initSvg();
+        statement.initSvg();
+        if (
+            statement.outputConnection ||
+            !workspace.connectionChecker.canConnect(above.nextConnection, statement.previousConnection, true)
+        ) {
+            failures.push(`${type} as a statement`);
+        } else {
+            above.nextConnection.connect(statement.previousConnection);
+        }
+        adaptive += 1;
+        statement.dispose();
+        above.dispose();
+    }
+    let adaptive = 0;
     for (const type of Object.keys(Blockly.Blocks).filter((type) => /^(cb|fn)_/.test(type))) {
         const probe = workspace.newBlock(type);
         const output = probe.outputConnection;
         const check = output?.getCheck();
+        const isAdaptive = typeof probe.setStatement_ === "function";
         probe.dispose();
+        if (isAdaptive) {
+            tryStack(type);
+        }
         if (!output) {
             continue;
         }
@@ -693,7 +841,7 @@ _DOCKING: Final = """async (url) => {
         }
     }
     Blockly.Events.enable();
-    return { failures, checked };
+    return { failures, checked, adaptive };
 }"""
 
 
@@ -706,6 +854,8 @@ def test_every_value_block_docks_into_untyped_inputs_and_those_of_its_type(page:
     assert result["failures"] == []
     # All value blocks (some 70) in 7 untyped inputs, and the typed ones in theirs.
     assert result["checked"] > 500
+    # The functions with a result and the calls of scripts are statements too.
+    assert result["adaptive"] > 40
 
 
 def _luminance(colour: str) -> float:
