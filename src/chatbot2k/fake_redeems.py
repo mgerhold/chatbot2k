@@ -77,6 +77,7 @@ from chatbot2k.stage.script_effects import RecordingStageEffects
 from chatbot2k.stage.script_effects import SoundEffect
 from chatbot2k.stage.script_effects import StageEffect
 from chatbot2k.stage.script_effects import StageEffects
+from chatbot2k.stage.script_effects import StageWarningEffect
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.tts.types import TtsLanguage
@@ -448,6 +449,13 @@ def effect_entry(effect: RecordedEffect) -> TimelineEntry:
             )
         case SoundEffect(asset=asset):
             return TimelineEntry(EntryKind.SOUND, f"The overlay plays the sound '{asset}'", detail=_ONLY_HERE)
+        case StageWarningEffect(message=message):
+            return TimelineEntry(
+                EntryKind.OVERLAY,
+                "Warning: an asset is missing",
+                detail=message + " Upload it on the Assets page, or change the script.",
+                tone=Tone.WARNING,
+            )
         case _:
             assert_never(effect)
 

@@ -1,22 +1,43 @@
-"""Assets the overlay shows and plays: images, GIFs, videos and sounds, referred to by name (#347).
+"""Assets the overlay shows and plays (#347, #348): images, GIFs, videos, sounds and fonts, referred to by name.
 
-Asset management (#348) isn't built yet. Until then, the assets are the ones bundled with the bot (`static/stage/`),
-listed in `BUILTIN_ASSETS`. They were generated for the bot (drawn and synthesized by code), so they carry no
-third-party license. Everything that needs an asset asks an `AssetResolver` for it, so #348 can add a resolver
-for uploaded assets (e.g. one that looks in the database first and falls back to the bundled ones) without changing
-the templates, the overlay messages or the script functions: they only ever see a name and get back a URL.
+The broadcaster uploads them on the Assets page (`chatbot2k.routes.admin_assets`). They're stored in the database
+(`StageAsset`: name, kind, file name) and their files in `STAGE_ASSETS_DIRECTORY`, next to the soundboard files.
+Soundboard clips stay separate (viewers' uploads with approval).
+
+Everything that needs an asset asks an `AssetResolver` for it, so the templates, the overlay messages and the script
+functions only ever see a name and get back a URL. An asset that doesn't exist (deleted, renamed, never uploaded)
+isn't an error: the overlay skips the element that shows it (or plays no sound), and the script run gets a warning.
+
+There are no built-in assets any more: the three that came with the bot (sparkle, chime and pop, from `static/stage/`;
+drawn and synthesized by code, so they carry no third-party license) were copied into the asset storage once by a
+migration, as if someone had uploaded them. After that, they're ordinary assets.
 """
 
+import re
+import shutil
 from abc import ABC
 from abc import abstractmethod
+from datetime import UTC
+from datetime import datetime
 from enum import StrEnum
+from pathlib import Path
+from typing import TYPE_CHECKING
 from typing import Final
+from typing import NamedTuple
 from typing import Optional
 from typing import final
 from typing import override
 
+import filetype  # type: ignore[reportMissingTypeStubs]
 from pydantic import BaseModel
 from pydantic import ConfigDict
+
+from chatbot2k.constants import BUNDLED_STAGE_ASSETS_DIRECTORY
+from chatbot2k.constants import RELATIVE_STAGE_ASSETS_DIRECTORY
+
+if TYPE_CHECKING:
+    from chatbot2k.database.engine import Database
+    from chatbot2k.database.tables import StageAsset
 
 
 @final
@@ -25,6 +46,109 @@ class AssetKind(StrEnum):
     GIF = "gif"
     VIDEO = "video"
     SOUND = "sound"
+    FONT = "font"
+
+
+_MEGABYTE: Final = 1024 * 1024
+
+# The largest file of each kind (decided in #348).
+MAX_ASSET_SIZE_BYTES: Final[dict[AssetKind, int]] = {
+    AssetKind.IMAGE: 10 * _MEGABYTE,
+    AssetKind.GIF: 10 * _MEGABYTE,
+    # Like soundboard clips.
+    AssetKind.SOUND: 25 * _MEGABYTE,
+    AssetKind.VIDEO: 100 * _MEGABYTE,
+    AssetKind.FONT: 5 * _MEGABYTE,
+}
+# The largest upload of any kind (its kind is only known once it's read).
+MAX_ASSET_UPLOAD_BYTES: Final = max(MAX_ASSET_SIZE_BYTES.values())
+
+# The file formats of each kind, by the extension `filetype` detects (the contents count, not the file's name).
+_FORMATS: Final[dict[str, AssetKind]] = {
+    "png": AssetKind.IMAGE,
+    "jpg": AssetKind.IMAGE,
+    "webp": AssetKind.IMAGE,
+    "gif": AssetKind.GIF,
+    # With an alpha channel for transparent animations.
+    "webm": AssetKind.VIDEO,
+    "mp3": AssetKind.SOUND,
+    "wav": AssetKind.SOUND,
+    "ogg": AssetKind.SOUND,
+    "flac": AssetKind.SOUND,
+    "aac": AssetKind.SOUND,
+    "m4a": AssetKind.SOUND,
+    "ttf": AssetKind.FONT,
+    "otf": AssetKind.FONT,
+    "woff2": AssetKind.FONT,
+}
+
+KIND_LABELS: Final[dict[AssetKind, str]] = {
+    AssetKind.IMAGE: "Image",
+    AssetKind.GIF: "GIF",
+    AssetKind.VIDEO: "Video",
+    AssetKind.SOUND: "Sound",
+    AssetKind.FONT: "Font",
+}
+
+# The value of the `accept` attribute of the upload's file input.
+ASSET_UPLOAD_ACCEPT_ATTRIBUTE: Final = ",".join(f".{extension}" for extension in _FORMATS)
+
+
+def accepted_formats(kind: AssetKind) -> str:
+    """E.g. "PNG, JPG, WEBP"."""
+    return ", ".join(extension.upper() for extension, format_kind in _FORMATS.items() if format_kind == kind)
+
+
+def max_size_megabytes(kind: AssetKind) -> int:
+    return MAX_ASSET_SIZE_BYTES[kind] // _MEGABYTE
+
+
+@final
+class DetectedFile(NamedTuple):
+    kind: AssetKind
+    # Without the dot, e.g. "png".
+    extension: str
+
+
+def detect_asset_file(contents: bytes) -> Optional[DetectedFile]:
+    """The kind and format of an uploaded file, from its contents. `None` if it's no format assets can have."""
+    guessed: Final = filetype.guess(contents)  # type: ignore[reportUnknownMemberType]
+    if guessed is None:
+        return None
+    extension: Final = guessed.extension  # type: ignore[reportUnknownMemberType]
+    if not isinstance(extension, str) or extension not in _FORMATS:
+        return None
+    return DetectedFile(kind=_FORMATS[extension], extension=extension)
+
+
+MAX_ASSET_NAME_LENGTH: Final = 40
+_NAME_PATTERN: Final = re.compile(rf"^[a-z0-9][a-z0-9_-]{{0,{MAX_ASSET_NAME_LENGTH - 1}}}$")
+# The fonts templates have without an asset (`TextNode.font`).
+RESERVED_ASSET_NAMES: Final = frozenset({"sans", "mono"})
+
+
+def normalize_asset_name(name: str) -> str:
+    """Names don't depend on case or surrounding spaces."""
+    return name.strip().lower()
+
+
+def asset_name_error(name: str) -> Optional[str]:
+    """Why `name` (normalized) can't be an asset's name, or `None`."""
+    if not name:
+        return "Enter a name."
+    if not _NAME_PATTERN.match(name):
+        return (
+            f"Use up to {MAX_ASSET_NAME_LENGTH} lowercase letters, digits, '-' and '_', starting with a letter or a "
+            + "digit."
+        )
+    if name in RESERVED_ASSET_NAMES:
+        return f"'{name}' is the name of a built-in font. Choose another name."
+    return None
+
+
+def asset_url(filename: str) -> str:
+    """Where the overlay (and the Assets page) loads an asset's file from."""
+    return f"/{RELATIVE_STAGE_ASSETS_DIRECTORY.as_posix()}/{filename}"
 
 
 @final
@@ -35,12 +159,20 @@ class Asset(BaseModel):
     kind: AssetKind
     # Where the overlay loads it from (a path on this server).
     url: str
-    # For the Stage page.
     description: str = ""
 
 
+def asset_of(row: "StageAsset") -> Optional[Asset]:
+    """The asset of a database row (`None` if its kind is unknown, e.g. from a newer version)."""
+    try:
+        kind: Final = AssetKind(row.kind)
+    except ValueError:
+        return None
+    return Asset(name=row.name, kind=kind, url=asset_url(row.filename), description=row.description)
+
+
 class AssetResolver(ABC):
-    """Finds assets by name. #348 adds one for uploaded assets."""
+    """Finds assets by name."""
 
     @abstractmethod
     def find(self, name: str) -> Optional[Asset]: ...
@@ -52,31 +184,73 @@ class AssetResolver(ABC):
         return [asset for asset in self.all() if asset.kind == AssetKind.SOUND]
 
 
-_STATIC: Final = "/static/stage"
+@final
+class DatabaseAssets(AssetResolver):
+    """The uploaded assets (`StageAsset`). Asks the database every time, so a change applies at once."""
 
-BUILTIN_ASSETS: Final[tuple[Asset, ...]] = (
-    Asset(name="sparkle", kind=AssetKind.GIF, url=f"{_STATIC}/sparkle.gif", description="A small animated sparkle"),
-    Asset(name="chime", kind=AssetKind.SOUND, url=f"{_STATIC}/chime.wav", description="A bright two-note chime"),
-    Asset(name="pop", kind=AssetKind.SOUND, url=f"{_STATIC}/pop.wav", description="A short pop"),
-)
+    def __init__(self, database: "Database") -> None:
+        self._database: Final = database
+
+    @override
+    def find(self, name: str) -> Optional[Asset]:
+        row: Final = self._database.get_stage_asset(normalize_asset_name(name))
+        return None if row is None else asset_of(row)
+
+    @override
+    def all(self) -> list[Asset]:
+        return [asset for row in self._database.get_stage_assets() if (asset := asset_of(row)) is not None]
 
 
 @final
-class BuiltinAssets(AssetResolver):
-    """The assets bundled with the bot (`static/stage/`)."""
+class StaticAssets(AssetResolver):
+    """A fixed set of assets (for tests)."""
 
-    def __init__(self, assets: tuple[Asset, ...] = BUILTIN_ASSETS) -> None:
+    def __init__(self, assets: tuple[Asset, ...]) -> None:
         self._assets: Final = {asset.name: asset for asset in assets}
 
     @override
     def find(self, name: str) -> Optional[Asset]:
-        return self._assets.get(name.strip().lower())
+        return self._assets.get(normalize_asset_name(name))
 
     @override
     def all(self) -> list[Asset]:
         return sorted(self._assets.values(), key=lambda asset: asset.name)
 
 
-def default_asset_resolver() -> AssetResolver:
-    """The resolver the bot uses (for now: the bundled assets only)."""
-    return BuiltinAssets()
+def asset_resolver(database: "Database") -> AssetResolver:
+    """The resolver the bot uses: the uploaded assets."""
+    return DatabaseAssets(database)
+
+
+@final
+class BundledAsset(NamedTuple):
+    name: str
+    kind: AssetKind
+    # In `BUNDLED_STAGE_ASSETS_DIRECTORY`.
+    filename: str
+    description: str
+
+
+# The assets that came with the bot before #348 (the migration that seeded them has its own copy of this list).
+BUNDLED_ASSETS: Final[tuple[BundledAsset, ...]] = (
+    BundledAsset("sparkle", AssetKind.GIF, "sparkle.gif", "A small animated sparkle"),
+    BundledAsset("chime", AssetKind.SOUND, "chime.wav", "A bright two-note chime"),
+    BundledAsset("pop", AssetKind.SOUND, "pop.wav", "A short pop"),
+)
+
+
+def seed_bundled_assets(database: "Database", directory: Path) -> None:
+    """Adds the bundled assets as if they had been uploaded (their files into `directory`), like the migration did.
+    For databases created without the migrations (tests)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for bundled in BUNDLED_ASSETS:
+        source = BUNDLED_STAGE_ASSETS_DIRECTORY / bundled.filename
+        shutil.copyfile(source, directory / bundled.filename)
+        database.put_stage_asset(
+            name=bundled.name,
+            kind=bundled.kind.value,
+            filename=bundled.filename,
+            size_bytes=source.stat().st_size,
+            uploaded_at=datetime.now(UTC),
+            description=bundled.description,
+        )

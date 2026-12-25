@@ -1,6 +1,6 @@
 """The Stage page (#346): the overlay URL and its key, the OBS setup, the connected overlays, a live preview, and the
-layers with their sound routes. The home for everything the overlay shows and plays (the mixer, and later the assets,
-alerts and widgets).
+layers with their sound routes. The home for everything the overlay shows and plays (the mixer, and later alerts and
+widgets; the assets have their own page, `admin_assets`).
 
 Included in the admin router, so only the broadcaster can use it. The forms are sent with htmx and answered with the
 updated part of the page; without JavaScript they redirect back to the page.
@@ -33,7 +33,7 @@ from chatbot2k.stage.animations import AnimationPhase
 from chatbot2k.stage.animations import UnknownAnimationError
 from chatbot2k.stage.animations import animation_names
 from chatbot2k.stage.animations import parse_animation
-from chatbot2k.stage.assets import default_asset_resolver
+from chatbot2k.stage.assets import asset_resolver
 from chatbot2k.stage.elements import ElementError
 from chatbot2k.stage.elements import find_element
 from chatbot2k.stage.elements import hide_element
@@ -471,10 +471,11 @@ async def test_stage_template(
         chosen: Final = require_template(template)
         enter: Final = parse_animation(animation or chosen.enter, AnimationPhase.ENTER)
         layer: Final = _layer_choice(app_state, layer_id)
+        filled: Final = fill_template(chosen, text, asset_resolver(app_state.database))
         shown: Final = await show_element(
             app_state,
             template=chosen,
-            root=fill_template(chosen, text, default_asset_resolver()),
+            root=filled.root,
             text=text,
             enter=enter,
             exit=parse_animation(chosen.exit, AnimationPhase.EXIT),
@@ -490,10 +491,16 @@ async def test_stage_template(
     if not is_htmx_request(request):
         return RedirectResponse(request.url_for("admin_stage"), status_code=303)
     connected: Final = app_state.stage.overlay_count(app_state.overlay_event_queues) > 0
+    missing: Final = f" {' '.join(filled.warnings)}" if filled.warnings else ""
     toast: Final = (
-        Toast(kind=ToastKind.SUCCESS, message=f"Showing “{chosen.name}” on the overlay.")
+        Toast(
+            kind=ToastKind.WARNING if missing else ToastKind.SUCCESS,
+            message=f"Showing “{chosen.name}” on the overlay.{missing}",
+        )
         if connected
-        else Toast(kind=ToastKind.WARNING, message="No overlay is connected, so it only shows in the preview.")
+        else Toast(
+            kind=ToastKind.WARNING, message=f"No overlay is connected, so it only shows in the preview.{missing}"
+        )
     )
     return trigger_toast(Response(status_code=204), toast)
 

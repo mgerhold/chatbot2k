@@ -655,6 +655,9 @@ class TwitchEventScriptRun(SQLModel, table=True):
     # When the broadcaster replayed the event (#418): the same for all runs of one replay. `None` for the runs when the
     # event came in.
     replayed_at: Optional[datetime] = None
+    # Warnings of the run, one per line (#348: e.g. an asset that doesn't exist, so the overlay skipped it). `None` if
+    # there were none.
+    warnings: Optional[str] = None
 
 
 @final
@@ -738,3 +741,20 @@ class DiscordScriptChannel(SQLModel, table=True):
     discord_channel_name: str
     # Whether @everyone, @here and role mentions ping (opt-in). Mentions of users never do.
     allow_pings: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+
+
+@final
+class StageAsset(SQLModel, table=True):
+    """A file the overlay shows or plays (#348): an image, GIF, video, sound or font that the broadcaster uploaded,
+    referred to by its name from scripts and templates. See `chatbot2k.stage.assets`."""
+
+    # Lowercase letters, digits, '-' and '_' (see `chatbot2k.stage.assets.asset_name_error`).
+    name: str = Field(primary_key=True)
+    # An `AssetKind` value, e.g. "sound".
+    kind: str
+    # The file's name in `STAGE_ASSETS_DIRECTORY`. A new one for every upload, so that browsers (OBS) never use a
+    # replaced file from their cache.
+    filename: str
+    size_bytes: int
+    description: str = ""
+    uploaded_at: datetime

@@ -41,7 +41,8 @@ from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.value import NumberValue
 from chatbot2k.stage.animations import AnimationPhase
 from chatbot2k.stage.animations import parse_animation
-from chatbot2k.stage.assets import default_asset_resolver
+from chatbot2k.stage.assets import Asset
+from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.script_effects import ElementRequest
 from chatbot2k.stage.templates import require_template
 from chatbot2k.twitch_events.models import CheerEvent
@@ -287,7 +288,7 @@ async def test_overlay_effects_happen_through_the_live_effects_on_stream_and_are
     )
 
     handle: Final = await effects.stage.show(request)
-    sound: Final = default_asset_resolver().sounds()[0]
+    sound: Final = Asset(name="chime", kind=AssetKind.SOUND, url="/static/soundboard/stage-assets/chime.wav")
     await effects.stage.play_sound(sound)
     await effects.end_run()
 

@@ -30,6 +30,7 @@ _PAGES = [
     "/admin/event-actions",
     "/admin/reward-scripts",
     "/admin/twitch-channel",
+    "/admin/assets",
 ]
 
 _FOCUS_IN_SHEET_OR_BROWSER_UI = " || ".join(

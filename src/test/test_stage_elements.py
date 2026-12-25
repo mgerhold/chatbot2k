@@ -3,6 +3,7 @@ and live), the messages the overlays get, and the Stage page's test form and per
 
 import asyncio
 import json
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
@@ -47,8 +48,11 @@ from chatbot2k.stage.animations import AnimationPreset
 from chatbot2k.stage.animations import UnknownAnimationError
 from chatbot2k.stage.animations import animation_names
 from chatbot2k.stage.animations import parse_animation
-from chatbot2k.stage.assets import BUILTIN_ASSETS
-from chatbot2k.stage.assets import default_asset_resolver
+from chatbot2k.stage.assets import BUNDLED_ASSETS
+from chatbot2k.stage.assets import Asset
+from chatbot2k.stage.assets import AssetKind
+from chatbot2k.stage.assets import StaticAssets
+from chatbot2k.stage.assets import seed_bundled_assets
 from chatbot2k.stage.elements import MAX_ELEMENTS
 from chatbot2k.stage.elements import ElementError
 from chatbot2k.stage.elements import ElementHideEvent
@@ -67,10 +71,13 @@ from chatbot2k.stage.script_effects import OverlayPersistEffect
 from chatbot2k.stage.script_effects import OverlayShowEffect
 from chatbot2k.stage.script_effects import OverlayWaitEffect
 from chatbot2k.stage.script_effects import SoundEffect
+from chatbot2k.stage.script_effects import StageWarningEffect
 from chatbot2k.stage.templates import BUILTIN_TEMPLATES
 from chatbot2k.stage.templates import MAX_TEXT_LENGTH
+from chatbot2k.stage.templates import TEXT_PLACEHOLDER
 from chatbot2k.stage.templates import GifNode
 from chatbot2k.stage.templates import GroupNode
+from chatbot2k.stage.templates import ImageNode
 from chatbot2k.stage.templates import StageTemplate
 from chatbot2k.stage.templates import TemplateError
 from chatbot2k.stage.templates import TextNode
@@ -82,6 +89,16 @@ from test.mock_store import MockStore
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 
 _STATIC: Final = Path(__file__).resolve().parents[2] / "static"
+_ASSET_URL: Final = "/static/soundboard/stage-assets"
+# The bundled assets as the migration seeded them, and a font.
+_ASSETS: Final = StaticAssets(
+    (
+        Asset(name="sparkle", kind=AssetKind.GIF, url=f"{_ASSET_URL}/sparkle.gif"),
+        Asset(name="chime", kind=AssetKind.SOUND, url=f"{_ASSET_URL}/chime.wav"),
+        Asset(name="pop", kind=AssetKind.SOUND, url=f"{_ASSET_URL}/pop.wav"),
+        Asset(name="comic", kind=AssetKind.FONT, url=f"{_ASSET_URL}/comic.woff2"),
+    )
+)
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _HTMX: Final = {"HX-Request": "true"}
 
@@ -94,37 +111,72 @@ def test_the_builtin_templates_use_existing_animations_and_assets() -> None:
     for template in BUILTIN_TEMPLATES:
         assert template.enter in animation_names(AnimationPhase.ENTER), template.name
         assert template.exit in animation_names(AnimationPhase.EXIT), template.name
-        # Every asset resolves (or this raises).
-        fill_template(template, "Hello", default_asset_resolver())
+        # Every asset (of the bundled ones, as seeded) resolves.
+        assert fill_template(template, "Hello", _ASSETS).warnings == (), template.name
 
 
-def test_the_builtin_assets_are_bundled() -> None:
-    for asset in BUILTIN_ASSETS:
-        assert asset.url.startswith("/static/")
-        assert (_STATIC / asset.url.removeprefix("/static/")).is_file(), asset.url
+def test_the_assets_that_came_with_the_bot_are_still_there_for_the_migration() -> None:
+    for asset in BUNDLED_ASSETS:
+        assert (_STATIC / "stage" / asset.filename).is_file(), asset.filename
 
 
 def test_filling_a_template_puts_in_the_text_and_the_asset_urls() -> None:
-    root: Final = fill_template(require_template("alert"), "Thanks, {user}!", default_asset_resolver())
+    filled: Final = fill_template(require_template("alert"), "Thanks, {user}!", _ASSETS)
+    assert filled.warnings == ()
+    root: Final = filled.root
     assert isinstance(root, GroupNode)
     texts: Final = [child for child in root.children if isinstance(child, TextNode)]
     gifs: Final = [child for child in root.children if isinstance(child, GifNode)]
     # Only `{text}` is a placeholder; the viewer's text is used as it is.
     assert [text.text for text in texts] == ["Thanks, {user}!"]
-    assert [gif.src for gif in gifs] == ["/static/stage/sparkle.gif"]
+    assert [gif.src for gif in gifs] == [f"{_ASSET_URL}/sparkle.gif"]
     # The template itself is unchanged.
     assert require_template("alert").root != root
 
 
-def test_a_template_with_an_unknown_asset_or_too_long_text_fails() -> None:
-    template: Final = StageTemplate(name="broken", root=GifNode(asset="nope"))
-    with pytest.raises(TemplateError, match="There is no asset 'nope'"):
-        fill_template(template, "", default_asset_resolver())
-    wrong_kind: Final = StageTemplate(name="wrong", root=GifNode(asset="chime"))
-    with pytest.raises(TemplateError, match="is a sound, not a gif"):
-        fill_template(wrong_kind, "", default_asset_resolver())
+def test_missing_assets_are_skipped_with_a_warning() -> None:
+    template: Final = StageTemplate(
+        name="broken",
+        root=GroupNode(
+            children=[
+                GifNode(asset="nope", x=10, y=20),
+                GifNode(asset="chime"),
+                TextNode(text=TEXT_PLACEHOLDER, font="gone"),
+                ImageNode(asset="nope"),
+            ]
+        ),
+    )
+    filled: Final = fill_template(template, "Hi", _ASSETS)
+    assert filled.warnings == (
+        "The asset 'nope' doesn't exist: the overlay skips it.",
+        "The asset 'chime' is a sound, not a gif: the overlay skips it.",
+        "The font 'gone' doesn't exist: the text uses the default font.",
+    )
+    root: Final = filled.root
+    assert isinstance(root, GroupNode)
+    # The missing media show nothing (an empty group at their place); the text shows in the default font.
+    assert root.children[0] == GroupNode(x=10, y=20)
+    assert root.children[1] == GroupNode()
+    assert root.children[2] == TextNode(text="Hi", font="sans")
+    assert root.children[3] == GroupNode()
+
+
+def test_a_text_can_use_a_font_asset() -> None:
+    template: Final = StageTemplate(name="fancy", root=TextNode(text=TEXT_PLACEHOLDER, font="comic"))
+    filled: Final = fill_template(template, "Hi", _ASSETS)
+    assert filled.warnings == ()
+    assert filled.root == TextNode(text="Hi", font="comic", font_src=f"{_ASSET_URL}/comic.woff2")
+    # The built-in fonts need no asset.
+    assert fill_template(StageTemplate(name="mono", root=TextNode(text="x", font="mono")), "", _ASSETS).warnings == ()
+    wrong_kind: Final = StageTemplate(name="wrong", root=TextNode(text="x", font="pop"))
+    assert fill_template(wrong_kind, "", _ASSETS).warnings == (
+        "The font 'pop' is a sound, not a font: the text uses the default font.",
+    )
+
+
+def test_a_too_long_text_fails() -> None:
     with pytest.raises(TemplateError, match="at most"):
-        fill_template(require_template("alert"), "x" * (MAX_TEXT_LENGTH + 1), default_asset_resolver())
+        fill_template(require_template("alert"), "x" * (MAX_TEXT_LENGTH + 1), _ASSETS)
 
 
 def test_templates_are_found_by_name() -> None:
@@ -153,7 +205,7 @@ def test_the_element_message_is_plain_json() -> None:
                 "id": "el-1",
                 "template": "toast",
                 "layer_id": None,
-                "root": fill_template(template, "Hi", default_asset_resolver()).model_dump(),
+                "root": fill_template(template, "Hi", _ASSETS).root.model_dump(),
                 "enter": {"preset": "slide-right", "duration_ms": 600},
                 "exit": {"preset": "slide-right", "duration_ms": 600},
             }
@@ -171,13 +223,20 @@ def test_the_element_message_is_plain_json() -> None:
 # --- The script functions in previews (test runs) ---------------------------------------------------------------------
 
 
+def _seeded_app_state() -> AppState:
+    """An app state whose database has the assets the migration seeded."""
+    app_state: Final = _app_state()
+    seed_bundled_assets(app_state.database, Path(tempfile.mkdtemp()))
+    return app_state
+
+
 async def _run(source: str, effects: Effects, app_state: Optional[AppState] = None) -> Optional[str]:
     return await run_script(
         Parser("!command", Lexer(source).tokenize()).parse(),
         arguments=[],
         environment=ExecutionEnvironment(persistent_store=MockStore(), effects=effects, budget=ExecutionBudget()),
         call_script=_no_scripts,
-        app_state=_app_state() if app_state is None else app_state,
+        app_state=_seeded_app_state() if app_state is None else app_state,
         timeout_seconds=5.0,
     )
 
@@ -244,9 +303,28 @@ async def test_overlay_connected_in_previews() -> None:
 async def test_sound_play() -> None:
     effects: Final = PreviewEffects()
     assert await _run("PRINT 'sound_play'('chime');", effects) == ""
-    assert effects.recorded == [SoundEffect(asset="chime", url="/static/stage/chime.wav")]
-    with pytest.raises(ExecutionError, match="There is no sound 'sparkle'. Use one of: 'chime', 'pop'."):
-        await _run("PRINT 'sound_play'('sparkle');", PreviewEffects())
+    assert effects.recorded == [SoundEffect(asset="chime", url=f"{_ASSET_URL}/chime.wav")]
+
+
+@pytest.mark.asyncio
+async def test_a_missing_sound_plays_nothing_and_warns() -> None:
+    effects: Final = PreviewEffects()
+    assert await _run("sound_play('sparkle'); sound_play('nope'); PRINT 'still running';", effects) == "still running"
+    assert effects.recorded == [
+        StageWarningEffect(message="'sound_play': the asset 'sparkle' is a gif, not a sound, so no sound plays."),
+        StageWarningEffect(message="'sound_play': the asset 'nope' doesn't exist, so no sound plays."),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_template_with_a_missing_asset_shows_without_it_and_warns() -> None:
+    app_state: Final = _app_state()
+    effects: Final = PreviewEffects()
+    assert await _run("PRINT 'overlay_show'('alert', 'Hi');", effects, app_state) == "preview-1"
+    assert effects.recorded[0] == StageWarningEffect(
+        message="'overlay_show' with the template 'alert': The asset 'sparkle' doesn't exist: the overlay skips it."
+    )
+    assert isinstance(effects.recorded[1], OverlayShowEffect)
 
 
 # --- The typed (bare and namespaced) call forms of language v2 (#329) -------------------------------------------------
@@ -324,7 +402,7 @@ async def test_invalid_arguments(call: str, message: str) -> None:
 
 @pytest.mark.asyncio
 async def test_an_element_goes_to_the_named_layer() -> None:
-    app_state: Final = _app_state()
+    app_state: Final = _seeded_app_state()
     app_state.database.add_stage_layer("Alerts")
     effects: Final = PreviewEffects()
     await _run("PRINT 'overlay_show'('alert', 'hi', '', 'alerts');", effects, app_state)
@@ -446,7 +524,7 @@ async def test_persistent_elements_are_saved_and_replayed_without_their_enter_an
 
     request: Final = ElementRequest(
         template=template,
-        root=fill_template(template, "Goal", default_asset_resolver()),
+        root=fill_template(template, "Goal", _ASSETS).root,
         text="Goal",
         enter=parse_animation("pop", AnimationPhase.ENTER),
         exit=parse_animation("fade", AnimationPhase.EXIT),
@@ -478,11 +556,11 @@ async def test_persistent_elements_are_saved_and_replayed_without_their_enter_an
 async def test_sounds_play_in_the_overlay_channel_even_with_the_soundboard_off() -> None:
     app_state: Final = _app_state()
     queue: Final = _connect(app_state)
-    chime: Final = default_asset_resolver().find("chime")
+    chime: Final = _ASSETS.find("chime")
     assert chime is not None
     await LiveStageEffects(app_state).play_sound(chime)
     assert _drain(queue) == [
-        SoundboardEvent(clip_url="/static/stage/chime.wav", volume=1.0, sound_kind=SoundKind.OVERLAY)
+        SoundboardEvent(clip_url=f"{_ASSET_URL}/chime.wav", volume=1.0, sound_kind=SoundKind.OVERLAY)
     ]
 
 
