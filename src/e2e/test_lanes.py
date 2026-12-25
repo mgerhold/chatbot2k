@@ -3,11 +3,13 @@ runs, clearing a lane, the broadcaster's limits)."""
 
 import asyncio
 import re
+from collections.abc import Callable
 from collections.abc import Coroutine
 from typing import Any
 from typing import Final
 
 import pytest
+from playwright.sync_api import Locator
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
@@ -102,14 +104,85 @@ def test_the_editor_sets_the_lane_and_run_mode_of_a_script(page: Page, data: E2E
     assert script is not None
     assert (script.run_mode, script.lane) == ("queue", "alerts")
 
-    # Back to parallel: the lane goes.
+    # Back to parallel: the lane goes (the hidden field isn't sent, #494).
     settings.get_by_label("Run mode").select_option("parallel")
-    settings.get_by_label("Lane").fill("")
+    expect(settings.get_by_label("Lane")).to_be_hidden()
     page.get_by_role("button", name="Save command").click()
     expect(page.get_by_role("status").filter(has_text="!counter saved.")).to_be_visible()
     script = data.database.get_script("counter")
     assert script is not None
     assert (script.run_mode, script.lane) == ("parallel", None)
+
+
+def _open_command_editor(page: Page, data: E2EData) -> tuple[Locator, str]:
+    page.goto("/admin/scripts/command/new")
+    editor = page.get_by_test_id("command-script-editor")
+    editor.get_by_label("Chat command").fill("!counter")
+    editor.get_by_label("Script", exact=True).fill(_COUNTER)
+    return editor, "Add command"
+
+
+def _open_event_editor(page: Page, data: E2EData) -> tuple[Locator, str]:
+    page.goto("/admin/scripts/event/new")
+    editor = page.get_by_test_id("event-script-editor")
+    editor.get_by_label("Name").fill("cheer-alert")
+    editor.get_by_label("Cheers").check()
+    editor.get_by_label("Script", exact=True).fill(_COUNTER)
+    return editor, "Add event script"
+
+
+def _open_reward_editor(page: Page, data: E2EData) -> tuple[Locator, str]:
+    # Twitch's consent page sends the browser straight back (see `E2ETwitchOAuth`).
+    page.goto("/admin/twitch-channel/connect")
+    expect(page).to_have_url("/admin/twitch-channel?result=connected")
+    page.goto("/admin/reward-scripts/new")
+    editor = page.get_by_test_id("reward-script-editor")
+    editor.get_by_label("Title").fill("Hydrate!")
+    editor.get_by_label("Cost (channel points)").fill("100")
+    editor.get_by_label("Script", exact=True).fill("PRINT 'redeem_fulfill'();")
+    return editor, "Add reward"
+
+
+@pytest.mark.parametrize("open_editor", [_open_command_editor, _open_event_editor, _open_reward_editor])
+def test_the_lane_field_follows_the_run_mode(
+    page: Page, data: E2EData, open_editor: Callable[[Page, E2EData], tuple[Locator, str]]
+) -> None:
+    editor, add_label = open_editor(page, data)
+    settings = editor.get_by_test_id("script-run-settings")
+    run_mode = settings.get_by_label("Run mode")
+    lane = settings.get_by_label("Lane")
+
+    # Parallel runs are in no lane: no lane field, and the help text says why.
+    expect(run_mode).to_have_value("parallel")
+    expect(run_mode).to_have_accessible_description(re.compile("Parallel runs are in no lane"))
+    expect(lane).to_be_hidden()
+    assert_accessible(page)
+
+    # Queue needs a lane: the field appears, required (not "optional").
+    run_mode.select_option("queue")
+    expect(lane).to_be_visible()
+    expect(lane).to_be_editable()
+    expect(lane).to_have_attribute("required", "")
+    expect(settings.get_by_text("(optional)")).to_have_count(0)
+    expect(run_mode).to_have_accessible_description(re.compile("a run waits until the runs before it"))
+    assert_accessible(page)
+
+    # The server still validates: no lane, no script.
+    editor.get_by_role("button", name=add_label).click()
+    settings = page.get_by_test_id("script-run-settings")
+    expect(settings.get_by_text("Enter the lane, e.g. alerts.")).to_be_visible()
+    expect(settings.get_by_label("Run mode")).to_have_value("queue")
+    expect(settings.get_by_label("Lane")).to_have_attribute("required", "")
+
+    # Drop if busy needs one too; back to Parallel, the field goes again.
+    settings.get_by_label("Run mode").select_option("drop_if_busy")
+    expect(settings.get_by_label("Lane")).to_be_visible()
+    expect(settings.get_by_label("Run mode")).to_have_accessible_description(
+        re.compile("a run is dropped while the lane is busy")
+    )
+    settings.get_by_label("Run mode").select_option("parallel")
+    expect(settings.get_by_label("Lane")).to_be_hidden()
+    expect(settings.get_by_label("Lane")).to_be_disabled()
 
 
 def test_the_lanes_page_shows_the_runs_live_and_clears_a_lane(
