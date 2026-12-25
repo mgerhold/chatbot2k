@@ -13,6 +13,7 @@ from sqlmodel import SQLModel
 
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.moderation.reviews import ReviewBoard
@@ -20,6 +21,7 @@ from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
+from chatbot2k.routes import moderation_tts
 from chatbot2k.routes import viewer
 from chatbot2k.scripting_engine.effects import LiveEffects
 from chatbot2k.tts.player import TtsRequest
@@ -60,8 +62,7 @@ def app_state(database: Database) -> _AppState:
     return _AppState(database)
 
 
-@pytest.fixture
-def client(app_state: _AppState) -> TestClient:
+def _client(app_state: _AppState, *, is_broadcaster: bool) -> TestClient:
     app = FastAPI()
     app.include_router(moderation.router)
     app.include_router(admin.router)
@@ -69,6 +70,8 @@ def client(app_state: _AppState) -> TestClient:
     app.include_router(commands_routes.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_moderator_user] = lambda: _MODERATOR
+    if is_broadcaster:
+        app.dependency_overrides[get_broadcaster_user] = lambda: _MODERATOR
     app.dependency_overrides[admin_reward_scripts.get_rewards_api] = FakeTwitchRewardsApi
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
@@ -76,12 +79,22 @@ def client(app_state: _AppState) -> TestClient:
         copyright_year=2026,
         current_user=_MODERATOR,
         profile_image_url=None,
-        is_broadcaster=False,
+        is_broadcaster=is_broadcaster,
         pending_clips_count=0,
         unread_notifications_count=0,
         total_notifications_count=0,
     )
     return TestClient(app, follow_redirects=False)
+
+
+@pytest.fixture
+def client(app_state: _AppState) -> TestClient:
+    return _client(app_state, is_broadcaster=False)
+
+
+@pytest.fixture
+def broadcaster_client(app_state: _AppState) -> TestClient:
+    return _client(app_state, is_broadcaster=True)
 
 
 def test_the_page_shows_the_waiting_texts(client: TestClient, app_state: _AppState) -> None:
@@ -150,6 +163,54 @@ def test_a_moderator_turns_tts_off_and_on(client: TestClient, app_state: _AppSta
     assert "checked" in find_all_by_test_id(on.text, "tts-switch")[0]
 
 
+def test_the_admin_workspace_has_its_own_page(broadcaster_client: TestClient, app_state: _AppState) -> None:
+    app_state.tts_player.enqueue("Hello stream!", info=_ALICE)
+
+    response: Final = broadcaster_client.get("/admin/tts")
+
+    assert response.status_code == 200
+    # In the admin layout and navigation (sidebar and "More" sheet), with the entry marked (#495).
+    assert 'aria-label="Admin sections"' in response.text
+    assert 'aria-label="Moderator sections"' not in response.text
+    assert response.text.count('href="/admin/tts" aria-current="page"') == 2
+    assert "Broadcaster / Live" in response.text
+    # The same content, live updates and controls as the moderators' page.
+    assert len(find_all_by_test_id(response.text, "tts-waiting-item")) == 1
+    assert 'data-events-url="/moderation/tts/events"' in response.text
+    assert 'hx-get="/moderation/tts/queue"' in response.text
+    assert find_all_by_test_id(response.text, "tts-switch")
+
+
+def test_the_moderators_page_keeps_the_moderator_layout(broadcaster_client: TestClient) -> None:
+    response: Final = broadcaster_client.get("/moderation/tts")
+
+    assert 'aria-label="Moderator sections"' in response.text
+    assert 'aria-label="Admin sections"' not in response.text
+    assert "Moderators / Text-to-speech" in response.text
+
+
+def test_without_htmx_the_controls_lead_back_to_the_page_they_were_used_on(
+    broadcaster_client: TestClient, app_state: _AppState
+) -> None:
+    first: Final = app_state.tts_player.enqueue("First.", info=_ALICE)
+    second: Final = app_state.tts_player.enqueue("Second.", info=_BOB)
+    from_admin: Final = {"Referer": "http://testserver/admin/tts"}
+
+    skipped: Final = broadcaster_client.post(f"/moderation/tts/{first.id}/skip", headers=from_admin)
+    assert skipped.status_code == 303
+    assert skipped.headers["location"].endswith("/admin/tts")
+    switched: Final = broadcaster_client.post("/moderation/tts/switch", data={"is_enabled": "on"}, headers=from_admin)
+    assert switched.headers["location"].endswith("/admin/tts")
+    decided: Final = broadcaster_client.post("/moderation/reviews/unknown/allow", headers=from_admin)
+    assert decided.headers["location"].endswith("/admin/tts")
+
+    from_moderation: Final = broadcaster_client.post(
+        f"/moderation/tts/{second.id}/skip", headers={"Referer": "http://testserver/moderation/tts"}
+    )
+    assert from_moderation.headers["location"].endswith("/moderation/tts")
+    assert broadcaster_client.post("/moderation/reviews/unknown/allow").headers["location"].endswith("/moderation/tts")
+
+
 @pytest.mark.asyncio
 async def test_live_effects_tell_the_player_where_a_text_comes_from() -> None:
     recording: Final = RecordingPlayer()
@@ -186,12 +247,12 @@ async def test_change_signals() -> None:
 
 def test_the_text_being_read_out_shows_its_progress(app_state: _AppState) -> None:
     request: Final = TtsRequest("One. Two. Three.", None, 1.0, _ALICE)
-    assert moderation._queue_card(request, app_state).progress is None  # type: ignore[reportPrivateUsage, arg-type]
+    assert moderation_tts._queue_card(request, app_state).progress is None  # type: ignore[reportPrivateUsage, arg-type]
 
     request.chunk_count = 3
     request.chunks_started = 2
-    assert moderation._queue_card(request, app_state).progress == "Sentence 2 of 3"  # type: ignore[reportPrivateUsage, arg-type]
+    assert moderation_tts._queue_card(request, app_state).progress == "Sentence 2 of 3"  # type: ignore[reportPrivateUsage, arg-type]
 
     # A short text, read out at once.
     request.chunk_count = 1
-    assert moderation._queue_card(request, app_state).progress is None  # type: ignore[reportPrivateUsage, arg-type]
+    assert moderation_tts._queue_card(request, app_state).progress is None  # type: ignore[reportPrivateUsage, arg-type]

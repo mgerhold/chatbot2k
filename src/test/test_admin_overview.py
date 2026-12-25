@@ -106,7 +106,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
     tiles = find_all_by_test_id(response.text, "section-tile")
     assert [tile["href"] for tile in tiles] == [
         "/admin/pending-clips",
-        "/moderation/tts",
+        "/admin/tts",
         "/admin/mixer",
         "/admin/soundboard",
         "/admin/event-log",
@@ -253,8 +253,11 @@ def test_the_admin_menu_has_the_groups_in_order_with_the_first_open_on_the_overv
     assert headers == [("true" if key == "live" else "false", key) for key in keys] * 2
     # On the overview (no group of its own), the browser restores the group opened last.
     assert response.text.count("data-nav-groups data-nav-groups-remember") == 2
-    # The TTS queue lives in the moderator area and is linked from the Live group.
-    assert response.text.count('href="/moderation/tts"') >= 2
+    # The TTS queue and the lanes have their own pages in the admin workspace (#495), not the moderator area's.
+    assert response.text.count('href="/admin/tts"') >= 2
+    assert response.text.count('href="/admin/lanes"') == 2
+    assert 'href="/moderation/tts"' not in response.text
+    assert 'href="/moderation/lanes"' not in response.text
 
 
 def test_the_admin_menu_opens_the_group_of_the_current_page(app_state: _AppState) -> None:

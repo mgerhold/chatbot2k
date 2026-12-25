@@ -114,10 +114,17 @@ def test_closed_live_group_shows_the_pending_clips_badge(page: Page, viewport: V
     expect(group_badge).to_be_hidden()
 
 
-def test_tts_queue_entry_leads_to_the_moderator_queue(page: Page, viewport: Viewport) -> None:
+@pytest.mark.parametrize(("label", "path"), [("TTS Queue", "/admin/tts"), ("Lanes", "/admin/lanes")])
+def test_tts_queue_and_lanes_entries_keep_the_admin_navigation(
+    page: Page, viewport: Viewport, label: str, path: str
+) -> None:
+    # Their own pages in the admin workspace, not the moderator area's (#495).
     page.goto("/admin/")
-    _menu(page, viewport).get_by_role("link", name="TTS Queue").click()
-    expect(page).to_have_url("/moderation/tts")
+    _menu(page, viewport).get_by_role("link", name=label).click()
+    expect(page).to_have_url(path)
+    expect(page.locator('nav[aria-label="Admin"]')).to_have_count(1)
+    expect(page.locator('nav[aria-label="Moderation"], nav[aria-label="Moderator sections"]')).to_have_count(0)
+    expect(_menu(page, viewport).get_by_role("link", name=label)).to_have_attribute("aria-current", "page")
 
 
 def test_sidebar_marks_the_current_section(page: Page, viewport: Viewport) -> None:

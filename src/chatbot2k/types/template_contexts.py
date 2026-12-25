@@ -11,7 +11,7 @@ from pydantic import ConfigDict
 from pydantic import computed_field
 
 from chatbot2k.mixer import LimiterSettings
-from chatbot2k.moderation.reviews import REVIEWS_PATH
+from chatbot2k.moderation.reviews import ADMIN_REVIEWS_PATH
 from chatbot2k.personal_data import PersonalData
 from chatbot2k.types.clip_placement import ClipPlacement
 from chatbot2k.types.user_info import LoginPlatform
@@ -198,6 +198,9 @@ class AdminDashboardActivePage(StrEnum):
     MIXER = "mixer"
     STAGE = "stage"
     ASSETS = "assets"
+    # The pages shared with the moderator area (#495): the same values as there (`ModerationActivePage`).
+    TTS_QUEUE = "tts_queue"
+    LANES = "lanes"
 
 
 class AdminContext(CommonContext):
@@ -667,8 +670,8 @@ class AdminScriptsContext(AdminContext):
     has_terms: bool = True
     # Whether TTS is on (`!tts on` / `!tts off`).
     is_tts_enabled: bool = True
-    # The moderators' page for uncertain texts (outside the admin area).
-    reviews_path: str = REVIEWS_PATH
+    # The page for uncertain texts: the TTS queue of the admin workspace.
+    reviews_path: str = ADMIN_REVIEWS_PATH
 
 
 @final
@@ -722,8 +725,8 @@ class AdminTextModerationContext(AdminContext):
     twitch: TwitchModerationCard
     max_term_length: int
     max_try_length: int
-    # The moderators' page for uncertain texts (outside the admin area).
-    reviews_path: str = REVIEWS_PATH
+    # The page for uncertain texts: the TTS queue of the admin workspace.
+    reviews_path: str = ADMIN_REVIEWS_PATH
 
 
 @final
@@ -863,15 +866,25 @@ class ModerationContext(CommonContext):
     held_texts_count: int = 0
 
 
+class WorkspacePageContext(ModerationContext):
+    """A page shown in the moderator area and in the broadcaster's admin workspace (#495): the template extends
+    `layout`. `active_page` has the same value as the admin workspace's (`AdminDashboardActivePage`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    layout: str = "moderation/base.html"
+    eyebrow: str
+
+
 @final
-class ModerationTtsContext(ModerationContext):
+class ModerationTtsContext(WorkspacePageContext):
     model_config = ConfigDict(frozen=True)
 
     queue: TtsQueueView
 
 
 @final
-class ModerationLanesContext(ModerationContext):
+class ModerationLanesContext(WorkspacePageContext):
     model_config = ConfigDict(frozen=True)
 
     lanes: LanesView

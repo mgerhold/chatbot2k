@@ -12,7 +12,7 @@ from typing import Optional
 
 @dataclass(frozen=True)
 class AdminNavEntry:
-    # The page key, compared with `active_page` (the values of `AdminDashboardActivePage`, or "tts_queue" and "lanes").
+    # The page key, compared with `active_page` (the values of `AdminDashboardActivePage`).
     page: str
     label: str
     route_name: str
@@ -34,10 +34,9 @@ ADMIN_NAV_GROUPS: Final = (
         "Live",
         (
             AdminNavEntry("pending_clips", "Pending Clips", "admin_pending_clips", "queue"),
-            # Lives in the moderator area (moderators work the queue too); linked here for the broadcaster.
-            AdminNavEntry("tts_queue", "TTS Queue", "moderation_tts", "speaking-head"),
-            # Likewise in the moderator area (#342).
-            AdminNavEntry("lanes", "Lanes", "moderation_lanes", "activity"),
+            # Shared with the moderator area, which has its own pages for them (#495).
+            AdminNavEntry("tts_queue", "TTS Queue", "admin_tts_queue", "speaking-head"),
+            AdminNavEntry("lanes", "Lanes", "admin_lanes", "activity"),
             AdminNavEntry("mixer", "Audio Mixer", "admin_mixer", "sliders"),
             AdminNavEntry("soundboard", "Soundboard", "admin_soundboard", "volume"),
             AdminNavEntry("event_log", "Event Log", "admin_event_log", "inbox"),

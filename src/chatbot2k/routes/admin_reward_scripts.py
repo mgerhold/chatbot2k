@@ -40,7 +40,7 @@ from chatbot2k.fake_redeems import TimelineEntry
 from chatbot2k.fake_redeems import run_fake_redeem
 from chatbot2k.lanes import RunMode
 from chatbot2k.moderation.input_check import TextChecks
-from chatbot2k.moderation.reviews import REVIEWS_PATH
+from chatbot2k.moderation.reviews import ADMIN_REVIEWS_PATH
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.redemptions import RedemptionStatus
@@ -327,7 +327,7 @@ async def admin_redemptions(
         context={
             "redemptions": [card.model_dump() for card in redemption_cards(app_state)],
             "show_errors": True,
-            "reviews_path": REVIEWS_PATH,
+            "reviews_path": ADMIN_REVIEWS_PATH,
         },
     )
 

@@ -382,8 +382,11 @@ def test_moderators_cannot_open_the_broadcasters_pages(
     monkeypatch.setattr(dependencies, "is_user_broadcaster", AsyncMock(return_value=False))
     client: Final = _permission_client(app_state, _MODERATOR, platform=platform)
 
-    for method, path in _routes(client.app, "/admin"):  # type: ignore[arg-type]
+    routes: Final = _routes(client.app, "/admin")  # type: ignore[arg-type]
+    for method, path in routes:
         assert client.request(method, path).status_code == HTTPStatus.FORBIDDEN, f"{method} {path}"
+    # The admin workspace's pages for what the moderator area shows as well (#495) are among them.
+    assert {("GET", "/admin/tts"), ("GET", "/admin/lanes")} <= set(routes)
 
 
 def test_viewers_cannot_open_the_moderators_pages(app_state: _AppState, monkeypatch: pytest.MonkeyPatch) -> None:

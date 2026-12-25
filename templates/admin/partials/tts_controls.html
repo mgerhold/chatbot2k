@@ -11,7 +11,7 @@
                   attrs={"data-testid": "tts-switch"}) }}
     </form>
     <div class="flex flex-wrap items-center gap-3">
-        {{ button("Open the TTS queue", icon="queue", href=request.app.url_path_for("moderation_tts"),
+        {{ button("Open the TTS queue", icon="queue", href=request.app.url_path_for("admin_tts_queue"),
                   attrs={"data-testid": "tts-queue-link"}) }}
     </div>
     <p class="text-small text-fg-secondary">Turning it off stops the text being read out, refunds the texts that wait,
