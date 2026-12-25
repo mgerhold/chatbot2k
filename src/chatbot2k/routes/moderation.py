@@ -40,6 +40,7 @@ from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.routes import admin
+from chatbot2k.routes import moderation_lanes
 from chatbot2k.routes.admin_reward_scripts import get_rewards_api
 from chatbot2k.routes.admin_reward_scripts import held_texts_count
 from chatbot2k.routes.admin_reward_scripts import redemption_cards
@@ -380,3 +381,7 @@ async def refuse_review(
 
 
 router.include_router(admin.moderator_router)
+
+
+# The Lanes page (#342), in the moderator area like the TTS queue.
+router.include_router(moderation_lanes.router)

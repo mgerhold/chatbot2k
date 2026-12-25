@@ -1,0 +1,68 @@
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import empty_state %}
+{#- The live part of the Lanes page (#342): the lanes with what runs and waits, and the recently dropped runs. Clearing
+    a lane replaces it with the state afterwards. -#}
+{% macro origin(run) -%}
+<div class="flex flex-wrap items-center gap-2">
+    <span class="font-medium">{{ run.script_name }}</span>
+    <span class="text-fg-secondary">{{ run.trigger }}{% if run.user %} by {{ run.user }}{% endif %}</span>
+    <time class="ml-auto text-small text-fg-secondary">{{ run.time }}</time>
+</div>
+{%- endmacro %}
+
+{%- if lanes.lanes %}
+{%- for lane in lanes.lanes %}
+<section class="flex flex-col gap-3" aria-labelledby="lane-{{ lane.name }}-heading" data-testid="lane"
+         data-lane="{{ lane.name }}">
+    <div class="flex flex-wrap items-center gap-3">
+        <h2 class="text-h2 font-mono" id="lane-{{ lane.name }}-heading">{{ lane.name }}</h2>
+        <span class="pill" data-testid="lane-waiting-count">{{ lane.waiting | length }} waiting</span>
+        <form class="ml-auto" method="post" action="{{ request.app.url_path_for('clear_lane') }}"
+              hx-post="{{ request.app.url_path_for('clear_lane') }}" hx-target="#lanes" hx-swap="innerHTML"
+              hx-disabled-elt="find button">
+            <input type="hidden" name="lane" value="{{ lane.name }}">
+            {{ button("Clear", variant="danger", icon="x", type="submit",
+                      disabled=(not lane.running and not lane.waiting),
+                      attrs={"aria-label": "Clear the lane " ~ lane.name, "data-testid": "lane-clear"}) }}
+        </form>
+    </div>
+    {%- if lane.scripts %}
+    <p class="text-small text-fg-secondary">Scripts:
+        {% for name, mode in lane.scripts %}{{ name }} ({{ mode }}){% if not loop.last %}, {% endif %}{% endfor %}</p>
+    {%- endif %}
+    {%- if lane.running %}
+    <div class="card flex flex-col gap-2 border-accent" data-testid="lane-running" data-run="{{ lane.running.id }}">
+        <p class="text-small text-fg-secondary">Running</p>
+        {{ origin(lane.running) }}
+    </div>
+    {%- else %}
+    <p class="text-fg-secondary" data-testid="lane-idle">Nothing runs in this lane right now.</p>
+    {%- endif %}
+    {%- if lane.waiting %}
+    <ol class="flex flex-col gap-3" data-testid="lane-waiting">
+        {%- for run in lane.waiting %}
+        <li class="card flex flex-col gap-2" data-testid="lane-waiting-item" data-run="{{ run.id }}">{{ origin(run) }}</li>
+        {%- endfor %}
+    </ol>
+    {%- endif %}
+</section>
+{%- endfor %}
+{%- else %}
+{{ empty_state("No lanes yet", "Scripts get a lane in their editor (run mode Queue or Drop if busy).", icon_name="activity") }}
+{%- endif %}
+
+<section class="flex flex-col gap-3" aria-labelledby="lanes-dropped-heading">
+    <h2 class="text-h2" id="lanes-dropped-heading">Recently dropped</h2>
+    {%- if lanes.recent_drops %}
+    <ul class="flex flex-col gap-3" data-testid="lanes-dropped">
+        {%- for dropped in lanes.recent_drops %}
+        <li class="card flex flex-col gap-2" data-testid="lanes-dropped-item">
+            {{ origin(dropped) }}
+            <p class="text-fg-secondary">{{ dropped.message }}</p>
+        </li>
+        {%- endfor %}
+    </ul>
+    {%- else %}
+    <p class="text-fg-secondary">No runs were dropped since the bot started.</p>
+    {%- endif %}
+</section>

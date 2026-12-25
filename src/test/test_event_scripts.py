@@ -794,3 +794,57 @@ async def test_events_that_are_missing_running_or_unreadable_are_not_replayed(se
     await setup.handler.wait_until_idle()
     with pytest.raises(ReplayError, match="can't be read again"):
         setup.handler.replay("follow-2")
+
+
+# --- Lanes (#342) ---
+
+
+@pytest.mark.asyncio
+async def test_queued_event_scripts_wait_for_each_other_in_their_lane(setup: _Setup) -> None:
+    await setup.add(
+        "alert", "LET x = '!helper'(); PRINT 'chat_send'('Alert: ' + 'event_user'());", TwitchEventKind.FOLLOW
+    )
+    setup.database.set_script_run_settings("alert", run_mode="queue", lane="alerts")
+    await setup.add("confetti", "PRINT 'chat_send'('Confetti');", TwitchEventKind.FOLLOW)
+    setup.release.clear()
+
+    await setup.handler.handle(_follow())
+    await setup.handler.handle(_follow("follow-2"))
+    await _eventually(
+        lambda: len(setup.app_state.lanes.view("alerts").waiting) == 1, "The second alert didn't wait in its lane"
+    )
+
+    # The script without a lane runs at once, also for the second event.
+    await _eventually(lambda: setup.chat("follow-2", "confetti") == ["Confetti"], "Confetti didn't run")
+    running: Final = setup.app_state.lanes.view("alerts").running
+    assert running is not None
+    assert running.origin.trigger == "Event: follow"
+    setup.release.set()
+    await setup.handler.wait_until_idle()
+
+    assert setup.chat("follow-1", "alert") == ["Alert: Cool_Viewer"]
+    assert setup.chat("follow-2", "alert") == ["Alert: Cool_Viewer"]
+    assert setup.outcome("follow-2") == EventScriptsOutcome.RAN
+
+
+@pytest.mark.asyncio
+async def test_an_event_script_dropped_from_its_busy_lane_shows_why_in_the_event_log(setup: _Setup) -> None:
+    await setup.add("alert", "LET x = '!helper'(); PRINT 'done';", TwitchEventKind.FOLLOW)
+    setup.database.set_script_run_settings("alert", run_mode="drop_if_busy", lane="alerts")
+    setup.release.clear()
+
+    await setup.handler.handle(_follow())
+    await _eventually(lambda: setup.app_state.lanes.is_busy("alerts"), "The first alert didn't start")
+    await setup.handler.handle(_follow("follow-2"))
+    await _eventually(
+        lambda: all(run.finished_at is not None for run in setup.runs("follow-2")) and bool(setup.runs("follow-2")),
+        "The second alert wasn't dropped",
+    )
+    setup.release.set()
+    await setup.handler.wait_until_idle()
+
+    assert [run.output for run in setup.runs("follow-1")] == ["done"]
+    assert [(run.output, run.error) for run in setup.runs("follow-2")] == [
+        (None, "Dropped: the lane “alerts” was busy.")
+    ]
+    assert setup.outcome("follow-2") == EventScriptsOutcome.FAILED

@@ -917,3 +917,84 @@ def test_event_scripts_can_start_from_a_template(client: TestClient, app_state: 
     assert {event_script.script.name for event_script in app_state.database.get_event_scripts()} == {
         template.id for template in EVENT_SCRIPT_TEMPLATES
     }
+
+
+# --- Lanes and run modes (#342) ---
+
+
+def test_every_editor_saves_the_lane_and_run_mode(client: TestClient, app_state: _AppState) -> None:
+    _add_command(client, run_mode="queue", lane="alerts")
+    _add_event_script(client)
+    assert (
+        client.post(
+            "/admin/scripts/event/update",
+            data={
+                "name": "alert",
+                "event_kinds": ["follow"],
+                "source_code": _ALERT,
+                "run_mode": "drop_if_busy",
+                "lane": "alerts",
+            },
+            headers=_HTMX,
+        ).status_code
+        == 204
+    )
+    _add_reward(client)
+    (reward_script,) = app_state.database.get_reward_scripts()
+    response: Final = client.post(
+        f"/admin/reward-scripts/{reward_script.id}/update",
+        data={
+            "title": "Hydrate!",
+            "cost": "100",
+            "background_color": "#00c7ac",
+            "source_code": "PRINT 'redeem_fulfill'();",
+            "run_mode": "queue",
+            "lane": "rewards",
+        },
+        headers=_HTMX,
+    )
+    assert response.status_code == 204, response.text
+
+    saved: Final = {script.name: (script.run_mode, script.lane) for script in app_state.database.get_scripts()}
+    assert saved == {
+        "counter": ("queue", "alerts"),
+        "alert": ("drop_if_busy", "alerts"),
+        reward_script.script_name: ("queue", "rewards"),
+    }
+    # The editors show the settings, and offer the lanes of the other scripts.
+    editor: Final = client.get("/admin/scripts/command/edit?name=counter").text
+    (fields,) = find_all_by_test_id(editor, "script-run-settings")
+    assert fields is not None
+    assert '<option value="queue" selected>Queue</option>' in editor
+    assert 'value="alerts"' in editor
+    assert '<option value="rewards"></option>' in editor
+
+
+def test_scripts_without_a_lane_run_in_parallel(client: TestClient, app_state: _AppState) -> None:
+    _add_command(client)
+
+    script: Final = app_state.database.get_script("counter")
+    assert script is not None
+    assert (script.run_mode, script.lane) == ("parallel", None)
+
+
+@pytest.mark.parametrize(
+    ("run_mode", "lane", "message"),
+    [
+        ("queue", "", "Enter the lane, e.g. alerts."),
+        ("drop_if_busy", "Alerts!", "Use lowercase letters, digits, - and _"),
+        ("parallel", "alerts", "Parallel runs are in no lane."),
+    ],
+)
+def test_problems_with_the_lane_come_back_in_the_editor(
+    client: TestClient, app_state: _AppState, run_mode: str, lane: str, message: str
+) -> None:
+    response: Final = client.post(
+        "/admin/scripts/command/add",
+        data={"command": "counter", "source_code": _COUNTER, "run_mode": run_mode, "lane": lane},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 422
+    assert message in response.text
+    assert app_state.database.get_script("counter") is None

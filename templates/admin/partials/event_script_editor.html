@@ -1,7 +1,7 @@
 {% from "components/buttons.html" import button %}
 {% from "components/forms.html" import text_field, checkbox_group, select_field, radio_group %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help with context %}
+{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings with context %}
 {#- The event script editor (#340, #436) on its page (admin/script_editor.html): adding (`script_name` is none) or
     editing. One layout for both tabs: the header with the back link and the actions, the editor (the tabs "Blocks |
     Code", the editor surface and a status line) and the side panel (name, events, test, help). Switching the tabs
@@ -41,6 +41,8 @@
                                   error=errors.get("event_kinds"),
                                   help="The script runs when one of them comes in. 'event_type'() tells which one it was.") }}
             </div>
+
+            {{ run_settings("event-script", form, errors, run_mode_choices, known_lanes) }}
 
             <fieldset class="flex flex-col gap-4" data-testid="event-script-test" data-unsaved-ignore>
                 <legend class="mb-2 text-h3">Test</legend>

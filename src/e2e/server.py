@@ -46,6 +46,8 @@ from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.event_log import EventLog
 from chatbot2k.event_scripts import EventScriptHandler
 from chatbot2k.event_scripts import create_event_script_handler
+from chatbot2k.lanes import LaneManager
+from chatbot2k.lanes import lane_limits_of
 from chatbot2k.meters import MeterRelay
 from chatbot2k.mixer import SoundKind
 from chatbot2k.models.overlay_event import OverlayEvent
@@ -239,6 +241,8 @@ class E2EAppState:
         self.server_loop: Optional[asyncio.AbstractEventLoop] = None
         # Redemptions waiting for a moderator (the review page).
         self.review_board = ReviewBoard()
+        # The lanes of the scripts (#342), with the limits from the database.
+        self.lanes = LaneManager(lambda lane: lane_limits_of(self.database, lane))
         # Notified when a redemption is recorded or changes (the live lists of recent redemptions).
         self.redemption_changes = ChangeSignal()
         # Notified when a Twitch event is recorded (the live list of the Event Log page).
@@ -290,6 +294,7 @@ class E2EAppState:
         self.tts_engine = _SilentTtsEngine()
         self.tts_player = _tts_player(self.tts_engine, self.tts_audio_store)
         self.review_board = ReviewBoard()
+        self.lanes = LaneManager(lambda lane: lane_limits_of(self.database, lane))
         self.redemption_changes = ChangeSignal()
         self.twitch_event_changes = ChangeSignal()
         self.overlay_version = None

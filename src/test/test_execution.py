@@ -23,6 +23,7 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dictionary import Dictionary
 from chatbot2k.entrance_sounds import EntranceSoundHandler
 from chatbot2k.event_scripts import EventScriptHandler
+from chatbot2k.lanes import LaneManager
 from chatbot2k.meters import MeterRelay
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
@@ -103,6 +104,7 @@ class _MockAppState(AppState):
         self._database = database
         self._tts_player: Final = tts_player
         self._review_board: Final = ReviewBoard()
+        self._lanes: Final = LaneManager()
         self._stage: Final = StageHub()
         self._overlay_event_queues: Final[dict[UUID, asyncio.Queue[OverlayEvent]]] = {}
 
@@ -124,6 +126,11 @@ class _MockAppState(AppState):
     @override
     def review_board(self) -> ReviewBoard:
         return self._review_board
+
+    @property
+    @override
+    def lanes(self) -> LaneManager:
+        return self._lanes
 
     @property
     @override

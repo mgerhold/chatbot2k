@@ -9,6 +9,8 @@ from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.database.engine import Database
 from chatbot2k.discord_messages import discord_sender
+from chatbot2k.lanes import LaneDroppedError
+from chatbot2k.lanes import lane_ticket
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.effects import LiveEffects
 from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
@@ -103,8 +105,9 @@ class ScriptCommandHandler(CommandHandler):
             trigger=TriggerKind.COMMAND,
         )
         start_time: Final = time.monotonic()
-        try:
-            output: Final = await run_script(
+
+        async def run() -> Optional[str]:
+            return await run_script(
                 self._script,
                 arguments=chat_command.arguments,
                 environment=environment,
@@ -112,6 +115,19 @@ class ScriptCommandHandler(CommandHandler):
                 app_state=self._app_state,
                 timeout_seconds=timeout_seconds,
             )
+
+        lane: Final = lane_ticket(
+            self._app_state.lanes,
+            self._app_state.database,
+            self.script_name,
+            trigger=f"!{self._name}",
+            user=chat_command.source_message.sender_name,
+        )
+        try:
+            output: Final = await lane.run(run)
+        except LaneDroppedError:
+            # Logged by the lanes. The chat messages the script sent before it was cancelled still go out.
+            return responses or None
         except ScriptTimeoutError as e:
             return [*responses, respond(f"Script '!{self._name}' execution timed out ({e})")]
         except Exception as e:
