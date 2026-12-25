@@ -35,7 +35,11 @@ class AutomaticShoutoutHandler:
             self._chat: Final = chat
 
         async def trigger(self) -> None:
-            self._handler._shoutouts_already_given_to.add(self._sender_twitch_user_id)
+            given_to: Final = self._handler._shoutouts_already_given_to
+            if self._sender_twitch_user_id in given_to:
+                # Another message of this viewer already gave the shoutout since this one was claimed (#493).
+                return
+            given_to.add(self._sender_twitch_user_id)
             broadcaster: Final = await get_twitch_user_by_login(
                 self._handler._app_state.config.twitch_channel, self._handler._app_state
             )
