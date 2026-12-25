@@ -1266,6 +1266,20 @@
         width: min(560px, calc(100vw - 32px));
     }
 
+    /* A sheet with the placement editor of a video (#485): wider on bigger screens, so the frame and the fields have
+       room (from 64rem side by side, see .placement-columns). On phones it stays a full-width bottom sheet. */
+    @media (min-width: 48rem) {
+        .dialog:has(.placement-editor) {
+            width: min(760px, calc(100vw - 32px));
+        }
+    }
+
+    @media (min-width: 64rem) {
+        .dialog:has(.placement-editor) {
+            width: min(1200px, calc(100vw - 64px));
+        }
+    }
+
     .dialog::backdrop {
         background: var(--cb-scrim);
     }
@@ -3581,6 +3595,34 @@
     @media (min-width: 40rem) {
         .placement-crop-fields:not([data-randomized]) .placement-fields {
             grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+    }
+
+    /* On phones, a value with "Random" on takes the whole row, so both numbers of its range stay readable (#485). */
+    @media (max-width: 47.99rem) {
+        .placement-fields > [data-randomized] {
+            grid-column: 1 / -1;
+        }
+    }
+
+    /* On wide screens (#485): the frame, its help and the player on the left, the fields on the right with one row
+       per value (X, Y, width, height, rotation), so ranges ("from … to …") have room. */
+    .placement-columns {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+
+    @media (min-width: 64rem) {
+        .placement-columns {
+            display: grid;
+            grid-template-columns: minmax(0, 3fr) minmax(22rem, 2fr);
+            align-items: start;
+            gap: 24px;
+        }
+
+        .placement-columns > [data-placement-form] > .placement-fields {
+            grid-template-columns: minmax(0, 1fr);
         }
     }
 }

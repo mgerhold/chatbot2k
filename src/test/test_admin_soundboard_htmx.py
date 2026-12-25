@@ -230,7 +230,7 @@ def test_editor_shows_rename_volume_and_delete(app_state: _AppState) -> None:
     assert response.status_code == 200
     assert "Edit !bonk" in response.text
     assert 'data-original-name="bonk"' in response.text
-    # One form with one Save for the name and the volume (#475); closing it with unsaved changes asks first.
+    # One form for the name and the volume (#475; Apply and OK, #485); closing it with unsaved changes asks first.
     (form,) = find_all_by_test_id(response.text, "clip-editor-form")
     assert form["hx-post"] == "/admin/soundboard/update/bonk"
     assert "data-unsaved-warning" in form
@@ -260,6 +260,33 @@ def test_the_volume_is_saved_with_the_sheet(app_state: _AppState) -> None:
     events = _events(response.headers)
     assert "changesSaved" in events
     assert events["toast"] == {"kind": "success", "message": "!bonk saved."}
+
+
+def test_ok_closes_the_sheet_once_saved(app_state: _AppState) -> None:
+    """#485: OK sends `close`, Apply doesn't; only a successful save with OK closes the sheet."""
+    client = _make_client(app_state)
+
+    applied = client.post("/admin/soundboard/update/bonk", data={"command_name": "bonk"}, headers=_HTMX)
+    assert "closeDialogs" not in _events(applied.headers)
+
+    for data in ({"command_name": "bonk", "close": "1"}, {"command_name": "bonk3", "close": "1"}):
+        response = client.post(f"/admin/soundboard/update/{_names(app_state)[0]}", data=data, headers=_HTMX)
+        assert response.status_code == 200
+        assert "closeDialogs" in _events(response.headers)
+    assert _names(app_state) == ["bonk3"]
+
+    failed = client.post("/admin/soundboard/update/bonk3", data={"command_name": "hello", "close": "1"}, headers=_HTMX)
+    assert failed.status_code == 422
+    assert "HX-Trigger" not in failed.headers
+
+
+def test_the_sheet_has_apply_and_ok(app_state: _AppState) -> None:
+    html = _make_client(app_state).get("/admin/soundboard/edit/bonk", headers=_HTMX).text
+    (form,) = find_all_by_test_id(html, "clip-editor-form")
+    assert form["hx-disabled-elt"] == "find [data-sheet-apply], find [data-sheet-ok]"
+    assert re.search(r'<button type="submit" class="btn btn-secondary"[^>]*data-sheet-apply', html)
+    assert re.search(r'<button type="submit" class="btn btn-primary"[^>]*name="close"[^>]*value="1"', html)
+    assert ">Save<" not in html
 
 
 def test_an_untouched_fader_keeps_the_saved_volume(app_state: _AppState) -> None:

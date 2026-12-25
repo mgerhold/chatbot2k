@@ -44,7 +44,7 @@ def test_add_replace_and_delete(page: Page, data: E2EData) -> None:
     editor.locator("input[type=file]").set_input_files(
         files=[{"name": "new.wav", "mimeType": "audio/wav", "buffer": silent_wav()}]
     )
-    editor.get_by_role("button", name="Save", exact=True).click()
+    editor.get_by_role("button", name="Apply", exact=True).click()
     expect(page.get_by_role("status").filter(has_text="Entrance sound for NightOwl saved.")).to_be_visible()
     [new] = data.database.get_all_entry_sounds()
     assert new.filename != old.filename
@@ -80,3 +80,42 @@ def test_video_entrance_sound_shows_a_thumbnail(page: Page, data: E2EData) -> No
     expect(video).to_be_visible()
     box = video.bounding_box()
     assert box is not None and box["width"] > 200
+
+
+def test_apply_keeps_the_sheet_open_and_ok_closes_it(page: Page, data: E2EData) -> None:
+    """#485: Apply saves the placement and keeps the sheet open, OK saves and closes it; a failed save (a file that
+    can't be used) keeps it open with the error."""
+    data.add_entrance_sound("100", video=True)
+    page.goto("/admin/entrance-sounds")
+    page.get_by_role("button", name="Edit the entrance sound of CoolViewer42").click()
+    sheet = page.get_by_role("dialog", name="Edit entrance sound")
+    saved = page.get_by_role("status").filter(has_text="Entrance sound for CoolViewer42 saved.")
+    x = sheet.get_by_label("X (px)", exact=True)
+
+    x.fill("100")
+    sheet.get_by_role("button", name="Apply", exact=True).click()
+    expect(saved).to_be_visible()
+    expect(sheet).to_be_visible()
+    placement = data.database.get_clip_placement("entrance-100.webm", is_entrance_sound=True)
+    assert placement is not None
+    assert placement.x == 100
+
+    x.fill("200")
+    sheet.locator("input[type=file]").set_input_files(
+        files=[{"name": "notes.txt", "mimeType": "text/plain", "buffer": b"not a clip"}]
+    )
+    sheet.get_by_role("button", name="OK", exact=True).click()
+    expect(sheet.locator(".field-message-error")).to_be_visible()
+    expect(sheet).to_be_visible()
+    placement = data.database.get_clip_placement("entrance-100.webm", is_entrance_sound=True)
+    assert placement is not None
+    assert placement.x == 100
+
+    sheet.locator("input[type=file]").set_input_files(files=[])
+    sheet.get_by_label("X (px)", exact=True).fill("300")
+    sheet.get_by_role("button", name="OK", exact=True).click()
+    expect(sheet).to_be_hidden()
+    expect(page.get_by_role("dialog", name="Discard unsaved changes?")).to_be_hidden()
+    placement = data.database.get_clip_placement("entrance-100.webm", is_entrance_sound=True)
+    assert placement is not None
+    assert placement.x == 300

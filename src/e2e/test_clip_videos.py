@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Final
 
+import pytest
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
@@ -16,6 +17,7 @@ from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.types.clip_placement import ClipPlacement
 from chatbot2k.types.clip_placement import PlacementCrop
 from e2e.helpers import E2EData
+from e2e.helpers import Viewport
 from e2e.helpers import assert_accessible
 from e2e.server import E2EAppState
 
@@ -222,8 +224,8 @@ def test_the_placement_editor_saves_and_previews_on_the_overlay(
         timeout=8000,
     )
 
-    # One Save for the whole sheet (#475).
-    page.get_by_test_id("clip-editor-form").get_by_role("button", name="Save", exact=True).click()
+    # One save for the whole sheet (#475); Apply keeps it open (#485).
+    page.get_by_test_id("clip-editor-form").get_by_role("button", name="Apply", exact=True).click()
     expect(page.get_by_role("status").filter(has_text="!wave saved.")).to_be_visible()
     _wait_until(
         lambda: e2e_state.database.get_clip_placement("wave.webm", is_entrance_sound=False) == placed,
@@ -328,7 +330,7 @@ def test_the_editor_sets_rotation_crop_and_random_ranges(page: Page, e2e_state: 
     expect(max_x).to_have_value("1000")
     assert_accessible(page)
 
-    save = page.get_by_test_id("clip-editor-form").get_by_role("button", name="Save", exact=True)
+    save = page.get_by_test_id("clip-editor-form").get_by_role("button", name="Apply", exact=True)
     save.click()
     expect(page.get_by_role("status").filter(has_text="!wave saved.")).to_be_visible()
     _wait_until(
@@ -577,7 +579,7 @@ def test_a_box_can_reach_past_the_canvas_edges(page: Page, e2e_state: E2EAppStat
     y.fill("700")
     y.press("Tab")
     expect(x).to_have_value("1500")
-    page.get_by_test_id("clip-editor-form").get_by_role("button", name="Save", exact=True).click()
+    page.get_by_test_id("clip-editor-form").get_by_role("button", name="Apply", exact=True).click()
     expect(page.get_by_role("status").filter(has_text="!wave saved.")).to_be_visible()
     _wait_until(
         lambda: (
@@ -591,3 +593,53 @@ def test_a_box_can_reach_past_the_canvas_edges(page: Page, e2e_state: E2EAppStat
     editor.get_by_role("button", name="Show on overlay").click()
     preview: Final = _wait_for_clip(overlay, "clip-preview")
     assert preview["bounds"] == [1500, 700, 960, 540]
+
+
+def test_the_edit_sheet_is_wide_enough_for_the_placement_fields(page: Page, viewport: Viewport, data: E2EData) -> None:
+    """#485: on desktop the edit sheet is wide, the frame is next to the fields, one row per value, and the numbers of
+    random ranges are readable (not cut off in their fields)."""
+    if viewport.is_mobile:
+        pytest.skip("On phones the sheet stays a full-width bottom sheet.")
+    data.add_clip("wave", video=True)
+    page.goto("/admin/soundboard")
+    page.get_by_role("button", name="Edit !wave").click()
+    sheet = page.get_by_role("dialog", name="Edit !wave")
+    editor = sheet.get_by_test_id("placement-editor")
+    expect(editor).to_be_visible()
+    sheet_box = sheet.bounding_box()
+    assert sheet_box is not None
+    assert sheet_box["width"] >= 0.85 * viewport.width
+
+    for toggle in ("Random X", "Random Y", "Random size", "Random rotation", "Random crop"):
+        editor.get_by_label(toggle, exact=True).check()
+    for label, value in [
+        ("X (px)", "1565"),
+        ("X, up to", "1888"),
+        ("Y (px)", "-1062"),
+        ("Y, up to", "1062"),
+        ("Width (px)", "1920"),
+        ("Width, up to", "1920"),
+        ("Rotation (°)", "-180.0"),
+        ("Rotation, up to", "180.0"),
+        ("Left crop, up to", "45.5"),
+    ]:
+        editor.get_by_label(label, exact=True).fill(value)
+
+    # The frame on the left, the fields on the right.
+    stage = editor.locator("[data-placement-stage]").bounding_box()
+    fields = editor.locator("[data-placement-form]").bounding_box()
+    assert stage is not None and fields is not None
+    assert stage["x"] + stage["width"] <= fields["x"]
+    # One row per value: X and Y are above each other.
+    x_box = editor.get_by_label("X (px)", exact=True).bounding_box()
+    y_box = editor.get_by_label("Y (px)", exact=True).bounding_box()
+    assert x_box is not None and y_box is not None
+    assert y_box["y"] > x_box["y"] + x_box["height"]
+
+    cut_off = editor.locator("input[type=number]").evaluate_all(
+        """(inputs) => inputs
+            .filter((input) => input.offsetParent !== null)
+            .filter((input) => input.scrollWidth > input.clientWidth)
+            .map((input) => `${input.name}=${input.value}`)"""
+    )
+    assert cut_off == []

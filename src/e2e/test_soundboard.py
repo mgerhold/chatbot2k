@@ -1,5 +1,7 @@
 """End-to-end tests for the admin soundboard (/admin/soundboard)."""
 
+import re
+
 from playwright.sync_api import Locator
 from playwright.sync_api import Page
 from playwright.sync_api import expect
@@ -111,7 +113,7 @@ def test_rename_updates_the_row(page: Page, data: E2EData) -> None:
     page.goto("/admin/soundboard")
     editor = _open_editor(page, "bonk")
     name = editor.get_by_label("Command name")
-    save = editor.get_by_role("button", name="Save", exact=True)
+    save = editor.get_by_role("button", name="Apply", exact=True)
 
     name.fill("gong")
     expect(save).to_be_disabled()
@@ -155,7 +157,7 @@ def test_closing_the_sheet_with_unsaved_changes_asks_first(page: Page, data: E2E
     # Saved: closing doesn't ask any more.
     editor = _open_editor(page, "bonk")
     editor.get_by_label("Command name").fill("bonkers")
-    editor.get_by_role("button", name="Save", exact=True).click()
+    editor.get_by_role("button", name="Apply", exact=True).click()
     expect(page.get_by_role("status").filter(has_text="!bonkers saved.")).to_be_visible()
     page.get_by_role("dialog", name="Edit !bonkers").get_by_role("button", name="Close").click()
     expect(page.get_by_role("dialog", name="Edit !bonkers")).to_be_hidden()
@@ -203,3 +205,43 @@ def test_editor_shows_the_first_frame_of_a_video_clip(page: Page, data: E2EData)
     player.get_by_role("button", name="Play !dance", exact=True).click()
     expect(player.get_by_role("button", name="Pause !dance")).to_be_visible()
     expect(editor.locator("[data-placement-crop] > video:not(.placement-video)")).to_be_visible()
+
+
+def test_apply_keeps_the_sheet_open_and_ok_closes_it(page: Page, data: E2EData) -> None:
+    """#485: Apply saves and keeps the sheet open, OK saves and closes it; a failed save keeps it open with the
+    error."""
+    data.add_clip("bonk")
+    page.goto("/admin/soundboard")
+    editor = _open_editor(page, "bonk")
+    sheet = page.get_by_role("dialog", name="Edit !bonk")
+    discard = page.get_by_role("dialog", name="Discard unsaved changes?")
+
+    editor.get_by_role("button", name="Decrease volume").click()
+    editor.get_by_role("button", name="Apply", exact=True).click()
+    expect(page.get_by_role("status").filter(has_text="!bonk saved.")).to_be_visible()
+    expect(sheet).to_be_visible()
+    assert data.database.get_soundboard_commands()[0].volume < 1.0
+
+    # A name that can't be used: OK keeps the sheet open, with the error and the unsaved name.
+    editor.get_by_label("Command name").fill("bonk(")
+    editor.get_by_role("button", name="OK", exact=True).click()
+    expect(sheet.get_by_text("Name not saved")).to_be_visible()
+    expect(sheet).to_be_visible()
+    expect(editor.get_by_label("Command name")).to_have_value("bonk(")
+    assert _command_names(data) == ["bonk"]
+
+    editor.get_by_label("Command name").fill("bonkers")
+    editor.get_by_role("button", name="OK", exact=True).click()
+    expect(page.get_by_role("status").filter(has_text="!bonkers saved.")).to_be_visible()
+    expect(page.get_by_role("dialog", name=re.compile("^Edit !"))).to_have_count(0)
+    expect(discard).to_be_hidden()
+    expect(page.get_by_role("button", name="Edit !bonkers")).to_be_attached()
+    assert _command_names(data) == ["bonkers"]
+
+    # Without a rename too.
+    editor = _open_editor(page, "bonkers")
+    editor.get_by_role("button", name="Increase volume").click()
+    editor.get_by_role("button", name="OK", exact=True).click()
+    expect(page.get_by_role("status").filter(has_text="!bonkers saved.").last).to_be_visible()
+    expect(page.get_by_role("dialog", name="Edit !bonkers")).to_be_hidden()
+    expect(discard).to_be_hidden()
