@@ -906,3 +906,28 @@ def test_the_field_editors_are_readable(page: Page, viewport: Viewport) -> None:
         assert _contrast(option_colours["color"], menu_colours["background"]) >= 4.5, (theme, menu_colours)
         page.keyboard.press("Escape")
         expect(option).to_be_hidden()
+
+
+def test_a_text_concatenation_block_adds_and_removes_inputs(page: Page, viewport: Viewport) -> None:
+    # #479: a text chain opens as one block, also with brackets in it; ⊕ adds an input (with an empty text), ⊖ removes
+    # the last one, down to two.
+    if viewport.is_mobile:
+        return
+    workspace = _open_blocks(page, "LET name = 'you';\nPRINT 'Hi ' + (name + '!');")
+    canvas = workspace.locator(".blocklySvg .blocklyBlockCanvas")
+    expect(canvas.get_by_text("+", exact=True)).to_have_count(2)
+    remove = canvas.locator('[aria-label="Remove the last input"]')
+    add = canvas.locator('[aria-label="Add input"]')
+    add.click()
+    expect(canvas.get_by_text("+", exact=True)).to_have_count(3)
+    assert _code(page) == "LET name = 'you';\nPRINT 'Hi ' + name + '!' + '';"
+    remove.click()
+    remove.click()
+    expect(canvas.get_by_text("+", exact=True)).to_have_count(1)
+    # The removed input's text stays on the workspace (left out of the code), and ⊖ is gone at two inputs.
+    expect(canvas.get_by_text("!", exact=True)).to_be_visible()
+    assert _code(page) == "LET name = 'you';\nPRINT 'Hi ' + name;"
+    expect(remove).to_be_hidden()
+    # Undo brings the input back with its text.
+    page.keyboard.press("Control+z")
+    expect(canvas.get_by_text("+", exact=True)).to_have_count(2)

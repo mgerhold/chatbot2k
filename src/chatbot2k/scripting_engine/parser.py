@@ -377,9 +377,18 @@ class _ParseContext(NamedTuple):
 
 @final
 class Parser:
-    def __init__(self, script_name: str, tokens: list[Token]) -> None:
+    def __init__(
+        self,
+        script_name: str,
+        tokens: list[Token],
+        *,
+        binary_operation_types: Optional[dict[int, DataType]] = None,
+    ) -> None:
+        """`binary_operation_types`: if given, the parser fills it with the type of each binary operation, by the source
+        offset of its operator (the block editor tells text chains from number and list chains by it, #479)."""
         self._script_name: Final = script_name
         self._tokens: Final = tokens
+        self._binary_operation_types: Final = binary_operation_types
         self._current_index = 0
         # How many `WHILE` loops surround the statement being parsed (`BREAK` and `CONTINUE` need one).
         self._loop_depth = 0
@@ -962,12 +971,17 @@ class Parser:
             msg = f"unexpected binary operator: {self._current().type}"
             raise AssertionError(msg)
         precedence: Final = Parser._PARSER_TABLE[self._current().type].infix_precedence
-        self._advance()
+        operator_token: Final = self._advance()
         right_operand: Final = self._expression(context, precedence)
         try:
-            return BinaryOperationExpression(left=left_operand, operator=binary_operator, right=right_operand)
+            expression: Final = BinaryOperationExpression(
+                left=left_operand, operator=binary_operator, right=right_operand
+            )
+            if self._binary_operation_types is not None:
+                self._binary_operation_types[operator_token.source_location.offset] = expression.get_data_type()
         except TypeError as e:
             raise ParserTypeError(str(e)) from e
+        return expression
 
     def _ternary_expression(
         self,

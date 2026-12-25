@@ -296,6 +296,17 @@ def item_blocks() -> dict[str, Json]:
     of the first and the other inputs."""
     blocks: Final[dict[str, Json]] = {
         "cb_list": {"prefix": "ITEM", "min": 0, "labels": ["", ","], "noun": "item"},
+        # Texts joined with `+` (#479): at least two, ⊕/⊖ buttons on the block, new inputs take texts and start
+        # with an empty one.
+        "cb_concat": {
+            "prefix": "ITEM",
+            "min": 2,
+            "labels": ["", "+"],
+            "noun": "input",
+            "check": "String",
+            "buttons": True,
+            "shadow": {"type": "cb_text", "fields": {"TEXT": ""}},
+        },
         "cb_call_script": {"prefix": "ARG", "min": 0, "labels": ["with", ","], "noun": "argument"},
     }
     for function in FUNCTION_BLOCKS.values():
@@ -465,6 +476,19 @@ _FIXED_BLOCKS: Final[list[dict[str, Json]]] = [
         "output": None,
         "style": "math_blocks",
         "tooltip": "Arithmetic. + also joins texts.",
+    },
+    {
+        "type": "cb_concat",
+        "message0": "%1 + %2",
+        "args0": [
+            {"type": "input_value", "name": "ITEM0", "check": "String"},
+            {"type": "input_value", "name": "ITEM1", "check": "String"},
+        ],
+        "inputsInline": True,
+        "output": "String",
+        "mutator": "cb_items",
+        "style": "text_blocks",
+        "tooltip": "Joins texts: a + b + c. More or fewer inputs: ⊕ and ⊖ (or the context menu).",
     },
     {
         "type": "cb_compare",
@@ -770,6 +794,7 @@ _FIXED_HELP: Final = {
     "cb_bool": ("Data Types", "→ bool"),
     "cb_variable": ("Identifiers", "→ the type of the variable"),
     "cb_arithmetic": ("Expressions", "number + number → number, string + string → string; - * / % → number"),
+    "cb_concat": ("Expressions", "string + string + … → string"),
     "cb_compare": ("Expressions", "two values of the same type → bool"),
     "cb_logic": ("Expressions", "bool and/or bool → bool"),
     "cb_not": ("Expressions", "not bool → bool"),
@@ -910,11 +935,11 @@ def toolbox(trigger: Optional[TriggerKind] = None) -> dict[str, Json]:
             "contents": [
                 _block("cb_text"),
                 _block(
-                    "cb_arithmetic",
-                    fields={"OP": "ADD"},
+                    "cb_concat",
+                    extraState={"itemCount": 2},
                     inputs={
-                        "A": {"shadow": {"type": "cb_text", "fields": {"TEXT": ""}}},
-                        "B": {"shadow": {"type": "cb_text", "fields": {"TEXT": ""}}},
+                        "ITEM0": {"shadow": {"type": "cb_text", "fields": {"TEXT": ""}}},
+                        "ITEM1": {"shadow": {"type": "cb_text", "fields": {"TEXT": ""}}},
                     },
                 ),
                 _block("cb_print"),
