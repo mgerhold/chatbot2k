@@ -1,0 +1,6 @@
+{#- After switching a script off or on (#431): the lists that show the script, out of band (`command_scripts`,
+    `event_scripts`, `reward_scripts`; whichever it is in), so its cards move to their group: switched-off scripts are
+    listed last (#496). -#}
+{%- if command_scripts %}{% include "admin/partials/command_script_list.html" %}{% endif %}
+{%- if event_scripts %}{% include "admin/partials/event_script_list.html" %}{% endif %}
+{%- if reward_scripts %}{% include "admin/partials/reward_script_list.html" %}{% endif %}

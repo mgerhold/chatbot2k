@@ -5,6 +5,7 @@ Included in the admin router, so only the broadcaster can open it. Every change 
 shows the list as it is afterwards.
 """
 
+from collections.abc import Iterable
 from datetime import UTC
 from typing import Annotated
 from typing import Final
@@ -67,7 +68,9 @@ from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.tts.state import is_tts_reward
 from chatbot2k.tts_switch import TtsSwitch
+from chatbot2k.types.template_contexts import CommandScriptCard
 from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.template_contexts import EventScriptCard
 from chatbot2k.types.template_contexts import RedemptionCard
 from chatbot2k.types.template_contexts import RewardScriptCard
 from chatbot2k.types.user_info import UserInfo
@@ -138,8 +141,18 @@ def _card(reward_script: RewardScript, sync: str, differences: list[str]) -> Rew
     )
 
 
+def switched_on_first[Card: CommandScriptCard | EventScriptCard | RewardScriptCard](
+    cards: Iterable[Card],
+) -> list[Card]:
+    """The cards of the switched-on scripts, then those of the switched-off ones (#496); each group keeps its order."""
+    return sorted(cards, key=lambda card: card.is_switched_off)
+
+
 def reward_cards(overview: RewardScriptsOverview) -> list[RewardScriptCard]:
-    return [_card(status.reward_script, status.sync.value, status.differences) for status in overview.reward_scripts]
+    """The reward cards for the Scripts page, switched-off scripts last (#496)."""
+    return switched_on_first(
+        _card(status.reward_script, status.sync.value, status.differences) for status in overview.reward_scripts
+    )
 
 
 def redemption_cards(app_state: AppState, *, limit: int = _RECENT_REDEMPTIONS) -> list[RedemptionCard]:

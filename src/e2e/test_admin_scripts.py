@@ -318,3 +318,25 @@ def test_a_script_is_switched_off_and_on_from_the_list(page: Page, data: E2EData
     expect(switch).to_be_checked()
     script = data.database.get_script("hello")
     assert script is not None and not script.is_switched_off
+
+
+def test_switched_off_scripts_are_listed_last(page: Page, data: E2EData) -> None:
+    for command in ("alpha", "bravo", "charlie"):
+        data.database.add_script(command=command, source_code="PRINT 'hi';", script_json="{}", stores=[])
+    data.database.set_script_switched_off("alpha", True)
+    page.goto("/admin/scripts?trigger=command")
+    cards = page.get_by_test_id("command-script")
+    # The switched-off script is listed below all switched-on ones (#496).
+    expect(cards).to_have_text([re.compile("!bravo"), re.compile("!charlie"), re.compile("!alpha")])
+
+    # Switching it on moves it up to its place.
+    switch = page.get_by_role("switch", name="Active: !alpha")
+    switch.check()
+    expect(page.get_by_role("status").filter(has_text="!alpha is switched on.")).to_be_visible()
+    expect(cards).to_have_text([re.compile("!alpha"), re.compile("!bravo"), re.compile("!charlie")])
+    expect(switch).to_be_focused()
+
+    # Switching another one off moves it down.
+    page.get_by_role("switch", name="Active: !bravo").uncheck()
+    expect(cards).to_have_text([re.compile("!alpha"), re.compile("!charlie"), re.compile("!bravo")])
+    assert_accessible(page)
