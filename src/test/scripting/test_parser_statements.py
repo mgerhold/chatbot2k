@@ -149,7 +149,7 @@ def test_a_variant_pattern_without_data_has_no_parentheses() -> None:
 
 
 def test_let_needs_a_pattern() -> None:
-    assert _single_diagnostic("let 5 = x;").message == "expected a pattern, found `5`"
+    assert _single_diagnostic("let + = x;").message == "expected a pattern, found `+`"
 
 
 # Assignments and places.
@@ -493,7 +493,7 @@ function g() {}"""
         (3, DiagnosticCode.NOT_A_STATEMENT),
         (5, DiagnosticCode.UNEXPECTED_TOKEN),
         (6, DiagnosticCode.SPAWN_WITHOUT_CALL),
-        (7, DiagnosticCode.UNEXPECTED_TOKEN),
+        (7, DiagnosticCode.NOT_A_STATEMENT),
     ]
     f, g = result.script.items
     assert isinstance(f, ast.FunctionDeclaration)

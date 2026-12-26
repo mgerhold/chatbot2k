@@ -4,8 +4,8 @@ Every node is an immutable dataclass with the `span` of the source it was parsed
 structure (e.g. `x += 1` stays a compound assignment); names are kept with their spans as `Name`, so later phases can
 point at them. Naming rules, types and scopes aren't checked here: that's the checker's job.
 
-Expressions and patterns: this module holds the forms the parser understands so far (see `parser.py`); the remaining
-forms of §3.5 and §3.6 are added together with their parsing.
+Parentheses aren't kept: `(a + b) * c` is a `BinaryExpression` whose left operand is the sum. The printer adds the
+parentheses that precedence (§3.8) needs.
 """
 
 from dataclasses import dataclass
@@ -201,12 +201,178 @@ class Block:
 
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)
-class IfExpression:
-    """`if condition { … } [else { … } | else if …]`."""
+class LetCondition:
+    """The condition of `if let pattern = value { … }`."""
 
-    condition: "Expression"
+    pattern: "Pattern"
+    value: "Expression"
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class IfExpression:
+    """`if condition { … } [else { … } | else if …]`; with a `LetCondition`, an `if let`."""
+
+    condition: "Expression | LetCondition"
     then_block: Block
     else_branch: Optional["Block | IfExpression"]
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MatchArm:
+    """`pattern => body`; a block body is a `Block`."""
+
+    pattern: "Pattern"
+    body: "Expression"
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MatchExpression:
+    """`match scrutinee { arms }`, at least one arm (no guards, §3.6)."""
+
+    scrutinee: "Expression"
+    arms: tuple[MatchArm, ...]
+    span: Span
+
+
+@final
+class UnaryOperator(StrEnum):
+    NEGATE = "-"
+    NOT = "not"
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UnaryExpression:
+    """`-operand` or `not operand`."""
+
+    operator: UnaryOperator
+    operand: "Expression"
+    span: Span
+
+
+@final
+class BinaryOperator(StrEnum):
+    """The binary operators of §3.8, loosest first (the ranges `..<` and `..=` included)."""
+
+    OR = "or"
+    AND = "and"
+    EQUAL = "=="
+    NOT_EQUAL = "!="
+    LESS = "<"
+    LESS_EQUAL = "<="
+    GREATER = ">"
+    GREATER_EQUAL = ">="
+    RANGE_EXCLUSIVE = "..<"
+    RANGE_INCLUSIVE = "..="
+    COALESCE = "??"
+    ADD = "+"
+    SUBTRACT = "-"
+    MULTIPLY = "*"
+    DIVIDE = "/"
+    REMAINDER = "%"
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BinaryExpression:
+    """`left operator right`, including ranges (`0..<n`)."""
+
+    left: "Expression"
+    operator: BinaryOperator
+    right: "Expression"
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VariantReference:
+    """`Enum::Variant` or `lib.Enum::Variant` (also `Option::Some`); a variant with data is the callee of a `Call`."""
+
+    library: Optional[Name]
+    enum: Name
+    variant: Name
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ListLiteral:
+    """`[a, b]`, `[]`."""
+
+    elements: tuple["Expression", ...]
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MapEntry:
+    key: "Expression"
+    value: "Expression"
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MapLiteral:
+    """`[k: v, …]`, `[:]`."""
+
+    entries: tuple[MapEntry, ...]
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FieldInitializer:
+    """`name: value` in a record literal; with `shorthand`, `name` alone (`value` is then a `NameReference` to it)."""
+
+    name: Name
+    value: "Expression"
+    shorthand: bool
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RecordLiteral:
+    """`Name { field: value, …, ..base }` or `lib.Name { … }`; `base` is the update source after `..`."""
+
+    library: Optional[Name]
+    name: Name
+    fields: tuple[FieldInitializer, ...]
+    base: Optional["Expression"]
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Lambda:
+    """`|a, b| body` (only as an argument of built-ins; checked later). A block body is a `Block`."""
+
+    parameters: tuple[Name, ...]
+    body: "Expression"
+    span: Span
+
+
+@final
+class CastKind(StrEnum):
+    AS = "as"
+    PARSE = "parse"
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Cast:
+    """`as<T>(argument)` or `parse<T>(argument)`."""
+
+    kind: CastKind
+    type: TypeExpression
+    argument: "Expression"
     span: Span
 
 
@@ -223,10 +389,19 @@ type Expression = (
     | Call
     | Block
     | IfExpression
+    | MatchExpression
+    | UnaryExpression
+    | BinaryExpression
+    | VariantReference
+    | ListLiteral
+    | MapLiteral
+    | RecordLiteral
+    | Lambda
+    | Cast
 )
 
 # Expressions that may be statements without `;` (§3.4 `block_like_expr`).
-type BlockLikeExpression = Block | IfExpression
+type BlockLikeExpression = Block | IfExpression | MatchExpression
 
 
 # Patterns (§3.6).
@@ -264,7 +439,62 @@ class VariantPattern:
     span: Span
 
 
-type Pattern = WildcardPattern | BindingPattern | VariantPattern
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class IntPattern:
+    """An Int literal pattern; `value` includes a leading `-`."""
+
+    value: int
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StringPattern:
+    """A string literal pattern without interpolation: normal (`raw=False`, escapes resolved) or raw."""
+
+    value: str
+    raw: bool
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BoolPattern:
+    value: bool
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RangePattern:
+    """`low..<high` or `low..=high` over Int literals (each may have a leading `-`)."""
+
+    low: int
+    high: int
+    inclusive: bool
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AlternativePattern:
+    """`A | B | …`, at least two alternatives; they bind no names."""
+
+    alternatives: tuple["Pattern", ...]
+    span: Span
+
+
+type Pattern = (
+    WildcardPattern
+    | BindingPattern
+    | VariantPattern
+    | IntPattern
+    | StringPattern
+    | BoolPattern
+    | RangePattern
+    | AlternativePattern
+)
 
 
 # Statements (§3.4).

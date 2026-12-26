@@ -38,6 +38,14 @@ class DiagnosticCode(StrEnum):
     NOT_A_STATEMENT = "parse.not-a-statement"
     INVALID_ASSIGNMENT_TARGET = "parse.invalid-assignment-target"
     SPAWN_WITHOUT_CALL = "parse.spawn-without-call"
+    CHAINED_OPERATOR = "parse.chained-operator"
+    RECORD_LITERAL_IN_CONDITION = "parse.record-literal-in-condition"
+    EMPTY_MATCH = "parse.empty-match"
+    MATCH_GUARD = "parse.match-guard"
+    INVALID_PATTERN = "parse.invalid-pattern"
+    UNQUALIFIED_VARIANT = "parse.unqualified-variant"
+    BINDING_IN_ALTERNATIVE = "parse.binding-in-alternative"
+    INVALID_LET_TARGET = "parse.invalid-let-target"
 
 
 @final
