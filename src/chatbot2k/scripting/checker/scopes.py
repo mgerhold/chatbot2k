@@ -2,8 +2,9 @@
 
 Values live in nested scopes: the built-in scope (namespaces and free built-in functions), the script's top-level scope
 (functions, constants, stores, signals, import aliases; any order), and one scope per parameter list (also of a
-lambda), block, loop iteration, `match` arm and `if let` (its bindings are visible in the `then` block only). Shadowing reaches everything except namespaces, whose names can't be declared at all: a local may hide a
-top-level name, also in the same block; the new name is visible from the next statement on.
+lambda), block, loop iteration, `match` arm and `if let` (its bindings are visible in the `then` block only).
+Shadowing reaches everything except namespaces, whose names can't be declared at all: a local may hide a top-level
+name, also in the same block; the new name is visible from the next statement on.
 
 `BodyResolver` walks function bodies and initializers, declares locals and records which symbol each name refers to.
 Types aren't checked here (that's the expression and statement checker's job); annotations are resolved through the
