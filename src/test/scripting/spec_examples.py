@@ -193,3 +193,287 @@ TOUR_EXAMPLES: Final = (
     SHOUTOUT,
     TRIVIA,
 )
+
+# The examples of the other sections, in order. Snippets that mix declarations and statements keep their declarations
+# at the top level and have their statements wrapped in `function main() { … }`; `{ … }` placeholders become `{}`.
+# Left out: §5.2's signature sketches (`arg1: T1, …`, `=> …`) and §6.2's built-in `record StoreEntry<T>`, which aren't
+# code a script can contain.
+
+INTERPOLATIONS: Final = """\
+function main(user: User, count: Int, xs: List<Int>, entry: Entry) {
+    chat.send("Hello {user}!");
+    chat.send("{count} {if count == 1 { "sub" } else { "subs" }}");
+    chat.send("Total: {xs.map(|x| x * 2).sum()}");
+    chat.send("Debug: {entry:?}");
+}
+"""
+
+RECORDS: Final = """\
+record Entry {
+    user: String,
+    amount: Int,
+    time: Timestamp,
+}
+
+function main() {
+    let e = Entry { user: "cozy__wolf", amount: 1, time: time.now() };
+    let bigger = Entry { amount: e.amount + 5, ..e };   // a changed copy
+    chat.send("{e.user}: {e.amount} → {bigger.amount}");
+}
+"""
+
+ENUMS: Final = """\
+enum Mood {
+    Happy,
+    Sad(reason: String),
+    Excited(level: Int, reason: String),
+}
+
+function main() {
+    let m = Mood::Sad("Rain");
+    let line = match m {
+        Mood::Happy => "yay",
+        Mood::Sad(reason) => "sad: {reason}",
+        Mood::Excited(10, _) => "beside myself",
+        Mood::Excited(7..=9, reason) => "very excited: {reason}",
+        Mood::Excited(_, reason) => "excited: {reason}",
+    };
+    chat.send(line);
+}
+"""
+
+OPTIONS: Final = """\
+function find_winner(names: List<String>) ~> String? {
+    if names.is_empty() { none } else { names[0] }   // names[0] is wrapped into Some
+}
+
+function main(names: List<String>) {
+    if let winner = find_winner(names) {
+        chat.send("Winner: {winner}");     // winner: String
+    } else {
+        chat.send("Nobody played.");
+    }
+}
+"""
+
+SHADOWING: Final = """\
+function main(count: String) {
+    let count = parse<Int>(count) ?? 1;   // a new `count: Int` hides the parameter
+    let count = count.clamp(1, 10);
+    chat.reply("{count}");
+}
+"""
+
+TRIGGER_RECORDS: Final = """\
+record CommandCall {
+    name: String,          // the command as written, without "!", lowercase: "give"
+    user: User,            // who sent it
+    text: String,          // the whole message
+    arguments: String,     // the text after the command name, as sent
+    time: Timestamp,
+}
+
+record ScriptCall {
+    script: String,        // the name of the calling script
+    caller: User?,         // the caller of the calling run (the broadcaster for daemons)
+}
+
+record Redemption {
+    user: User,            // the redeeming user
+    reward: String,        // the reward's title
+    cost: Int,             // channel points
+    input: String,         // the user's text, cleaned as the reward's settings say ("" without input)
+    input_raw: String,     // the text exactly as entered
+    time: Timestamp,       // when it was redeemed
+}
+
+record ChatMessage {
+    user: User,
+    text: String,
+    time: Timestamp,
+}
+"""
+
+EVENT_RECORDS: Final = """\
+record FollowEvent        { user: User, time: Timestamp }
+record SubscribeEvent     { user: User, tier: Int, is_gift: Bool, time: Timestamp }
+record ResubMessageEvent  {
+    user: User, tier: Int,
+    message: String,        // without links, noise and cheermotes; may be ""
+    message_raw: String,
+    months: Int,            // in total
+    streak_months: Int?,    // none if the user doesn't share it
+    duration_months: Int,   // paid for at once
+    time: Timestamp,
+}
+record GiftSubsEvent      {
+    user: User?,            // none: anonymous gift
+    tier: Int,
+    gift_count: Int,
+    cumulative_gift_count: Int?,   // none if anonymous or not shared
+    recipients: List<String>,      // display names (planned with #341; [] until then)
+    time: Timestamp,
+}
+record CheerEvent         { user: User?, bits: Int, message: String, message_raw: String, time: Timestamp }
+record RaidEvent          { user: User, viewers: Int, time: Timestamp }   // user: the raiding broadcaster
+record HypeTrainBeginEvent {
+    level: Int, points: Int, progress: Int, goal: Int,
+    all_time_high_level: Int, all_time_high_points: Int,
+    train_type: HypeTrainType, is_shared_train: Bool,
+    started_at: Timestamp, expires_at: Timestamp, time: Timestamp,
+}
+record HypeTrainProgressEvent {
+    level: Int, points: Int, progress: Int, goal: Int,
+    train_type: HypeTrainType, is_shared_train: Bool,
+    started_at: Timestamp, expires_at: Timestamp, time: Timestamp,
+}
+record HypeTrainEndEvent  {
+    level: Int, points: Int,
+    train_type: HypeTrainType, is_shared_train: Bool,
+    started_at: Timestamp, ended_at: Timestamp, cooldown_ends_at: Timestamp, time: Timestamp,
+}
+record StreamOnlineEvent  { stream_type: StreamType, started_at: Timestamp, time: Timestamp }
+record StreamOfflineEvent { time: Timestamp }
+
+enum HypeTrainType { Regular, GoldenKappa, Treasure }
+enum StreamType { Live, Playlist, WatchParty, Premiere, Rerun }
+"""
+
+COMMAND_ARGUMENTS: Final = """\
+function main(target: User, length: Duration, reason: String?) {}
+"""
+
+MUTABLE_COMMAND_ARGUMENTS: Final = """\
+function main(mutable amount: Int(1..=100), words: List<String>) {}   // mutable is allowed on main, too
+"""
+
+ALERTS_LIBRARY: Final = """\
+// library "alerts"
+export record Card { title: String, text: String }
+export const DEFAULT_TEMPLATE: Template = "alert";
+export store shown_today: Int = 0;
+export signal card_left;
+export function show(card: Card) {}
+function helper() {}          // private
+"""
+
+IMPORTS: Final = """\
+import alerts;
+import timers as t;
+"""
+
+STORES: Final = """\
+store count: Int = 0;
+store recent: List<history.Entry> = [];
+store last_run: Map<String, Timestamp> = [:];
+store points: per User Int = 0;
+"""
+
+SIGNALS: Final = """\
+signal banner_landed;                 // declared; exportable from libraries
+
+function main() {
+    signal.send(banner_landed);           // wakes every run waiting for it right now
+    let landed = signal.wait(banner_landed, 5s);   // Bool: false on timeout; counts as waiting
+}
+"""
+
+SPAWNS: Final = """\
+function main(user: User) {
+    spawn fireworks(3);              // own function
+    spawn alerts.confetti();         // library function
+    spawn tts.say("Raid!");          // a built-in: don't wait for it (its result is discarded)
+    spawn scripts.shoutout(user);    // another script, in its own lane
+}
+"""
+
+SCRIPT_CALLS: Final = """\
+function main(target: User) {
+    match scripts.shoutout(target) {              // waits until the run ends
+        RunResult::Finished => {},
+        other => log("The shoutout didn't run: {other:?}"),
+    }
+    spawn scripts.discord_reminder();             // doesn't wait; the RunResult is discarded
+}
+"""
+
+BUILT_IN_USER: Final = """\
+record User {
+    key: String,         // platform + user ID, e.g. "twitch:123456" or "discord:9876543210"; stable
+    platform: Platform,
+    id: String,          // the platform's user ID
+    login: String,       // login name ("" on Discord if unknown)
+    name: String,        // display name
+    level: Level,        // from the chat badges and the roles the bot knows; Regular where nothing is known
+}
+
+record ChatterCount { user: User, messages: Int }     // chat.top_chatters (#366, planned)
+record StreamSummary {}                                // stream.summary (#363, planned; fields decided there)
+"""
+
+BUILT_IN_ENUMS: Final = """\
+enum Platform { Twitch, Discord }
+enum Level { Regular, Vip, Moderator, Broadcaster }       // Regular instead of v2's 'viewer'
+enum Language { En, De }
+enum TtsResult { Played, Failed, Rejected, Skipped, Blocked, Uncertain }
+enum CheckResult { Allowed, Blocked, Uncertain }
+enum ReviewResult { Allowed, Refused, Timeout, Withdrawn }
+enum DiscordResult { Sent, UnknownChannel, Failed }
+enum ObsResult { Ok, Failed, NoOverlay }                   // (#361, placeholder)
+enum RaidResult { Ok, NotAllowed, NotFound, NotLive, RateLimited, Failed }   // (#362, placeholder)
+enum RunResult { Finished, Failed(error: String), Dropped(reason: String), Rejected(reason: String) }
+enum Decision { Fulfill, Refund(reason: String) }        // returned by a reward script's main (#491)
+enum RunOrigin { Live, Replay, TestPreview, TestOnStream, RunButton }
+enum Side { Left, Right, Top, Bottom }
+enum Animation { Fade, Pop, Shake, Instant, SlideIn(from: Side), SlideOut(to: Side) }
+enum HypeTrainType { Regular, GoldenKappa, Treasure }
+enum StreamType { Live, Playlist, WatchParty, Premiere, Rerun }
+"""
+
+DECISION: Final = """\
+enum Decision { Fulfill, Refund(reason: String) }
+
+function main(trigger: Trigger) ~> Decision {}
+"""
+
+REWARD_WITH_SPAWN: Final = """\
+function main(trigger: Trigger) ~> Decision {
+    let Trigger::Reward(redemption) = trigger;
+    if not stream.live() {
+        return Decision::Refund("The stream is offline.");
+    }
+    spawn celebrate(redemption.user);   // keeps running after the decision
+    Decision::Fulfill
+}
+
+function celebrate(user: User) {
+    let card = overlay.show("celebration", "{user} redeemed the confetti!");
+    sound.play("confetti");
+    overlay.wait(card, 10s);
+}
+"""
+
+SECTION_EXAMPLES: Final = (
+    INTERPOLATIONS,
+    RECORDS,
+    ENUMS,
+    OPTIONS,
+    SHADOWING,
+    TRIGGER_RECORDS,
+    EVENT_RECORDS,
+    COMMAND_ARGUMENTS,
+    MUTABLE_COMMAND_ARGUMENTS,
+    ALERTS_LIBRARY,
+    IMPORTS,
+    STORES,
+    SIGNALS,
+    SPAWNS,
+    SCRIPT_CALLS,
+    BUILT_IN_USER,
+    BUILT_IN_ENUMS,
+    DECISION,
+    REWARD_WITH_SPAWN,
+)
+
+# Every example of the spec.
+ALL_EXAMPLES: Final = (*TOUR_EXAMPLES, *SECTION_EXAMPLES)

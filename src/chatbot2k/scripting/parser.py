@@ -4,11 +4,10 @@
 script: after an error it skips to the next `;` or `}` (or, at the top level, to the next declaration) and goes on, so
 one run reports several errors.
 
-Expressions and patterns: this parser handles the forms that statements need, `postfix` chains (calls, `.`, `?.`,
-indexing) over literals, strings with interpolations, names, parentheses, blocks and `if`/`else`; and the patterns of
-`let` targets (`_`, a name, a qualified variant with nested patterns of these forms). Operators, `match`, `if let`,
-variant expressions, list/map/record literals, lambdas, casts and the remaining pattern forms are added by the next
-stage of the parser (#509).
+Declarations, statements and primaries are parsed by recursive descent. Binary and prefix operators are parsed by a
+Pratt parser (`parse_expression`): each binary operator has a left and a right binding power derived from its level in
+the precedence table (§3.8). Non-associative levels (comparisons, ranges) report a chained second operator; `??` is
+right-associative; prefix operands bind like level 8, so the postfix operators (level 9) bind inside them.
 """
 
 from collections.abc import Callable
@@ -50,6 +49,42 @@ _OPENING: Final = frozenset({K.LEFT_BRACE, K.LEFT_PARENTHESIS, K.LEFT_BRACKET, K
 _CLOSING: Final = frozenset({K.RIGHT_BRACE, K.RIGHT_PARENTHESIS, K.RIGHT_BRACKET, K.INTERPOLATION_END})
 
 _BOUNDED_BASES: Final = frozenset({"Int", "Float"})
+
+# The binary operators with their level in the precedence table (§3.8; 1 binds loosest). A level `n` operator has the
+# left binding power `2 * n`; its right binding power is `2 * n + 1` (left-associative and non-associative levels) or
+# `2 * n` (right-associative levels), so the operand on its right only takes operators that bind tighter (or, for
+# right-associative levels, as tight).
+_BINARY_OPERATORS: Final[Mapping[TokenKind, tuple[ast.BinaryOperator, int]]] = {
+    K.OR: (ast.BinaryOperator.OR, 1),
+    K.AND: (ast.BinaryOperator.AND, 2),
+    K.EQUALS_EQUALS: (ast.BinaryOperator.EQUAL, 3),
+    K.BANG_EQUALS: (ast.BinaryOperator.NOT_EQUAL, 3),
+    K.LESS: (ast.BinaryOperator.LESS, 3),
+    K.LESS_EQUALS: (ast.BinaryOperator.LESS_EQUAL, 3),
+    K.GREATER: (ast.BinaryOperator.GREATER, 3),
+    K.GREATER_EQUALS: (ast.BinaryOperator.GREATER_EQUAL, 3),
+    K.DOT_DOT_LESS: (ast.BinaryOperator.RANGE_EXCLUSIVE, 4),
+    K.DOT_DOT_EQUALS: (ast.BinaryOperator.RANGE_INCLUSIVE, 4),
+    K.QUESTION_QUESTION: (ast.BinaryOperator.COALESCE, 5),
+    K.PLUS: (ast.BinaryOperator.ADD, 6),
+    K.MINUS: (ast.BinaryOperator.SUBTRACT, 6),
+    K.STAR: (ast.BinaryOperator.MULTIPLY, 7),
+    K.SLASH: (ast.BinaryOperator.DIVIDE, 7),
+    K.PERCENT: (ast.BinaryOperator.REMAINDER, 7),
+}
+_BINARY_LEVELS: Final[Mapping[ast.BinaryOperator, int]] = dict(_BINARY_OPERATORS.values())
+_COMPARISON_LEVEL: Final = 3
+_NON_ASSOCIATIVE_LEVELS: Final = frozenset({_COMPARISON_LEVEL, 4})
+_RIGHT_ASSOCIATIVE_LEVELS: Final = frozenset({5})
+
+_UNARY_OPERATORS: Final[Mapping[TokenKind, ast.UnaryOperator]] = {
+    K.MINUS: ast.UnaryOperator.NEGATE,
+    K.NOT: ast.UnaryOperator.NOT,
+}
+# The binding power of a prefix operator's operand (level 8): above every binary operator.
+_PREFIX_BP: Final = 2 * 8
+
+_CAST_KINDS: Final[Mapping[str, ast.CastKind]] = {"as": ast.CastKind.AS, "parse": ast.CastKind.PARSE}
 
 _DECLARATION_LIST: Final = "`function`, `record`, `enum`, `const`, `store`, `signal` or `import`"
 
@@ -481,7 +516,7 @@ class _Parser:
                 self._advance()
                 self._report_stray_semicolon(token)
                 return None
-            case K.IF | K.LEFT_BRACE:
+            case K.IF | K.MATCH | K.LEFT_BRACE:
                 return self._parse_block_like_statement()
             case _:
                 return self._parse_expression_or_assignment()
@@ -490,7 +525,14 @@ class _Parser:
         start: Final = self._expect(K.LET, "`let`").span
         mutable: Final = self._match(K.MUTABLE)
         target: Final = self._parse_pattern()
-        if mutable and not isinstance(target, ast.BindingPattern):
+        if not isinstance(target, ast.BindingPattern | ast.WildcardPattern | ast.VariantPattern):
+            self._error(
+                DiagnosticCode.INVALID_LET_TARGET,
+                "`let` takes a name, `_` or a variant pattern (`let Enum::Variant(x) = …;`); match other patterns "
+                + "with `match` or `if let`",
+                target.span,
+            )
+        elif mutable and not isinstance(target, ast.BindingPattern):
             self._error(
                 DiagnosticCode.MUTABLE_PATTERN,
                 "`let mutable` needs a plain name: `let mutable name = …;`",
@@ -588,30 +630,109 @@ class _Parser:
             )
         return ast.ExpressionStatement(expression=expression, semicolon=semicolon, span=self._span_from(start))
 
-    # Patterns.
+    # Patterns (§3.6).
 
     def _parse_pattern(self) -> ast.Pattern:
+        """`single_pattern { "|" single_pattern }`."""
+        start: Final = self._current().span
+        first: Final = self._parse_single_pattern()
+        if not self._at(K.PIPE):
+            return first
+        alternatives: Final = [first]
+        while self._match(K.PIPE):
+            alternatives.append(self._parse_single_pattern())
+        for alternative in alternatives:
+            for binding in _bindings(alternative):
+                self._error(
+                    DiagnosticCode.BINDING_IN_ALTERNATIVE,
+                    f"alternatives (`A | B`) can't bind names, but `{binding.name.text}` would: use separate arms",
+                    binding.span,
+                )
+        return ast.AlternativePattern(alternatives=tuple(alternatives), span=self._span_from(start))
+
+    def _parse_single_pattern(self) -> ast.Pattern:
         token: Final = self._current()
-        if token.kind is not K.IDENTIFIER:
-            self._fail(DiagnosticCode.UNEXPECTED_TOKEN, f"expected a pattern, found {_describe(token)}", token.span)
-        if self._peek(1).kind is K.COLON_COLON or (
-            self._peek(1).kind is K.DOT and self._peek(2).kind is K.IDENTIFIER and self._peek(3).kind is K.COLON_COLON
-        ):
-            return self._parse_variant_pattern()
+        match token.kind:
+            case K.IDENTIFIER if self._at_variant_reference():
+                return self._parse_variant_pattern()
+            case K.IDENTIFIER:
+                self._advance()
+                if token.lexeme == "_":
+                    return ast.WildcardPattern(span=token.span)
+                if token.lexeme[0].isupper():
+                    self._error(
+                        DiagnosticCode.UNQUALIFIED_VARIANT,
+                        f"a bare `{token.lexeme}` isn't a pattern: write a variant qualified with its enum "
+                        + f"(`Enum::{token.lexeme}`), or a binding in snake_case",
+                        token.span,
+                    )
+                return ast.BindingPattern(name=self._name(token), span=token.span)
+            case K.INT | K.MINUS | K.FLOAT:
+                return self._parse_number_pattern()
+            case K.STRING_START:
+                string = self._parse_string()
+                if any(isinstance(part, ast.Interpolation) for part in string.parts):
+                    self._error(
+                        DiagnosticCode.INVALID_PATTERN,
+                        "interpolated strings aren't patterns: match a plain string literal",
+                        string.span,
+                    )
+                text = "".join(part for part in string.parts if isinstance(part, str))
+                return ast.StringPattern(value=text, raw=False, span=string.span)
+            case K.RAW_STRING:
+                self._advance()
+                return ast.StringPattern(value=_token_value(token, str), raw=True, span=token.span)
+            case K.TRUE | K.FALSE:
+                self._advance()
+                return ast.BoolPattern(value=token.kind is K.TRUE, span=token.span)
+            case K.NONE:
+                self._advance()
+                self._error(
+                    DiagnosticCode.INVALID_PATTERN,
+                    "`none` isn't a pattern: write `Option::None`",
+                    token.span,
+                    "Option::None",
+                )
+                option: Final = ast.Name(text="Option", span=token.span)
+                variant: Final = ast.Name(text="None", span=token.span)
+                return ast.VariantPattern(library=None, enum=option, variant=variant, arguments=None, span=token.span)
+            case _:
+                self._fail(DiagnosticCode.UNEXPECTED_TOKEN, f"expected a pattern, found {_describe(token)}", token.span)
+
+    def _parse_number_pattern(self) -> ast.IntPattern | ast.RangePattern:
+        """`[-] int` or `[-] int ( "..<" | "..=" ) [-] int`."""
+        start: Final = self._current().span
+        low: Final = self._parse_int_in_pattern()
+        if not (self._at(K.DOT_DOT_LESS) or self._at(K.DOT_DOT_EQUALS)):
+            return ast.IntPattern(value=low, span=self._span_from(start))
+        inclusive: Final = self._advance().kind is K.DOT_DOT_EQUALS
+        high: Final = self._parse_int_in_pattern()
+        return ast.RangePattern(low=low, high=high, inclusive=inclusive, span=self._span_from(start))
+
+    def _parse_int_in_pattern(self) -> int:
+        start: Final = self._current().span
+        negative: Final = self._match(K.MINUS)
+        token: Final = self._current()
+        if token.kind is K.FLOAT:
+            self._advance()
+            self._fail(
+                DiagnosticCode.INVALID_PATTERN,
+                "Float literals aren't patterns: only Int, String and Bool literals and Int ranges are",
+                self._span_from(start),
+            )
+        if token.kind is not K.INT:
+            self._fail(
+                DiagnosticCode.UNEXPECTED_TOKEN,
+                f"expected an Int in the pattern, found {_describe(token)}",
+                token.span,
+            )
         self._advance()
-        if token.lexeme == "_":
-            return ast.WildcardPattern(span=token.span)
-        return ast.BindingPattern(name=self._name(token), span=token.span)
+        value: Final = _token_value(token, int)
+        return -value if negative else value
 
     def _parse_variant_pattern(self) -> ast.VariantPattern:
-        first: Final = self._name(self._advance())
-        library: Optional[ast.Name] = None
-        enum = first
-        if self._match(K.DOT):
-            library = first
-            enum = self._name(self._advance())
-        self._advance()  # `::`
-        variant: Final = self._expect_name("a variant name after `::`")
+        library, enum, variant = self._parse_variant_path()
+        start: Final = (library or enum).span
         arguments: Optional[list[ast.Pattern]] = None
         if self._at(K.LEFT_PARENTHESIS):
             opening = self._current().span
@@ -630,24 +751,96 @@ class _Parser:
             enum=enum,
             variant=variant,
             arguments=None if arguments is None else tuple(arguments),
-            span=self._span_from(first.span),
+            span=self._span_from(start),
         )
 
-    # Expressions.
+    def _at_variant_reference(self) -> bool:
+        """At `Enum::` or `lib.Enum::` (§3.5 `variant_ref`)."""
+        return self._at(K.IDENTIFIER) and (
+            self._peek(1).kind is K.COLON_COLON
+            or (
+                self._peek(1).kind is K.DOT
+                and self._peek(2).kind is K.IDENTIFIER
+                and self._peek(3).kind is K.COLON_COLON
+            )
+        )
+
+    def _parse_variant_path(self) -> tuple[Optional[ast.Name], ast.Name, ast.Name]:
+        """`Enum::Variant` or `lib.Enum::Variant` (the caller checked `_at_variant_reference`)."""
+        first: Final = self._name(self._advance())
+        library: Optional[ast.Name] = None
+        enum = first
+        if self._match(K.DOT):
+            library = first
+            enum = self._name(self._advance())
+        self._advance()  # `::`
+        variant: Final = self._expect_name("a variant name after `::`")
+        return library, enum, variant
+
+    # Expressions (§3.5, precedence §3.8).
 
     def parse_expression(self, min_bp: int = 0, *, allow_record_literal: bool = True) -> ast.Expression:
-        """The one entry point for expressions, used by every statement and declaration.
+        """The one entry point for expressions: a Pratt parser over the binary operators of §3.8.
 
-        `min_bp` is the minimum binding power of the Pratt parser (§3.8) that the next stage (#509) builds here;
-        `allow_record_literal` is `False` for `expression_no_record` (§3.5: `if`/`while` conditions, `for` iterables,
-        the scrutinee of `match` and `if let`). Until then this parses `postfix` chains only.
+        Only operators that bind at least `min_bp` are taken. `allow_record_literal` is `False` for
+        `expression_no_record` (§3.5: `if`/`while` conditions, `for` iterables, the scrutinee of `match` and `if let`);
+        it reaches the operands, but not into parentheses, brackets, braces or arguments.
         """
-        del min_bp, allow_record_literal
-        return self._parse_postfix()
+        start: Final = self._current().span
+        left: Final = self._parse_unary(allow_record_literal=allow_record_literal)
+        return self._continue_binary(left, start, min_bp, allow_record_literal=allow_record_literal)
 
-    def _parse_postfix(self) -> ast.Expression:
-        expression: ast.Expression = self._parse_primary()
-        start: Final = expression.span
+    def _continue_binary(
+        self, left: ast.Expression, start: Span, min_bp: int, *, allow_record_literal: bool
+    ) -> ast.Expression:
+        """The Pratt loop: take binary operators (binding at least `min_bp`) after the operand `left`."""
+        previous: Optional[tuple[ast.BinaryOperator, int]] = None
+        while True:
+            operator_token = self._current()
+            entry = _BINARY_OPERATORS.get(operator_token.kind)
+            if entry is None:
+                return left
+            operator, level = entry
+            left_bp = 2 * level
+            if left_bp < min_bp:
+                return left
+            self._advance()
+            right_bp = left_bp if level in _RIGHT_ASSOCIATIVE_LEVELS else left_bp + 1
+            right = self.parse_expression(right_bp, allow_record_literal=allow_record_literal)
+            span = self._span_from(start)
+            if previous is not None and previous[1] == level and level in _NON_ASSOCIATIVE_LEVELS:
+                self._report_chain(previous[0], operator, span)
+            left = ast.BinaryExpression(left=left, operator=operator, right=right, span=span)
+            previous = (operator, level)
+
+    def _report_chain(self, first: ast.BinaryOperator, second: ast.BinaryOperator, span: Span) -> None:
+        if _BINARY_LEVELS[first] == _COMPARISON_LEVEL:
+            message = (
+                f"comparisons can't be chained: `a {first} b {second} c` is an error; "
+                + f"write `a {first} b and b {second} c`"
+            )
+        else:
+            message = f"ranges can't be chained: `a {first} b {second} c` is an error; add parentheses"
+        self._error(DiagnosticCode.CHAINED_OPERATOR, message, span)
+
+    def _parse_unary(self, *, allow_record_literal: bool) -> ast.Expression:
+        token: Final = self._current()
+        operator: Final = _UNARY_OPERATORS.get(token.kind)
+        if operator is None:
+            return self._parse_postfix(allow_record_literal=allow_record_literal)
+        self._advance()
+        # The operand binds like level 8, so the postfix operators of level 9 bind inside: `-x.abs()` is
+        # `-(x.abs())`, and `not a == b` is `(not a) == b`.
+        operand: Final = self.parse_expression(_PREFIX_BP, allow_record_literal=allow_record_literal)
+        return ast.UnaryExpression(operator=operator, operand=operand, span=self._span_from(token.span))
+
+    def _parse_postfix(self, *, allow_record_literal: bool = True) -> ast.Expression:
+        start: Final = self._current().span
+        primary: Final = self._parse_primary(allow_record_literal=allow_record_literal)
+        return self._continue_postfix(primary, start)
+
+    def _continue_postfix(self, expression: ast.Expression, start: Span) -> ast.Expression:
+        """Take the postfix operators (calls, `.`, `?.`, indexing) after `expression`."""
         while True:
             token = self._current()
             if token.kind is K.LEFT_PARENTHESIS:
@@ -669,10 +862,16 @@ class _Parser:
                 index = self.parse_expression()
                 self._expect(K.RIGHT_BRACKET, "`]`")
                 expression = ast.Index(target=expression, index=index, span=self._span_from(start))
+            elif token.kind is K.COLON_COLON:
+                self._fail(
+                    DiagnosticCode.UNEXPECTED_TOKEN,
+                    "`::` only follows an enum name: `Enum::Variant` or `library.Enum::Variant`",
+                    token.span,
+                )
             else:
                 return expression
 
-    def _parse_primary(self) -> ast.Expression:
+    def _parse_primary(self, *, allow_record_literal: bool) -> ast.Expression:
         token: Final = self._current()
         match token.kind:
             case K.INT:
@@ -697,28 +896,210 @@ class _Parser:
             case K.STRING_START:
                 return self._parse_string()
             case K.IDENTIFIER:
-                self._advance()
-                return ast.NameReference(name=self._name(token), span=token.span)
+                return self._parse_name_primary(allow_record_literal=allow_record_literal)
             case K.LEFT_PARENTHESIS:
                 self._advance()
                 inner = self.parse_expression()
                 self._expect(K.RIGHT_PARENTHESIS, "`)`")
                 return inner
-            case K.IF | K.LEFT_BRACE:
+            case K.LEFT_BRACKET:
+                return self._parse_list_or_map()
+            case K.PIPE:
+                return self._parse_lambda(allow_record_literal=allow_record_literal)
+            case K.IF | K.MATCH | K.LEFT_BRACE:
                 return self._parse_block_like()
             case _:
                 self._fail(
                     DiagnosticCode.UNEXPECTED_TOKEN, f"expected an expression, found {_describe(token)}", token.span
                 )
 
+    def _parse_name_primary(self, *, allow_record_literal: bool) -> ast.Expression:
+        """A primary that starts with an identifier: a cast, a variant, a record literal or a plain name."""
+        token: Final = self._current()
+        if token.lexeme in _CAST_KINDS and self._peek(1).kind is K.LESS:
+            return self._parse_cast()
+        if self._at_variant_reference():
+            library, enum, variant = self._parse_variant_path()
+            return ast.VariantReference(
+                library=library, enum=enum, variant=variant, span=self._span_from((library or enum).span)
+            )
+        brace_distance: Final = self._record_brace_distance()
+        if brace_distance is not None and allow_record_literal:
+            return self._parse_record_literal()
+        if brace_distance is not None and self._looks_like_record_body(brace_distance + 1):
+            # `if x == Point { x: 1 } { … }`: a block can't start with `name:` or `..`, so this is a record literal.
+            start = self._current().span
+            record = self._parse_record_literal()
+            self._error(
+                DiagnosticCode.RECORD_LITERAL_IN_CONDITION,
+                "a record literal here needs parentheses, or its `{` would start the block: write `(Name { … })`",
+                self._span_from(start),
+            )
+            return record
+        self._advance()
+        return ast.NameReference(name=self._name(token), span=token.span)
+
+    def _record_brace_distance(self) -> Optional[int]:
+        """At `Name {` or `lib.Name {`: how far ahead the `{` is (1 or 3); otherwise `None`."""
+        if self._peek(1).kind is K.LEFT_BRACE:
+            return 1
+        if self._peek(1).kind is K.DOT and self._peek(2).kind is K.IDENTIFIER and self._peek(3).kind is K.LEFT_BRACE:
+            return 3
+        return None
+
+    def _looks_like_record_body(self, distance: int) -> bool:
+        """Whether the tokens after a `{` (at `distance`) start a record literal's body, not a block."""
+        token: Final = self._peek(distance)
+        return token.kind is K.DOT_DOT or (token.kind is K.IDENTIFIER and self._peek(distance + 1).kind is K.COLON)
+
+    def _parse_record_literal(self) -> ast.RecordLiteral:
+        """`type_ref "{" [field_init {"," field_init} [","]] [".." expression] "}"`."""
+        first: Final = self._name(self._advance())
+        library: Optional[ast.Name] = None
+        name = first
+        if self._match(K.DOT):
+            library = first
+            name = self._name(self._advance())
+        opening: Final = self._expect(K.LEFT_BRACE, "`{`")
+        fields: Final[list[ast.FieldInitializer]] = []
+        base: Optional[ast.Expression] = None
+        while not self._at(K.RIGHT_BRACE):
+            if self._at(K.END_OF_INPUT):
+                self._fail(DiagnosticCode.UNCLOSED_DELIMITER, "unclosed `{`: add a matching `}`", opening.span)
+            if self._match(K.DOT_DOT):
+                base = self.parse_expression()
+                if not self._at(K.RIGHT_BRACE):
+                    self._fail(
+                        DiagnosticCode.UNEXPECTED_TOKEN,
+                        "expected `}` after `..` and the base record (it comes last), found "
+                        + _describe(self._current()),
+                        self._current().span,
+                    )
+                break
+            field = self._expect_name("a field name or `..` and a base record")
+            if self._match(K.COLON):
+                value = self.parse_expression()
+                shorthand = False
+            else:
+                value = ast.NameReference(name=field, span=field.span)
+                shorthand = True
+            fields.append(
+                ast.FieldInitializer(name=field, value=value, shorthand=shorthand, span=self._span_from(field.span))
+            )
+            if self._at(K.DOT_DOT):
+                # `Entry { a: 1 ..e }`: report the missing `,` and go on as if it were there.
+                self._error(
+                    DiagnosticCode.UNEXPECTED_TOKEN,
+                    "a `,` is needed before `..` and the base record: write `field: value, ..base`",
+                    self._current().span,
+                    ", ..",
+                )
+            elif not self._match(K.COMMA) and not self._at(K.RIGHT_BRACE):
+                self._fail(
+                    DiagnosticCode.UNEXPECTED_TOKEN,
+                    f"expected `,` or `}}` in the record literal, found {_describe(self._current())}",
+                    self._current().span,
+                )
+        self._advance()
+        return ast.RecordLiteral(
+            library=library, name=name, fields=tuple(fields), base=base, span=self._span_from(first.span)
+        )
+
+    def _parse_list_or_map(self) -> ast.ListLiteral | ast.MapLiteral:
+        """`[]`, `[a, b]`, `[:]`, `[k: v, …]`: a map is recognized by the `:` after its first expression."""
+        opening: Final = self._expect(K.LEFT_BRACKET, "`[`")
+        if self._match(K.RIGHT_BRACKET):
+            return ast.ListLiteral(elements=(), span=self._span_from(opening.span))
+        if self._at(K.COLON) and self._peek(1).kind is K.RIGHT_BRACKET:
+            self._advance()
+            self._advance()
+            return ast.MapLiteral(entries=(), span=self._span_from(opening.span))
+        first: Final = self.parse_expression()
+        if not self._at(K.COLON):
+            elements: Final = [first]
+            while self._continue_bracket_list(opening, "the list"):
+                elements.append(self.parse_expression())
+                if self._at(K.COLON):
+                    self._fail(
+                        DiagnosticCode.UNEXPECTED_TOKEN,
+                        "a list's elements have no `:`; in a map literal, every entry is `key: value`",
+                        self._current().span,
+                    )
+            return ast.ListLiteral(elements=tuple(elements), span=self._span_from(opening.span))
+        entries: Final = [self._finish_map_entry(first)]
+        while self._continue_bracket_list(opening, "the map"):
+            entries.append(self._finish_map_entry(self.parse_expression()))
+        return ast.MapLiteral(entries=tuple(entries), span=self._span_from(opening.span))
+
+    def _finish_map_entry(self, key: ast.Expression) -> ast.MapEntry:
+        if not self._at(K.COLON):
+            self._fail(
+                DiagnosticCode.UNEXPECTED_TOKEN,
+                "expected `:` and a value (in a map literal, every entry is `key: value`), found "
+                + _describe(self._current()),
+                self._current().span,
+            )
+        self._advance()
+        value: Final = self.parse_expression()
+        return ast.MapEntry(key=key, value=value, span=self._span_from(key.span))
+
+    def _continue_bracket_list(self, opening: Token, what: str) -> bool:
+        """After an element: `True` if another one follows, `False` after the closing `]` (consumed)."""
+        if self._match(K.COMMA) and not self._at(K.RIGHT_BRACKET):
+            return True
+        if self._match(K.RIGHT_BRACKET):
+            return False
+        if self._at(K.END_OF_INPUT):
+            self._fail(DiagnosticCode.UNCLOSED_DELIMITER, "unclosed `[`: add a matching `]`", opening.span)
+        self._fail(
+            DiagnosticCode.UNEXPECTED_TOKEN,
+            f"expected `,` or `]` in {what}, found {_describe(self._current())}",
+            self._current().span,
+        )
+
+    def _parse_lambda(self, *, allow_record_literal: bool) -> ast.Lambda:
+        """`|a, b| body`; the body extends as far as possible (`|x| x + 1`)."""
+        start: Final = self._expect(K.PIPE, "`|`").span
+        parameters: Final[list[ast.Name]] = []
+        if not self._at(K.PIPE):
+            parameters.append(self._expect_name("a lambda parameter"))
+            while self._match(K.COMMA):
+                parameters.append(self._expect_name("a lambda parameter"))
+        self._expect(K.PIPE, "`,` or `|` after the lambda's parameters")
+        body: Final = self.parse_expression(allow_record_literal=allow_record_literal)
+        return ast.Lambda(parameters=tuple(parameters), body=body, span=self._span_from(start))
+
+    def _parse_cast(self) -> ast.Cast:
+        """`as<T>(x)` or `parse<T>(x)`."""
+        keyword: Final = self._advance()
+        self._advance()  # `<`
+        type_: Final = self._parse_type()
+        self._expect_closing_angle()
+        self._expect(K.LEFT_PARENTHESIS, f"`(` and the value to {'parse' if keyword.lexeme == 'parse' else 'convert'}")
+        argument: Final = self.parse_expression()
+        self._expect(K.RIGHT_PARENTHESIS, f"`)`: `{keyword.lexeme}<…>(…)` takes one value")
+        return ast.Cast(
+            kind=_CAST_KINDS[keyword.lexeme], type=type_, argument=argument, span=self._span_from(keyword.span)
+        )
+
     def _parse_block_like(self) -> ast.BlockLikeExpression:
         if self._at(K.IF):
             return self._parse_if()
+        if self._at(K.MATCH):
+            return self._parse_match()
         return self._parse_block()
 
     def _parse_if(self) -> ast.IfExpression:
         start: Final = self._expect(K.IF, "`if`").span
-        condition: Final = self.parse_expression(allow_record_literal=False)
+        condition: ast.Expression | ast.LetCondition
+        if self._at(K.LET):
+            let = self._advance()
+            pattern = self._parse_pattern()
+            self._expect(K.EQUALS, "`=` and the value to match (`if let pattern = value { … }`)")
+            value = self.parse_expression(allow_record_literal=False)
+            condition = ast.LetCondition(pattern=pattern, value=value, span=self._span_from(let.span))
+        else:
+            condition = self.parse_expression(allow_record_literal=False)
         then_block: Final = self._parse_block()
         else_branch: Optional[ast.Block | ast.IfExpression] = None
         if self._match(K.ELSE):
@@ -726,6 +1107,73 @@ class _Parser:
         return ast.IfExpression(
             condition=condition, then_block=then_block, else_branch=else_branch, span=self._span_from(start)
         )
+
+    def _parse_match(self) -> ast.MatchExpression:
+        start: Final = self._expect(K.MATCH, "`match`").span
+        scrutinee: Final = self.parse_expression(allow_record_literal=False)
+        opening: Final = self._expect(K.LEFT_BRACE, "`{` and the match arms")
+        arms: Final[list[ast.MatchArm]] = []
+        broken_arm = False
+        while not self._at(K.RIGHT_BRACE):
+            if self._at(K.END_OF_INPUT) or self._current().kind in _DECLARATION_KEYWORDS:
+                self._error(DiagnosticCode.UNCLOSED_DELIMITER, "unclosed `{`: add a matching `}`", opening.span)
+                return ast.MatchExpression(scrutinee=scrutinee, arms=tuple(arms), span=self._span_from(start))
+            arm_start = self._index
+            try:
+                arms.append(self._parse_arm())
+            except _Recover:
+                self._synchronize_arm(arm_start)
+                broken_arm = True
+        closing: Final = self._advance()
+        if not arms and not broken_arm:
+            self._error(
+                DiagnosticCode.EMPTY_MATCH,
+                "a `match` needs at least one arm: `pattern => value,`",
+                self._span(opening.span, closing.span),
+            )
+        return ast.MatchExpression(scrutinee=scrutinee, arms=tuple(arms), span=self._span_from(start))
+
+    def _parse_arm(self) -> ast.MatchArm:
+        """`pattern => ( block_like [","] | expression "," )`; the last arm's `,` is optional."""
+        start: Final = self._current().span
+        pattern: Final = self._parse_pattern()
+        if self._at(K.IF):
+            self._fail(
+                DiagnosticCode.MATCH_GUARD,
+                "match arms have no guards (`pattern if condition`): test the condition inside the arm",
+                self._current().span,
+            )
+        self._expect(K.FAT_ARROW, "`=>` after the pattern")
+        body, comma_optional = self._parse_arm_body()
+        if not self._match(K.COMMA) and not self._at(K.RIGHT_BRACE) and not comma_optional:
+            # Go on as if the `,` were there: the next arm reports anything else.
+            self._error(
+                DiagnosticCode.UNEXPECTED_TOKEN,
+                f"expected `,` after the match arm, found {_describe(self._current())}",
+                self._current().span,
+            )
+        return ast.MatchArm(pattern=pattern, body=body, span=self._span_from(start))
+
+    def _parse_arm_body(self) -> tuple[ast.Expression, bool]:
+        """An arm's body, and whether the `,` after it may be left out.
+
+        Like in Rust, a block-like body (a block, `if … else …`, `match`) ends the arm, so its `,` is optional. If a
+        postfix or binary operator follows it (`if c { a } else { b }.length(),`), it's the start of a longer
+        expression, which needs the `,`. A `-` there starts the next arm's pattern (`-1 => …`), not a subtraction.
+        """
+        if not (self._at(K.LEFT_BRACE) or self._at(K.IF) or self._at(K.MATCH)):
+            return self.parse_expression(), False
+        start: Final = self._current().span
+        body: Final = self._parse_block_like()
+        token: Final = self._current()
+        continues: Final = token.kind in _POSTFIX_STARTS or (
+            token.kind in _BINARY_OPERATORS and token.kind is not K.MINUS
+        )
+        if continues:
+            expression = self._continue_binary(self._continue_postfix(body, start), start, 0, allow_record_literal=True)
+            return expression, False
+        # An `if` without a final `else` isn't a value, so it isn't a block-like arm body.
+        return body, not (isinstance(body, ast.IfExpression) and not _has_final_else(body))
 
     def _parse_string(self) -> ast.StringLiteral:
         start: Final = self._expect(K.STRING_START, "a string").span
@@ -789,47 +1237,57 @@ class _Parser:
     def _synchronize_statement(self, start: int) -> None:
         """Skip the rest of a broken statement: up to and including the next `;`, or up to the `}` that closes the
         enclosing block, a keyword that starts a statement, or a top-level declaration keyword."""
-        if self._index == start:
-            self._advance()
-        depth = 0
-        while True:
-            token = self._current()
-            if token.kind is K.END_OF_INPUT:
-                return
-            if depth == 0:
-                if token.kind is K.SEMICOLON:
-                    self._advance()
-                    return
-                if token.kind is K.RIGHT_BRACE or token.kind in _STATEMENT_KEYWORDS:
-                    return
-                if token.kind in _DECLARATION_KEYWORDS:
-                    return
-            if token.kind in _OPENING:
-                depth += 1
-            elif token.kind in _CLOSING and depth > 0:
-                depth -= 1
-            self._advance()
+        self._skip_to(
+            start,
+            consume=K.SEMICOLON,
+            stop=lambda token: (
+                token.kind is K.RIGHT_BRACE or token.kind in _STATEMENT_KEYWORDS or token.kind in _DECLARATION_KEYWORDS
+            ),
+        )
+
+    def _synchronize_arm(self, start: int) -> None:
+        """Skip the rest of a broken match arm: up to and including the next `,`, or up to the `}` that closes the
+        `match`."""
+        self._skip_to(
+            start,
+            consume=K.COMMA,
+            stop=lambda token: token.kind is K.RIGHT_BRACE or token.kind in _DECLARATION_KEYWORDS,
+        )
 
     def _synchronize_top_level(self, start: int) -> None:
         """Skip the rest of a broken top-level item: up to the next declaration at the outermost level, or up to and
         including a `;` there."""
+        self._skip_to(
+            start,
+            consume=K.SEMICOLON,
+            stop=lambda token: token.kind in _DECLARATION_KEYWORDS or self._at_declaration_start(),
+        )
+
+    def _skip_to(self, start: int, *, consume: TokenKind, stop: Callable[[Token], bool]) -> None:
+        """Skip tokens up to and including `consume`, or up to a token for which `stop` holds, outside of brackets.
+
+        Brackets and braces that the broken construct (from token `start` on) opened are skipped up to their closing
+        ones first. A closing token that doesn't match the innermost open one (e.g. the `}` in `go(1, 2 }`) ends all
+        of them: it belongs to something outside.
+        """
         if self._index == start:
             self._advance()
-        depth = 0
+        open_: Final[list[TokenKind]] = []
+        for token in self._tokens[start : self._index]:
+            _track_delimiter(open_, token.kind)
         while True:
             token = self._current()
             if token.kind is K.END_OF_INPUT:
                 return
-            if depth == 0:
-                if token.kind is K.SEMICOLON:
+            if token.kind in _CLOSING and open_ and _CLOSING_OF[open_[-1]] is not token.kind:
+                open_.clear()
+            if not open_:
+                if token.kind is consume:
                     self._advance()
                     return
-                if token.kind in _DECLARATION_KEYWORDS or self._at_declaration_start():
+                if stop(token):
                     return
-            if token.kind in _OPENING:
-                depth += 1
-            elif token.kind in _CLOSING and depth > 0:
-                depth -= 1
+            _track_delimiter(open_, token.kind)
             self._advance()
 
     def _report_stray_semicolon(self, token: Token) -> None:
@@ -969,6 +1427,48 @@ def _starts_statement(token: Token) -> bool:
         K.LEFT_BRACKET,
         K.PIPE,
     }
+
+
+_CLOSING_OF: Final[Mapping[TokenKind, TokenKind]] = {
+    K.LEFT_BRACE: K.RIGHT_BRACE,
+    K.LEFT_PARENTHESIS: K.RIGHT_PARENTHESIS,
+    K.LEFT_BRACKET: K.RIGHT_BRACKET,
+    K.INTERPOLATION_START: K.INTERPOLATION_END,
+}
+
+
+def _track_delimiter(open_: list[TokenKind], kind: TokenKind) -> None:
+    """Update the stack of open brackets and braces for a token of `kind`."""
+    if kind in _OPENING:
+        open_.append(kind)
+    elif kind in _CLOSING and open_:
+        if _CLOSING_OF[open_[-1]] is kind:
+            open_.pop()
+        else:
+            open_.clear()
+
+
+_POSTFIX_STARTS: Final = frozenset({K.LEFT_PARENTHESIS, K.DOT, K.QUESTION_DOT, K.LEFT_BRACKET, K.COLON_COLON})
+
+
+def _has_final_else(expression: ast.IfExpression) -> bool:
+    """Whether an `if`/`else if` chain ends with a plain `else` block."""
+    branch: Final = expression.else_branch
+    if branch is None:
+        return False
+    return isinstance(branch, ast.Block) or _has_final_else(branch)
+
+
+def _bindings(pattern: ast.Pattern) -> list[ast.BindingPattern]:
+    """The bindings in `pattern`, except inside nested alternatives (which report their own) and bare UpperCamelCase
+    names (reported as unqualified variants)."""
+    match pattern:
+        case ast.BindingPattern(name=name):
+            return [] if name.text[0].isupper() else [pattern]
+        case ast.VariantPattern(arguments=arguments) if arguments is not None:
+            return [binding for argument in arguments for binding in _bindings(argument)]
+        case _:
+            return []
 
 
 def _to_place(expression: ast.Expression) -> Optional[ast.Place]:
