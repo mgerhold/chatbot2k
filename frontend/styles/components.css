@@ -779,7 +779,9 @@
         color: var(--cb-fg-secondary);
     }
 
-    /* Toasts float over the content and never move it: above the bottom nav on mobile, top-right on desktop. */
+    /* Toasts float over the content and never move it: above the bottom nav on mobile, centered below the app bar on
+       desktop (#312). There they stay clear of the Save and Cancel buttons at the bottom of an editor sheet; while a
+       sheet is open, frontend/components/toast.js moves them into it, above its backdrop. */
     .toast-region {
         position: fixed;
         z-index: 90;
@@ -799,11 +801,12 @@
     @media (min-width: 64rem) {
         .toast-region,
         .has-bottom-nav .toast-region {
-            left: auto;
-            right: 24px;
+            left: 0;
+            right: 0;
             top: calc(var(--cb-app-bar-height) + 16px);
             bottom: auto;
-            width: 380px;
+            width: min(480px, calc(100vw - 48px));
+            margin-inline: auto;
             flex-direction: column;
         }
     }
@@ -835,8 +838,19 @@
         --tone: var(--cb-warning);
     }
 
+    /* Errors stand out more than the other toasts (and stay until dismissed, see toast.js). */
     .toast-error {
         --tone: var(--cb-danger);
+        border-width: 2px;
+        background: var(--cb-danger-surface);
+    }
+
+    .toast-error .toast-title {
+        font-weight: 600;
+    }
+
+    .toast-error .toast-message {
+        color: var(--cb-fg);
     }
 
     .toast > .icon {
@@ -1121,7 +1135,7 @@
             grid-template-rows: minmax(0, 1fr);
         }
 
-        /* The toasts go to the bottom: at the top they would cover the editor's Save button. */
+        /* The toasts go to the bottom (still centered): at the top they would cover the editor's Save button. */
         body:has(.script-page) .toast-region {
             top: auto;
             bottom: 24px;

@@ -17,13 +17,55 @@ const ICONS = {
     error: "alert",
 };
 
-// Errors stay longer, because the user has to read what went wrong.
+// How long a toast stays. Errors stay until dismissed (#312), because the user has to read what went wrong.
 const DURATIONS_MS = {
     success: 5000,
     info: 5000,
     warning: 8000,
-    error: 10000,
+    error: null,
 };
+
+// A modal dialog (editor sheet) makes the rest of the page inert and covers it with its backdrop. On desktop, the
+// toasts go into a region inside the topmost open dialog instead, so they can be seen and dismissed (#312). On phones,
+// that region would cover the sheet's buttons at the bottom, so the toasts stay where they are.
+const DESKTOP_QUERY = "(min-width: 64rem)";
+
+function topmostModalDialog() {
+    // A nested dialog (e.g. a delete confirmation inside an editor) comes after its parent in document order.
+    const dialogs = [...document.querySelectorAll("dialog[open]")].filter((dialog) => dialog.matches(":modal"));
+    return dialogs.at(-1) ?? null;
+}
+
+function currentRegion() {
+    const pageRegion = document.getElementById("toast-region");
+    const dialog = window.matchMedia(DESKTOP_QUERY).matches ? topmostModalDialog() : null;
+    if (!pageRegion || !dialog) {
+        return pageRegion;
+    }
+    let region = dialog.querySelector(":scope > .toast-region");
+    if (!region) {
+        region = document.createElement("div");
+        region.className = "toast-region";
+        region.setAttribute("aria-live", "polite");
+        region.setAttribute("aria-relevant", "additions");
+        dialog.append(region);
+    }
+    return region;
+}
+
+/** Moves the open toasts to where new toasts go: into the topmost open dialog, or back into the page when it closes
+ * (e.g. an error that stays until dismissed). */
+export function placeToasts() {
+    const target = currentRegion();
+    if (!target) {
+        return;
+    }
+    for (const region of document.querySelectorAll(".toast-region")) {
+        if (region !== target) {
+            target.append(...region.querySelectorAll(":scope > .toast:not([data-leaving])"));
+        }
+    }
+}
 
 function icon(name) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -53,7 +95,7 @@ function dismiss(toast, reason = "dismissed") {
  *   closes, with "action" if the action button closed it.
  */
 export function showToast({ kind = "info", title, message, action, onClose } = {}) {
-    const region = document.getElementById("toast-region");
+    const region = currentRegion();
     if (!region) {
         return;
     }
@@ -104,6 +146,9 @@ export function showToast({ kind = "info", title, message, action, onClose } = {
     }
     region.append(toast);
 
+    if (DURATIONS_MS[kind] === null) {
+        return toast;
+    }
     // Pause the timer while the user hovers or focuses the toast, so it doesn't vanish while being read.
     let timer = null;
     const start = () => {

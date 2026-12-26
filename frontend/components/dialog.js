@@ -6,11 +6,14 @@
 // - Focus returns to the element that opened the dialog (native behaviour of showModal()/close()).
 // - A dialog with unsaved changes in a `form[data-unsaved-warning]` (e.g. a clip's edit sheet, #475) asks before it
 //   closes with its close button, Esc or the backdrop (frontend/components/unsaved-changes.js); `closeDialogs` doesn't.
+import { placeToasts } from "./toast.js";
 import { confirmDiscard, hasUnsavedChanges } from "./unsaved-changes.js";
 
 function openDialog(dialog) {
     if (!dialog.open) {
         dialog.showModal();
+        // Open toasts (e.g. an error that stays until dismissed) go above the dialog's backdrop.
+        placeToasts();
     }
     const opener = document.querySelector(`[data-dialog-open="${CSS.escape(dialog.id)}"][aria-expanded]`);
     opener?.setAttribute("aria-expanded", "true");
@@ -103,6 +106,8 @@ export function initDialogs() {
         (event) => {
             if (event.target instanceof HTMLDialogElement) {
                 onDialogClosed(event.target);
+                // Toasts still open inside the closed dialog go back into the page (or the next open dialog).
+                placeToasts();
             }
         },
         true,

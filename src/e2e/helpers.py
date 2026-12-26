@@ -188,8 +188,8 @@ def expect_htmx_settled(page: Page) -> None:
 
 
 def dismiss_toasts(page: Page) -> None:
-    """Closes the toasts, which can lie on top of the page's buttons (at the top right on desktop, at the bottom on
-    phones) until they time out."""
+    """Closes the toasts, which can lie on top of the page's buttons (centered at the top on desktop, at the bottom on
+    phones) until they time out (errors stay until dismissed)."""
     region: Final = page.locator("#toast-region")
     for button in region.get_by_role("button", name="Dismiss").all():
         button.click()
