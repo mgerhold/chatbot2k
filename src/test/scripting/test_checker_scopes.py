@@ -4,23 +4,11 @@ Only declarations and statements that the parser of PR 2 understands are used he
 `match` or other expression forms are covered by the expression checker's tests (PR 7).
 """
 
-import re
-from dataclasses import dataclass
-
-from chatbot2k.scripting import ast
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.declarations import LibraryInterface
-from chatbot2k.scripting.checker.scopes import BodyResolver
-from chatbot2k.scripting.checker.scopes import Symbol
 from chatbot2k.scripting.checker.scopes import SymbolKind
-from chatbot2k.scripting.checker.scopes import builtin_scope
-from chatbot2k.scripting.checker.types import INT
 from chatbot2k.scripting.checker.types import RecordType
-from chatbot2k.scripting.checker.types import Type
-from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
-from chatbot2k.scripting.source import Source
-from chatbot2k.scripting.source import Span
 from test.scripting.checker_helpers import checked_with
 from test.scripting.checker_helpers import clean
 from test.scripting.checker_helpers import diagnostics
@@ -285,45 +273,123 @@ def test_namespace_references_resolve() -> None:
     assert [symbol.kind for symbol in references(result, "chat")] == [SymbolKind.NAMESPACE]
 
 
-# Expression forms without a case of their own (added by later parser stages) are walked generically.
+# Expression forms that bind names (§4.14): `match` arms, `if let`, lambdas.
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class _FutureForm:
-    """Stands in for an expression form the resolver doesn't know: sub-expressions, a type and a name."""
-
-    operands: tuple[ast.Expression, ...]
-    target: ast.TypeExpression
-    label: ast.Name
-    span: Span
-
-
-def test_unknown_expression_forms_are_walked() -> None:
-    source = Source("count cuont Int Strng")
-    span = source.span
-    count, cuont, int_, strng = (ast.Name(text=text, span=span(i, i + len(text))) for i, text in _words(source.text))
-    top = builtin_scope(()).child()
-    top.declare(Symbol(SymbolKind.STORE, "count", declaration=count))
-    found: list[Diagnostic] = []
-    resolved: dict[ast.Name, Symbol] = {}
-    annotations: dict[ast.TypeExpression, Type] = {}
-    resolver = BodyResolver(
-        resolve_type=lambda t, _: INT if isinstance(t, ast.NamedType) and t.name.text == "Int" else None,
-        references=resolved,
-        annotations=annotations,
-        diagnostics=found,
+def test_match_arm_bindings_are_visible_in_their_arm_only() -> None:
+    result = checked_with(
+        DiagnosticCode.UNKNOWN_NAME,
+        """\
+enum Mood { Happy, Sad(reason: String) }
+function f(m: Mood, reason: Int) {
+    let line = match m {
+        Mood::Sad(reason) => reason,
+        Mood::Happy => as<String>(reason),
+    };
+    log(why);
+}
+""",
     )
-    form = _FutureForm(
-        operands=(ast.NameReference(name=count, span=count.span), ast.NameReference(name=cuont, span=cuont.span)),
-        target=ast.NamedType(library=None, name=int_, arguments=(), span=int_.span),
-        label=strng,
-        span=span(0, len(source)),
+    assert result.diagnostics[0].line == 7
+    assert [symbol.kind for symbol in references(result, "reason")] == [
+        SymbolKind.VARIABLE,  # The arm's binding shadows the parameter...
+        SymbolKind.PARAMETER,  # ...only in its own arm.
+    ]
+
+
+def test_match_arm_with_a_block_body() -> None:
+    result = clean(
+        """\
+function f(o: Int?) {
+    match o {
+        Option::Some(n) => {
+            let doubled = n * 2;
+            log("{doubled}");
+        }
+        Option::None => {}
+    }
+}
+"""
     )
-    resolver.expression(form, top)  # pyright: ignore[reportArgumentType]
-    assert [symbol.kind for symbol in resolved.values()] == [SymbolKind.STORE]
-    assert [d.code for d in found] == [DiagnosticCode.UNKNOWN_NAME]
-    assert list(annotations.values()) == [INT]
+    assert [symbol.kind for symbol in references(result, "n")] == [SymbolKind.VARIABLE]
 
 
-def _words(text: str) -> list[tuple[int, str]]:
-    return [(match.start(), match.group()) for match in re.finditer(r"\S+", text)]
+def test_if_let_bindings_are_visible_in_the_then_block_only() -> None:
+    found = diagnostics(
+        """\
+enum Outcome { Finished, Failed(error: String) }
+function f(result: Outcome) {
+    if let Outcome::Failed(error) = result {
+        log(error);
+    } else {
+        log(error);
+    }
+    log(error);
+}
+"""
+    )
+    assert [(d.code, d.line) for d in found] == [(DiagnosticCode.UNKNOWN_NAME, 6), (DiagnosticCode.UNKNOWN_NAME, 8)]
+
+
+def test_if_let_value_sees_the_outer_name() -> None:
+    result = clean('function f(o: Int?) {\n    if let Option::Some(o) = o {\n        log("{o}");\n    }\n}')
+    assert [symbol.kind for symbol in references(result, "o")] == [SymbolKind.PARAMETER, SymbolKind.VARIABLE]
+
+
+def test_lambda_parameters() -> None:
+    result = checked_with(
+        DiagnosticCode.UNKNOWN_NAME,
+        'function f(xs: List<Int>, x: String) {\n    let ys = xs.map(|x| x * 2);\n    log(x);\n    log("{y}");\n}',
+    )
+    assert [symbol.kind for symbol in references(result, "x")] == [SymbolKind.PARAMETER, SymbolKind.PARAMETER]
+    (lambda_parameter, function_parameter) = references(result, "x")
+    assert lambda_parameter is not function_parameter
+    assert lambda_parameter.declaration is not None
+    assert lambda_parameter.declaration.span.start.line == 2
+
+
+def test_lambda_parameter_names_are_checked() -> None:
+    found = diagnostics(
+        "function f(xs: List<Int>) {\n    let a = xs.map(|chat| 1);\n    let b = xs.map(|myX, myX| 1);\n}"
+    )
+    assert [d.code for d in found] == [
+        DiagnosticCode.RESERVED_NAME,
+        DiagnosticCode.INVALID_NAME,
+        DiagnosticCode.INVALID_NAME,
+    ]
+    diagnostic = single_diagnostic("function f(m: Map<String, Int>) { let a = m.filter(|k, k| true); }")
+    assert (diagnostic.code, diagnostic.message) == (
+        DiagnosticCode.DUPLICATE_BINDING,
+        "`k` is bound twice in the same parameter list (first on line 1)",
+    )
+
+
+def test_duplicate_bindings_in_a_match_arm() -> None:
+    diagnostic = single_diagnostic(
+        "enum P { Two(a: Int, b: Int) }\nfunction f(p: P) {\n    match p {\n        P::Two(x, x) => {}\n    }\n}"
+    )
+    assert (diagnostic.code, diagnostic.line) == (DiagnosticCode.DUPLICATE_BINDING, 4)
+
+
+def test_other_expression_forms_are_resolved() -> None:
+    found = diagnostics(
+        """\
+record Entry { user: String, amount: Int }
+function f(user: String, e: Entry, s: String) {
+    let a = Entry { user, amount: amuont };
+    let b = Entry { amount: 1, ..ee };
+    let c = [usr, -1];
+    let d = [user: nott];
+    let n = parse<Integer>(s) ?? 0;
+    let m = not flag and Mood::Happy == Mood::Happy;
+}
+"""
+    )
+    assert [(d.code, d.message.split("`")[1]) for d in found] == [
+        (DiagnosticCode.UNKNOWN_NAME, "amuont"),
+        (DiagnosticCode.UNKNOWN_NAME, "ee"),
+        (DiagnosticCode.UNKNOWN_NAME, "usr"),
+        (DiagnosticCode.UNKNOWN_NAME, "nott"),
+        (DiagnosticCode.UNKNOWN_TYPE, "Integer"),
+        (DiagnosticCode.UNKNOWN_NAME, "flag"),
+    ]

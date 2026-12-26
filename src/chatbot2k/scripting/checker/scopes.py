@@ -1,8 +1,8 @@
 """Symbols, scopes and name resolution in function bodies and initializers (spec §4.14).
 
 Values live in nested scopes: the built-in scope (namespaces and free built-in functions), the script's top-level scope
-(functions, constants, stores, signals, import aliases; any order), and one scope per parameter list, block and loop
-iteration. Shadowing reaches everything except namespaces, whose names can't be declared at all: a local may hide a
+(functions, constants, stores, signals, import aliases; any order), and one scope per parameter list (also of a
+lambda), block, loop iteration, `match` arm and `if let` (its bindings are visible in the `then` block only). Shadowing reaches everything except namespaces, whose names can't be declared at all: a local may hide a
 top-level name, also in the same block; the new name is visible from the next statement on.
 
 `BodyResolver` walks function bodies and initializers, declares locals and records which symbol each name refers to.
@@ -10,7 +10,6 @@ Types aren't checked here (that's the expression and statement checker's job); a
 `resolve_type` callback, so a local that shadows an import alias also hides `alias.Type`.
 """
 
-import dataclasses
 import difflib
 from collections.abc import Callable
 from collections.abc import Iterable
@@ -30,7 +29,6 @@ from chatbot2k.scripting.checker.names import check_not_namespace
 from chatbot2k.scripting.checker.types import Type
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
-from chatbot2k.scripting.source import Span
 
 
 @final
@@ -138,9 +136,6 @@ def closest(name: str, candidates: Iterable[str]) -> Optional[str]:
 
 type TypeResolver = Callable[[ast.TypeExpression, Scope], Optional[Type]]
 
-_PATTERNS: Final = (ast.WildcardPattern, ast.BindingPattern, ast.VariantPattern)
-_TYPE_EXPRESSIONS: Final = (ast.NamedType, ast.OptionalType)
-
 
 @final
 class BodyResolver:
@@ -197,9 +192,7 @@ class BodyResolver:
                 self.expression(value, scope)  # The initializer still sees the shadowed name.
                 if type_ is not None:
                     self._type(type_, scope)
-                bindings: Final[list[tuple[ast.Name, bool]]] = []
-                _collect_bindings(target, bindings, mutable=mutable)
-                self._declare_bindings(bindings, scope, SymbolKind.VARIABLE, "variable", "pattern")
+                self._bind_pattern(target, scope, mutable=mutable)
             case ast.AssignStatement(place=place, value=value):
                 if place.library is not None:
                     self._reference(place.library, scope)
@@ -270,44 +263,71 @@ class BodyResolver:
             case ast.Block():
                 self._block_contents(expression, scope.child())
             case ast.IfExpression(condition=condition, then_block=then_block, else_branch=else_branch):
-                self.expression(condition, scope)
-                self._block_contents(then_block, scope.child())
+                then_scope = scope.child()
+                if isinstance(condition, ast.LetCondition):
+                    # `if let p = v { … }`: the bindings are visible in the `then` block only.
+                    self.expression(condition.value, scope)
+                    self._bind_pattern(condition.pattern, then_scope, mutable=False)
+                else:
+                    self.expression(condition, scope)
+                self._block_contents(then_block, then_scope.child())
                 if else_branch is not None:
                     self.expression(else_branch, scope)
+            case ast.MatchExpression(scrutinee=scrutinee, arms=arms):
+                self.expression(scrutinee, scope)
+                for arm in arms:
+                    arm_scope = scope.child()  # The arm's bindings are visible in its body only.
+                    self._bind_pattern(arm.pattern, arm_scope, mutable=False)
+                    self.expression(arm.body, arm_scope)
+            case ast.Lambda(parameters=parameters, body=body):
+                lambda_scope = scope.child()
+                self._declare_bindings(
+                    [(parameter, False) for parameter in parameters],
+                    lambda_scope,
+                    SymbolKind.PARAMETER,
+                    "parameter",
+                    "parameter list",
+                )
+                self.expression(body, lambda_scope)
+            case ast.UnaryExpression(operand=operand):
+                self.expression(operand, scope)
+            case ast.BinaryExpression(left=left, right=right):
+                self.expression(left, scope)
+                self.expression(right, scope)
+            case ast.ListLiteral(elements=elements):
+                for element in elements:
+                    self.expression(element, scope)
+            case ast.MapLiteral(entries=entries):
+                for entry in entries:
+                    self.expression(entry.key, scope)
+                    self.expression(entry.value, scope)
+            case ast.RecordLiteral(fields=fields, base=base):
+                # The record's type name and its field names need types: checked with expressions (PR 7).
+                for initializer in fields:
+                    self.expression(initializer.value, scope)
+                if base is not None:
+                    self.expression(base, scope)
+            case ast.Cast(type=type_, argument=argument):
+                self._type(type_, scope)
+                self.expression(argument, scope)
             case ast.StringLiteral(parts=parts):
                 for part in parts:
                     if isinstance(part, ast.Interpolation):
                         self.expression(part.expression, scope)
-            case ast.IntLiteral() | ast.FloatLiteral() | ast.DurationLiteral() | ast.BoolLiteral() | ast.NoneLiteral():
+            case (
+                ast.VariantReference()  # Type and variant names: checked with expressions (PR 7).
+                | ast.IntLiteral()
+                | ast.FloatLiteral()
+                | ast.DurationLiteral()
+                | ast.BoolLiteral()
+                | ast.NoneLiteral()
+            ):
                 pass
-            case _:  # Forms added by later parser stages.
-                self._children(expression, scope)
 
-    def _children(self, node: object, scope: Scope) -> None:
-        """Resolves the sub-expressions and types of an expression form without a case of its own.
-
-        Forms that bind names (`match` arms, `if let`, lambdas) need their own case, so their bindings are declared.
-        """
-        if not dataclasses.is_dataclass(node):
-            return
-        for field in dataclasses.fields(node):
-            self._child(getattr(node, field.name), scope)
-
-    def _child(self, value: object, scope: Scope) -> None:
-        if isinstance(value, Span):
-            return
-        if isinstance(value, tuple):
-            items: tuple[object, ...] = value  # pyright: ignore[reportUnknownVariableType]
-            for item in items:
-                self._child(item, scope)
-        elif isinstance(value, _TYPE_EXPRESSIONS):
-            self._type(value, scope)
-        elif isinstance(value, ast.Block):
-            self._block_contents(value, scope.child())
-        elif isinstance(value, (ast.Name, *_PATTERNS)):
-            pass  # Pattern bindings are declared by the form that owns them.
-        elif dataclasses.is_dataclass(value) and not isinstance(value, type) and hasattr(value, "span"):
-            self.expression(value, scope)  # pyright: ignore[reportArgumentType]
+    def _bind_pattern(self, pattern: ast.Pattern, scope: Scope, *, mutable: bool) -> None:
+        bindings: Final[list[tuple[ast.Name, bool]]] = []
+        _collect_bindings(pattern, bindings, mutable=mutable)
+        self._declare_bindings(bindings, scope, SymbolKind.VARIABLE, "variable", "pattern")
 
     def _reference(self, name: ast.Name, scope: Scope) -> None:
         if name.text == WILDCARD:
@@ -340,5 +360,13 @@ def _collect_bindings(pattern: ast.Pattern, into: list[tuple[ast.Name, bool]], *
         case ast.VariantPattern(arguments=arguments):
             for argument in arguments or ():
                 _collect_bindings(argument, into, mutable=mutable)
-        case ast.WildcardPattern():
+        case (
+            # Alternatives bind no names (the parser reports bindings in them).
+            ast.AlternativePattern()
+            | ast.WildcardPattern()
+            | ast.IntPattern()
+            | ast.StringPattern()
+            | ast.BoolPattern()
+            | ast.RangePattern()
+        ):
             pass

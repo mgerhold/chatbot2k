@@ -92,9 +92,9 @@ def test_conversions(text: str, kind: NameKind, expected: str | None) -> None:
         ("function f() { let myCount = 1; }", "variable names are snake_case: write `my_count`", "my_count"),
         ("function f() { for Item in g() {} }\nfunction g() {}", "variable names are snake_case: write `item`", "item"),
         (
-            "function f(m: Mood) { let Mood::Sad(Why) = m; }\nenum Mood { Sad(why: String) }",
-            "variable names are snake_case: write `why`",
-            "why",
+            "function f(m: Mood) { let Mood::Sad(myWhy) = m; }\nenum Mood { Sad(why: String) }",
+            "variable names are snake_case: write `my_why`",
+            "my_why",
         ),
         ("import eventHistory;", "library names are snake_case: write `event_history`", "event_history"),
         ("import timers as T;", "import alias names are snake_case: write `t`", "t"),
