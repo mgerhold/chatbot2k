@@ -401,7 +401,7 @@ def test_int_literals(lexeme: str, value: int) -> None:
 
 @pytest.mark.parametrize(
     ("lexeme", "value"),
-    [("3.14", 3.14), ("0.5", 0.5), ("1.0e-3", 1.0e-3), ("2.5E6", 2.5e6), ("1.0e+2", 100.0), ("10.25", 10.25)],
+    [("3.14", 3.14), ("0.5", 0.5), ("1_000.25", 1000.25), ("10.25", 10.25), ("1.000_5", 1.0005), ("0.0", 0.0)],
 )
 def test_float_literals(lexeme: str, value: float) -> None:
     tokens: Final = _tokens(lexeme)
@@ -426,6 +426,22 @@ def test_range_after_an_int_is_not_a_float() -> None:
         (K.DOT_DOT, ".."),
         (K.IDENTIFIER, "x"),
     ]
+
+
+@pytest.mark.parametrize("source", ["1.max(2)", "1.abs()", "42._x", "1.e5"])
+def test_dot_and_a_letter_after_an_int_is_a_method_call(source: str) -> None:
+    tokens: Final = _tokens(source)
+    assert [token.kind for token in tokens[:3]] == [K.INT, K.DOT, K.IDENTIFIER]
+    assert tokens[0].value == int(source.split(".")[0])
+
+
+@pytest.mark.parametrize("source", ["1.", "1. ", "1.;", "1.)", "1.+2"])
+def test_dot_and_anything_else_after_an_int_is_an_error(source: str) -> None:
+    diagnostic: Final = tokenize(source).diagnostics[0]
+    assert diagnostic.code is DiagnosticCode.INVALID_NUMBER
+    assert diagnostic.message == "`1.` needs digits after the `.`: write `1.0`"
+    assert diagnostic.suggestion == "1.0"
+    assert (diagnostic.column, diagnostic.end) == (1, Position(1, 3))
 
 
 def test_float_without_digits_after_the_dot_is_an_error() -> None:
@@ -478,11 +494,14 @@ def test_misplaced_separators_are_errors(source: str) -> None:
     assert diagnostic.suggestion == source.replace("_", "")
 
 
-@pytest.mark.parametrize("source", ["1_000.5", "1.000_5", "1.0e1_0"])
-def test_separators_in_floats_are_errors(source: str) -> None:
+@pytest.mark.parametrize(
+    ("source", "suggestion"), [("1__000.5", "1000.5"), ("1_.5", "1.5"), ("1.5_", "1.5"), ("1.5__5", "1.55")]
+)
+def test_misplaced_separators_in_floats_are_errors(source: str, suggestion: str) -> None:
     diagnostic: Final = _single_diagnostic(source)
     assert diagnostic.code is DiagnosticCode.INVALID_NUMBER
-    assert diagnostic.message == "`_` separators are only allowed in Int literals"
+    assert diagnostic.message == "`_` may only separate digits: one `_` between two digits"
+    assert diagnostic.suggestion == suggestion
 
 
 @pytest.mark.parametrize("source", ["0x1F", "0b101", "0o17"])
@@ -492,11 +511,31 @@ def test_no_hex_binary_or_octal(source: str) -> None:
     assert diagnostic.message == "there are no hexadecimal, binary or octal literals: write a decimal number"
 
 
-def test_exponent_needs_a_fraction() -> None:
-    diagnostic: Final = _single_diagnostic("1e3")
+@pytest.mark.parametrize(
+    ("source", "kind", "plain"),
+    [
+        ("1.0e-3", K.FLOAT, "0.001"),
+        ("2.5E6", K.FLOAT, "2500000.0"),
+        ("1.0e+2", K.FLOAT, "100.0"),
+        ("1e3", K.INT, "1000"),
+        ("1e-3", K.FLOAT, "0.001"),
+    ],
+)
+def test_there_is_no_exponent_notation(source: str, kind: TokenKind, plain: str) -> None:
+    result: Final = tokenize(source)
+    assert len(result.diagnostics) == 1
+    diagnostic: Final = result.diagnostics[0]
     assert diagnostic.code is DiagnosticCode.INVALID_NUMBER
-    assert diagnostic.message == "a number with an exponent needs a `.`: write `1.0e3`"
-    assert diagnostic.suggestion == "1.0e3"
+    assert diagnostic.message == f"there is no exponent notation: write `{plain}`"
+    assert diagnostic.suggestion == plain
+    assert (diagnostic.column, diagnostic.end) == (1, Position(1, len(source) + 1))
+    assert [token.kind for token in result.tokens] == [kind, K.END_OF_INPUT]
+
+
+def test_exponent_followed_by_letters_has_no_suggestion() -> None:
+    diagnostic: Final = _single_diagnostic("1.5e3x")
+    assert diagnostic.message == "there is no exponent notation"
+    assert diagnostic.suggestion is None
 
 
 def test_letters_after_a_float_are_an_error() -> None:

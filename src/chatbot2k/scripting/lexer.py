@@ -20,6 +20,7 @@ Contextual keywords (`as`, `parse`, `store`, `per`, `signal`) are lexed as ident
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import Enum
 from enum import auto
 from typing import Final
@@ -411,22 +412,15 @@ class _Lexer:
         start: Final = self._offset
         integer_part: Final = self._consume_digits_and_underscores()
         is_float = False
-        fraction_and_exponent = ""
+        fraction = ""
         problem: Optional[tuple[str, Optional[str]]] = None
 
         if self._current() == "." and self._peek(1) in _DIGITS:
             is_float = True
-            fraction_start = self._offset
             self._offset += 1
-            self._consume_digits_and_underscores()
-            if self._current() in {"e", "E"} and (
-                self._peek(1) in _DIGITS or (self._peek(1) in {"+", "-"} and self._peek(2) in _DIGITS)
-            ):
-                self._offset += 2
-                self._consume_digits_and_underscores()
-            fraction_and_exponent = self._text[fraction_start : self._offset]
-        elif self._current() == "." and self._peek(1) != ".":
-            # `1.` (but not `1..=3`, which is a range).
+            fraction = self._consume_digits_and_underscores()
+        elif self._current() == "." and self._peek(1) != "." and self._peek(1) not in _IDENTIFIER_START:
+            # `1.` alone. `1..=3` is a range and `1.max(2)` a method call on the Int.
             is_float = True
             self._offset += 1
             problem = (
@@ -435,6 +429,9 @@ class _Lexer:
             )
 
         literal_end: Final = self._offset
+        if self._current() in {"e", "E"} and self._has_exponent_after_e():
+            self._lex_exponent_error(start, literal_end)
+            return
         while self._current() in _IDENTIFIER_CONTINUE:
             self._offset += 1
         suffix: Final = self._text[literal_end : self._offset]
@@ -442,7 +439,7 @@ class _Lexer:
         digits_only: Final = literal.replace("_", "")
 
         if problem is None:
-            problem = self._check_digit_groups(integer_part, fraction_and_exponent, is_float=is_float)
+            problem = self._check_digit_groups(integer_part, fraction)
         if problem is not None:
             # The located range includes the suffix, so a suggestion keeps a duration unit.
             message, suggestion = problem
@@ -497,14 +494,6 @@ class _Lexer:
                     start,
                     self._offset,
                 )
-            elif suffix[0] in {"e", "E"}:
-                self._error(
-                    DiagnosticCode.INVALID_NUMBER,
-                    f"a number with an exponent needs a `.`: write `{literal}.0{suffix}`",
-                    start,
-                    self._offset,
-                    f"{literal}.0{suffix}",
-                )
             else:
                 self._error(
                     DiagnosticCode.INVALID_DURATION,
@@ -513,6 +502,35 @@ class _Lexer:
                     self._offset,
                 )
         self._emit(TokenKind.INT, start, amount)
+
+    def _has_exponent_after_e(self) -> bool:
+        """Whether the `e`/`E` at the current position starts an exponent like `e3`, `e-3` or `E+6`."""
+        return self._peek(1) in _DIGITS or (self._peek(1) in {"+", "-"} and self._peek(2) in _DIGITS)
+
+    def _lex_exponent_error(self, start: int, mantissa_end: int) -> None:
+        # `1.0e-3`, `2.5E6`, `1e3`: report them as one token, with the plain decimal number as suggestion.
+        self._offset += 2 if self._peek(1) in {"+", "-"} else 1
+        self._consume_digits_and_underscores()
+        exponent_end: Final = self._offset
+        while self._current() in _IDENTIFIER_CONTINUE:
+            self._offset += 1
+        number: Final = Decimal(self._text[start:exponent_end].replace("_", ""))
+        is_float: Final = "." in self._text[start:mantissa_end] or number != number.to_integral_value()
+        plain = f"{number.normalize():f}"
+        if is_float and "." not in plain:
+            plain += ".0"
+        suggestion: Final = plain if self._offset == exponent_end else None
+        self._error(
+            DiagnosticCode.INVALID_NUMBER,
+            "there is no exponent notation" + (f": write `{plain}`" if suggestion is not None else ""),
+            start,
+            self._offset,
+            suggestion,
+        )
+        if is_float:
+            self._emit(TokenKind.FLOAT, start, float(number))
+        else:
+            self._emit(TokenKind.INT, start, int(number))
 
     def _lex_float_without_integer_part(self) -> None:
         # `.5`: report it, and lex it as the float it was meant to be.
@@ -536,27 +554,20 @@ class _Lexer:
         return self._text[start : self._offset]
 
     @staticmethod
-    def _check_digit_groups(
-        integer_part: str, fraction_and_exponent: str, *, is_float: bool
-    ) -> Optional[tuple[str, Optional[str]]]:
-        """The message and suggestion for a misplaced `_` or a leading zero, if there is one."""
-        literal: Final = integer_part + fraction_and_exponent
-        if is_float and "_" in literal:
-            return (
-                "`_` separators are only allowed in Int literals",
-                literal.replace("_", ""),
-            )
-        if "__" in integer_part or integer_part.endswith("_"):
-            return (
-                "`_` may only separate digits: one `_` between two digits",
-                integer_part.replace("_", ""),
-            )
+    def _check_digit_groups(integer_part: str, fraction: str) -> Optional[tuple[str, Optional[str]]]:
+        """The message and suggestion for a misplaced `_` or a leading zero, if there is one.
+
+        `fraction` is the part after the `.` of a Float (empty for an Int); both parts follow the Int rules."""
+        separator: Final = "." if fraction else ""
+        for group in (integer_part, fraction):
+            if "__" in group or group.startswith("_") or group.endswith("_"):
+                return (
+                    "`_` may only separate digits: one `_` between two digits",
+                    integer_part.replace("_", "") + separator + fraction.replace("_", ""),
+                )
         if len(integer_part) > 1 and integer_part.startswith("0"):
-            corrected = integer_part.replace("_", "").lstrip("0") or "0"
-            return (
-                f"numbers can't have leading zeros: write `{corrected}{fraction_and_exponent}`",
-                corrected + fraction_and_exponent,
-            )
+            corrected = (integer_part.replace("_", "").lstrip("0") or "0") + separator + fraction
+            return (f"numbers can't have leading zeros: write `{corrected}`", corrected)
         return None
 
     # Strings.
