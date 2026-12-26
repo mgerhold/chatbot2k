@@ -26,10 +26,10 @@ from chatbot2k.fake_redeems import TimelineEntry
 from chatbot2k.lanes import RunMode
 from chatbot2k.lanes import RunSettings
 from chatbot2k.lanes import validate_run_settings
+from chatbot2k.script_runs.effects import Effects
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import carry_over_store_values
 from chatbot2k.scripting_engine.compiler import compile_script
-from chatbot2k.scripting_engine.environment import Effects
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.twitch_events.models import TwitchEventKind

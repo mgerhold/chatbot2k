@@ -1,0 +1,154 @@
+"""The interface for the effects of a script run (`Effects`), i.e. every action with an effect outside the script, and
+the outcomes it returns."""
+
+from abc import ABC
+from abc import abstractmethod
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final
+from typing import Optional
+from typing import final
+from typing import override
+
+from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.script_runs.errors import ExecutionError
+from chatbot2k.stage.script_effects import StageEffects
+from chatbot2k.stage.script_effects import UnavailableStageEffects
+from chatbot2k.tts.types import TtsLanguage
+
+# How many messages one script run may send with 'chat_send' and 'discord_send' (together), so that a loop can't flood
+# the chat or Discord.
+MAX_CHAT_MESSAGES_PER_RUN: Final = 5
+# Discord doesn't accept longer messages: 'discord_send' cuts longer texts (see `DiscordMessage.of`).
+MAX_DISCORD_MESSAGE_LENGTH: Final = 2000
+
+
+def check_chat_message_limit(messages_sent: int) -> None:
+    """Raises if a script run that already sent `messages_sent` messages (chat and Discord) may not send another one."""
+    if messages_sent >= MAX_CHAT_MESSAGES_PER_RUN:
+        raise ExecutionError(
+            f"A script may send at most {MAX_CHAT_MESSAGES_PER_RUN} chat messages ('chat_send' and 'discord_send' "
+            + "together)."
+        )
+
+
+@final
+class TtsSayOutcome(StrEnum):
+    """What `tts_say()` returns to the script."""
+
+    PLAYED = "played"
+    # Synthesis failed (possibly after some sentences were played).
+    FAILED = "failed"
+    # Not queued at all: empty or too long text, or too many texts waiting.
+    REJECTED = "rejected"
+    # Skipped on the TTS queue page, possibly after some sentences were played, or TTS is off ('!tts off').
+    SKIPPED = "skipped"
+    # Not queued, since the text contains a blocked term (see `chatbot2k.moderation`).
+    BLOCKED = "blocked"
+    # Not queued, since the text may contain a blocked term. The script can ask a moderator ('moderator_review').
+    UNCERTAIN = "uncertain"
+
+
+@final
+class DiscordSendOutcome(StrEnum):
+    """What `discord_send()` returns to the script."""
+
+    SENT = "sent"
+    # No channel with that name is configured in the admin area (Discord Channels).
+    UNKNOWN_CHANNEL = "unknown_channel"
+    # Not posted: Discord isn't connected, the bot can't post in the channel, or the text is empty.
+    FAILED = "failed"
+
+
+@final
+@dataclass(frozen=True)
+class DiscordMessage:
+    """A message a script posts to Discord with 'discord_send'."""
+
+    # The channel's name as configured in the admin area (as the script wrote it, in lowercase).
+    channel: str
+    # The Discord channel it stands for; `None` if no channel has that name.
+    channel_id: Optional[int]
+    # The text as it is posted: cut to `MAX_DISCORD_MESSAGE_LENGTH` characters.
+    text: str
+    is_truncated: bool = False
+    # Whether @everyone, @here and role mentions ping (the channel's setting in the admin area). Users never do.
+    allow_pings: bool = False
+
+    @classmethod
+    def of(cls, channel: str, channel_id: Optional[int], text: str, *, allow_pings: bool = False) -> "DiscordMessage":
+        if len(text) <= MAX_DISCORD_MESSAGE_LENGTH:
+            return cls(channel=channel, channel_id=channel_id, text=text, allow_pings=allow_pings)
+        return cls(
+            channel=channel,
+            channel_id=channel_id,
+            text=text[: MAX_DISCORD_MESSAGE_LENGTH - 1] + "…",
+            is_truncated=True,
+            allow_pings=allow_pings,
+        )
+
+    def problem(self) -> Optional[DiscordSendOutcome]:
+        """Why the message can't be posted at all, whoever posts it."""
+        if self.channel_id is None:
+            return DiscordSendOutcome.UNKNOWN_CHANNEL
+        if not self.text.strip():
+            # Discord doesn't accept empty messages.
+            return DiscordSendOutcome.FAILED
+        return None
+
+
+class Effects(ABC):
+    """Every action of a script with an effect outside the script goes through here."""
+
+    @abstractmethod
+    async def send_chat_message(self, text: str) -> None: ...
+
+    @abstractmethod
+    async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
+        """Reads the text out and returns once it has been played (or failed)."""
+
+    @abstractmethod
+    async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
+        """`tts_say()` doesn't read the text out, since it contains (or may contain) a blocked term: `reason`."""
+
+    @abstractmethod
+    async def request_review(self, text: str) -> ReviewDecision:
+        """Asks a moderator whether the text may be used, and waits for the decision."""
+
+    async def send_discord_message(self, message: DiscordMessage) -> DiscordSendOutcome:
+        """Posts the message to Discord ('discord_send'). Counts against the same limit as `send_chat_message`. Not
+        abstract, so that effects that don't post to Discord needn't implement it."""
+        raise ExecutionError("Posting to Discord is not available here.")
+
+    @property
+    def stage(self) -> StageEffects:
+        """The overlay (#347): elements and sounds. Not available unless an implementation provides it."""
+        return _UNAVAILABLE_STAGE
+
+    async def end_run(self) -> None:
+        """The script run has ended (also if it failed): e.g. its elements on the overlay leave."""
+        await self.stage.end_run()
+
+
+_UNAVAILABLE_STAGE: Final = UnavailableStageEffects()
+
+
+@final
+class UnavailableEffects(Effects):
+    """For code that must not have effects, e.g. the initial values of stores."""
+
+    @override
+    async def send_chat_message(self, text: str) -> None:
+        raise ExecutionError("Sending chat messages is not available here.")
+
+    @override
+    async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
+        raise ExecutionError("Text-to-speech is not available here.")
+
+    @override
+    async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
+        raise ExecutionError("Text-to-speech is not available here.")
+
+    @override
+    async def request_review(self, text: str) -> ReviewDecision:
+        raise ExecutionError("Asking a moderator is not available here.")

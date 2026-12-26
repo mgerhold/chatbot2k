@@ -7,11 +7,11 @@ from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.parameterized_response_command import ParameterizedResponseCommand
 from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
 from chatbot2k.command_handlers.static_response_command import StaticResponseCommand
+from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_switch import switched_off_message
 from chatbot2k.script_versions import disabled_message
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.parser import Script
-from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 
 

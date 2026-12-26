@@ -8,15 +8,15 @@ from pydantic import Discriminator
 from pydantic import TypeAdapter
 
 from chatbot2k.database.engine import Database
-from chatbot2k.scripting_engine.stores import BasicPersistentStore
-from chatbot2k.scripting_engine.stores import StoreKey
+from chatbot2k.script_runs.stores import BasicPersistentStore
+from chatbot2k.script_runs.stores import StoreKey
 from chatbot2k.scripting_engine.types.value import NumberValue
 from chatbot2k.scripting_engine.types.value import StringValue
 from chatbot2k.scripting_engine.types.value import Value
 
 
 @final
-class DatabasePersistentStore(BasicPersistentStore):
+class DatabasePersistentStore(BasicPersistentStore[Value]):
     """Persistent store implementation that uses the database to persist script store values."""
 
     def __init__(self, database: Database) -> None:

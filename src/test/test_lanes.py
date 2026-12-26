@@ -19,12 +19,12 @@ from chatbot2k.lanes import RunOrigin
 from chatbot2k.lanes import RunSettings
 from chatbot2k.lanes import validate_lane_limits
 from chatbot2k.lanes import validate_run_settings
-from chatbot2k.scripting_engine.environment import ExecutionBudget
+from chatbot2k.script_runs.budget import ExecutionBudget
+from chatbot2k.script_runs.effects import UnavailableEffects
+from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.environment import UnavailableEffects
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
-from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from test.mock_store import MockStore
 from test.test_execution import _MockAppState  # type: ignore[reportPrivateUsage]
 

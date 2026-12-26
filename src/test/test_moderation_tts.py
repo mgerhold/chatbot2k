@@ -23,7 +23,7 @@ from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
 from chatbot2k.routes import moderation_tts
 from chatbot2k.routes import viewer
-from chatbot2k.scripting_engine.effects import LiveEffects
+from chatbot2k.script_runs.live_effects import LiveEffects
 from chatbot2k.tts.player import TtsRequest
 from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.tts.state import is_tts_enabled

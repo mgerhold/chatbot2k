@@ -11,11 +11,11 @@ from pydantic import ConfigDict
 from pydantic import Field
 
 from chatbot2k.app_state import AppState
+from chatbot2k.script_runs.errors import ExecutionError
+from chatbot2k.script_runs.stores import StoreKey
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.data_types import DataType
 from chatbot2k.scripting_engine.types.execution_context import ExecutionContext
-from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.expressions import Expression
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.scripting_engine.types.statements import Statement
