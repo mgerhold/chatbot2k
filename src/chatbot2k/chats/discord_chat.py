@@ -30,6 +30,7 @@ from chatbot2k.types.feature_flags import FormattingSupport
 from chatbot2k.types.live_notification import LiveNotification
 from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.shoutout_command import ShoutoutCommand
+from chatbot2k.utils.discord_markup import strip_discord_hidden_text
 
 if TYPE_CHECKING:
     from chatbot2k.app_state import AppState
@@ -294,6 +295,12 @@ class DiscordChat(Chat):
             return
         channel_id: Final = metadata.message.channel.id
         self._dictionary_last_shown[channel_id][word] = self._dictionary_message_counts[channel_id]
+
+    @override
+    def dictionary_text(self, chat_message: ChatMessage) -> str:
+        # Words in spoilers and code aren't explained (#503): an explanation would reveal the spoiler, and code isn't
+        # prose.
+        return strip_discord_hidden_text(chat_message.text)
 
     def _dictionary_cooldown_messages(self) -> int:
         value: Final = self._app_state.database.retrieve_configuration_setting_or_default(

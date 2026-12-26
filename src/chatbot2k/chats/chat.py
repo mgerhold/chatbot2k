@@ -56,3 +56,10 @@ class Chat(ABC):
     @abstractmethod
     def record_dictionary_explanation_shown(self, word: str, chat_message: ChatMessage) -> None:
         """Records that a dictionary word's explanation was just shown, resetting its cooldown."""
+
+    def dictionary_text(self, chat_message: ChatMessage) -> str:
+        """
+        Returns the part of the message's text that the dictionary scans for words. By default, that's the whole text;
+        chats with markup override this to leave out text that isn't plain prose (e.g. spoilers and code on Discord).
+        """
+        return chat_message.text

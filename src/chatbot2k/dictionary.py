@@ -35,7 +35,8 @@ class Dictionary:
     def get_explanations(self, chat_message: ChatMessage) -> Optional[list[ChatResponse]]:
         # If a dictionary entry is found in a URL, we ignore it. E.g., to avoid
         # explaining "COM" in "example.com".
-        stripped_text: Final = remove_urls(chat_message.text)
+        # The chat decides which part of the text is scanned (e.g. Discord leaves out spoilers and code).
+        stripped_text: Final = remove_urls(chat_message.sender_chat.dictionary_text(chat_message))
         matching_entries = [
             (entry.word, entry.explanation)
             for entry in self._entries
