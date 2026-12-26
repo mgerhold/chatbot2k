@@ -87,6 +87,7 @@ class NumberBound:
     """A number as a bound of a bounded type; `value` includes a leading `-`."""
 
     value: int | float
+    text: Optional[str] = None  # As written (without the sign), for the printer; `None` in built trees.
     span: Span
 
 
@@ -124,6 +125,7 @@ type ParameterType = TypeExpression | BoundedType
 @dataclass(frozen=True, slots=True, kw_only=True)
 class IntLiteral:
     value: int
+    text: Optional[str] = None  # As written (`1_000`), for the printer; `None` in built trees.
     span: Span
 
 
@@ -131,6 +133,7 @@ class IntLiteral:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FloatLiteral:
     value: float
+    text: Optional[str] = None  # As written (`1_000.5`), for the printer; `None` in built trees.
     span: Span
 
 
@@ -138,6 +141,7 @@ class FloatLiteral:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DurationLiteral:
     value: DurationValue
+    text: Optional[str] = None  # As written (`1_500ms`), for the printer; `None` in built trees.
     span: Span
 
 
@@ -379,6 +383,7 @@ class RecordLiteral:
     name: Name
     fields: tuple[FieldInitializer, ...]
     base: Optional["Expression"]
+    multiline: bool = False  # Written over several lines: the printer keeps one item per line.
     span: Span
 
 
@@ -478,6 +483,7 @@ class IntPattern:
     """An Int literal pattern; `value` includes a leading `-`."""
 
     value: int
+    text: Optional[str] = None  # As written (without the sign), for the printer; `None` in built trees.
     span: Span
 
 
@@ -506,6 +512,8 @@ class RangePattern:
     low: int
     high: int
     inclusive: bool
+    low_text: Optional[str] = None  # The bounds as written (without signs), for the printer.
+    high_text: Optional[str] = None
     span: Span
 
 
@@ -712,6 +720,7 @@ class RecordDeclaration:
     fields: tuple[FieldDeclaration, ...]
     end_comments: tuple[Comment, ...] = ()  # Before the closing `}` (or the end of the script).
     layout: Layout = NO_LAYOUT
+    multiline: bool = False  # Written over several lines: the printer keeps one item per line.
     span: Span
 
 
@@ -734,6 +743,7 @@ class EnumDeclaration:
     variants: tuple[VariantDeclaration, ...]  # At least one.
     end_comments: tuple[Comment, ...] = ()  # Before the closing `}` (or the end of the script).
     layout: Layout = NO_LAYOUT
+    multiline: bool = False  # Written over several lines: the printer keeps one item per line.
     span: Span
 
 

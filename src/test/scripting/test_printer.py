@@ -11,10 +11,13 @@ from typing import cast
 import pytest
 
 from chatbot2k.scripting import ast
+from chatbot2k.scripting.lexer import DurationValue
 from chatbot2k.scripting.lexer import tokenize
 from chatbot2k.scripting.parser import parse
 from chatbot2k.scripting.printer import print_expression
 from chatbot2k.scripting.printer import print_script
+from chatbot2k.scripting.source import Source
+from chatbot2k.scripting.source import Span
 from test.scripting.spec_examples import ALL_EXAMPLES
 
 
@@ -264,12 +267,10 @@ def test_a_block_like_arm_body_followed_by_minus_keeps_its_parentheses() -> None
 @pytest.mark.parametrize(
     ("source", "printed"),
     [
-        ("1_000_000", "1000000"),
-        ("1_000.25", "1000.25"),
+        ("1_000_000", "1_000_000"),
+        ("1_000.250", "1_000.250"),
         ("0.1", "0.1"),
-        ("100000000000000000000000.0", "100000000000000000000000.0"),
-        ("0.0000001", "0.0000001"),
-        ("1_500ms + 2m", "1500ms + 2m"),
+        ("1_500ms + 2m", "1_500ms + 2m"),
         ("1.max(2)", "1.max(2)"),
         ("[]", "[]"),
         ("[:]", "[:]"),
@@ -309,6 +310,52 @@ def test_literals(source: str, printed: str) -> None:
 )
 def test_strings(source: str, printed: str) -> None:
     assert _expression(source) == printed
+
+
+def test_numbers_keep_their_digit_separators() -> None:
+    source: Final = (
+        "function main(n: Int(-1_000..=1_000_000), f: Float(0.0..<1_000.5)) {\n"
+        + "    let x = 1_000_000 + 2_500ms;\n"
+        + "    match x {\n        -1_000..=1_000 => go(),\n        10_000 => stop(),\n        _ => {}\n    }\n}\n"
+    )
+    assert _format(source) == source
+
+
+def _span() -> Span:
+    return Source("").span(0, 0)
+
+
+@pytest.mark.parametrize(
+    ("value", "printed"),
+    [
+        (1_000.25, "1000.25"),
+        (1.0, "1.0"),
+        (1e23, "100000000000000000000000.0"),
+        (1e-7, "0.0000001"),
+    ],
+)
+def test_floats_built_without_source_text_have_no_exponent(value: float, printed: str) -> None:
+    assert print_expression(ast.FloatLiteral(value=value, span=_span())) == printed
+
+
+def test_numbers_built_without_source_text_have_no_separators() -> None:
+    assert print_expression(ast.IntLiteral(value=1_000_000, span=_span())) == "1000000"
+    duration: Final = ast.DurationLiteral(value=DurationValue(1_500, "ms"), span=_span())
+    assert print_expression(duration) == "1500ms"
+
+
+def test_records_and_enums_written_over_several_lines_stay_so() -> None:
+    source: Final = (
+        "record Entry {\n    user: String,\n    amount: Int\n}\nenum Kind {\n    Follow, Raid }\n"
+        + 'function f() {\n    let e = Entry {\n        user: "a", amount: 1 };\n    let k = Entry { user: "b", '
+        + "amount: 2 };\n}\n"
+    )
+    assert _format(source) == (
+        "record Entry {\n    user: String,\n    amount: Int,\n}\n"
+        + "enum Kind {\n    Follow,\n    Raid,\n}\n"
+        + 'function f() {\n    let e = Entry {\n        user: "a",\n        amount: 1,\n    };\n'
+        + '    let k = Entry { user: "b", amount: 2 };\n}\n'
+    )
 
 
 def test_patterns() -> None:

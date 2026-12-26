@@ -81,7 +81,7 @@ def test_variant_pattern_parts_and_span() -> None:
 
 def test_range_pattern_parts() -> None:
     pattern: Final = _pattern("-3..<7")
-    assert pattern == ast.RangePattern(low=-3, high=7, inclusive=False, span=pattern.span)
+    assert pattern == ast.RangePattern(low=-3, high=7, inclusive=False, low_text="3", high_text="7", span=pattern.span)
     assert (pattern.span.start.column, pattern.span.end.column) == (26, 32)
 
 

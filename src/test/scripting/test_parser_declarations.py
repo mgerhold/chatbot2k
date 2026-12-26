@@ -200,8 +200,8 @@ def test_main_with_bounded_and_mutable_parameters() -> None:
     assert amount.mutable
     assert isinstance(amount.type, ast.BoundedType)
     assert amount.type.base.text == "Int"
-    assert amount.type.low == ast.NumberBound(value=1, span=amount.type.low.span)
-    assert amount.type.high == ast.NumberBound(value=100, span=amount.type.high.span)
+    assert amount.type.low == ast.NumberBound(value=1, text="1", span=amount.type.low.span)
+    assert amount.type.high == ast.NumberBound(value=100, text="100", span=amount.type.high.span)
     assert amount.type.inclusive
     assert _named(words.type) == (None, "List", ((None, "String", ()),))
 
@@ -329,7 +329,7 @@ def test_const() -> None:
     assert isinstance(item, ast.ConstDeclaration)
     assert item.name.text == "MAX_LEN"
     assert _named(item.type) == (None, "Int", ())
-    assert item.value == ast.IntLiteral(value=200, span=item.value.span)
+    assert item.value == ast.IntLiteral(value=200, text="200", span=item.value.span)
 
 
 def test_constants_need_a_type() -> None:

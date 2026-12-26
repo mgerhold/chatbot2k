@@ -15,14 +15,16 @@ Layout rules:
 - Lists in parentheses or brackets (arguments, parameters, list and map literals, variant fields) stay on one line if
   they fit. Otherwise their items move to one indented line of their own, and if that doesn't fit either, each item
   gets its own line and a trailing `,`. Lists in braces (record literals, record fields, enum variants) are
-  either on one line (`{ a: 1, b: 2 }`) or one item per line with a trailing `,`; with comments always the latter.
+  either on one line (`{ a: 1, b: 2 }`) or one item per line with a trailing `,`. They get one item per line when
+  they hold comments or were written over several lines (`multiline`), and otherwise when they don't fit.
 - A match arm ends with `,` unless its body is block-like (a block, `if … else …`, `match`).
 - Block-like statements (`if`, `match`, a block) have no `;`, except where it's needed to keep them statements.
 - Parentheses are added only where the precedence table (§3.8) or the grammar needs them: around an operand that binds
   looser, around a record literal in a condition, around a block-like expression at the start of a longer statement,
   and around lambdas that aren't arguments or items.
-- Numbers are written without `_` separators, floats always with a `.` and no exponent. Strings are written with the
-  shortest escapes (`\\n`, `\\"`, `{{`, …).
+- Numbers are written as in the source (`text`, with their `_` separators). In trees built without source text, they
+  are written without separators, floats always with a `.` and no exponent. Strings are written with the shortest
+  escapes (`\\n`, `\\"`, `{{`, …).
 """
 
 from collections.abc import Iterable
@@ -266,12 +268,17 @@ def _braced_lines(entries: Sequence[_Entry], end_comments: Sequence[ast.Comment]
 
 
 def _braced_items(
-    entries: Sequence[_Entry], end_comments: Sequence[ast.Comment], *, trailing_comma: bool = True
+    entries: Sequence[_Entry],
+    end_comments: Sequence[ast.Comment],
+    *,
+    multiline: bool,
+    trailing_comma: bool = True,
 ) -> _Doc:
-    """`{ a, b }` on one line, or one item per line with a trailing `,` (always, with comments)."""
+    """`{ a, b }` on one line, or one item per line with a trailing `,` (always, with comments or if the source had
+    the items on several lines)."""
     if not entries and not end_comments:
         return "{}"
-    broken: Final = bool(end_comments) or any(_has_comments(entry.layout) for entry in entries)
+    broken: Final = multiline or bool(end_comments) or any(_has_comments(entry.layout) for entry in entries)
     parts: Final[list[_Doc]] = []
     for index, entry in enumerate(entries):
         last = index == len(entries) - 1
@@ -320,10 +327,12 @@ def _top_item(item: ast.TopItem) -> _Doc:
             return _function(item)
         case ast.RecordDeclaration(exported=exported, name=name, fields=fields, end_comments=end_comments):
             entries = [_Entry(field.layout, _field(field)) for field in fields]
-            return [f"{_exported(exported)}record {name.text} ", _braced_items(entries, end_comments)]
+            braced = _braced_items(entries, end_comments, multiline=item.multiline)
+            return [f"{_exported(exported)}record {name.text} ", braced]
         case ast.EnumDeclaration(exported=exported, name=name, variants=variants, end_comments=end_comments):
             entries = [_Entry(variant.layout, _variant(variant)) for variant in variants]
-            return [f"{_exported(exported)}enum {name.text} ", _braced_items(entries, end_comments)]
+            braced = _braced_items(entries, end_comments, multiline=item.multiline)
+            return [f"{_exported(exported)}enum {name.text} ", braced]
         case ast.ConstDeclaration(exported=exported, name=name, type=type_, value=value):
             return [f"{_exported(exported)}const {name.text}: {_type(type_)} = ", _expression(value), ";"]
         case ast.StoreDeclaration(exported=exported, name=name, per_user=per_user, type=type_, initial_value=value):
@@ -357,7 +366,9 @@ def _parameter(parameter: ast.Parameter) -> str:
 
 def _bound(bound: ast.BoundValue) -> str:
     match bound:
-        case ast.NumberBound(value=value):
+        case ast.NumberBound(value=value, text=text):
+            if text is not None:
+                return f"-{text}" if value < 0 else text
             return _float(value) if isinstance(value, float) else str(value)
         case ast.ConstantBound(name=name):
             return name.text
@@ -511,12 +522,12 @@ def _expression(  # noqa: C901, PLR0911, PLR0912 (one case per expression)
     if wrap_leading_block_like and _is_block_like(expression):
         wrap_leading_block_like = False  # The whole statement is block-like: that's fine.
     match expression:
-        case ast.IntLiteral(value=value):
-            return str(value)
-        case ast.FloatLiteral(value=value):
-            return _float(value)
-        case ast.DurationLiteral(value=value):
-            return f"{value.amount}{value.unit}"
+        case ast.IntLiteral(value=value, text=text):
+            return str(value) if text is None else text
+        case ast.FloatLiteral(value=value, text=text):
+            return _float(value) if text is None else text
+        case ast.DurationLiteral(value=value, text=text):
+            return f"{value.amount}{value.unit}" if text is None else text
         case ast.BoolLiteral(value=value):
             return "true" if value else "false"
         case ast.NoneLiteral():
@@ -604,7 +615,10 @@ def _record_literal(record: ast.RecordLiteral) -> _Doc:
     ]
     if record.base is not None:
         items.append(_Entry(ast.NO_LAYOUT, ["..", _expression(record.base)]))
-    return [f"{_qualified(record.library, record.name)} ", _braced_items(items, (), trailing_comma=record.base is None)]
+    return [
+        f"{_qualified(record.library, record.name)} ",
+        _braced_items(items, (), multiline=record.multiline, trailing_comma=record.base is None),
+    ]
 
 
 def _if(expression: ast.IfExpression) -> _Doc:
@@ -753,13 +767,20 @@ def _pattern(pattern: ast.Pattern) -> str:
             if arguments is None:
                 return head
             return f"{head}({', '.join(_pattern(argument) for argument in arguments)})"
-        case ast.IntPattern(value=value):
-            return str(value)
+        case ast.IntPattern(value=value, text=text):
+            return _signed(value, text)
         case ast.StringPattern(value=value, raw=raw):
             return f"'{value}'" if raw else f'"{_escape(value)}"'
         case ast.BoolPattern(value=value):
             return "true" if value else "false"
-        case ast.RangePattern(low=low, high=high, inclusive=inclusive):
-            return f"{low}{'..=' if inclusive else '..<'}{high}"
+        case ast.RangePattern(low=low, high=high, inclusive=inclusive, low_text=low_text, high_text=high_text):
+            return f"{_signed(low, low_text)}{'..=' if inclusive else '..<'}{_signed(high, high_text)}"
         case ast.AlternativePattern(alternatives=alternatives):
             return " | ".join(_pattern(alternative) for alternative in alternatives)
+
+
+def _signed(value: int, text: Optional[str]) -> str:
+    """An Int in a pattern: as written (`text` holds the digits without the sign) if known."""
+    if text is None:
+        return str(value)
+    return f"-{text}" if value < 0 else text
