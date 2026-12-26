@@ -2,6 +2,8 @@
 and what counts at all."""
 
 import asyncio
+from collections.abc import Awaitable
+from collections.abc import Callable
 from collections.abc import Iterator
 from datetime import UTC
 from datetime import datetime
@@ -23,6 +25,7 @@ from chatbot2k.chat_activity import CHAT_ACTIVITY_RETENTION_DAYS
 from chatbot2k.chat_activity import ChatActivity
 from chatbot2k.chat_activity import Chatter
 from chatbot2k.chat_activity import ChatterCount
+from chatbot2k.chat_activity import LiveStream
 from chatbot2k.chat_activity import StreamChatActivity
 from chatbot2k.chat_activity import twitch_chatter_of
 from chatbot2k.chats.chat import Chat
@@ -354,6 +357,93 @@ async def test_a_stream_without_an_end_from_long_ago_is_ended_at_startup(databas
     assert after.top_chatters(5) == [ChatterCount(user=_ALICE, messages=1)]
     last: Final = after.current_or_last_stream()
     assert last == StreamChatActivity(started_at=_START, ended_at=_START + timedelta(minutes=30), messages=1)
+
+
+# The live check at startup.
+
+
+def _twitch_reports(live: Optional[LiveStream]) -> Callable[[], Awaitable[Optional[LiveStream]]]:
+    async def fetch() -> Optional[LiveStream]:
+        return live
+
+    return fetch
+
+
+@pytest.mark.asyncio
+async def test_a_stream_that_started_while_the_bot_was_down_is_counted_from_startup_on(
+    activity: ChatActivity, database: Database, clock: _Clock
+) -> None:
+    started_at: Final = _START - timedelta(hours=1)
+    await activity.check_live_stream(_twitch_reports(LiveStream(stream_id="stream-1", started_at=started_at)))
+    _count(activity, _ALICE)
+
+    assert activity.current_or_last_stream() == StreamChatActivity(started_at=started_at, ended_at=None, messages=1)
+    assert [stream.twitch_stream_id for stream in database.get_open_twitch_streams()] == ["stream-1"]
+    # The `stream.online` that may still come in for it changes nothing.
+    await activity.stream_started(_online(at=started_at))
+    assert activity.top_chatters(1) == [ChatterCount(user=_ALICE, messages=1)]
+
+
+@pytest.mark.asyncio
+async def test_the_live_check_keeps_the_open_stream_if_twitch_reports_it(database: Database, clock: _Clock) -> None:
+    before: Final = ChatActivity(database=database, now=clock)
+    await before.stream_started(_online())
+    _count(before, _ALICE)
+    before.persist()
+
+    after: Final = ChatActivity(database=database, now=clock)
+    await after.check_live_stream(_twitch_reports(LiveStream(stream_id="stream-1", started_at=_START)))
+
+    assert after.top_chatters(1) == [ChatterCount(user=_ALICE, messages=1)]
+    assert len(database.get_open_twitch_streams()) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_live_check_ends_the_open_stream_if_twitch_reports_a_newer_one(
+    database: Database, clock: _Clock
+) -> None:
+    before: Final = ChatActivity(database=database, now=clock)
+    await before.stream_started(_online())
+    clock.advance(minutes=10)
+    _count(before, _ALICE)
+    last_message_at: Final = clock.now
+    before.persist()
+
+    clock.advance(hours=5)
+    after: Final = ChatActivity(database=database, now=clock)
+    newer: Final = LiveStream(stream_id="stream-2", started_at=clock.now - timedelta(hours=1))
+    await after.check_live_stream(_twitch_reports(newer))
+
+    assert [stream.twitch_stream_id for stream in database.get_open_twitch_streams()] == ["stream-2"]
+    first: Final = next(stream for stream in _all_streams(database) if stream.twitch_stream_id == "stream-1")
+    assert first.ended_at is not None and first.ended_at.replace(tzinfo=UTC) == last_message_at
+    assert after.top_chatters(1) == []
+
+
+@pytest.mark.asyncio
+async def test_the_live_check_changes_nothing_while_twitch_reports_the_channel_offline(
+    activity: ChatActivity, database: Database
+) -> None:
+    await activity.stream_started(_online())
+
+    await activity.check_live_stream(_twitch_reports(None))
+
+    assert len(database.get_open_twitch_streams()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failing_live_check_logs_a_warning_and_changes_nothing(
+    activity: ChatActivity, database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def fail() -> Optional[LiveStream]:
+        raise ConnectionError("Twitch is unreachable")
+
+    await activity.check_live_stream(fail)
+
+    assert [record.levelname for record in caplog.records if record.name == "chatbot2k.chat_activity"] == ["WARNING"]
+    assert database.get_open_twitch_streams() == []
+    _count(activity, _ALICE)
+    assert activity.messages_since(_START) == 1
 
 
 # Storing in the background.

@@ -12,8 +12,9 @@ channel point redemptions, which Twitch also posts to the chat (see `twitch_chat
   the number of messages of all viewers (anonymous, kept for good), and a `TwitchChatterCount` per viewer and stream.
   The counts are kept in memory and stored every `PERSIST_INTERVAL_SECONDS`, at the end of the stream and when the bot
   stops. After a restart during a stream, the stored counts of the stream are loaded and counting goes on (the messages
-  since the last time they were stored are lost if the bot crashed). Messages while no stream is live only count for
-  "messages since".
+  since the last time they were stored are lost if the bot crashed). At startup, the bot also asks Twitch whether the
+  channel is live (`check_live_stream`), so a stream that started while the bot was down is counted from then on.
+  Messages while no stream is live only count for "messages since".
 - **Personal data:** the counts per viewer are deleted `CHAT_ACTIVITY_RETENTION_DAYS` after the viewer's last message in
   the stream, and listed, exported and deleted on the privacy page (`chatbot2k.personal_data`). Deleting them
   (`forget_viewer`) also forgets them in memory; the streams' totals stay.
@@ -22,6 +23,7 @@ channel point redemptions, which Twitch also posts to the chat (see `twitch_chat
 import asyncio
 import logging
 from bisect import bisect_left
+from collections.abc import Awaitable
 from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field
@@ -85,6 +87,16 @@ class StreamChatActivity:
     # `None` while the stream is live.
     ended_at: Optional[datetime]
     messages: int
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class LiveStream:
+    """The broadcaster's stream that Twitch reports as live."""
+
+    # Twitch's ID of the stream (the same as in `stream.online`).
+    stream_id: str
+    started_at: datetime
 
 
 def twitch_chatter_of(chat_message: ChatMessage, *, bot_user_id: Optional[str]) -> Optional[Chatter]:
@@ -215,17 +227,25 @@ class ChatActivity:
 
     async def stream_started(self, event: StreamOnlineEvent) -> None:
         """Starts counting the messages of a stream."""
+        self._start_stream(twitch_stream_id=event.stream_id, started_at=event.started_at)
+
+    async def check_live_stream(self, fetch_live_stream: Callable[[], Awaitable[Optional[LiveStream]]]) -> None:
+        """At startup: asks Twitch whether the channel is live (`fetch_live_stream`), so a stream that started while
+        the bot was down (it missed `stream.online`) is counted from now on. A stream that is still open in the database
+        is ended if Twitch reports a newer one. If Twitch reports the channel as offline, nothing changes (Twitch can
+        report a stream that just started a little late). If asking fails, a warning is logged and nothing changes."""
+        try:
+            live: Final = await fetch_live_stream()
+        except Exception as exception:
+            logger.warning(f"Could not ask Twitch whether the channel is live ({type(exception).__name__}).")
+            return
+        if live is None:
+            return
         self._restore()
-        if self._stream is not None:
-            if self._stream.twitch_stream_id == event.stream_id:
-                return
-            # The bot missed the end of the stream before.
-            self._end_current_stream(ended_at=self._stream.last_message_at or self._stream.started_at)
-        stored: Final = self._database.start_twitch_stream(
-            twitch_stream_id=event.stream_id, started_at=event.started_at.astimezone(UTC)
-        )
-        self._stream = self._load(stored)
-        logger.info("Counting the chat messages of the stream that just started.")
+        if self._stream is not None and live.started_at.astimezone(UTC) <= self._stream.started_at:
+            # The same stream (or an older one, which Twitch can't report as live).
+            return
+        self._start_stream(twitch_stream_id=live.stream_id, started_at=live.started_at)
 
     async def stream_ended(self, event: StreamOfflineEvent) -> None:
         """Stores the counts of the current stream and ends it."""
@@ -336,6 +356,19 @@ class ChatActivity:
                 for row in self._database.get_twitch_chatter_counts(stream_id=stream.id)
             },
         )
+
+    def _start_stream(self, *, twitch_stream_id: str, started_at: datetime) -> None:
+        self._restore()
+        if self._stream is not None:
+            if self._stream.twitch_stream_id == twitch_stream_id:
+                return
+            # The bot missed the end of the stream before.
+            self._end_current_stream(ended_at=self._stream.last_message_at or self._stream.started_at)
+        stored: Final = self._database.start_twitch_stream(
+            twitch_stream_id=twitch_stream_id, started_at=started_at.astimezone(UTC)
+        )
+        self._stream = self._load(stored)
+        logger.info("Counting the chat messages of the live stream.")
 
     def _end_current_stream(self, *, ended_at: datetime) -> None:
         stream: Final = self._stream

@@ -21,6 +21,7 @@ from twitchAPI.type import AuthScope
 from twitchAPI.type import ChatEvent
 
 from chatbot2k.app_state import AppState
+from chatbot2k.chat_activity import LiveStream
 from chatbot2k.chats.chat import Chat
 from chatbot2k.models.twitch_chat_message_metadata import TwitchChatMessageMetadata
 from chatbot2k.types.broadcast_message import BroadcastMessage
@@ -231,8 +232,12 @@ class TwitchChat(Chat):
         logging.info(f"Sending message to Twitch chat: {message}")
         await self._twitch_chat_client.send_message(self._channel, message)
 
-    async def _is_channel_live(self) -> bool:
+    async def get_live_stream(self) -> Optional[LiveStream]:
+        """The channel's stream if it is live (e.g. for the chat activity at startup), `None` if it is offline."""
         # TODO: We should use the streamer's ID here instead of the login, since they could differ.
         login: Final = self._channel.lower()
         stream: Final = await first(self._twitch_chat_client.twitch.get_streams(user_login=[login]))
-        return stream is not None  # Any item => channel is live.
+        return None if stream is None else LiveStream(stream_id=stream.id, started_at=stream.started_at)
+
+    async def _is_channel_live(self) -> bool:
+        return await self.get_live_stream() is not None

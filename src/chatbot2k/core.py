@@ -263,6 +263,8 @@ async def run_main_loop(app_state: AppState) -> None:
         task_group.create_task(event_log.run())
         task_group.create_task(event_script_handler.run())
         task_group.create_task(app_state.chat_activity.run())
+        # A stream that started while the bot was down (it missed `stream.online`).
+        task_group.create_task(app_state.chat_activity.check_live_stream(twitch_chat.get_live_stream))
 
         while active_participant_indices:
             i, chat_message = await queue.get()
