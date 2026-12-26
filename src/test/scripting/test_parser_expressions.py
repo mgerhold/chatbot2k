@@ -283,9 +283,10 @@ def test_record_base_comes_last() -> None:
 
 
 def test_record_base_needs_a_comma_before_it() -> None:
-    assert _single_diagnostic("let v = Entry { amount: 1 ..e };").message == (
-        "expected `,` or `}` in the record literal, found `..`"
-    )
+    diagnostic: Final = _single_diagnostic("let v = Entry { amount: 1 ..e };")
+    assert diagnostic.message == "a `,` is needed before `..` and the base record: write `field: value, ..base`"
+    assert diagnostic.suggestion == ", .."
+    assert (diagnostic.start, diagnostic.end) == (Position(2, 27), Position(2, 29))
 
 
 @pytest.mark.parametrize(
@@ -489,9 +490,39 @@ def test_an_expression_arm_needs_a_comma_before_the_next_arm() -> None:
     assert [d.message for d in diagnostics] == ["expected `,` after the match arm, found `_`"]
 
 
-def test_an_if_arm_needs_a_comma_too() -> None:
-    # Only a block arm ends without `,` (§3.5 `match_arm`); `if`/`match` arms are expressions.
-    diagnostics: Final = _diagnostics("let v = match m {\n    A::B => if c { 1 } else { 2 }\n    _ => 3,\n};")
+@pytest.mark.parametrize("comma", ["", ","])
+def test_block_like_arms_may_leave_out_the_comma(comma: str) -> None:
+    # Like Rust: a block, an `if … else …` or a nested `match` ends the arm (§3.5 `match_arm`, #491).
+    tree: Final = _tree(
+        f"""match k {{
+            Kind::A => if c {{ 1 }} else {{ 2 }}{comma}
+            Kind::B => if c {{ 3 }} else if d {{ 4 }} else {{ 5 }}{comma}
+            Kind::C => match d {{ _ => 6 }}{comma}
+            Kind::D => {{ 7 }}{comma}
+            -1 => 8,
+        }}"""
+    )
+    assert tree == (
+        "(match k [Kind::A (if c (block 0 1) (block 0 2))] "
+        + "[Kind::B (if c (block 0 3) (if d (block 0 4) (block 0 5)))] "
+        + "[Kind::C (match d [_ 6])] [Kind::D (block 0 7)] [-1 8])"
+    )
+
+
+def test_an_if_without_else_arm_needs_a_comma() -> None:
+    diagnostics: Final = _diagnostics("match m {\n    A::B => if c { go(); }\n    _ => go(),\n}")
+    assert [d.message for d in diagnostics] == ["expected `,` after the match arm, found `_`"]
+    diagnostics_chain: Final = _diagnostics(
+        "match m {\n    A::B => if c { go(); } else if d { go(); }\n    _ => go(),\n}"
+    )
+    assert [d.message for d in diagnostics_chain] == ["expected `,` after the match arm, found `_`"]
+
+
+def test_a_block_like_arm_followed_by_an_operator_is_a_longer_expression_and_needs_the_comma() -> None:
+    assert _tree("match k { _ => if c { a } else { b }.length() + 1, }") == (
+        "(match k [_ (+ (call (. (if c (block 0 a) (block 0 b)) length)) 1)])"
+    )
+    diagnostics: Final = _diagnostics("let v = match k {\n    A::B => { a } * 2\n    _ => 3,\n};")
     assert [d.message for d in diagnostics] == ["expected `,` after the match arm, found `_`"]
 
 

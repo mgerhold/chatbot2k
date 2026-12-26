@@ -787,7 +787,13 @@ class _Parser:
         it reaches the operands, but not into parentheses, brackets, braces or arguments.
         """
         start: Final = self._current().span
-        left = self._parse_unary(allow_record_literal=allow_record_literal)
+        left: Final = self._parse_unary(allow_record_literal=allow_record_literal)
+        return self._continue_binary(left, start, min_bp, allow_record_literal=allow_record_literal)
+
+    def _continue_binary(
+        self, left: ast.Expression, start: Span, min_bp: int, *, allow_record_literal: bool
+    ) -> ast.Expression:
+        """The Pratt loop: take binary operators (binding at least `min_bp`) after the operand `left`."""
         previous: Optional[tuple[ast.BinaryOperator, int]] = None
         while True:
             operator_token = self._current()
@@ -830,7 +836,11 @@ class _Parser:
 
     def _parse_postfix(self, *, allow_record_literal: bool = True) -> ast.Expression:
         start: Final = self._current().span
-        expression: ast.Expression = self._parse_primary(allow_record_literal=allow_record_literal)
+        primary: Final = self._parse_primary(allow_record_literal=allow_record_literal)
+        return self._continue_postfix(primary, start)
+
+    def _continue_postfix(self, expression: ast.Expression, start: Span) -> ast.Expression:
+        """Take the postfix operators (calls, `.`, `?.`, indexing) after `expression`."""
         while True:
             token = self._current()
             if token.kind is K.LEFT_PARENTHESIS:
@@ -976,7 +986,15 @@ class _Parser:
             fields.append(
                 ast.FieldInitializer(name=field, value=value, shorthand=shorthand, span=self._span_from(field.span))
             )
-            if not self._match(K.COMMA) and not self._at(K.RIGHT_BRACE):
+            if self._at(K.DOT_DOT):
+                # `Entry { a: 1 ..e }`: report the missing `,` and go on as if it were there.
+                self._error(
+                    DiagnosticCode.UNEXPECTED_TOKEN,
+                    "a `,` is needed before `..` and the base record: write `field: value, ..base`",
+                    self._current().span,
+                    ", ..",
+                )
+            elif not self._match(K.COMMA) and not self._at(K.RIGHT_BRACE):
                 self._fail(
                     DiagnosticCode.UNEXPECTED_TOKEN,
                     f"expected `,` or `}}` in the record literal, found {_describe(self._current())}",
@@ -1116,7 +1134,7 @@ class _Parser:
         return ast.MatchExpression(scrutinee=scrutinee, arms=tuple(arms), span=self._span_from(start))
 
     def _parse_arm(self) -> ast.MatchArm:
-        """`pattern => ( block [","] | expression "," )`; the last arm's `,` is optional."""
+        """`pattern => ( block_like [","] | expression "," )`; the last arm's `,` is optional."""
         start: Final = self._current().span
         pattern: Final = self._parse_pattern()
         if self._at(K.IF):
@@ -1126,20 +1144,36 @@ class _Parser:
                 self._current().span,
             )
         self._expect(K.FAT_ARROW, "`=>` after the pattern")
-        body: ast.Expression
-        if self._at(K.LEFT_BRACE):
-            body = self._parse_block()
-            self._match(K.COMMA)
-        else:
-            body = self.parse_expression()
-            if not self._match(K.COMMA) and not self._at(K.RIGHT_BRACE):
-                # Go on as if the `,` were there: the next arm reports anything else.
-                self._error(
-                    DiagnosticCode.UNEXPECTED_TOKEN,
-                    f"expected `,` after the match arm, found {_describe(self._current())}",
-                    self._current().span,
-                )
+        body, comma_optional = self._parse_arm_body()
+        if not self._match(K.COMMA) and not self._at(K.RIGHT_BRACE) and not comma_optional:
+            # Go on as if the `,` were there: the next arm reports anything else.
+            self._error(
+                DiagnosticCode.UNEXPECTED_TOKEN,
+                f"expected `,` after the match arm, found {_describe(self._current())}",
+                self._current().span,
+            )
         return ast.MatchArm(pattern=pattern, body=body, span=self._span_from(start))
+
+    def _parse_arm_body(self) -> tuple[ast.Expression, bool]:
+        """An arm's body, and whether the `,` after it may be left out.
+
+        Like in Rust, a block-like body (a block, `if … else …`, `match`) ends the arm, so its `,` is optional. If a
+        postfix or binary operator follows it (`if c { a } else { b }.length(),`), it's the start of a longer
+        expression, which needs the `,`. A `-` there starts the next arm's pattern (`-1 => …`), not a subtraction.
+        """
+        if not (self._at(K.LEFT_BRACE) or self._at(K.IF) or self._at(K.MATCH)):
+            return self.parse_expression(), False
+        start: Final = self._current().span
+        body: Final = self._parse_block_like()
+        token: Final = self._current()
+        continues: Final = token.kind in _POSTFIX_STARTS or (
+            token.kind in _BINARY_OPERATORS and token.kind is not K.MINUS
+        )
+        if continues:
+            expression = self._continue_binary(self._continue_postfix(body, start), start, 0, allow_record_literal=True)
+            return expression, False
+        # An `if` without a final `else` isn't a value, so it isn't a block-like arm body.
+        return body, not (isinstance(body, ast.IfExpression) and not _has_final_else(body))
 
     def _parse_string(self) -> ast.StringLiteral:
         start: Final = self._expect(K.STRING_START, "a string").span
@@ -1412,6 +1446,17 @@ def _track_delimiter(open_: list[TokenKind], kind: TokenKind) -> None:
             open_.pop()
         else:
             open_.clear()
+
+
+_POSTFIX_STARTS: Final = frozenset({K.LEFT_PARENTHESIS, K.DOT, K.QUESTION_DOT, K.LEFT_BRACKET, K.COLON_COLON})
+
+
+def _has_final_else(expression: ast.IfExpression) -> bool:
+    """Whether an `if`/`else if` chain ends with a plain `else` block."""
+    branch: Final = expression.else_branch
+    if branch is None:
+        return False
+    return isinstance(branch, ast.Block) or _has_final_else(branch)
 
 
 def _bindings(pattern: ast.Pattern) -> list[ast.BindingPattern]:
