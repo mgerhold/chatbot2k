@@ -41,7 +41,8 @@ CI (`.github/workflows/lint.yml`) runs these jobs; run the same checks before ma
 - **frontend:** `npm ci && npm run build` must leave `static/` unchanged. After changing anything under `frontend/`
   (or Tailwind classes in `templates/`), run `npm run build` and commit the rebuilt `static/css/app.css` and
   `static/js/*.bundle.js`.
-- **docker:** the image builds and `chatbot2k.main` imports.
+- **docker:** the image builds and `chatbot2k.main` imports. The image doesn't build the frontend; it uses the
+  committed files in `static/`, so keep them up to date (see **frontend**).
 
 Practical notes:
 
