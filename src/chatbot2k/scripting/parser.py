@@ -8,6 +8,8 @@ Declarations, statements and primaries are parsed by recursive descent. Binary a
 Pratt parser (`parse_expression`): each binary operator has a left and a right binding power derived from its level in
 the precedence table (§3.8). Non-associative levels (comparisons, ranges) report a chained second operator; `??` is
 right-associative; prefix operands bind like level 8, so the postfix operators (level 9) bind inside them.
+
+Comments are attached to the tree after parsing (`comments.attach_comments`).
 """
 
 from collections.abc import Callable
@@ -19,6 +21,7 @@ from typing import Optional
 from typing import final
 
 from chatbot2k.scripting import ast
+from chatbot2k.scripting.comments import attach_comments
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
 from chatbot2k.scripting.lexer import DurationValue
@@ -99,7 +102,7 @@ def parse(source: Source | str) -> ParseResult:
     source_: Final = source if isinstance(source, Source) else Source(source)
     lexed: Final = tokenize(source_)
     parser: Final = _Parser(source_, lexed.tokens)
-    script: Final = parser.parse_script()
+    script: Final = attach_comments(parser.parse_script(), lexed.tokens)
     diagnostics: Final = sorted((*lexed.diagnostics, *parser.diagnostics), key=lambda d: (d.line, d.column))
     return ParseResult(script=script, diagnostics=tuple(diagnostics))
 
