@@ -675,6 +675,47 @@ class TwitchEventDailyStatistic(SQLModel, table=True):
 
 
 @final
+class TwitchStream(SQLModel, table=True):
+    """A stream of the broadcaster's Twitch channel, from `stream.online` to `stream.offline`, with the number of chat
+    messages in it (#366, see `chatbot2k.chat_activity`). Anonymous (no names or IDs of viewers), so it is kept for
+    good; the messages per viewer are `TwitchChatterCount`s."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    # Twitch's ID of the stream (`stream.online`).
+    twitch_stream_id: str = Field(unique=True)
+    started_at: datetime = Field(index=True)
+    # `None` while the stream is live. If the bot missed `stream.offline`, the time of the last message in the stream
+    # (or `started_at`, without any).
+    ended_at: Optional[datetime] = None
+    # The chat messages of all viewers in the stream (not the bot's own), also of viewers who deleted their data.
+    message_count: int = 0
+    # When the last of them was sent (`None` without any).
+    last_message_at: Optional[datetime] = None
+
+
+@final
+class TwitchChatterCount(SQLModel, table=True):
+    """How many chat messages a viewer sent in a stream (#366). Personal data: deleted after
+    `CHAT_ACTIVITY_RETENTION_DAYS` (counted from their last message in the stream), and listed, exported and deleted
+    on the privacy page."""
+
+    stream_id: int = Field(
+        sa_column=Column(
+            "stream_id",
+            Integer,
+            ForeignKey("twitchstream.id", ondelete="CASCADE"),
+            primary_key=True,
+        )
+    )
+    user_id: str = Field(primary_key=True, index=True)
+    # The viewer's names as of their last message in the stream.
+    user_login: str
+    user_display_name: str
+    message_count: int = 0
+    last_message_at: datetime = Field(index=True)
+
+
+@final
 class StageLayer(SQLModel, table=True):
     """A layer of the Stage (#346): a plane of the overlay that shows elements (alerts, widgets) and plays sounds. The
     layers are drawn in the order of `position` (0 at the bottom). See `chatbot2k.stage.layers`."""

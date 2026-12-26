@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     # We have to avoid circular imports, so we use a string annotation below.
     from chatbot2k.automatic_shoutouts import AutomaticShoutoutHandler
     from chatbot2k.channel_connection import ChannelConnectionManager
+    from chatbot2k.chat_activity import ChatActivity
     from chatbot2k.command_handlers.command_handler import CommandHandler
     from chatbot2k.entrance_sounds import EntranceSoundHandler
     from chatbot2k.event_scripts import EventScriptHandler
@@ -188,6 +189,11 @@ class AppState(ABC):
     @abstractmethod
     def twitch_events(self) -> TwitchEventDispatcher:
         """The Twitch events of the broadcaster's channel (follows, subs, cheers, raids, ...): subscribe to react."""
+
+    @property
+    @abstractmethod
+    def chat_activity(self) -> ChatActivity:
+        """How many chat messages the viewers send (#366): for the scripts, the stream summary and the privacy page."""
 
     @property
     @abstractmethod

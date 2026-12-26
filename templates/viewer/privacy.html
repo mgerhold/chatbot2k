@@ -44,7 +44,7 @@
               data-confirm-text="{{ logged_in_viewer.login_name }}">
             <p class="text-fg-secondary">
                 {%- if data.twitch %}
-                Your email address, notifications, channel point redemptions, Twitch events and clip suggestions are deleted, and
+                Your email address, notifications, channel point redemptions, Twitch events, chat message counts and clip suggestions are deleted, and
                 your name is removed from
                 approved clips. Entries the broadcaster set up for you are deleted, too, and the broadcaster is told
                 about it.
@@ -214,6 +214,31 @@
         {%- endif %}
     </section>
 
+    <section class="card flex flex-col gap-3" aria-labelledby="chat-activity-heading" data-testid="privacy-chat-activity">
+        <h2 class="text-h2" id="chat-activity-heading">Chat messages</h2>
+        {%- set count = data.chat_activity | length %}
+        {%- if count %}
+        {%- set messages = data.chat_activity | sum(attribute="messages") %}
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <p class="text-fg-secondary">
+                How many messages you sent in the Twitch chat during the streams, not their texts: {{ messages }}
+                message{{ "" if messages == 1 else "s" }} in {{ count }} stream{{ "" if count == 1 else "s" }}
+                {%- if dates.oldest_chat_activity == dates.newest_chat_activity %}, from {{ dates.newest_chat_activity }}
+                {%- else %}, from {{ dates.oldest_chat_activity }} to {{ dates.newest_chat_activity }}{% endif %}.
+                The counts are deleted automatically {{ chat_activity_retention_days }} days after your last message in
+                a stream. The total of all viewers' messages per stream is kept, without your name.
+            </p>
+            {{ delete_entry("delete-chat-activity", "Delete your chat message counts?",
+                            "You no longer count among the top chatters of these streams. The total of all viewers' "
+                            ~ "messages is kept. This can't be undone.",
+                            request.app.url_path_for("privacy_delete_chat_activity"), label="Delete all",
+                            confirm_label="Delete all") }}
+        </div>
+        {%- else %}
+        {{ empty("No chat message counts are stored.") }}
+        {%- endif %}
+    </section>
+
     <section class="card flex flex-col gap-3" aria-labelledby="pending-clips-heading" data-testid="privacy-pending-clips">
         <h2 class="text-h2" id="pending-clips-heading">Clip suggestions</h2>
         {%- if data.pending_clips %}
@@ -359,7 +384,7 @@
     <section class="card flex flex-col gap-3" aria-labelledby="not-listed-heading" data-testid="privacy-not-listed">
         <h2 class="text-h2" id="not-listed-heading">What isn't listed here</h2>
         <ul class="flex list-disc flex-col gap-1 pl-5 text-fg-secondary">
-            <li>Chat messages aren't stored.</li>
+            <li>The texts of chat messages aren't stored.</li>
             <li>The server log records your Twitch or Discord user ID each time you log in.</li>
             <li>
                 Custom chat commands can store values, e.g. counters, that mention your name. They can't be assigned to

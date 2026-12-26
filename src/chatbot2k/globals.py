@@ -14,6 +14,7 @@ from chatbot2k.broadcasters.broadcaster import Broadcaster
 from chatbot2k.broadcasters.parser import parse_broadcasters
 from chatbot2k.channel_connection import ChannelConnectionManager
 from chatbot2k.channel_connection import LiveTwitchOAuth
+from chatbot2k.chat_activity import ChatActivity
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.command_management_command import CommandManagementCommand
 from chatbot2k.command_handlers.dictionary_handler import DictionaryHandler
@@ -74,6 +75,7 @@ class Globals(AppState):
         self._meter_relay: Final = MeterRelay()
         self._stage: Final = StageHub()
         self._twitch_events: Final = TwitchEventDispatcher()
+        self._chat_activity: Final = ChatActivity(database=self._database)
         self._tts_audio_store: Final = TtsAudioStore()
         self._tts_player: Final = TtsPlayer(
             engine=SupertonicEngine(self.config.data_root_path / "tts" / "supertonic-3"),
@@ -180,6 +182,11 @@ class Globals(AppState):
     @override
     def twitch_events(self) -> TwitchEventDispatcher:
         return self._twitch_events
+
+    @property
+    @override
+    def chat_activity(self) -> ChatActivity:
+        return self._chat_activity
 
     @property
     @override
