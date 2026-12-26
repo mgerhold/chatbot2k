@@ -13,6 +13,11 @@ describes the project itself; this file describes how changes get made.
   - CI is green on its latest commit.
 
   A PR that isn't a draft means "ready to merge".
+
+  **Exception for dark stacks:** in a long stack whose lower PRs build something that nothing in the running bot uses
+  yet (e.g. the new scripting engine of #491 before its switch-over PR), a PR may be marked ready as soon as it is
+  finished, every PR below it is merged, it is rebased on the latest `main`, and CI is green. The PRs are then merged
+  bottom-up one by one, instead of waiting for the whole stack.
 - **Stacks:** split large work into stacked PRs (each based on the branch of the one below; the lowest on `main`) and
   say so in each description, with the merge order. After a lower PR changes, restack the upper ones
   (`git rebase --onto`).
