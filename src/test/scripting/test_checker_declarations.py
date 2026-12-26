@@ -1,0 +1,368 @@
+"""Tests of type resolution and declaration checks (spec §3.3, §4.2–§4.4, §3.2 initializer cycles)."""
+
+import pytest
+
+from chatbot2k.scripting.checker.declarations import CheckContext
+from chatbot2k.scripting.checker.declarations import DeclarationCheck
+from chatbot2k.scripting.checker.declarations import LibraryInterface
+from chatbot2k.scripting.checker.scopes import SymbolKind
+from chatbot2k.scripting.checker.types import ASSET
+from chatbot2k.scripting.checker.types import INT
+from chatbot2k.scripting.checker.types import STRING
+from chatbot2k.scripting.checker.types import USER
+from chatbot2k.scripting.checker.types import EnumType
+from chatbot2k.scripting.checker.types import Field
+from chatbot2k.scripting.checker.types import ListType
+from chatbot2k.scripting.checker.types import MapType
+from chatbot2k.scripting.checker.types import OptionType
+from chatbot2k.scripting.checker.types import RecordType
+from chatbot2k.scripting.checker.types import StoreEntryType
+from chatbot2k.scripting.checker.types import Type
+from chatbot2k.scripting.checker.types import Variant
+from chatbot2k.scripting.checker.types import describe
+from chatbot2k.scripting.diagnostics import DiagnosticCode
+from test.scripting.checker_helpers import LIBRARY
+from test.scripting.checker_helpers import SCRIPT
+from test.scripting.checker_helpers import clean
+from test.scripting.checker_helpers import diagnostics
+from test.scripting.checker_helpers import single_diagnostic
+from test.scripting.checker_helpers import trigger_enum
+from test.scripting.spec_examples import GIVE_POINTS
+
+_ENTRY = RecordType("Entry", library="history")
+_KIND = EnumType("Kind", library="history")
+_KIND.variants = (Variant("Follow", None), Variant("Raid", None))
+_HISTORY = CheckContext(
+    trigger=trigger_enum(), libraries={"history": LibraryInterface(types={"Entry": _ENTRY, "Kind": _KIND})}
+)
+
+
+def _store_type(result: DeclarationCheck, name: str) -> Type | None:
+    symbol = result.scope.lookup_here(name)
+    assert symbol is not None
+    return symbol.type
+
+
+def _resolved(type_text: str, context: CheckContext = _HISTORY) -> Type | None:
+    result = clean(f"import history;\nfunction f(x: {type_text}) {{}}", context)
+    symbol = result.scope.lookup_here("f")
+    assert symbol is not None
+    assert symbol.signature is not None
+    return symbol.signature.parameters[0]
+
+
+# Spec examples.
+
+
+def test_spec_example_give_points() -> None:
+    result = clean(GIVE_POINTS)
+    points = result.scope.lookup_here("points")
+    assert points is not None
+    assert (points.kind, points.type) == (SymbolKind.STORE, INT)
+
+
+# Type resolution (§3.3, §4.2).
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ("Int", INT),
+        ("String", STRING),
+        ("Asset", ASSET),
+        ("User", USER),
+        ("List<Int>", ListType(INT)),
+        ("List<List<Int>>", ListType(ListType(INT))),
+        ("Map<String, Int>", MapType(STRING, INT)),
+        ("Int?", OptionType(INT)),
+        ("Option<Int>", OptionType(INT)),
+        ("Option<Option<Int>>", OptionType(OptionType(INT))),
+        ("Option<Int?>", OptionType(OptionType(INT))),
+        ("List<Int?>", ListType(OptionType(INT))),
+        ("List<Int>?", OptionType(ListType(INT))),
+        ("StoreEntry<Int>", StoreEntryType(INT)),
+        ("history.Entry", _ENTRY),
+        ("Map<history.Kind, Int>", MapType(_KIND, INT)),
+    ],
+)
+def test_type_resolution(written: str, expected: Type) -> None:
+    assert _resolved(written) == expected
+
+
+def test_describe() -> None:
+    assert describe(MapType(STRING, ListType(OptionType(INT)))) == "Map<String, List<Int?>>"
+    assert describe(OptionType(OptionType(INT))) == "Option<Int?>"
+    assert describe(_ENTRY) == "history.Entry"
+
+
+def test_name_types_are_marked() -> None:
+    assert ASSET.name_type
+    assert not STRING.name_type
+
+
+def test_annotations_are_recorded() -> None:
+    result = clean(
+        "store recent: List<Int> = recent_default();\n"
+        + "function recent_default() ~> List<Int> { recent_default() }\n"
+        + "function f(n: Int) { let x: Int? = n; }"
+    )
+    assert sorted(describe(type_) for type_ in result.annotations.values()) == ["Int", "Int?", "List<Int>", "List<Int>"]
+
+
+@pytest.mark.parametrize(
+    ("written", "message", "suggestion"),
+    [
+        ("Int??", "`Int??` isn't allowed: write nested options as `Option<Option<Int>>`", "Option<Option<Int>>"),
+        ("(Int?)?", "`Int??` isn't allowed: write nested options as `Option<Option<Int>>`", "Option<Option<Int>>"),
+        (
+            "List<String>??",
+            "`List<String>??` isn't allowed: write nested options as `Option<Option<List<String>>>`",
+            "Option<Option<List<String>>>",
+        ),
+    ],
+)
+def test_nested_option_shorthand_is_an_error(written: str, message: str, suggestion: str) -> None:
+    diagnostic = single_diagnostic(f"function f(x: {written}) {{}}")
+    assert (diagnostic.code, diagnostic.message, diagnostic.suggestion) == (
+        DiagnosticCode.NESTED_OPTION,
+        message,
+        suggestion,
+    )
+
+
+@pytest.mark.parametrize(
+    ("written", "message"),
+    [
+        ("List", "`List` needs 1 type argument: `List<T>`"),
+        ("Map<Int>", "`Map` needs 2 type arguments: `Map<K, V>`"),
+        ("Option<Int, Int>", "`Option` needs 1 type argument: `Option<T>`"),
+        ("Int<String>", "`Int` doesn't take type arguments"),
+        ("Entry<Int>", "`Entry` doesn't take type arguments"),
+    ],
+)
+def test_wrong_number_of_type_arguments(written: str, message: str) -> None:
+    diagnostic = single_diagnostic(f"record Entry {{}}\nfunction f(x: {written}) {{}}")
+    assert (diagnostic.code, diagnostic.message) == (DiagnosticCode.WRONG_TYPE_ARGUMENTS, message)
+
+
+def test_unknown_type_with_suggestion() -> None:
+    diagnostic = single_diagnostic("record Question {}\nfunction f(q: Questoin) {}")
+    assert (diagnostic.code, diagnostic.message, diagnostic.suggestion) == (
+        DiagnosticCode.UNKNOWN_TYPE,
+        "unknown type `Questoin`: did you mean `Question`?",
+        "Question",
+    )
+    diagnostic = single_diagnostic("function f(s: Strng) {}")
+    assert diagnostic.suggestion == "String"
+
+
+def test_unknown_type_in_a_let_annotation() -> None:
+    diagnostic = single_diagnostic("function f(n: Int) { let x: Integer = n; }")
+    assert diagnostic.code is DiagnosticCode.UNKNOWN_TYPE
+
+
+def test_trigger_type() -> None:
+    trigger = trigger_enum()
+    result = clean("function main(t: Trigger) {}", CheckContext(trigger=trigger))
+    assert result.types["Trigger"] is trigger
+    diagnostic = single_diagnostic("function f(t: Trigger) {}", LIBRARY)
+    assert (diagnostic.code, diagnostic.message) == (
+        DiagnosticCode.UNKNOWN_TYPE,
+        "`Trigger` only exists in scripts with triggers; this script has none (it's a library)",
+    )
+
+
+# Library types (`lib.Type`).
+
+
+def test_library_type_needs_an_import() -> None:
+    diagnostic = single_diagnostic("function f(e: history.Entry) {}", _HISTORY)
+    assert (diagnostic.code, diagnostic.message) == (
+        DiagnosticCode.UNKNOWN_LIBRARY,
+        "unknown library `history`: import it first (`import history;`)",
+    )
+
+
+def test_library_type_through_an_alias() -> None:
+    result = clean("import history as h;\nfunction f(e: h.Entry) {}", _HISTORY)
+    symbol = result.scope.lookup_here("f")
+    assert symbol is not None
+    assert symbol.signature is not None
+    assert symbol.signature.parameters == (_ENTRY,)
+
+
+def test_unknown_library() -> None:
+    diagnostic = single_diagnostic("import nowhere;\nfunction f(e: nowhere.Entry) {}", _HISTORY)
+    assert (diagnostic.code, diagnostic.message) == (DiagnosticCode.UNKNOWN_LIBRARY, "there is no library `nowhere`")
+
+
+def test_library_without_the_type() -> None:
+    diagnostic = single_diagnostic("import history;\nfunction f(e: history.Entyr) {}", _HISTORY)
+    assert (diagnostic.code, diagnostic.message, diagnostic.suggestion) == (
+        DiagnosticCode.UNKNOWN_TYPE,
+        "library `history` has no exported type `Entyr`: did you mean `Entry`?",
+        "Entry",
+    )
+
+
+def test_a_value_is_not_a_library() -> None:
+    diagnostic = single_diagnostic("store history: Int = 0;\nfunction f(e: history.Entry) {}", _HISTORY)
+    assert diagnostic.message == "`history` is a store here, not an imported library"
+
+
+# Map keys (§4.2).
+
+
+def test_map_keys() -> None:
+    clean("enum Kind { Follow, Raid }\nfunction f(a: Map<String, Int>, b: Map<Int, Int>, c: Map<Kind, Int>) {}")
+    found = diagnostics(
+        "function f(a: Map<Float, Int>, b: Map<Mood, Int>, c: Map<Entry, Int>, d: Map<Int?, Int>) {}\n"
+        + "enum Mood { Happy, Sad(reason: String) }\nrecord Entry {}"
+    )
+    assert [(d.code, d.message) for d in found] == [
+        (
+            DiagnosticCode.INVALID_MAP_KEY,
+            f"`{key}` can't be a map key: keys are `String`, `Int` or an enum without data",
+        )
+        for key in ("Float", "Mood", "Entry", "Int?")
+    ]
+
+
+# Records (§4.3).
+
+
+def test_record_fields() -> None:
+    result = clean("record Entry {\n    user: String,\n    amount: Int,\n    tags: List<String>,\n}")
+    entry = result.types["Entry"]
+    assert isinstance(entry, RecordType)
+    assert entry.fields == (Field("user", STRING), Field("amount", INT), Field("tags", ListType(STRING)))
+    assert not entry.builtin
+
+
+def test_records_are_nominal() -> None:
+    result = clean("record A { x: Int }\nrecord B { x: Int }")
+    assert result.types["A"] != result.types["B"]
+
+
+def test_empty_record_is_allowed() -> None:
+    result = clean("record Empty {}")
+    empty = result.types["Empty"]
+    assert isinstance(empty, RecordType)
+    assert empty.fields == ()
+
+
+def test_duplicate_fields() -> None:
+    diagnostic = single_diagnostic("record Entry {\n    user: String,\n    user: Int,\n}")
+    assert (diagnostic.code, diagnostic.message, diagnostic.line) == (
+        DiagnosticCode.DUPLICATE_DECLARATION,
+        "the field `user` is already declared on line 2",
+        3,
+    )
+
+
+@pytest.mark.parametrize(
+    "field_type", ["List<Node>", "Node?", "Option<Node>", "Map<String, Node>", "List<Node>?", "Map<String, Node?>"]
+)
+def test_records_may_contain_themselves_through_containers(field_type: str) -> None:
+    clean(f"record Node {{ value: Int, children: {field_type} }}")
+
+
+def test_a_record_may_not_contain_itself_directly() -> None:
+    diagnostic = single_diagnostic("record Node {\n    value: Int,\n    next: Node,\n}")
+    assert (diagnostic.code, diagnostic.line, diagnostic.column) == (DiagnosticCode.RECURSIVE_RECORD, 3, 11)
+    assert diagnostic.message == (
+        "record `Node` contains itself (`Node.next: Node`): a record may contain itself only through `List`, `Map` "
+        + "or `Option`, e.g. `Node?`"
+    )
+    assert diagnostic.suggestion == "Node?"
+
+
+def test_records_may_not_contain_each_other_directly() -> None:
+    diagnostic = single_diagnostic("record A { b: B }\nrecord B { c: C }\nrecord C { a: A, d: D }\nrecord D { b: B? }")
+    assert diagnostic.code is DiagnosticCode.RECURSIVE_RECORD
+    assert diagnostic.message.startswith(
+        "record `A` contains itself (`A.b: B` → `B.c: C` → `C.a: A`): a record may contain itself only"
+    )
+    assert diagnostic.line == 1
+
+
+# Enums (§4.4).
+
+
+def test_enum_variants() -> None:
+    result = clean("enum Mood {\n    Happy,\n    Sad(reason: String),\n    Excited(level: Int, reason: String),\n}")
+    mood = result.types["Mood"]
+    assert isinstance(mood, EnumType)
+    assert mood.variants == (
+        Variant("Happy", None),
+        Variant("Sad", (Field("reason", STRING),)),
+        Variant("Excited", (Field("level", INT), Field("reason", STRING))),
+    )
+    assert mood.has_data
+    assert mood.constructible
+
+
+def test_duplicate_variants_and_variant_fields() -> None:
+    found = diagnostics("enum Mood {\n    Happy,\n    Happy,\n    Sad(reason: String, reason: Int),\n}")
+    assert [(d.code, d.message) for d in found] == [
+        (DiagnosticCode.DUPLICATE_DECLARATION, "the variant `Happy` is already declared on line 2"),
+        (DiagnosticCode.DUPLICATE_DECLARATION, "the field `reason` is already declared on line 4"),
+    ]
+
+
+def test_enums_may_refer_to_themselves() -> None:
+    clean("enum Tree { Leaf(value: Int), Node(left: Tree, right: Tree) }")
+
+
+# Constants, stores and their initializers (§3.2, §5.6).
+
+
+def test_const_and_store_types() -> None:
+    result = clean(
+        "const LIMIT: Int = 3;\nstore names: List<String> = defaults();\nstore points: per User Int = LIMIT;\n"
+        + "function defaults() ~> List<String> { defaults() }"
+    )
+    assert _store_type(result, "LIMIT") == INT
+    assert _store_type(result, "names") == ListType(STRING)
+    assert _store_type(result, "points") == INT
+    points = result.scope.lookup_here("points")
+    assert points is not None
+    assert points.mutable
+
+
+def test_initializers_may_refer_to_each_other_without_cycles() -> None:
+    clean("const B: Int = A;\nconst A: Int = 1;\nstore s: Int = B;")
+
+
+def test_initializer_referring_to_itself() -> None:
+    diagnostic = single_diagnostic("const A: Int = A;")
+    assert (diagnostic.code, diagnostic.message) == (
+        DiagnosticCode.INITIALIZER_CYCLE,
+        "the initializer of `A` refers to itself (`A` → `A`): constant and store initializers can't form cycles",
+    )
+
+
+def test_initializer_cycle() -> None:
+    diagnostic = single_diagnostic(
+        "store first: Int = SECOND;\nconst SECOND: Int = THIRD;\nconst THIRD: Int = { first };"
+    )
+    assert (diagnostic.code, diagnostic.line) == (DiagnosticCode.INITIALIZER_CYCLE, 1)
+    assert diagnostic.message == (
+        "the initializer of `first` refers to itself through other initializers (`first` → `SECOND` → `THIRD` → "
+        + "`first`): constant and store initializers can't form cycles"
+    )
+
+
+def test_bounded_parameter_bounds_are_resolved() -> None:
+    clean("const MAX_AMOUNT: Int = 100;\nfunction main(amount: Int(1..=MAX_AMOUNT)) {}")
+    diagnostic = single_diagnostic("const MAX_AMOUNT: Int = 100;\nfunction main(amount: Int(1..=MAX_AMOUNTS)) {}")
+    assert (diagnostic.code, diagnostic.suggestion) == (DiagnosticCode.UNKNOWN_NAME, "MAX_AMOUNT")
+
+
+def test_function_signature() -> None:
+    result = clean("function f(a: Int, b: String?) ~> List<Int> { f(a, b) }", SCRIPT)
+    symbol = result.scope.lookup_here("f")
+    assert symbol is not None
+    assert symbol.signature is not None
+    assert symbol.signature.parameters == (INT, OptionType(STRING))
+    assert symbol.signature.return_type == ListType(INT)
