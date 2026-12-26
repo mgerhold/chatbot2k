@@ -16,6 +16,7 @@ from typing import final
 from pydantic import BaseModel
 from pydantic import ConfigDict
 
+from chatbot2k.chat_activity import CHAT_ACTIVITY_RETENTION_DAYS
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import TwitchEventScriptRun
@@ -66,6 +67,9 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
         "twitcheventrecord.user_display_name",
         "twitcheventrecord.user_message",
         "twitcheventrecord.raw_payload",
+        "twitchchattercount.user_id",
+        "twitchchattercount.user_login",
+        "twitchchattercount.user_display_name",
     }
 )
 
@@ -98,7 +102,10 @@ _NOTES: Final = (
     "Twitch login tokens aren't part of this export because they are secrets. They are deleted when you log out.",
     "Discord login tokens aren't stored: they are revoked right after you log in with Discord.",
     "Uploaded clip files aren't part of this export, only their file names.",
-    "Chat messages aren't stored. The server log records the Twitch or Discord user ID of every login.",
+    "The texts of chat messages aren't stored, only how many you sent in the channel's Twitch chat per stream. These "
+    + f"counts are deleted automatically {CHAT_ACTIVITY_RETENTION_DAYS} days after your last message in the stream. "
+    + "The total of all viewers' messages per stream is kept, without names or IDs.",
+    "The server log records the Twitch or Discord user ID of every login.",
     "Custom commands can store values that mention your name. Ask the broadcaster if you want them removed.",
     f"Channel point redemptions are deleted automatically after {REDEMPTION_RETENTION_DAYS} days.",
     f"Twitch events (e.g. follows, subs, cheers and raids) are deleted automatically after {EVENT_RETENTION_DAYS} "
@@ -278,6 +285,22 @@ class TwitchEventData(BaseModel):
 
 
 @final
+class ChatActivityData(BaseModel):
+    """How many messages the user sent in the Twitch chat during a stream of the channel (#366)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    stream_started_at: datetime
+    # `None` while the stream is live.
+    stream_ended_at: Optional[datetime]
+    messages: int
+    last_message_at: datetime
+    # The user's names as of their last message in the stream.
+    login: str
+    display_name: str
+
+
+@final
 class PersonalData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -296,6 +319,8 @@ class PersonalData(BaseModel):
     live_notification: Optional[LiveNotificationData]
     redemptions: list[RedemptionData]
     twitch_events: list[TwitchEventData]
+    # The newest stream first.
+    chat_activity: list[ChatActivityData] = []
 
     @property
     def broadcaster_entries(self) -> list[BroadcasterEntry]:
@@ -442,6 +467,17 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
             )
             for record in twitch_events
         ],
+        chat_activity=[
+            ChatActivityData(
+                stream_started_at=_as_utc(stream.started_at),
+                stream_ended_at=None if stream.ended_at is None else _as_utc(stream.ended_at),
+                messages=count.message_count,
+                last_message_at=_as_utc(count.last_message_at),
+                login=count.user_login,
+                display_name=count.user_display_name,
+            )
+            for count, stream in database.get_twitch_chatter_counts_by_user(user_id=user_id)
+        ],
     )
 
 
@@ -535,6 +571,8 @@ def delete_personal_data(database: Database, viewer: Viewer) -> list[Broadcaster
     database.remove_uploader_from_soundboard_commands(twitch_user_id=user_id)
     database.delete_reward_redemptions_by_user(user_id=user_id)
     database.delete_twitch_events_by_user(user_id=user_id)
+    # The caller also forgets the counts of the current stream in memory (`ChatActivity.forget_viewer`).
+    database.delete_twitch_chatter_counts_by_user(user_id=user_id)
     return [entry for entry in BroadcasterEntry if delete_broadcaster_entry(database, user_id, entry)]
 
 

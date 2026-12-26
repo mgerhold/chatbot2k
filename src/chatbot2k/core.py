@@ -14,6 +14,7 @@ from twitchAPI.object.eventsub import ChannelRaidEvent
 from chatbot2k.app_state import AppState
 from chatbot2k.automatic_shoutouts import AutomaticShoutoutHandler
 from chatbot2k.broadcasters.broadcaster import Broadcaster
+from chatbot2k.chat_activity import twitch_chatter_of
 from chatbot2k.chats.chat import Chat
 from chatbot2k.chats.discord_chat import DiscordChat
 from chatbot2k.chats.twitch_chat import TwitchChat
@@ -203,6 +204,8 @@ async def run_main_loop(app_state: AppState) -> None:
         app_state, event_log=event_log, send_chat_message=twitch_chat.send_message
     )
     event_script_handler.subscribe(app_state.twitch_events)
+    # Counts the chat messages per stream (#366).
+    app_state.chat_activity.subscribe(app_state.twitch_events)
     # For the admin pages: replays from the Event Log and test runs on stream (#343).
     app_state.event_script_handler = event_script_handler
 
@@ -259,6 +262,7 @@ async def run_main_loop(app_state: AppState) -> None:
         task_group.create_task(redemption_handler.run())
         task_group.create_task(event_log.run())
         task_group.create_task(event_script_handler.run())
+        task_group.create_task(app_state.chat_activity.run())
 
         while active_participant_indices:
             i, chat_message = await queue.get()
@@ -267,6 +271,8 @@ async def run_main_loop(app_state: AppState) -> None:
                 case _Sentinel():
                     active_participant_indices.discard(i)
                 case ChatMessage():
+                    if chats[i] is twitch_chat:
+                        _count_chat_message(app_state, chat_message, bot_user_id=twitch_chat.bot_user_id)
                     entrance_sound_to_play = (
                         None
                         if not chats[i].feature_flags.can_trigger_entrance_sounds
@@ -321,6 +327,17 @@ async def run_main_loop(app_state: AppState) -> None:
     for task in broadcaster_tasks:
         task.cancel()
     await asyncio.gather(*broadcaster_tasks)
+
+
+def _count_chat_message(app_state: AppState, chat_message: ChatMessage, *, bot_user_id: str) -> None:
+    """Counts a Twitch chat message in the chat activity (#366). A failure must not keep the message from being
+    processed."""
+    try:
+        chatter: Final = twitch_chatter_of(chat_message, bot_user_id=bot_user_id)
+        if chatter is not None:
+            app_state.chat_activity.count_message(chatter)
+    except Exception:
+        logger.exception("Counting a chat message failed.")
 
 
 async def _process_chat_message(

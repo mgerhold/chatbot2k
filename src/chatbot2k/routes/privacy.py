@@ -19,6 +19,7 @@ from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
 from chatbot2k.builtins import get_timezone_and_locale
+from chatbot2k.chat_activity import CHAT_ACTIVITY_RETENTION_DAYS
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_authenticated_viewer
@@ -67,6 +68,7 @@ class PrivacyMessage(StrEnum):
     NOTIFICATIONS_DELETED = "notifications_deleted"
     REDEMPTIONS_DELETED = "redemptions_deleted"
     TWITCH_EVENTS_DELETED = "twitch_events_deleted"
+    CHAT_ACTIVITY_DELETED = "chat_activity_deleted"
     CLIP_DELETED = "clip_deleted"
     CREDIT_REMOVED = "credit_removed"
     ENTRY_DELETED = "entry_deleted"
@@ -89,6 +91,12 @@ def _notice(message: PrivacyMessage) -> ProfileNotice:
                 tone="success",
                 title="Twitch events deleted",
                 text="Anonymous daily statistics (how many there were) are kept, without your name.",
+            )
+        case PrivacyMessage.CHAT_ACTIVITY_DELETED:
+            return ProfileNotice(
+                tone="success",
+                title="Chat message counts deleted",
+                text="The total of all viewers' messages per stream is kept, without your name.",
             )
         case PrivacyMessage.CLIP_DELETED:
             return ProfileNotice(tone="success", title="Clip suggestion deleted", text="Its file was deleted, too.")
@@ -129,6 +137,8 @@ async def viewer_privacy(
     viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
     message: Annotated[Optional[PrivacyMessage], Query()] = None,
 ) -> Response:
+    # The counts of the current stream are stored every minute; the page shows them up to now.
+    app_state.chat_activity.persist()
     data: Final = collect_personal_data(app_state.database, viewer)
     context: Final = ViewerPrivacyContext(
         **common_context.model_dump(),
@@ -138,6 +148,7 @@ async def viewer_privacy(
         kept_after_deletion=list(KEPT_AFTER_DELETION),
         redemption_retention_days=REDEMPTION_RETENTION_DAYS,
         event_retention_days=EVENT_RETENTION_DAYS,
+        chat_activity_retention_days=CHAT_ACTIVITY_RETENTION_DAYS,
         logged_in_viewer=viewer,
         notice=None if message is None else _notice(message),
     )
@@ -150,6 +161,7 @@ def _dates(app_state: AppState, data: PersonalData) -> PrivacyPageDates:
     sent_at: Final = sorted(notification.sent_at for notification in data.notifications)
     redeemed_at: Final = sorted(redemption.redeemed_at for redemption in data.redemptions)
     occurred_at: Final = sorted(event.occurred_at for event in data.twitch_events)
+    streamed_at: Final = sorted(activity.stream_started_at for activity in data.chat_activity)
     return PrivacyPageDates(
         pending_clips={
             clip.id: date
@@ -172,6 +184,8 @@ def _dates(app_state: AppState, data: PersonalData) -> PrivacyPageDates:
         newest_redemption=format_upload_date(redeemed_at[-1], timezone, locale) if redeemed_at else None,
         oldest_twitch_event=format_upload_date(occurred_at[0], timezone, locale) if occurred_at else None,
         newest_twitch_event=format_upload_date(occurred_at[-1], timezone, locale) if occurred_at else None,
+        oldest_chat_activity=format_upload_date(streamed_at[0], timezone, locale) if streamed_at else None,
+        newest_chat_activity=format_upload_date(streamed_at[-1], timezone, locale) if streamed_at else None,
     )
 
 
@@ -181,6 +195,7 @@ async def export(
     viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
 ) -> Response:
     """Everything stored about the user, as a JSON file."""
+    app_state.chat_activity.persist()
     return Response(
         content=export_personal_data(app_state.database, viewer),
         media_type="application/json",
@@ -233,6 +248,16 @@ async def privacy_delete_twitch_events(
     if deleted:
         app_state.twitch_event_changes.notify()
     return _back(request, PrivacyMessage.TWITCH_EVENTS_DELETED if deleted else PrivacyMessage.ALREADY_GONE)
+
+
+@router.post("/chat-activity/delete", name="privacy_delete_chat_activity")
+async def privacy_delete_chat_activity(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+) -> Response:
+    deleted: Final = app_state.chat_activity.forget_viewer(current_user.id)
+    return _back(request, PrivacyMessage.CHAT_ACTIVITY_DELETED if deleted else PrivacyMessage.ALREADY_GONE)
 
 
 @router.post("/pending-clips/{clip_id}/delete", name="privacy_delete_pending_clip")
@@ -288,6 +313,9 @@ async def privacy_delete_everything(
     if confirm_login.strip().lower() != viewer.login_name.lower():
         return _back(request, PrivacyMessage.NOT_CONFIRMED)
     deleted_entries: Final = delete_personal_data(app_state.database, viewer)
+    if viewer.twitch is not None:
+        # Also the counts of the current stream, which are in memory.
+        app_state.chat_activity.forget_viewer(viewer.twitch.id)
     app_state.reload_command_handlers()
     app_state.redemption_changes.notify()
     app_state.twitch_event_changes.notify()

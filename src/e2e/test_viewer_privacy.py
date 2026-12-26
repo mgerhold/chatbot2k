@@ -10,6 +10,7 @@ from playwright.sync_api import Page
 from playwright.sync_api import expect
 
 from chatbot2k.database.tables import RewardRedemption
+from chatbot2k.database.tables import TwitchChatterCount
 from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import Viewer
@@ -90,6 +91,43 @@ def test_delete_redemptions(page: Page, data: E2EData) -> None:
 
     expect(page.get_by_test_id("privacy-notice")).to_contain_text("Channel point redemptions deleted")
     expect(redemptions).to_contain_text("No channel point redemptions are stored.")
+
+
+def test_delete_chat_activity(page: Page, data: E2EData) -> None:
+    stream = data.database.start_twitch_stream(
+        twitch_stream_id="stream-1", started_at=datetime(2026, 12, 20, 18, 0, tzinfo=UTC)
+    )
+    assert stream.id is not None
+    data.database.end_twitch_stream(stream.id, ended_at=datetime(2026, 12, 20, 21, 0, tzinfo=UTC))
+    data.database.save_twitch_stream_chat_activity(
+        stream.id,
+        message_count=12,
+        last_message_at=datetime(2026, 12, 20, 20, 0, tzinfo=UTC),
+        chatters=[
+            TwitchChatterCount(
+                stream_id=stream.id,
+                user_id=BROADCASTER.id,
+                user_login=BROADCASTER.login,
+                user_display_name=BROADCASTER.display_name,
+                message_count=7,
+                last_message_at=datetime(2026, 12, 20, 20, 0, tzinfo=UTC),
+            )
+        ],
+    )
+    page.goto("/viewer/privacy")
+    chat_activity = page.get_by_test_id("privacy-chat-activity")
+    expect(chat_activity).to_contain_text("7 messages in 1 stream")
+
+    chat_activity.get_by_role("button", name="Delete all").click()
+    dialog = page.get_by_role("dialog", name="Delete your chat message counts?")
+    expect(dialog).to_be_visible()
+    assert_accessible(page)
+    dialog.get_by_role("button", name="Delete all").click()
+
+    expect(page.get_by_test_id("privacy-notice")).to_contain_text("Chat message counts deleted")
+    expect(chat_activity).to_contain_text("No chat message counts are stored.")
+    latest = data.database.get_latest_twitch_stream()
+    assert latest is not None and latest.message_count == 12
 
 
 def test_remove_name_from_an_approved_clip(page: Page, data: E2EData) -> None:

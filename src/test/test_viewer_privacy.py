@@ -1,5 +1,6 @@
 """Tests for the viewer's privacy page (/viewer/privacy): showing, downloading and deleting their data."""
 
+import asyncio
 import html as html_module
 import json
 from collections.abc import Iterator
@@ -16,6 +17,8 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
 from chatbot2k import personal_data
+from chatbot2k.chat_activity import ChatActivity
+from chatbot2k.chat_activity import Chatter
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import TwitchEventRecord
@@ -27,6 +30,8 @@ from chatbot2k.dependencies import get_common_context
 from chatbot2k.routes import commands
 from chatbot2k.routes import privacy
 from chatbot2k.routes import viewer
+from chatbot2k.twitch_events.models import StreamOnlineEvent
+from chatbot2k.twitch_events.models import TwitchUser
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import LoginPlatform
@@ -44,6 +49,7 @@ class _AppState(SimpleNamespace):
     reloads: int = 0
     redemption_changes: ChangeSignal = ChangeSignal()
     twitch_event_changes: ChangeSignal = ChangeSignal()
+    chat_activity: ChatActivity
 
     def reload_command_handlers(self) -> None:
         self.reloads += 1
@@ -96,6 +102,7 @@ def broadcaster_id(monkeypatch: pytest.MonkeyPatch) -> list[Optional[str]]:
 def app_state(database: Database) -> _AppState:
     return _AppState(
         database=database,
+        chat_activity=ChatActivity(database=database),
         config=SimpleNamespace(
             twitch_channel="the_broadcaster",
             smtp_settings=object(),
@@ -322,6 +329,58 @@ def test_twitch_events_are_listed_and_can_be_deleted(
     assert again.headers["location"].endswith("?message=already_gone")
 
 
+def _chat_in_a_live_stream(app_state: _AppState, *, messages: int, user_id: str = _VIEWER.id) -> None:
+    """The viewer chats in a stream that is live (the counts are only in memory)."""
+    activity: Final = app_state.chat_activity
+    if activity.current_or_last_stream() is None:
+        asyncio.run(
+            activity.stream_started(
+                StreamOnlineEvent(
+                    message_id="online-1",
+                    timestamp=datetime.now(UTC),
+                    broadcaster=TwitchUser(user_id=_BROADCASTER_ID, login="the_broadcaster", display_name="B"),
+                    stream_id="stream-1",
+                    stream_type="live",
+                    started_at=datetime.now(UTC),
+                )
+            )
+        )
+    for _ in range(messages):
+        activity.count_message(Chatter(user_id=user_id, login="viewer", display_name="Viewer"))
+
+
+def test_chat_activity_is_listed_and_can_be_deleted(
+    client: TestClient, database: Database, app_state: _AppState
+) -> None:
+    assert "No chat message counts are stored." in _section(client.get("/viewer/privacy").text, "privacy-chat-activity")
+    _chat_in_a_live_stream(app_state, messages=3)
+    _chat_in_a_live_stream(app_state, messages=2, user_id="8")
+
+    # The page shows the counts of the current stream up to now.
+    section = " ".join(_section(client.get("/viewer/privacy").text, "privacy-chat-activity").split())
+    assert "3 messages in 1 stream" in section
+    assert "deleted automatically 30 days after your last message" in section
+
+    response = client.post("/viewer/privacy/chat-activity/delete")
+
+    assert response.headers["location"].endswith("?message=chat_activity_deleted")
+    assert database.get_twitch_chatter_counts_by_user(user_id=_VIEWER.id) == []
+    assert [chatter.user.user_id for chatter in app_state.chat_activity.top_chatters(5)] == ["8"]
+    # The anonymous total stays.
+    stream = app_state.chat_activity.current_or_last_stream()
+    assert stream is not None and stream.messages == 5
+    again = client.post("/viewer/privacy/chat-activity/delete")
+    assert again.headers["location"].endswith("?message=already_gone")
+
+
+def test_the_export_has_the_chat_activity_up_to_now(client: TestClient, app_state: _AppState) -> None:
+    _chat_in_a_live_stream(app_state, messages=2)
+
+    exported = client.get("/viewer/privacy/export").json()
+
+    assert [activity["messages"] for activity in exported["data"]["chat_activity"]] == [2]
+
+
 def test_delete_pending_clip(client: TestClient, database: Database, clips: Path) -> None:
     clip_id = _add_pending_clip(database, clips)
 
@@ -381,6 +440,7 @@ def test_delete_everything(
 ) -> None:
     database.upsert_user_profile(twitch_user_id=_VIEWER.id, email="me@example.com")
     _add_pending_clip(database, clips)
+    _chat_in_a_live_stream(app_state, messages=2)
     database.add_automatic_shoutout(twitch_user_id=_VIEWER.id)
     database.add_raid_event_action(
         twitch_user_id=_VIEWER.id, chat_message_to_send="Hi", soundboard_clip_to_play=None, should_shoutout=False
@@ -397,6 +457,7 @@ def test_delete_everything(
         database, Viewer(logged_in_with=LoginPlatform.TWITCH, twitch=_VIEWER, discord=None)
     )
     assert data.email is None and data.pending_clips == [] and data.broadcaster_entries == []
+    assert app_state.chat_activity.top_chatters(5) == []
     assert app_state.reloads == 1
     [message] = _broadcaster_notifications(database)
     assert "deleted all of their data, including the automatic shoutout and the raid reaction" in message

@@ -1248,6 +1248,9 @@ class PrivacyPageDates(BaseModel):
     newest_redemption: Optional[str]
     oldest_twitch_event: Optional[str] = None
     newest_twitch_event: Optional[str] = None
+    # When the first and the last stream with counted chat messages started.
+    oldest_chat_activity: Optional[str] = None
+    newest_chat_activity: Optional[str] = None
 
 
 @final
@@ -1260,6 +1263,7 @@ class ViewerPrivacyContext(ViewerContext):
     kept_after_deletion: list[str]
     redemption_retention_days: int
     event_retention_days: int
+    chat_activity_retention_days: int
     # The same as `viewer`, which is optional in every other context.
     logged_in_viewer: Viewer
     notice: Optional[ProfileNotice] = None

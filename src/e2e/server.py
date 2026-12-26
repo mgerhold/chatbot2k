@@ -32,6 +32,7 @@ from chatbot2k.channel_connection import ChannelConnectionManager
 from chatbot2k.channel_connection import TokenInfo
 from chatbot2k.channel_connection import TokenPair
 from chatbot2k.channel_connection import TwitchOAuth
+from chatbot2k.chat_activity import ChatActivity
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.config import DiscordOAuthSettings
 from chatbot2k.config import Environment
@@ -247,6 +248,8 @@ class E2EAppState:
         self.redemption_changes = ChangeSignal()
         # Notified when a Twitch event is recorded (the live list of the Event Log page).
         self.twitch_event_changes = ChangeSignal()
+        # The chat messages per viewer and stream (#366), for the privacy page.
+        self.chat_activity = ChatActivity(database=self.database)
         # The level meters of the mixer, from the overlays to the admin pages.
         self.meter_relay = MeterRelay()
         # Runs the event scripts for replays and test runs on stream (#343); `None`: the bot isn't running. Tests set
@@ -297,6 +300,7 @@ class E2EAppState:
         self.lanes = LaneManager(lambda lane: lane_limits_of(self.database, lane))
         self.redemption_changes = ChangeSignal()
         self.twitch_event_changes = ChangeSignal()
+        self.chat_activity = ChatActivity(database=database)
         self.overlay_version = None
         self.meter_relay = MeterRelay()
         self.event_script_handler = None

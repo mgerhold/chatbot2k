@@ -176,6 +176,11 @@ class TwitchChat(Chat):
         )
 
     @property
+    def bot_user_id(self) -> str:
+        """The Twitch user ID of the bot's account."""
+        return self._bot_user.id
+
+    @property
     @override
     def platform(self) -> ChatPlatform:
         return ChatPlatform.TWITCH

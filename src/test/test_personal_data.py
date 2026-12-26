@@ -15,11 +15,13 @@ from chatbot2k import personal_data
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import TwitchUserVariants
 from chatbot2k.database.tables import RewardRedemption
+from chatbot2k.database.tables import TwitchChatterCount
 from chatbot2k.database.tables import TwitchEventRecord
 from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.personal_data import NOT_PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import BroadcasterEntry
+from chatbot2k.personal_data import ChatActivityData
 from chatbot2k.personal_data import EventScriptRunData
 from chatbot2k.personal_data import RedemptionData
 from chatbot2k.personal_data import TwitchEventData
@@ -147,6 +149,27 @@ def _add_everything(database: Database, clips: Path, user: UserInfo) -> None:
             replayed_at=datetime(2026, 12, 20, 14, 0, tzinfo=UTC),
         )
     )
+    # Both users chatted in the same stream.
+    stream = database.start_twitch_stream(
+        twitch_stream_id="stream-1", started_at=datetime(2026, 12, 20, 12, tzinfo=UTC)
+    )
+    assert stream.id is not None
+    database.end_twitch_stream(stream.id, ended_at=datetime(2026, 12, 20, 15, tzinfo=UTC))
+    database.save_twitch_stream_chat_activity(
+        stream.id,
+        message_count=stream.message_count + 5,
+        last_message_at=datetime(2026, 12, 20, 14, 30, tzinfo=UTC),
+        chatters=[
+            TwitchChatterCount(
+                stream_id=stream.id,
+                user_id=user.id,
+                user_login=user.login,
+                user_display_name=user.display_name,
+                message_count=5,
+                last_message_at=datetime(2026, 12, 20, 14, 30, tzinfo=UTC),
+            )
+        ],
+    )
 
 
 def test_every_column_with_user_data_is_handled() -> None:
@@ -172,6 +195,7 @@ def test_nothing_stored(database: Database) -> None:
     assert data.notifications == data.pending_clips == data.credited_clips == []
     assert data.redemptions == []
     assert data.twitch_events == []
+    assert data.chat_activity == []
     assert data.broadcaster_entries == []
 
 
@@ -243,6 +267,16 @@ def test_collects_everything_and_only_the_users_data(database: Database, clips: 
             ],
         )
     ]
+    assert data.chat_activity == [
+        ChatActivityData(
+            stream_started_at=datetime(2026, 12, 20, 12, tzinfo=UTC),
+            stream_ended_at=datetime(2026, 12, 20, 15, tzinfo=UTC),
+            messages=5,
+            last_message_at=datetime(2026, 12, 20, 14, 30, tzinfo=UTC),
+            login="viewer",
+            display_name="Viewer",
+        )
+    ]
     assert data.broadcaster_entries == list(BroadcasterEntry)
 
 
@@ -255,6 +289,7 @@ def test_export_leaves_out_the_login_tokens(database: Database, clips: Path) -> 
     assert exported["data"]["email"]["address"] == "viewer@example.com"
     assert exported["notes"]
     assert [event["message"] for event in exported["data"]["twitch_events"]] == ["Cheer100 from viewer"]
+    assert [activity["messages"] for activity in exported["data"]["chat_activity"]] == [5]
     assert exported["data"]["twitch"]["login_expires_at"]
     assert '"access"' not in json.dumps(exported)
     assert '"refresh"' not in json.dumps(exported)
@@ -324,6 +359,10 @@ def test_delete_personal_data_deletes_everything_but_the_tokens(database: Databa
     assert data.twitch_events == []
     # The anonymous daily statistics stay.
     assert [statistic.count for statistic in database.get_twitch_event_daily_statistics()] == [2]
+    assert data.chat_activity == []
+    # The anonymous total of the stream stays.
+    stream = database.get_latest_twitch_stream()
+    assert stream is not None and stream.message_count == 10
     assert data.broadcaster_entries == []
     assert database.get_email_verification_tokens_by_twitch_user_id(twitch_user_id=_VIEWER.id) == []
     assert "approved7" in {command.name for command in database.get_soundboard_commands()}

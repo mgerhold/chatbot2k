@@ -17,6 +17,7 @@ from chatbot2k.app_state import AppState
 from chatbot2k.automatic_shoutouts import AutomaticShoutoutHandler
 from chatbot2k.broadcasters.broadcaster import Broadcaster
 from chatbot2k.channel_connection import ChannelConnectionManager
+from chatbot2k.chat_activity import ChatActivity
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.config import Config
 from chatbot2k.database.engine import Database
@@ -198,6 +199,11 @@ class _MockAppState(AppState):
     @property
     @override
     def twitch_events(self) -> TwitchEventDispatcher:
+        raise NotImplementedError
+
+    @property
+    @override
+    def chat_activity(self) -> ChatActivity:
         raise NotImplementedError
 
     @property

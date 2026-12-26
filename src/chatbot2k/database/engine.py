@@ -66,9 +66,11 @@ from chatbot2k.database.tables import StageSoundRoute
 from chatbot2k.database.tables import StaticCommand
 from chatbot2k.database.tables import Translation
 from chatbot2k.database.tables import TwitchChannelConnection
+from chatbot2k.database.tables import TwitchChatterCount
 from chatbot2k.database.tables import TwitchEventDailyStatistic
 from chatbot2k.database.tables import TwitchEventRecord
 from chatbot2k.database.tables import TwitchEventScriptRun
+from chatbot2k.database.tables import TwitchStream
 from chatbot2k.database.tables import TwitchTokenSet
 from chatbot2k.database.tables import UserProfile
 from chatbot2k.models.parameterized_command import ParameterizedCommand as ParameterizedCommandModel
@@ -1978,6 +1980,135 @@ class Database:
                     statement.order_by(col(TwitchEventDailyStatistic.day), col(TwitchEventDailyStatistic.kind))
                 ).all()
             )
+
+    def get_open_twitch_streams(self) -> list[TwitchStream]:
+        """The streams without an end (live, or the bot missed their `stream.offline`), the latest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(TwitchStream)
+                    .where(col(TwitchStream.ended_at).is_(None))
+                    .order_by(desc(col(TwitchStream.started_at)), desc(col(TwitchStream.id)))
+                ).all()
+            )
+
+    def get_latest_twitch_stream(self) -> Optional[TwitchStream]:
+        """The stream that started last."""
+        with self._session() as s:
+            return s.exec(
+                select(TwitchStream).order_by(desc(col(TwitchStream.started_at)), desc(col(TwitchStream.id))).limit(1)
+            ).first()
+
+    def start_twitch_stream(self, *, twitch_stream_id: str, started_at: datetime) -> TwitchStream:
+        """Records that a stream started. A stream with the same Twitch ID that was recorded before is reopened (it has
+        no end again) and returned instead."""
+        with self._session() as s:
+            stream: Final = s.exec(
+                select(TwitchStream).where(TwitchStream.twitch_stream_id == twitch_stream_id)
+            ).first() or TwitchStream(twitch_stream_id=twitch_stream_id, started_at=started_at)
+            stream.ended_at = None
+            s.add(stream)
+            s.commit()
+            s.refresh(stream)
+            return stream
+
+    def end_twitch_stream(self, stream_id: int, *, ended_at: datetime) -> bool:
+        """Records that a stream ended. Returns whether it is recorded."""
+        with self._session() as s:
+            stream: Final = s.get(TwitchStream, stream_id)
+            if stream is None:
+                return False
+            stream.ended_at = ended_at
+            s.add(stream)
+            s.commit()
+            return True
+
+    def save_twitch_stream_chat_activity(
+        self,
+        stream_id: int,
+        *,
+        message_count: int,
+        last_message_at: Optional[datetime],
+        chatters: Iterable[TwitchChatterCount],
+    ) -> bool:
+        """Stores the number of chat messages in a stream, and the given viewers' counts in it (replacing their stored
+        counts), in one transaction. Returns `False` (and stores nothing) if the stream isn't recorded."""
+        with self._session() as s:
+            stream: Final = s.get(TwitchStream, stream_id)
+            if stream is None:
+                return False
+            stream.message_count = message_count
+            stream.last_message_at = last_message_at
+            s.add(stream)
+            for chatter in chatters:
+                stored = s.get(TwitchChatterCount, (stream_id, chatter.user_id))
+                if stored is None:
+                    s.add(
+                        TwitchChatterCount(
+                            stream_id=stream_id,
+                            user_id=chatter.user_id,
+                            user_login=chatter.user_login,
+                            user_display_name=chatter.user_display_name,
+                            message_count=chatter.message_count,
+                            last_message_at=chatter.last_message_at,
+                        )
+                    )
+                    continue
+                stored.user_login = chatter.user_login
+                stored.user_display_name = chatter.user_display_name
+                stored.message_count = chatter.message_count
+                stored.last_message_at = chatter.last_message_at
+                s.add(stored)
+            s.commit()
+            return True
+
+    def get_twitch_chatter_counts(self, *, stream_id: int) -> list[TwitchChatterCount]:
+        """The viewers' message counts in a stream, the most messages first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(TwitchChatterCount)
+                    .where(TwitchChatterCount.stream_id == stream_id)
+                    .order_by(desc(col(TwitchChatterCount.message_count)), col(TwitchChatterCount.user_id))
+                ).all()
+            )
+
+    def get_twitch_chatter_counts_by_user(self, *, user_id: str) -> list[tuple[TwitchChatterCount, TwitchStream]]:
+        """A viewer's message counts, with their streams, the latest stream first."""
+        with self._session() as s:
+            return [
+                (count, stream)
+                for count, stream in s.exec(
+                    select(TwitchChatterCount, TwitchStream)
+                    .join(TwitchStream, col(TwitchStream.id) == col(TwitchChatterCount.stream_id))
+                    .where(TwitchChatterCount.user_id == user_id)
+                    .order_by(desc(col(TwitchStream.started_at)), desc(col(TwitchStream.id)))
+                ).all()
+            ]
+
+    def delete_twitch_chatter_counts_by_user(self, *, user_id: str) -> int:
+        """Deletes a viewer's message counts (the streams' totals stay: they are anonymous). Returns how many there
+        were."""
+        with self._session() as s:
+            result: Final = s.exec(
+                delete(TwitchChatterCount)
+                .where(col(TwitchChatterCount.user_id) == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            s.commit()
+            return result.rowcount
+
+    def purge_twitch_chatter_counts(self, *, last_message_before: datetime) -> int:
+        """Deletes the message counts whose last message is older than `last_message_before` (the streams' totals
+        stay). Returns how many there were."""
+        with self._session() as s:
+            result: Final = s.exec(
+                delete(TwitchChatterCount)
+                .where(col(TwitchChatterCount.last_message_at) < last_message_before)
+                .execution_options(synchronize_session=False)
+            )
+            s.commit()
+            return result.rowcount
 
     def add_moderator_activity(self, activity: ModeratorActivity, *, purge_before: datetime) -> None:
         """Records what a moderator did, and deletes the records older than `purge_before`."""
