@@ -2,8 +2,8 @@
 
 `check_declarations()` is the first checker phase. It builds the script's two top-level namespaces (values: functions,
 constants, stores, signals, import aliases; types: records, enums, `Trigger`), in any order; checks the naming rules and
-the reserved names; resolves every written type; checks records and enums (fields, variants, recursion only through
-`List`, `Map` or `Option`, `T??`, map keys); refuses cycles between constant and store initializers; and resolves the
+the reserved names; resolves every written type; checks records and enums (fields, variants, every type buildable,
+`T??`, map keys); refuses cycles between constant and store initializers; and resolves the
 names in function bodies and initializers (`BodyResolver`).
 """
 
@@ -95,7 +95,7 @@ _VALUE_DECLARATIONS: Final[Mapping[type, tuple[SymbolKind, NameKind, str]]] = {
 _RESERVED_TRIGGER: Final = (
     "`Trigger` is reserved in scripts with triggers (it's the enum of the script's trigger kinds): choose another name"
 )
-_RECURSION_RULE: Final = "a record may contain itself only through `List`, `Map` or `Option`"
+_BUILDABLE_RULE: Final = "break the cycle with `List`, `Map`, `Option` or an enum variant without it"
 _CYCLE_RULE: Final = "constant and store initializers can't form cycles"
 
 _GENERIC_FORMS: Final = {"List": "List<T>", "Map": "Map<K, V>", "Option": "Option<T>", "StoreEntry": "StoreEntry<T>"}
@@ -110,6 +110,9 @@ class _DeclarationChecker:
         self._types: Final[dict[str, Type]] = {}
         self._type_declarations: Final[dict[str, ast.Name]] = {}
         self._records: Final[dict[RecordType, ast.RecordDeclaration]] = {}
+        # The script's own records and enums with their declarations, in source order.
+        self._declared: Final[list[tuple[RecordType | EnumType, ast.RecordDeclaration | ast.EnumDeclaration]]] = []
+        self._declarations: Final[set[int]] = set()  # `id()`s of the types in `_declared`.
         self._scope: Final = builtin_scope(context.builtin_functions).child()
         self._symbols: Final[dict[int, Symbol]] = {}  # By `id()` of the declaration.
         self._references: Final[dict[ast.Name, Symbol]] = {}
@@ -124,7 +127,7 @@ class _DeclarationChecker:
         for item in self._script.items:
             self._resolve_declaration(item)
         self._check_map_keys()
-        self._check_recursive_records()
+        self._check_buildable_types()
         resolver: Final = BodyResolver(
             resolve_type=self._resolve_type,
             references=self._references,
@@ -166,8 +169,13 @@ class _DeclarationChecker:
                 record = RecordType(name.text)
                 if self._declare_type(name, record):
                     self._records[record] = item
+                    self._declared.append((record, item))
+                    self._declarations.add(id(record))
             case ast.EnumDeclaration(name=name):
-                self._declare_type(name, EnumType(name.text))
+                enum = EnumType(name.text)
+                if self._declare_type(name, enum):
+                    self._declared.append((enum, item))
+                    self._declarations.add(id(enum))
             case ast.ImportDeclaration(library=library, alias=alias):
                 self._report(check_name(library, NameKind.VALUE, "library"))
                 bound = alias if alias is not None else library
@@ -431,31 +439,81 @@ class _DeclarationChecker:
 
     # Declaration checks.
 
-    def _check_recursive_records(self) -> None:
-        """A record may contain itself only through `List`, `Map` or `Option` (§4.3), also through other records."""
-        edges: Final[dict[RecordType, list[tuple[RecordType, ast.FieldDeclaration]]]] = {}
-        for record, declaration in self._records.items():
-            fields = {record_field.name: record_field.type for record_field in record.fields}
-            edges[record] = [
-                (target, field_declaration)
-                for field_declaration in declaration.fields
-                if isinstance(target := fields.get(field_declaration.name.text), RecordType) and target in self._records
-            ]
-        for cycle in _cycles(list(self._records), {node: [target for target, _ in out] for node, out in edges.items()}):
-            steps: list[str] = []
+    def _check_buildable_types(self) -> None:
+        """Every record and enum must be buildable (§4.3, §4.4): some value of it needs no value of itself.
+
+        A fixed point over the declared types: `List`, `Map`, `Option` and types from elsewhere are always buildable;
+        a record is buildable if all its fields are, an enum if one of its variants has only buildable fields. Each
+        strongly connected group of unbuildable types gets one error that names a cycle; types that are unbuildable only
+        because they contain such a group get none (fixing the group fixes them).
+        """
+        declared: Final = self._declared
+        buildable: Final[set[int]] = set()
+
+        def is_buildable(type_: Type) -> bool:
+            return (
+                not isinstance(type_, RecordType | EnumType)
+                or id(type_) not in self._declarations
+                or (id(type_) in buildable)
+            )
+
+        changed = True
+        while changed:
+            changed = False
+            for type_, _ in declared:
+                if id(type_) in buildable:
+                    continue
+                if isinstance(type_, RecordType):
+                    ok = all(is_buildable(record_field.type) for record_field in type_.fields)
+                else:
+                    ok = any(all(is_buildable(f.type) for f in variant.fields or ()) for variant in type_.variants)
+                if ok:
+                    buildable.add(id(type_))
+                    changed = True
+
+        unbuildable: Final = [type_ for type_, _ in declared if id(type_) not in buildable]
+        # Edges: the fields (record fields, enum variant fields) whose type is an unbuildable declared type.
+        steps: Final[dict[int, list[tuple[RecordType | EnumType, str, ast.FieldDeclaration]]]] = {}
+        for type_, declaration in declared:
+            if id(type_) in buildable:
+                continue
+            out: list[tuple[RecordType | EnumType, str, ast.FieldDeclaration]] = []
+            if isinstance(type_, RecordType) and isinstance(declaration, ast.RecordDeclaration):
+                fields = {record_field.name: record_field.type for record_field in type_.fields}
+                for field_declaration in declaration.fields:
+                    target = fields.get(field_declaration.name.text)
+                    if isinstance(target, RecordType | EnumType) and not is_buildable(target):
+                        out.append((target, f"{type_.name}.{field_declaration.name.text}", field_declaration))
+            elif isinstance(type_, EnumType) and isinstance(declaration, ast.EnumDeclaration):
+                for variant_declaration in declaration.variants:
+                    variant = type_.variant(variant_declaration.name.text)
+                    if variant is None or variant.fields is None or variant_declaration.fields is None:
+                        continue
+                    fields = {variant_field.name: variant_field.type for variant_field in variant.fields}
+                    for field_declaration in variant_declaration.fields:
+                        target = fields.get(field_declaration.name.text)
+                        if isinstance(target, RecordType | EnumType) and not is_buildable(target):
+                            label = f"{type_.name}::{variant.name}({field_declaration.name.text}"
+                            out.append((target, label, field_declaration))
+            steps[id(type_)] = out
+        edges: Final = {type_: [target for target, _, _ in steps[id(type_)]] for type_ in unbuildable}
+        for cycle in _cycles(unbuildable, edges):
+            chain: list[str] = []
             first_field: Optional[ast.FieldDeclaration] = None
             for source, target in zip(cycle, (*cycle[1:], cycle[0]), strict=True):
-                field_declaration = next(declared for to, declared in edges[source] if to is target)
+                label, field_declaration = next((lb, fd) for to, lb, fd in steps[id(source)] if to is target)
                 first_field = first_field or field_declaration
-                steps.append(f"`{source.name}.{field_declaration.name.text}: {target.name}`")
+                closing = ")" if "::" in label else ""
+                chain.append(f"`{label}: {describe(target)}{closing}`")
             if first_field is None:
                 continue
             written = _type_source(first_field.type)
-            chain = " → ".join(steps)
+            kind = "record" if isinstance(cycle[0], RecordType) else "enum"
             self._report(
                 Diagnostic.at(
-                    DiagnosticCode.RECURSIVE_RECORD,
-                    f"record `{cycle[0].name}` contains itself ({chain}): {_RECURSION_RULE}, e.g. `{written}?`",
+                    DiagnosticCode.UNBUILDABLE_TYPE,
+                    f"{kind} `{describe(cycle[0])}` can't be built: every value of it needs a value of itself "
+                    + f"({' → '.join(chain)}); {_BUILDABLE_RULE}, e.g. `{written}?`",
                     first_field.type.span,
                     f"{written}?",
                 )

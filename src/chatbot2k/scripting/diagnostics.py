@@ -59,7 +59,7 @@ class DiagnosticCode(StrEnum):
     WRONG_TYPE_ARGUMENTS = "check.wrong-type-arguments"
     NESTED_OPTION = "check.nested-option"
     INVALID_MAP_KEY = "check.invalid-map-key"
-    RECURSIVE_RECORD = "check.recursive-record"
+    UNBUILDABLE_TYPE = "check.unbuildable-type"
     INITIALIZER_CYCLE = "check.initializer-cycle"
 
 
