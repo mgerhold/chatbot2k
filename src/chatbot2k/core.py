@@ -333,6 +333,27 @@ async def _process_chat_message(
     shoutout_to_give: Optional[AutomaticShoutoutHandler.AutomaticShoutoutCommand],
 ) -> None:
     can_trigger_entrance_sound = True
+    greeted = False
+
+    async def _greet() -> None:
+        # Plays the viewer's entrance sound and gives their automatic shoutout (if any). This runs before the
+        # command does: a command can wait in a lane for minutes, and the greeting must not wait with it (#493).
+        nonlocal greeted
+        if greeted:
+            return
+        greeted = True
+        # A failing greeting must not keep the command from running.
+        if can_trigger_entrance_sound and entrance_sound_to_play is not None:
+            try:
+                await entrance_sound_to_play.trigger()
+            except Exception:
+                logger.exception(f"Could not play the entrance sound for {chat_message.sender_name}.")
+        if shoutout_to_give is not None:
+            try:
+                await shoutout_to_give.trigger()
+            except Exception:
+                logger.exception(f"Could not give the automatic shoutout to {chat_message.sender_name}.")
+
     try:
         logging.debug(f"Processing chat message from {chat_message.sender_name}: {chat_message.text}")
         command: Final = ChatCommand.from_chat_message(chat_message)
@@ -365,6 +386,7 @@ async def _process_chat_message(
             + f"with permission level {chat_message.sender_permission_level} "
             + f"({chat_message.sender_permission_level.name})"
         )
+        await _greet()
         responses: Final = await asyncio.create_task(command_handler.handle_command(command))
         # Dictionary management commands carry the affected word as a literal argument, so
         # scanning them for dictionary matches would immediately echo the entry they just
@@ -391,10 +413,8 @@ async def _process_chat_message(
         await callback(result, chat)
         return None
     finally:
-        if can_trigger_entrance_sound and entrance_sound_to_play is not None:
-            await entrance_sound_to_play.trigger()
-        if shoutout_to_give is not None:
-            await shoutout_to_give.trigger()
+        # Messages that don't run a command (plain chat, unknown commands, missing permission) greet here.
+        await _greet()
 
 
 def _preprocess_outbound_messages_for_chat[T: ChatResponse | BroadcastMessage](

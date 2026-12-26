@@ -34,7 +34,12 @@ class EntranceSoundHandler:
             self._clip_url: Final = clip_url
 
         async def trigger(self) -> None:
-            self._handler._entrance_sounds_already_played_for.add(self._sender_twitch_user_id)
+            played_for: Final = self._handler._entrance_sounds_already_played_for
+            if self._sender_twitch_user_id in played_for:
+                # Another message of this viewer already played the sound since this one was claimed: its
+                # command may have waited in a lane meanwhile (#493). Only the first one plays.
+                return
+            played_for.add(self._sender_twitch_user_id)
             await self._handler._app_state.enqueue_soundboard_clip_url(self._clip_url, 1.0, SoundKind.ENTRANCE_SOUND)
 
     def __init__(self, app_state: AppState) -> None:
