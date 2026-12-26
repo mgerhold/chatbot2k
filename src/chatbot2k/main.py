@@ -37,6 +37,7 @@ from chatbot2k.routes import admin
 from chatbot2k.routes import auth
 from chatbot2k.routes import auth_discord
 from chatbot2k.routes import commands
+from chatbot2k.routes import health
 from chatbot2k.routes import imprint
 from chatbot2k.routes import login
 from chatbot2k.routes import moderation
@@ -51,6 +52,8 @@ from chatbot2k.utils.log_redaction import install_log_redaction
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 # The overlay's URLs contain its secret key: keep it out of the request logs.
 install_log_redaction()
+# Docker probes `/health` every 30 seconds: keep those requests out of the access log.
+health.install_health_check_access_log_filter()
 
 
 logger: Final = logging.getLogger(__name__)
@@ -210,6 +213,7 @@ async def not_authenticated_exception_handler(request: Request, exc: NotAuthenti
     )
 
 
+app.include_router(health.router)
 app.include_router(commands.router)
 app.include_router(imprint.router)
 app.include_router(login.router)
