@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from typing import Final
+from typing import Optional
 from typing import cast
 from urllib.parse import quote
 
@@ -130,11 +131,11 @@ def _add_command(client: TestClient, command: str = "counter", source_code: str 
     assert response.status_code == 204, response.text
 
 
-def _add_reward(client: TestClient) -> None:
+def _add_reward(client: TestClient, title: str = "Hydrate!") -> None:
     response: Final = client.post(
         "/admin/reward-scripts/add",
         data={
-            "title": "Hydrate!",
+            "title": title,
             "cost": "100",
             "background_color": "#00c7ac",
             "source_code": "PRINT 'redeem_fulfill'();",
@@ -703,10 +704,11 @@ def test_switching_a_command_off_and_on(client: TestClient, app_state: _AppState
 
     response: Final = _switch(client, "counter", on=False)
 
-    # The card is replaced out of band: dimmed, with "Off" and the switch off.
+    # The list is replaced out of band (#496): the card dimmed, with "Off" and the switch off.
     assert response.headers["HX-Reswap"] == "none"
-    (card,) = find_all_by_test_id(response.text, "command-script")
-    assert card["hx-swap-oob"] == "outerHTML"
+    assert len(find_all_by_test_id(response.text, "command-script")) == 1
+    assert 'id="command-script-list"' in response.text
+    assert 'hx-swap-oob="innerHTML"' in response.text
     (switch,) = find_all_by_test_id(response.text, "script-switch")
     assert "checked" not in switch
     assert ">Off<" in response.text
@@ -727,6 +729,46 @@ def test_switching_a_command_off_and_on(client: TestClient, app_state: _AppState
     assert script is not None and not script.is_switched_off
     assert [handler.name for handler in app_state.command_handlers] == ["counter"]
     assert find_all_by_test_id(client.get("/admin/scripts/command/edit?name=counter").text, "script-switched-off") == []
+
+
+def _switch_labels(html: str) -> list[Optional[str]]:
+    """The switches' labels, in the order of the cards."""
+    return [switch["aria-label"] for switch in find_all_by_test_id(html, "script-switch")]
+
+
+def test_switched_off_scripts_are_listed_after_the_switched_on_ones(client: TestClient, app_state: _AppState) -> None:
+    for command in ("alpha", "bravo", "charlie", "delta"):
+        _add_command(client, command, "PRINT 'hi';")
+    _add_event_script(client, "event-a", ("follow",))
+    _add_event_script(client, "event-b", ("follow",))
+    _add_reward(client, "Reward A")
+    _add_reward(client, "Reward B")
+    reward_a: Final = next(script for script in app_state.database.get_reward_scripts() if script.title == "Reward A")
+    for name in ("alpha", "charlie", "event-a", reward_a.script_name):
+        _switch(client, name, on=False)
+
+    # In every filter; inside each group, the order stays (commands, events and rewards by their own order).
+    commands: Final = ["Active: !bravo", "Active: !delta", "Active: !alpha", "Active: !charlie"]
+    events: Final = ["Active: event-b", "Active: event-a"]
+    rewards: Final = ["Active: Reward B", "Active: Reward A"]
+    assert _switch_labels(client.get("/admin/scripts").text) == commands + events + rewards
+    assert _switch_labels(client.get("/admin/scripts?trigger=command").text) == commands
+    assert _switch_labels(client.get("/admin/scripts?trigger=event").text) == events
+    assert _switch_labels(client.get("/admin/scripts?trigger=reward").text) == rewards
+    assert _switch_labels(client.get("/admin/reward-scripts").text) == rewards
+
+    # Switching a script on moves it back to its place among the switched-on ones: the answer has the list (only the
+    # lists the script is in) in the new order.
+    switched_on: Final = ["Active: !bravo", "Active: !charlie", "Active: !delta", "Active: !alpha"]
+    response: Final = _switch(client, "charlie", on=True)
+    assert _switch_labels(response.text) == switched_on
+    assert find_all_by_test_id(response.text, "event-script") == []
+    assert find_all_by_test_id(response.text, "reward-script") == []
+    assert _switch_labels(client.get("/admin/scripts?trigger=command").text) == switched_on
+    assert _switch_labels(_switch(client, reward_a.script_name, on=True).text) == [
+        "Active: Reward A",
+        "Active: Reward B",
+    ]
 
 
 def test_switching_an_event_script_off(client: TestClient, app_state: _AppState) -> None:

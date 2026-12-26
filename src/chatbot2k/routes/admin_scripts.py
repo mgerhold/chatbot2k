@@ -3,7 +3,7 @@ command, and /admin/reward-scripts for the rewards alone). Scripts with a chat c
 event triggers (#340) are added, edited and deleted here (command scripts are also tested here); reward triggers have
 their own editor (`chatbot2k.routes.admin_reward_scripts`). Event scripts are edited on a page of their own (#436):
 /admin/scripts/event/new and /admin/scripts/event/edit?name=…; command scripts still in a sheet over the list. Every
-script is switched off and on here (#431).
+script is switched off and on here (#431); switched-off scripts are listed after the switched-on ones (#496).
 
 Included in the admin router, so only the broadcaster can open it.
 """
@@ -64,6 +64,7 @@ from chatbot2k.routes.admin_reward_scripts import get_rewards_api
 from chatbot2k.routes.admin_reward_scripts import is_channel_connected
 from chatbot2k.routes.admin_reward_scripts import redemption_cards
 from chatbot2k.routes.admin_reward_scripts import reward_cards
+from chatbot2k.routes.admin_reward_scripts import switched_on_first
 from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
 from chatbot2k.routes.script_editor_page import TEST_MODES
 from chatbot2k.routes.script_editor_page import form_blocks_layout
@@ -135,21 +136,25 @@ def command_script_cards(app_state: AppState) -> list[CommandScriptCard]:
         )
         for name, script in scripts.items()
     ]
-    return sorted(cards, key=lambda card: card.commands[0].lower())
+    return switched_on_first(sorted(cards, key=lambda card: card.commands[0].lower()))
 
 
 def event_script_cards(app_state: AppState) -> list[EventScriptCard]:
     """The scripts with Twitch event triggers, by name."""
     order: Final = {kind.value: index for index, kind in enumerate(TwitchEventKind)}
-    return [
-        EventScriptCard(
-            script_name=event_script.script.name,
-            events=[kind_label(kind) for kind in sorted(event_script.event_kinds, key=lambda kind: order.get(kind, 0))],
-            compile_error=event_script.script.compile_error,
-            is_switched_off=event_script.script.is_switched_off,
-        )
-        for event_script in app_state.database.get_event_scripts()
-    ]
+    return switched_on_first(
+        [
+            EventScriptCard(
+                script_name=event_script.script.name,
+                events=[
+                    kind_label(kind) for kind in sorted(event_script.event_kinds, key=lambda kind: order.get(kind, 0))
+                ],
+                compile_error=event_script.script.compile_error,
+                is_switched_off=event_script.script.is_switched_off,
+            )
+            for event_script in app_state.database.get_event_scripts()
+        ]
+    )
 
 
 def _template_cards() -> list[EventScriptTemplateCard]:
@@ -833,7 +838,7 @@ async def switch_script(
     is_on: _Checkbox = None,
 ) -> Response:
     """Switches the script off or on (#431, the switch of its card), and pauses or resumes its reward on Twitch. Answers
-    with the script's cards (out of band) and a toast."""
+    with the lists that show the script (out of band, so its cards move to their group, #496) and a toast."""
     is_switched_off: Final = is_on is None
     try:
         result: Final = await script_switch.set_switched_off(app_state, name, is_switched_off, rewards_api)
@@ -843,20 +848,21 @@ async def switch_script(
         return htmx_error_response("The script doesn't exist anymore. Reload the page.", status_code=404)
     if not is_htmx_request(request):
         return RedirectResponse(request.url_for("admin_scripts"), status_code=303)
-    command_card: Final = next((card for card in command_script_cards(app_state) if card.script_name == name), None)
-    event_card: Final = next((card for card in event_script_cards(app_state) if card.script_name == name), None)
-    reward_script_cards: Final = (
-        [card for card in reward_cards(await service.overview()) if card.script_name == name]
-        if any(trigger.kind == TriggerKind.REWARD for trigger in app_state.database.get_script_triggers(name))
-        else []
-    )
+    # The lists the script is in, out of band: its cards move to their group (#496).
+    kinds: Final = {trigger.kind for trigger in app_state.database.get_script_triggers(name)}
+    command_cards: Final = command_script_cards(app_state) if TriggerKind.COMMAND in kinds else []
+    event_cards: Final = event_script_cards(app_state) if TriggerKind.EVENT in kinds else []
+    all_reward_cards: Final = reward_cards(await service.overview()) if TriggerKind.REWARD in kinds else []
+    command_card: Final = next((card for card in command_cards if card.script_name == name), None)
+    reward_script_cards: Final = [card for card in all_reward_cards if card.script_name == name]
     response: Final = templates.TemplateResponse(
         request=request,
-        name="admin/partials/script_switch_cards.html",
+        name="admin/partials/script_switch_lists.html",
         context={
-            "command_card": command_card,
-            "event_card": event_card,
-            "reward_cards": reward_script_cards,
+            "command_scripts": command_cards,
+            "event_scripts": event_cards,
+            "reward_scripts": all_reward_cards,
+            "oob": True,
         },
     )
     response.headers[HX_RESWAP_HEADER] = "none"

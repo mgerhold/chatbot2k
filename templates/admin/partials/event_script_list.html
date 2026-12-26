@@ -1,6 +1,8 @@
 {% from "admin/partials/script_cards.html" import event_script_card with context %}
-{#- The scripts with Twitch event triggers as record cards (#340); editing opens the editor's page (#436). -#}
-<div id="event-script-list" class="grid gap-3 lg:grid-cols-2" data-library-items>
+{#- The scripts with Twitch event triggers as record cards (#340); editing opens the editor's page (#436).
+    Switched-off scripts come last (#496). `oob`: replaces the list's content out of band (after switching a script).
+-#}
+<div id="event-script-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
     {%- for script in event_scripts %}
     {{ event_script_card(script) }}
     {%- endfor %}

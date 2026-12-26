@@ -1,6 +1,0 @@
-{% from "admin/partials/script_cards.html" import command_script_card, event_script_card, reward_script_card with context %}
-{#- After switching a script off or on (#431): its cards, out of band (`command_card`, `event_card`, `reward_cards`;
-    whichever it has). -#}
-{%- if command_card %}{{ command_script_card(command_card, oob=True) }}{% endif %}
-{%- if event_card %}{{ event_script_card(event_card, oob=True) }}{% endif %}
-{%- for reward in reward_cards %}{{ reward_script_card(reward, oob=True) }}{% endfor %}
