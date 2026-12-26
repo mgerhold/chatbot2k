@@ -781,7 +781,8 @@
 
     /* Toasts float over the content and never move it: above the bottom nav on mobile, centered below the app bar on
        desktop (#312). There they stay clear of the Save and Cancel buttons at the bottom of an editor sheet; while a
-       sheet is open, frontend/components/toast.js moves them into it, above its backdrop. */
+       sheet is open, frontend/components/toast.js moves them into it, above its backdrop. On phones, that region sits
+       at the top (#550), so it doesn't cover the sheet's buttons either. */
     .toast-region {
         position: fixed;
         z-index: 90;
@@ -796,6 +797,14 @@
 
     .has-bottom-nav .toast-region {
         bottom: calc(var(--cb-bottom-nav-height) + 12px + env(safe-area-inset-bottom));
+    }
+
+    @media (max-width: 63.99rem) {
+        dialog[open] > .toast-region {
+            top: calc(12px + env(safe-area-inset-top));
+            bottom: auto;
+            flex-direction: column;
+        }
     }
 
     @media (min-width: 64rem) {
