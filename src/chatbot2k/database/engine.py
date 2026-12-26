@@ -18,6 +18,7 @@ from uuid import uuid4
 from sqlalchemy import delete
 from sqlalchemy import event
 from sqlalchemy import func
+from sqlalchemy import text
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.pool.base import ConnectionPoolEntry
 from sqlalchemy.sql.operators import is_
@@ -201,6 +202,11 @@ class Database:
     def _session(self) -> Generator[Session]:
         with Session(self._engine) as session:
             yield session
+
+    def ping(self) -> None:
+        """Runs a trivial query (`SELECT 1`), e.g. for the health check. Raises if the database doesn't answer."""
+        with self._engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
 
     def store_configuration_setting(self, kind: ConfigurationSettingKind, value: str) -> None:
         key: Final = kind.value
