@@ -65,7 +65,7 @@ from chatbot2k.routes import moderation_tts
 from chatbot2k.routes.workspace_pages import ADMIN_LAYOUT
 from chatbot2k.routes.workspace_pages import MODERATION_LAYOUT
 from chatbot2k.routes.workspace_pages import redirect_back
-from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
+from chatbot2k.script_runs.budget import DEFAULT_MAX_STEPS
 from chatbot2k.types.clip_placement import MAX_CROP_PERCENT
 from chatbot2k.types.clip_placement import MAX_ROTATION
 from chatbot2k.types.clip_placement import MIN_CLIP_HEIGHT

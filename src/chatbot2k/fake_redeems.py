@@ -47,25 +47,25 @@ from chatbot2k.redemptions import REASON_TTS_OFF
 from chatbot2k.redemptions import held_message
 from chatbot2k.redemptions import reason_too_long
 from chatbot2k.redemptions import refund_message
+from chatbot2k.script_runs.effects import MAX_DISCORD_MESSAGE_LENGTH
+from chatbot2k.script_runs.effects import DiscordMessage
+from chatbot2k.script_runs.effects import DiscordSendOutcome
+from chatbot2k.script_runs.effects import Effects
+from chatbot2k.script_runs.effects import TtsSayOutcome
+from chatbot2k.script_runs.preview_effects import ChatMessageEffect
+from chatbot2k.script_runs.preview_effects import DiscordMessageEffect
+from chatbot2k.script_runs.preview_effects import PreviewEffects
+from chatbot2k.script_runs.preview_effects import RecordedEffect
+from chatbot2k.script_runs.preview_effects import ReviewEffect
+from chatbot2k.script_runs.preview_effects import TtsEffect
+from chatbot2k.script_runs.redemptions import Redemption
+from chatbot2k.script_runs.redemptions import RedemptionDecisionKind
+from chatbot2k.script_runs.stores import BasicPersistentStore
+from chatbot2k.script_runs.stores import PreviewPersistentStore
+from chatbot2k.script_runs.stores import StoreKey
 from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
-from chatbot2k.scripting_engine.effects import ChatMessageEffect
-from chatbot2k.scripting_engine.effects import DiscordMessageEffect
-from chatbot2k.scripting_engine.effects import PreviewEffects
-from chatbot2k.scripting_engine.effects import PreviewPersistentStore
-from chatbot2k.scripting_engine.effects import RecordedEffect
-from chatbot2k.scripting_engine.effects import ReviewEffect
-from chatbot2k.scripting_engine.effects import TtsEffect
-from chatbot2k.scripting_engine.environment import MAX_DISCORD_MESSAGE_LENGTH
-from chatbot2k.scripting_engine.environment import DiscordMessage
-from chatbot2k.scripting_engine.environment import DiscordSendOutcome
-from chatbot2k.scripting_engine.environment import Effects
-from chatbot2k.scripting_engine.environment import Redemption
-from chatbot2k.scripting_engine.environment import RedemptionDecisionKind
-from chatbot2k.scripting_engine.environment import TtsSayOutcome
 from chatbot2k.scripting_engine.runner import run_reward_script
-from chatbot2k.scripting_engine.stores import BasicPersistentStore
-from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.value import Value
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.animations import AnimationPreset
@@ -568,7 +568,7 @@ def _shown(value: Value) -> str:
 
 
 @final
-class StartingStores(BasicPersistentStore):
+class StartingStores(BasicPersistentStore[Value]):
     """The values a fake redeem (or a test run of a command) starts from: the script's own stores from `stores`, the
     other scripts' stores from the database. Never written to (`PreviewPersistentStore` keeps the writes)."""
 

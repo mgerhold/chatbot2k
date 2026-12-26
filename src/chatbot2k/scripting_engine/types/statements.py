@@ -13,10 +13,10 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Discriminator
 
-from chatbot2k.scripting_engine.stores import StoreKey
+from chatbot2k.script_runs.errors import ExecutionError
+from chatbot2k.script_runs.stores import StoreKey
 from chatbot2k.scripting_engine.types.data_types import DataType
 from chatbot2k.scripting_engine.types.execution_context import ExecutionContext
-from chatbot2k.scripting_engine.types.execution_error import ExecutionError
 from chatbot2k.scripting_engine.types.expressions import Expression
 from chatbot2k.scripting_engine.types.expressions import ParameterIdentifierExpression
 from chatbot2k.scripting_engine.types.expressions import StoreIdentifierExpression

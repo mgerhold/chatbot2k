@@ -16,9 +16,9 @@ from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.reward_scripts import SaveError
 from chatbot2k.reward_scripts import SyncState
 from chatbot2k.reward_scripts import validate_settings
+from chatbot2k.script_runs.stores import StoreKey
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.reward_script_store import reward_script_name
-from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.types.value import NumberValue
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]

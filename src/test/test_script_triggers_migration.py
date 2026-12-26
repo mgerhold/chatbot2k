@@ -13,10 +13,10 @@ from alembic.config import Config
 
 from chatbot2k.config import DATABASE_FILE_ENV_VARIABLE
 from chatbot2k.database.engine import Database
+from chatbot2k.script_runs.stores import StoreKey
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
-from chatbot2k.scripting_engine.stores import StoreKey
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.value import NumberValue
 

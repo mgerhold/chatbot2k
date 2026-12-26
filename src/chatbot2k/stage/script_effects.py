@@ -29,7 +29,7 @@ from typing import override
 
 from chatbot2k.mixer import SoundKind
 from chatbot2k.models.soundboard_event import SoundboardEvent
-from chatbot2k.scripting_engine.types.execution_error import ExecutionError
+from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.assets import Asset
 from chatbot2k.stage.elements import find_element

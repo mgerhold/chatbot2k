@@ -1,13 +1,13 @@
 from typing import Optional
 from typing import final
 
-from chatbot2k.scripting_engine.stores import BasicPersistentStore
-from chatbot2k.scripting_engine.stores import StoreKey
+from chatbot2k.script_runs.stores import BasicPersistentStore
+from chatbot2k.script_runs.stores import StoreKey
 from chatbot2k.scripting_engine.types.value import Value
 
 
 @final
-class MockStore(BasicPersistentStore):
+class MockStore(BasicPersistentStore[Value]):
     def __init__(self, initial_data: Optional[dict[StoreKey, Value]] = None) -> None:
         self._data: dict[StoreKey, Value] = {} if initial_data is None else initial_data.copy()
 
