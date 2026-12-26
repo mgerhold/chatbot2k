@@ -133,8 +133,10 @@ in. The moderator area has:
   their names. It's kept for 30 days.
 - **Pending Clips** (`/moderation/pending-clips`): the same review as the broadcaster's page; the viewer is notified.
 - **TTS Queue** (`/moderation/tts`, see [Reward Script Functions](#reward-script-functions)).
+- **Lanes** (`/moderation/lanes`, see [Scripts and Triggers](#scripts-and-triggers)).
 
-Everything else under `/admin` stays with the broadcaster.
+The broadcaster has the same TTS Queue and Lanes pages in the admin workspace (`/admin/tts`, `/admin/lanes`), so the
+admin menu doesn't switch to the moderator area. Everything else under `/admin` stays with the broadcaster.
 
 ### Overlay and Audio Mixer
 
@@ -1013,8 +1015,8 @@ synthesizing competes with the texts read out on stream.
 
 The **Scripts** page (filter "Rewards") has the same switch. TTS stays off after the bot restarts.
 
-**TTS queue.** The page `/moderation/tts` (for moderators and the broadcaster, see
-[Moderator Area](#moderator-area)) shows live what is
+**TTS queue.** The page `/moderation/tts` (for moderators, see [Moderator Area](#moderator-area); the broadcaster's
+is `/admin/tts`) shows live what is
 read out, what waits, the texts that wait for a moderator's decision, and what was read out recently. Moderators can skip
 the text being read out or remove a waiting one: its `'tts_say'` returns `'skipped'`, and the script decides (the script
 above refunds). The buttons act on exactly the text they belong to, so the stream delay doesn't matter: if the text has

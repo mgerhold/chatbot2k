@@ -1,11 +1,12 @@
-{% extends "moderation/base.html" %}
+{% extends layout | default("moderation/base.html") %}
+{#- Also the admin workspace's page (#495): `layout` is its layout then. -#}
 
 {% block title %}{{ bot_name }} — TTS queue{% endblock %}
 
 {% block dashboard_content %}
 <div class="flex w-full max-w-[70ch] flex-col gap-6">
     <header class="flex flex-col gap-2">
-        <p class="eyebrow">Moderators / Text-to-speech</p>
+        <p class="eyebrow">{{ eyebrow | default("Moderators / Text-to-speech") }}</p>
         <h1 class="text-h1 lg:text-display">TTS queue</h1>
         <p class="text-fg-secondary">What viewers' channel point redemptions read out on stream, live. You hear the
             stream with a delay: the buttons act on exactly the text they belong to, even if it has moved on meanwhile.

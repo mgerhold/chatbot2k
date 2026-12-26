@@ -113,3 +113,21 @@ def test_tts_can_be_turned_off_on_the_page(page: Page, e2e_state: E2EAppState) -
     assert request.outcome == TtsOutcome.SKIPPED
     page.get_by_role("switch", name="Read texts out").check()
     expect(page.get_by_role("status").filter(has_text="TTS is on.")).to_be_visible()
+
+
+def test_the_admin_workspace_has_its_own_live_page(page: Page, e2e_state: E2EAppState) -> None:
+    # The broadcaster's page (#495): the admin navigation, the same live content and controls.
+    page.goto("/admin/tts")
+    expect(page.get_by_role("heading", name="TTS queue", level=1)).to_be_visible()
+    expect(page.locator('nav[aria-label="Admin"]')).to_have_count(1)
+    expect(page.locator('nav[aria-label="Moderation"]')).to_have_count(0)
+    assert_accessible(page)
+
+    _enqueue(e2e_state, "Hello admin!")
+    waiting = page.get_by_test_id("tts-waiting-item")
+    expect(waiting).to_contain_text("Hello admin!")
+
+    waiting.get_by_role("button", name="Remove").click()
+    expect(page.get_by_role("status").filter(has_text="Skipped Alice's text.")).to_be_visible()
+    expect(waiting).to_have_count(0)
+    expect(page).to_have_url("/admin/tts")

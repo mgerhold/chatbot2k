@@ -211,3 +211,42 @@ async def test_the_broadcaster_changes_the_limits_of_a_lane(
         headers=_HTMX,
     )
     assert bad_name.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_the_admin_workspace_has_its_own_page(broadcaster_client: httpx.AsyncClient) -> None:
+    response: Final = await broadcaster_client.get("/admin/lanes")
+
+    assert response.status_code == 200
+    # In the admin layout and navigation (sidebar and "More" sheet), with the entry marked (#495).
+    assert 'aria-label="Admin sections"' in response.text
+    assert 'aria-label="Moderator sections"' not in response.text
+    assert response.text.count('href="/admin/lanes" aria-current="page"') == 2
+    # The same content and live updates as the moderators' page, and the broadcaster's limits.
+    assert [lane["data-lane"] for lane in find_all_by_test_id(response.text, "lane")] == ["alerts", "effects"]
+    assert 'data-events-url="/moderation/lanes/events"' in response.text
+    assert 'hx-get="/moderation/lanes/content"' in response.text
+    assert response.text.count("Save limits") == 2
+
+    moderators_page: Final = await broadcaster_client.get("/moderation/lanes")
+    assert 'aria-label="Moderator sections"' in moderators_page.text
+    assert 'aria-label="Admin sections"' not in moderators_page.text
+
+
+@pytest.mark.asyncio
+async def test_without_htmx_the_forms_lead_back_to_the_page_they_were_sent_from(
+    broadcaster_client: httpx.AsyncClient,
+) -> None:
+    from_admin: Final = {"Referer": "http://test/admin/lanes"}
+    limits: Final = {"lane": "alerts", "max_waiting_runs": "5", "max_age_seconds": "60"}
+
+    cleared: Final = await broadcaster_client.post(
+        "/moderation/lanes/clear", data={"lane": "alerts"}, headers=from_admin
+    )
+    assert cleared.status_code == 303
+    assert cleared.headers["location"].endswith("/admin/lanes")
+    saved: Final = await broadcaster_client.post("/moderation/lanes/limits", data=limits, headers=from_admin)
+    assert saved.headers["location"].endswith("/admin/lanes")
+
+    from_moderation: Final = await broadcaster_client.post("/moderation/lanes/clear", data={"lane": "alerts"})
+    assert from_moderation.headers["location"].endswith("/moderation/lanes")

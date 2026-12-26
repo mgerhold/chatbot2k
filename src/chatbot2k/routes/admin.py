@@ -11,7 +11,6 @@ from typing import NamedTuple
 from typing import Optional
 from typing import Self
 from typing import final
-from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import APIRouter
@@ -61,6 +60,11 @@ from chatbot2k.routes import admin_stage
 from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import admin_twitch_channel
 from chatbot2k.routes import admin_visual_scripts
+from chatbot2k.routes import moderation_lanes
+from chatbot2k.routes import moderation_tts
+from chatbot2k.routes.workspace_pages import ADMIN_LAYOUT
+from chatbot2k.routes.workspace_pages import MODERATION_LAYOUT
+from chatbot2k.routes.workspace_pages import redirect_back
 from chatbot2k.scripting_engine.environment import DEFAULT_MAX_STEPS
 from chatbot2k.types.clip_placement import MAX_CROP_PERCENT
 from chatbot2k.types.clip_placement import MAX_ROTATION
@@ -187,9 +191,9 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
     muted_channels: Final = sum(1 for channel in admin_mixer.mixer_channel_controls(database) if channel.is_muted)
     return [
         _section_summary(
-            "tts_queue",
+            AdminDashboardActivePage.TTS_QUEUE,
             "TTS Queue",
-            "moderation_tts",
+            "admin_tts_queue",
             admin_reward_scripts.held_texts_count(app_state),
             "waiting",
             "waiting",
@@ -1907,7 +1911,7 @@ def _pending_clips_page(
         active_page=AdminDashboardActivePage.PENDING_CLIPS,
         pending_clips=pending_clips,
         existing_commands=_existing_command_names(app_state),
-        layout="moderation/base.html" if for_moderators else "admin/base.html",
+        layout=MODERATION_LAYOUT if for_moderators else ADMIN_LAYOUT,
         eyebrow="Moderators / Clip review" if for_moderators else "Broadcaster / Live",
     )
 
@@ -2006,13 +2010,7 @@ def _clip_already_reviewed(request: Request, app_state: AppState, templates: Jin
 
 def _back_to_pending_clips(request: Request) -> Response:
     """Without htmx: back to the page the review came from (the broadcaster's or the moderators')."""
-    referer: Final = urlparse(request.headers.get("referer", "")).path
-    target: Final = (
-        "admin_pending_clips"
-        if referer == request.app.url_path_for("admin_pending_clips")
-        else "moderation_pending_clips"
-    )
-    return RedirectResponse(request.url_for(target), status_code=303)
+    return redirect_back(request, admin_route="admin_pending_clips", moderation_route="moderation_pending_clips")
 
 
 @moderator_router.post("/pending-clips/approve/{clip_id}", name="approve_pending_clip")
@@ -3047,3 +3045,6 @@ router.include_router(admin_visual_scripts.router)
 router.include_router(admin_text_moderation.router)
 router.include_router(admin_event_log.router)
 router.include_router(admin_discord_channels.router)
+# The pages shared with the moderator area (#495): the TTS queue and the lanes.
+router.include_router(moderation_tts.admin_router)
+router.include_router(moderation_lanes.admin_router)

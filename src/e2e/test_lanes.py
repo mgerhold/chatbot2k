@@ -185,11 +185,13 @@ def test_the_lane_field_follows_the_run_mode(
     expect(settings.get_by_label("Lane")).to_be_disabled()
 
 
+# The moderators' page, and the admin workspace's own page (#495) with the same live content.
+@pytest.mark.parametrize("path", ["/moderation/lanes", "/admin/lanes"])
 def test_the_lanes_page_shows_the_runs_live_and_clears_a_lane(
-    page: Page, data: E2EData, e2e_state: E2EAppState
+    page: Page, data: E2EData, e2e_state: E2EAppState, path: str
 ) -> None:
     _add_script_in_lane(data, "alert")
-    page.goto("/moderation/lanes")
+    page.goto(path)
     expect(page.get_by_role("heading", name="Lanes", level=1)).to_be_visible()
     lane = page.get_by_test_id("lane")
     expect(lane).to_have_count(1)
@@ -228,7 +230,7 @@ def test_the_lanes_page_shows_the_runs_live_and_clears_a_lane(
 
 def test_the_broadcaster_changes_the_limits_of_a_lane(page: Page, data: E2EData) -> None:
     _add_script_in_lane(data, "alert")
-    page.goto("/moderation/lanes")
+    page.goto("/admin/lanes")
     limits = page.get_by_test_id("lane-limits-item")
     expect(limits).to_have_count(1)
     expect(limits.get_by_label("Waiting runs")).to_have_value("20")

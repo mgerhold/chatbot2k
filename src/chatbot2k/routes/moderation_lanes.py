@@ -1,7 +1,9 @@
-"""The Lanes page of the moderator area (#342): what runs and what waits in the lanes of the scripts, live, and clearing
-a lane. The broadcaster also changes the limits of the lanes here; moderators see them.
+"""The Lanes page (#342): what runs and what waits in the lanes of the scripts, live, and clearing a lane. The
+broadcaster also changes the limits of the lanes here; moderators see them.
 
-Open to the channel's moderators and the broadcaster (included in `chatbot2k.routes.moderation.router`). The page has
+The page is in the moderator area (`router`, included in `chatbot2k.routes.moderation.router`, open to the channel's
+moderators and the broadcaster) and in the broadcaster's admin workspace (`admin_router`, included in
+`chatbot2k.routes.admin.router`, #495); its content and forms use the moderator routes in both. The page has
 two parts: the live part (the lanes with their runs and the recently dropped runs), reloaded whenever the lanes change,
 and the limits, which only change when they are saved (so a reload doesn't throw away what the broadcaster types).
 """
@@ -17,7 +19,6 @@ from fastapi import Depends
 from fastapi import Form
 from fastapi import HTTPException
 from starlette.requests import Request
-from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.responses import StreamingResponse
 from starlette.templating import Jinja2Templates
@@ -40,6 +41,9 @@ from chatbot2k.lanes import validate_lane_limits
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.routes.admin_reward_scripts import held_texts_count
+from chatbot2k.routes.workspace_pages import ADMIN_LAYOUT
+from chatbot2k.routes.workspace_pages import MODERATION_LAYOUT
+from chatbot2k.routes.workspace_pages import redirect_back
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import DroppedRunCard
 from chatbot2k.types.template_contexts import LaneCard
@@ -56,6 +60,8 @@ from chatbot2k.utils.htmx import trigger_toast
 from chatbot2k.utils.server_sent_events import change_events
 
 router: Final = APIRouter(dependencies=[Depends(get_moderator_user)])
+# The broadcaster's page (#495): its router checks the permission.
+admin_router: Final = APIRouter()
 
 type _Text = Annotated[str, Form()]
 
@@ -140,12 +146,13 @@ def _content_response(request: Request, templates: Jinja2Templates, app_state: A
     )
 
 
-@router.get("/lanes", name="moderation_lanes")
-async def moderation_lanes(
+def _page(
     request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    app_state: AppState,
+    templates: Jinja2Templates,
+    common_context: CommonContext,
+    *,
+    for_moderators: bool,
 ) -> Response:
     context: Final = ModerationLanesContext(
         **common_context.model_dump(),
@@ -155,8 +162,35 @@ async def moderation_lanes(
         limits=_limits_forms(app_state),
         default_max_waiting_runs=DEFAULT_LANE_LIMITS.max_waiting_runs,
         default_max_age_seconds=int(DEFAULT_LANE_LIMITS.max_age_seconds),
+        layout=MODERATION_LAYOUT if for_moderators else ADMIN_LAYOUT,
+        eyebrow="Moderators / Scripts" if for_moderators else "Broadcaster / Live",
     )
     return templates.TemplateResponse(request=request, name="moderation/lanes.html", context=context.model_dump())
+
+
+def _back_to_the_page(request: Request) -> Response:
+    return redirect_back(request, admin_route="admin_lanes", moderation_route="moderation_lanes")
+
+
+@router.get("/lanes", name="moderation_lanes")
+async def moderation_lanes(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    return _page(request, app_state, templates, common_context, for_moderators=True)
+
+
+@admin_router.get("/lanes", name="admin_lanes")
+async def admin_lanes(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """The same page in the broadcaster's admin workspace."""
+    return _page(request, app_state, templates, common_context, for_moderators=False)
 
 
 @router.get("/lanes/content", name="moderation_lanes_content")
@@ -198,7 +232,7 @@ async def clear_lane(
     else:
         toast = Toast(kind=ToastKind.INFO, message=f"Nothing runs or waits in the lane “{lane}”.")
     if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("moderation_lanes"), status_code=303)
+        return _back_to_the_page(request)
     return trigger_toast(_content_response(request, templates, app_state), toast)
 
 
@@ -235,7 +269,7 @@ async def set_lane_limits(
     )
     app_state.lanes.changes.notify()
     if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("moderation_lanes"), status_code=303)
+        return _back_to_the_page(request)
     response: Final = templates.TemplateResponse(
         request=request,
         name="moderation/partials/lane_limits.html",

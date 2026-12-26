@@ -16,6 +16,8 @@ from chatbot2k.utils.changes import ChangeSignal
 REVIEW_TIMEOUT_SECONDS: Final = 10 * 60
 # The page where moderators decide: the TTS queue page (see `chatbot2k.routes.moderation`).
 REVIEWS_PATH: Final = "/moderation/tts"
+# The same page in the broadcaster's admin workspace (#495), linked from the admin pages.
+ADMIN_REVIEWS_PATH: Final = "/admin/tts"
 
 
 @final
