@@ -6,6 +6,13 @@
 //   look like a flicker);
 // - if the change fails, it goes back and shows the error (and a toast);
 // - changes from elsewhere (the !soundboard chat command, other tabs) arrive via server-sent events.
+//
+// While its own change is pending, the switch doesn't apply the events (the echo of its own change would make it
+// flicker), but remembers the last one. Once the server has answered, that last event wins (#453): the server sends
+// the events in the order it applies the changes, so the last one is its latest state, whether it is the echo of the
+// switch's own change or a change from elsewhere. Without an event, the switch shows the result of its own change.
+// (The server puts the echo on the event streams before it answers the POST: the `is_soundboard_enabled` setter in
+// src/chatbot2k/globals.py.)
 import { showToast } from "./toast.js";
 
 const RECONNECT_DELAY_MS = 5000;
@@ -24,12 +31,27 @@ function setState(input, state, enabled) {
         state === "syncing" ? "Syncing…" : state === "error" ? "Couldn't change it. Try again." : enabled ? "Enabled" : "Disabled";
 }
 
+// The last event that arrived while the switch's own change was pending (per switch).
+const pendingEvents = new WeakMap();
+
+/** Takes the last event that arrived while the switch's own change was pending, if any. */
+function takePendingEvent(input) {
+    const enabled = pendingEvents.get(input);
+    pendingEvents.delete(input);
+    return enabled;
+}
+
 function connect(input) {
     const source = new EventSource(input.dataset.eventsUrl);
     source.onmessage = (event) => {
         try {
             const data = JSON.parse(event.data);
-            if (typeof data?.is_enabled === "boolean" && input.getAttribute("aria-busy") !== "true") {
+            if (typeof data?.is_enabled !== "boolean") {
+                return;
+            }
+            if (input.getAttribute("aria-busy") === "true") {
+                pendingEvents.set(input, data.is_enabled);
+            } else {
                 setState(input, "idle", data.is_enabled);
             }
         } catch {
@@ -51,6 +73,7 @@ function initSwitch(input) {
 
     input.addEventListener("change", async () => {
         const requested = input.checked;
+        pendingEvents.delete(input);
         setState(input, "pending", requested);
         const syncingTimer = window.setTimeout(() => setState(input, "syncing", requested), SYNCING_DELAY_MS);
         try {
@@ -63,14 +86,16 @@ function initSwitch(input) {
                 throw new Error(`HTTP ${response.status}`);
             }
             window.clearTimeout(syncingTimer);
-            setState(input, "idle", requested);
+            setState(input, "idle", takePendingEvent(input) ?? requested);
         } catch {
             window.clearTimeout(syncingTimer);
-            setState(input, "error", !requested);
+            // An event that arrived meanwhile is the server's real state; otherwise nothing changed.
+            const enabled = takePendingEvent(input) ?? !requested;
+            setState(input, "error", enabled);
             showToast({
                 kind: "error",
                 title: "Soundboard not changed",
-                message: `It's still ${requested ? "disabled" : "enabled"}. Check your connection and try again.`,
+                message: `It's ${enabled === requested ? "" : "still "}${enabled ? "enabled" : "disabled"}. Check your connection and try again.`,
             });
         }
     });
