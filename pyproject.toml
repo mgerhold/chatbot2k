@@ -81,6 +81,7 @@ ignore = ["W191", "E111", "E114", "E117", "D206", "D300", "Q000", "Q001", "Q002"
 [tool.ruff.lint.per-file-ignores]
 # Allow assert statements (S101), temporary paths (S108), and hard-coded passwords (S105, S106) in test files.
 "**/src/test/test_*.py" = ["S101", "S108", "S105", "S106"]
+"**/src/test/**/test_*.py" = ["S101", "S108", "S105", "S106"]
 # Allow assert statements (S101) in the end-to-end tests and their fixtures.
 "**/src/e2e/*.py" = ["S101"]
 # Allow temporary paths (S108) in conftest files.
