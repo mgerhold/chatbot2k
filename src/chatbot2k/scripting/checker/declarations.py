@@ -7,6 +7,7 @@ the reserved names; resolves every written type; checks records and enums (field
 names in function bodies and initializers (`BodyResolver`).
 """
 
+from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -16,6 +17,10 @@ from typing import Optional
 from typing import final
 
 from chatbot2k.scripting import ast
+from chatbot2k.scripting.catalogue.functions import FREE_FUNCTIONS
+from chatbot2k.scripting.catalogue.records import CATALOGUE_TYPES
+from chatbot2k.scripting.catalogue.triggers import TriggerKind
+from chatbot2k.scripting.catalogue.triggers import trigger_enum
 from chatbot2k.scripting.checker.names import WILDCARD
 from chatbot2k.scripting.checker.names import NameKind
 from chatbot2k.scripting.checker.names import check_name
@@ -27,7 +32,6 @@ from chatbot2k.scripting.checker.scopes import Symbol
 from chatbot2k.scripting.checker.scopes import SymbolKind
 from chatbot2k.scripting.checker.scopes import builtin_scope
 from chatbot2k.scripting.checker.scopes import closest
-from chatbot2k.scripting.checker.types import BUILTIN_TYPES
 from chatbot2k.scripting.checker.types import FLOAT
 from chatbot2k.scripting.checker.types import GENERIC_TYPES
 from chatbot2k.scripting.checker.types import INT
@@ -62,10 +66,17 @@ class CheckContext:
     trigger: Optional[EnumType] = None
     # The libraries that exist, by name.
     libraries: Mapping[str, LibraryInterface] = field(default_factory=dict[str, LibraryInterface])
-    # Built-in types without type arguments, by name (the catalogue adds its records and enums).
-    builtin_types: Mapping[str, Type] = field(default_factory=lambda: BUILTIN_TYPES)
+    # Built-in types without type arguments, by name: §4.2 and the catalogue's records and enums.
+    builtin_types: Mapping[str, Type] = field(default_factory=lambda: CATALOGUE_TYPES)
     # Free built-in functions (§6.1; `as` and `parse` are syntax).
-    builtin_functions: frozenset[str] = frozenset({"log"})
+    builtin_functions: frozenset[str] = frozenset(FREE_FUNCTIONS)
+
+    @staticmethod
+    def for_triggers(
+        kinds: Iterable[TriggerKind], libraries: Optional[Mapping[str, LibraryInterface]] = None
+    ) -> "CheckContext":
+        """The context of a script with these trigger kinds (none: a library), with the synthesized `Trigger`."""
+        return CheckContext(trigger=trigger_enum(kinds), libraries={} if libraries is None else libraries)
 
 
 @final
