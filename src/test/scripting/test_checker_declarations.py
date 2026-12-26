@@ -269,21 +269,31 @@ def test_records_may_contain_themselves_through_containers(field_type: str) -> N
 
 def test_a_record_may_not_contain_itself_directly() -> None:
     diagnostic = single_diagnostic("record Node {\n    value: Int,\n    next: Node,\n}")
-    assert (diagnostic.code, diagnostic.line, diagnostic.column) == (DiagnosticCode.RECURSIVE_RECORD, 3, 11)
+    assert (diagnostic.code, diagnostic.line, diagnostic.column) == (DiagnosticCode.UNBUILDABLE_TYPE, 3, 11)
     assert diagnostic.message == (
-        "record `Node` contains itself (`Node.next: Node`): a record may contain itself only through `List`, `Map` "
-        + "or `Option`, e.g. `Node?`"
+        "record `Node` can't be built: every value of it needs a value of itself (`Node.next: Node`); break the "
+        + "cycle with `List`, `Map`, `Option` or an enum variant without it, e.g. `Node?`"
     )
     assert diagnostic.suggestion == "Node?"
 
 
 def test_records_may_not_contain_each_other_directly() -> None:
     diagnostic = single_diagnostic("record A { b: B }\nrecord B { c: C }\nrecord C { a: A, d: D }\nrecord D { b: B? }")
-    assert diagnostic.code is DiagnosticCode.RECURSIVE_RECORD
+    assert diagnostic.code is DiagnosticCode.UNBUILDABLE_TYPE
     assert diagnostic.message.startswith(
-        "record `A` contains itself (`A.b: B` → `B.c: C` → `C.a: A`): a record may contain itself only"
+        "record `A` can't be built: every value of it needs a value of itself (`A.b: B` → `B.c: C` → `C.a: A`); "
     )
     assert diagnostic.line == 1
+
+
+def test_a_type_that_only_contains_an_unbuildable_group_gets_no_error_of_its_own() -> None:
+    found = diagnostics("record Outer { inner: Node }\nrecord Node { next: Node }")
+    assert [(d.code, d.line) for d in found] == [(DiagnosticCode.UNBUILDABLE_TYPE, 2)]
+
+
+def test_one_error_per_group() -> None:
+    found = diagnostics("record A { a: A }\nenum E { X(e: E) }\nrecord R { s: S }\nrecord S { r: R }")
+    assert [(d.code, d.line) for d in found] == [(DiagnosticCode.UNBUILDABLE_TYPE, line) for line in (1, 2, 3)]
 
 
 # Enums (§4.4).
@@ -310,8 +320,44 @@ def test_duplicate_variants_and_variant_fields() -> None:
     ]
 
 
-def test_enums_may_refer_to_themselves() -> None:
-    clean("enum Tree { Leaf(value: Int), Node(left: Tree, right: Tree) }")
+@pytest.mark.parametrize(
+    "source",
+    [
+        "enum Tree { Leaf, Node(left: Tree, right: Tree) }",
+        "enum Tree { Node(left: Tree, right: Tree), Leaf(value: Int) }",
+        "record R { e: E }\nenum E { X(r: R), Y }",  # A record-enum cycle with a way out through `E::Y`.
+        "record R { e: E }\nenum E { X(r: R), Y(n: Int) }",
+        "enum E { X(r: R) }\nrecord R { e: E? }",
+        "enum E { X(es: List<E>) }",  # `List`, `Map` and `Option` are always buildable (empty, `none`).
+        "enum E { X(m: Map<String, E>, o: E?) }",
+        "enum A { X(b: B) }\nenum B { Y(a: A), Z }",
+    ],
+)
+def test_buildable_recursive_types(source: str) -> None:
+    clean(source)
+
+
+def test_an_enum_whose_every_variant_needs_itself_is_an_error() -> None:
+    diagnostic = single_diagnostic("enum E {\n    A(e: E),\n    B(n: Int, e: E),\n}")
+    assert (diagnostic.code, diagnostic.line, diagnostic.column) == (DiagnosticCode.UNBUILDABLE_TYPE, 2, 10)
+    assert diagnostic.message.startswith(
+        "enum `E` can't be built: every value of it needs a value of itself (`E::A(e: E)`); "
+    )
+    assert diagnostic.suggestion == "E?"
+
+
+def test_a_record_enum_cycle_without_a_way_out_is_an_error() -> None:
+    diagnostic = single_diagnostic("record R { e: E }\nenum E { X(r: R) }")
+    assert diagnostic.code is DiagnosticCode.UNBUILDABLE_TYPE
+    assert diagnostic.message.startswith(
+        "record `R` can't be built: every value of it needs a value of itself (`R.e: E` → `E::X(r: R)`); "
+    )
+    assert (diagnostic.line, diagnostic.suggestion) == (1, "E?")
+
+
+def test_types_from_elsewhere_are_buildable() -> None:
+    clean("import history;\nrecord R { entry: history.Entry, kind: history.Kind }", _HISTORY)
+    clean("enum Mood { Happy }\nrecord R { t: Trigger, u: User, m: Mood }")
 
 
 # Constants, stores and their initializers (§3.2, §5.6).
