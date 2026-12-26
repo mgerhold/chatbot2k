@@ -24,7 +24,7 @@ from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_current_user
 from chatbot2k.routes import auth
-from chatbot2k.routes import imprint
+from chatbot2k.routes import legal_notice
 from chatbot2k.routes import login
 from chatbot2k.routes.auth import _build_logged_in_response  # type: ignore[reportPrivateUsage]
 from chatbot2k.routes.auth_constants import POST_LOGIN_REDIRECT_COOKIE
@@ -81,7 +81,7 @@ def _make_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     app.add_exception_handler(NotAuthenticatedException, main.not_authenticated_exception_handler)  # type: ignore[reportArgumentType]
     app.include_router(login.router)
     app.include_router(auth.router)
-    app.include_router(imprint.router)
+    app.include_router(legal_notice.router)
 
     @app.api_route("/protected", methods=["GET", "POST"])
     async def protected(  # type: ignore[reportUnusedFunction]
@@ -215,10 +215,19 @@ def test_tampered_redirect_cookie_is_ignored_after_logging_in() -> None:
 def test_navbar_login_link_returns_to_current_page(monkeypatch: pytest.MonkeyPatch) -> None:
     client = _make_client(monkeypatch)
 
-    response = client.get("/imprint", params={"x": "1"})
+    response = client.get("/legal-notice", params={"x": "1"})
 
     assert response.status_code == 200
-    assert find_by_test_id(response.text, "login-link")["href"] == "/login?next=/imprint%3Fx%3D1"
+    assert find_by_test_id(response.text, "login-link")["href"] == "/login?next=/legal-notice%3Fx%3D1"
+
+
+def test_old_imprint_url_redirects_permanently_to_legal_notice(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(monkeypatch)
+
+    response = client.get("/imprint", follow_redirects=False)
+
+    assert response.status_code == 301
+    assert response.headers["location"] == "/legal-notice"
 
 
 def test_navbar_login_link_on_login_page_has_no_redirect_target(monkeypatch: pytest.MonkeyPatch) -> None:

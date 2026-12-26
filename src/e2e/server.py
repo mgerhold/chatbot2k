@@ -62,7 +62,7 @@ from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import auth
 from chatbot2k.routes import commands
-from chatbot2k.routes import imprint
+from chatbot2k.routes import legal_notice
 from chatbot2k.routes import login
 from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
@@ -396,7 +396,7 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.include_router(commands.router)
     app.include_router(auth.router)
     app.include_router(login.router)
-    app.include_router(imprint.router)
+    app.include_router(legal_notice.router)
     app.include_router(overlay.router)
     app.include_router(moderation.router)
     app.mount("/static/soundboard", StaticFiles(directory=clips_directory), name="clips")
