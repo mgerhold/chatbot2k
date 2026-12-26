@@ -1,4 +1,6 @@
-"""End-to-end tests for the sign-in page, the imprint and the error page."""
+"""End-to-end tests for the sign-in page, the legal notice and the error page."""
+
+import re
 
 from playwright.sync_api import Page
 from playwright.sync_api import expect
@@ -18,12 +20,28 @@ def test_login(page: Page, e2e_state: E2EAppState) -> None:
     assert_accessible(page)
 
 
-def test_imprint(page: Page, data: E2EData) -> None:
-    page.goto("/imprint")
+def test_legal_notice(page: Page, data: E2EData) -> None:
+    page.goto("/legal-notice")
 
-    expect(page.get_by_role("heading", level=1)).to_have_text("Imprint")
+    expect(page).to_have_title(re.compile(r"— Legal Notice$"))
+    expect(page.get_by_role("heading", level=1)).to_have_text("Legal Notice")
     expect(page.get_by_role("heading", level=2)).to_have_count(6)
     assert_accessible(page)
+
+
+def test_legal_notice_footer_link(page: Page, data: E2EData) -> None:
+    page.goto("/login")
+
+    page.get_by_role("contentinfo").get_by_role("link", name="Legal Notice").click()
+
+    expect(page).to_have_url("/legal-notice")
+
+
+def test_old_imprint_url_redirects_to_legal_notice(page: Page, data: E2EData) -> None:
+    page.goto("/imprint")
+
+    expect(page).to_have_url("/legal-notice")
+    expect(page.get_by_role("heading", level=1)).to_have_text("Legal Notice")
 
 
 def test_unknown_page(page: Page, base_url: str, expected_console_errors: list[str]) -> None:

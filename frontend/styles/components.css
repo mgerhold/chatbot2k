@@ -3177,7 +3177,7 @@
         list-style: revert;
     }
 
-    /* Long-form text (imprint): readable line length, spaced sections, visible links. */
+    /* Long-form text (legal notice): readable line length, spaced sections, visible links. */
     .prose-page {
         display: flex;
         flex-direction: column;

@@ -13,7 +13,7 @@ _PAGES = [
     "/",
     "/?section=scripts",
     "/?section=soundboard",
-    "/imprint",
+    "/legal-notice",
     "/viewer/notifications",
     "/viewer/soundboard",
     "/viewer/profile",
