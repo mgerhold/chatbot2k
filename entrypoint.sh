@@ -37,7 +37,7 @@ if [[ "$RUN_MIGRATIONS" = "1" ]]; then
   echo "[entrypoint] checking DB state…"
 
   NEED_STAMP=$(
-    uv run python - <<'PY'
+    uv run --no-sync python - <<'PY'
 import os, os.path
 from sqlalchemy import create_engine, inspect
 
@@ -56,14 +56,14 @@ PY
   if [[ "$NEED_STAMP" = "YES" ]]; then
     BASELINE_REV="90615bd027fd"   # <-- your baseline revision id
     echo "[entrypoint] existing schema detected without alembic_version; stamping ${BASELINE_REV}…"
-    uv run alembic stamp "$BASELINE_REV"
+    uv run --no-sync alembic stamp "$BASELINE_REV"
   else
     echo "[entrypoint] no stamping needed."
   fi
 
   echo "[entrypoint] applying migrations (upgrade head)…"
-  uv run alembic upgrade head
+  uv run --no-sync alembic upgrade head
 fi
 
 echo "[entrypoint] launching app…"
-exec uv run uvicorn --host 0.0.0.0 --port 8080 chatbot2k.main:app
+exec uv run --no-sync uvicorn --host 0.0.0.0 --port 8080 chatbot2k.main:app
