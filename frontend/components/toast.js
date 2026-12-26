@@ -25,10 +25,10 @@ const DURATIONS_MS = {
     error: null,
 };
 
-// A modal dialog (editor sheet) makes the rest of the page inert and covers it with its backdrop. On desktop, the
-// toasts go into a region inside the topmost open dialog instead, so they can be seen and dismissed (#312). On phones,
-// that region would cover the sheet's buttons at the bottom, so the toasts stay where they are.
-const DESKTOP_QUERY = "(min-width: 64rem)";
+// A modal dialog (editor sheet) makes the rest of the page inert and covers it with its backdrop. The toasts go into a
+// region inside the topmost open dialog instead, so they can be seen and dismissed (#312, #550). On desktop it sits
+// where the page's region is (top center); on phones at the top, clear of the sheet's buttons at the bottom
+// (components.css).
 
 function topmostModalDialog() {
     // A nested dialog (e.g. a delete confirmation inside an editor) comes after its parent in document order.
@@ -38,7 +38,7 @@ function topmostModalDialog() {
 
 function currentRegion() {
     const pageRegion = document.getElementById("toast-region");
-    const dialog = window.matchMedia(DESKTOP_QUERY).matches ? topmostModalDialog() : null;
+    const dialog = topmostModalDialog();
     if (!pageRegion || !dialog) {
         return pageRegion;
     }
