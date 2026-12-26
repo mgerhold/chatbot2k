@@ -1,0 +1,68 @@
+"""Helpers shared by the checker tests."""
+
+from typing import Final
+from typing import Optional
+
+from chatbot2k.scripting import ast
+from chatbot2k.scripting.checker.declarations import CheckContext
+from chatbot2k.scripting.checker.declarations import DeclarationCheck
+from chatbot2k.scripting.checker.declarations import check_declarations
+from chatbot2k.scripting.checker.scopes import Symbol
+from chatbot2k.scripting.checker.types import EnumType
+from chatbot2k.scripting.checker.types import Variant
+from chatbot2k.scripting.diagnostics import Diagnostic
+from chatbot2k.scripting.diagnostics import DiagnosticCode
+from chatbot2k.scripting.parser import parse
+
+
+def trigger_enum() -> EnumType:
+    """A `Trigger` enum for a script with a chat command trigger (the catalogue synthesizes the real one)."""
+    trigger: Final = EnumType("Trigger", builtin=True, constructible=False)
+    trigger.variants = (Variant("Command", None),)
+    return trigger
+
+
+SCRIPT: Final = CheckContext(trigger=trigger_enum())  # A script with triggers.
+LIBRARY: Final = CheckContext()  # A script without triggers.
+
+
+def check(source: str, context: Optional[CheckContext] = None) -> DeclarationCheck:
+    """Parses (which must succeed) and checks the declarations of `source`, by default as a script with triggers."""
+    parsed: Final = parse(source)
+    if parsed.diagnostics:
+        raise AssertionError(parsed.diagnostics)
+    return check_declarations(parsed.script, SCRIPT if context is None else context)
+
+
+def diagnostics(source: str, context: Optional[CheckContext] = None) -> tuple[Diagnostic, ...]:
+    return check(source, context).diagnostics
+
+
+def single_diagnostic(source: str, context: Optional[CheckContext] = None) -> Diagnostic:
+    found: Final = diagnostics(source, context)
+    if len(found) != 1:
+        raise AssertionError(found)
+    return found[0]
+
+
+def clean(source: str, context: Optional[CheckContext] = None) -> DeclarationCheck:
+    result: Final = check(source, context)
+    if result.diagnostics:
+        raise AssertionError(result.diagnostics)
+    return result
+
+
+def checked_with(code: DiagnosticCode, source: str, context: Optional[CheckContext] = None) -> DeclarationCheck:
+    """The check of `source`, which must report exactly one diagnostic, with `code`."""
+    result: Final = check(source, context)
+    if [d.code for d in result.diagnostics] != [code]:
+        raise AssertionError(result.diagnostics)
+    return result
+
+
+def references(result: DeclarationCheck, text: str) -> list[Symbol]:
+    """The symbols that the names spelled `text` refer to, in source order."""
+    found: Final[list[tuple[ast.Name, Symbol]]] = [
+        (name, symbol) for name, symbol in result.references.items() if name.text == text
+    ]
+    return [symbol for _, symbol in sorted(found, key=lambda pair: pair[0].span.start_offset)]

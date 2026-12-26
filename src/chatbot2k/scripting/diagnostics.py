@@ -47,6 +47,21 @@ class DiagnosticCode(StrEnum):
     BINDING_IN_ALTERNATIVE = "parse.binding-in-alternative"
     INVALID_LET_TARGET = "parse.invalid-let-target"
 
+    # Checker: names, scopes and declarations.
+    INVALID_NAME = "check.invalid-name"
+    RESERVED_NAME = "check.reserved-name"
+    DUPLICATE_DECLARATION = "check.duplicate-declaration"
+    DUPLICATE_BINDING = "check.duplicate-binding"
+    UNKNOWN_NAME = "check.unknown-name"
+    UNKNOWN_TYPE = "check.unknown-type"
+    UNKNOWN_LIBRARY = "check.unknown-library"
+    WILDCARD_READ = "check.wildcard-read"
+    WRONG_TYPE_ARGUMENTS = "check.wrong-type-arguments"
+    NESTED_OPTION = "check.nested-option"
+    INVALID_MAP_KEY = "check.invalid-map-key"
+    RECURSIVE_RECORD = "check.recursive-record"
+    INITIALIZER_CYCLE = "check.initializer-cycle"
+
 
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)
