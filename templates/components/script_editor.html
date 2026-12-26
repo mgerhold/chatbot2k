@@ -83,19 +83,34 @@
 {%- endmacro %}
 
 {#- The script's run mode and lane (#342), next to its triggers: how its runs wait for each other. `known_lanes`: the
-    lanes other scripts use, offered as suggestions. -#}
+    lanes other scripts use, offered as suggestions. The lane follows the run mode (#494): Parallel runs are in no lane,
+    so the field is hidden (and disabled, so it isn't sent); Queue and Drop if busy need one, so it's required. The help
+    text of the run mode follows the chosen mode. run-settings.js switches both when the mode changes; the server still
+    validates (`chatbot2k.lanes.validate_run_settings`). -#}
 {% macro run_settings(id_prefix, form, errors, run_mode_choices, known_lanes) -%}
 {%- from "components/forms.html" import select_field, text_field -%}
-<fieldset class="flex flex-col gap-4" data-testid="script-run-settings">
+{%- set mode_help = {
+    "parallel": "Parallel: every run starts at once. Parallel runs are in no lane.",
+    "queue": "Queue: a run waits until the runs before it in the lane have finished.",
+    "drop_if_busy": "Drop if busy: a run is dropped while the lane is busy.",
+} -%}
+{%- set mode = form.run_mode or "parallel" -%}
+{%- set has_lane = mode != "parallel" -%}
+{#- An error about the lane stays visible, even for Parallel ("Parallel runs are in no lane. …"). -#}
+{%- set show_lane = has_lane or errors.get("lane") -%}
+<fieldset class="flex flex-col gap-4" data-testid="script-run-settings" data-run-settings>
     <legend class="mb-2 text-h3">Lane</legend>
-    {{ select_field("run_mode", "Run mode", run_mode_choices, selected=form.run_mode, id=id_prefix ~ "-run-mode",
+    {{ select_field("run_mode", "Run mode", run_mode_choices, selected=mode, id=id_prefix ~ "-run-mode",
                     error=errors.get("run_mode"),
-                    help="Parallel: every run starts at once. Queue: a run waits until the runs before it in the lane have finished. Drop if busy: a run is dropped while the lane is busy.") }}
-    {{ text_field("lane", "Lane", value=form.lane, id=id_prefix ~ "-lane", error=errors.get("lane"), optional=True,
-                  placeholder="e.g. alerts", mono=True,
-                  help="For Queue and Drop if busy. Scripts with the same lane wait for each other (e.g. all alerts in alerts). Moderators see and clear lanes on the Lanes page.",
-                  attrs={"maxlength": 50, "autocomplete": "off", "autocapitalize": "off", "spellcheck": "false",
-                         "list": id_prefix ~ "-lanes"}) }}
+                    help=mode_help.get(mode, "Choose how the runs of the script wait for each other."),
+                    attrs={"data-run-mode": "", "data-run-mode-help": mode_help | tojson | forceescape}) }}
+    <div data-lane-field{% if not show_lane %} hidden{% endif %}>
+        {{ text_field("lane", "Lane", value=form.lane, id=id_prefix ~ "-lane", error=errors.get("lane"),
+                      required=has_lane, disabled=not show_lane, placeholder="e.g. alerts", mono=True,
+                      help="Scripts with the same lane wait for each other (e.g. all alerts in alerts). Moderators see and clear lanes on the Lanes page.",
+                      attrs={"maxlength": 50, "autocomplete": "off", "autocapitalize": "off", "spellcheck": "false",
+                             "list": id_prefix ~ "-lanes"}) }}
+    </div>
     <datalist id="{{ id_prefix }}-lanes">
         {%- for lane in known_lanes %}<option value="{{ lane }}"></option>{% endfor %}
     </datalist>

@@ -279,11 +279,14 @@ trigger of the script that started the run).
 **Lane**). It decides how the script's runs wait for each other, whatever started them (chat command, reward or
 Twitch event):
 
-- **Parallel** (the default, also for all scripts from before): every run starts at once.
+- **Parallel** (the default, also for all scripts from before): every run starts at once. Parallel runs are in no
+  lane, so the editor hides the lane field.
 - **Queue**: a run waits in the script's **lane** until the runs before it in that lane have finished, first come, first
   served. Scripts with the same lane wait for each other: e.g. all alerts in the lane `alerts` play one after another,
   while a confetti effect without a lane starts at once.
 - **Drop if busy**: a run is dropped while something runs or waits in the script's lane.
+
+Queue and Drop if busy need a lane: with them, the editor shows the lane field as required.
 
 A lane exists as long as a script names it (lowercase letters, digits, `-` and `_`). By default, at most **20 runs**
 wait in a lane, each for at most **5 minutes**; further or older runs are dropped. The broadcaster changes these limits
