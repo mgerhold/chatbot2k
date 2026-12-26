@@ -1,15 +1,5 @@
-# Stage 1: Build frontend assets
-FROM public.ecr.aws/docker/library/node:lts-bookworm-slim AS frontend-builder
-WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
-COPY frontend ./frontend
-COPY scripts ./scripts
-# Tailwind scans the templates for the CSS classes in use.
-COPY templates ./templates
-RUN mkdir -p static/js static/css static/fonts && npm run build
-
-# Stage 2: Final runtime image
+# The built frontend files in static/ are committed (the CI frontend job checks they are up to date),
+# so the image uses them as they are and needs no Node build stage.
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -27,11 +17,6 @@ ENV UV_TOOL_BIN_DIR=/usr/local/bin
 WORKDIR /app
 COPY . .
 RUN chmod +x /app/entrypoint.sh
-
-# Copy built frontend assets from builder stage
-COPY --from=frontend-builder /app/static/js ./static/js
-COPY --from=frontend-builder /app/static/css ./static/css
-COPY --from=frontend-builder /app/static/fonts ./static/fonts
 
 # Create venv and install deps + the project
 RUN uv sync --frozen --no-dev
