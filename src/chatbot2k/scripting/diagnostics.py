@@ -25,6 +25,20 @@ class DiagnosticCode(StrEnum):
     INVALID_NUMBER = "lex.invalid-number"
     INVALID_DURATION = "lex.invalid-duration"
 
+    # Parser.
+    UNEXPECTED_TOKEN = "parse.unexpected-token"  # noqa: S105 (not a password)
+    MISSING_SEMICOLON = "parse.missing-semicolon"
+    STRAY_SEMICOLON = "parse.stray-semicolon"
+    UNCLOSED_DELIMITER = "parse.unclosed-delimiter"
+    TOP_LEVEL_CODE = "parse.top-level-code"
+    EXPORTED_IMPORT = "parse.exported-import"
+    EMPTY_ENUM = "parse.empty-enum"
+    INVALID_BOUNDED_TYPE = "parse.invalid-bounded-type"
+    MUTABLE_PATTERN = "parse.mutable-pattern"
+    NOT_A_STATEMENT = "parse.not-a-statement"
+    INVALID_ASSIGNMENT_TARGET = "parse.invalid-assignment-target"
+    SPAWN_WITHOUT_CALL = "parse.spawn-without-call"
+
 
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)
