@@ -1267,6 +1267,7 @@
               host: document.getElementById("stage"),
               preview: IS_PREVIEW,
               connectMedia: connectVideo,
+              playSound: playCue,
               clock: CLOCK,
               seed: SEED,
             })
@@ -1288,6 +1289,32 @@
           return null;
         }
         return connectToMixer(video, kind, volume, layerId);
+      }
+
+      // A sound cue of an element's template (#577): through the strip of the element's layer (without one, straight to
+      // the master), like the sound of its videos. Returns a function that stops it. The preview stays silent. The
+      // last cues are kept for the tests (`overlayStage.cues()`).
+      const cueLog = [];
+      function playCue({ src, volume, layerId }) {
+        cueLog.push({ volume, layerId, played: !IS_PREVIEW });
+        if (cueLog.length > 50) cueLog.shift();
+        if (IS_PREVIEW || typeof src !== "string" || !src) return null;
+        const el = new Audio(src);
+        el.preload = "auto";
+        el.crossOrigin = "anonymous";
+        const disconnect = connectToMixer(el, "overlay", volume, layerId);
+        let stopped = false;
+        const stop = () => {
+          if (stopped) return;
+          stopped = true;
+          disconnect();
+          try { el.pause(); el.removeAttribute("src"); el.load(); } catch {}
+        };
+        el.addEventListener("ended", stop);
+        el.addEventListener("error", stop);
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.catch === "function") playPromise.catch(stop);
+        return stop;
       }
 
       function withStage(apply) {
@@ -1312,6 +1339,8 @@
         status: () => ({ renderer: stage ? stage.renderer : null, error: stage ? stage.error : null, clientId }),
         layers: () => (stage && stage.layers ? stage.layers.state : null),
         elements: () => (stage && stage.elements ? stage.elements() : []),
+        // The sound cues of elements' templates that were due (#577), without their URLs.
+        cues: () => cueLog.map((cue) => ({ ...cue })),
         // The manual clock's controls (frontend/overlay/main.js), or null on the real clock (the live overlay).
         get clock() {
           return (stage && stage.clock) || null;

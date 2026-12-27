@@ -2,7 +2,7 @@
 // (Stage concept #345, spike #403). Built to static/js/overlay.bundle.js (a classic script, `npm run build:overlay`)
 // and loaded by templates/overlay.html, which owns the event stream and the audio mixer and calls into this API:
 //
-//   const stage = await window.StageRenderer.start({ host, preview, connectMedia, clock, seed });
+//   const stage = await window.StageRenderer.start({ host, preview, connectMedia, playSound, clock, seed });
 //   stage.renderer               // "webgl" | "webgpu" | "canvas", or null if no renderer started (see `stage.error`)
 //   stage.applyLayers(state)     // the `stage_layers` message
 //   stage.showElement(element)   // `element_show` (elements.js)
@@ -14,7 +14,8 @@
 //   stage.clock                  // the manual clock's controls (below), or null on the real clock
 //
 // `connectMedia(video, volume, layerId, kind)` routes the sound of a video through the mixer (overlay.html) and returns
-// a function that disconnects it.
+// a function that disconnects it. `playSound({src, volume, layerId})` plays a sound cue of an element's template (#577)
+// through the mixer channel of its layer and returns a function that stops it (or null: nothing plays, e.g. a preview).
 //
 // The clock (#574, clock.js): by default the renderer runs on the real clock, the ticker's frame time, exactly as the
 // live overlay always has. `clock: "manual"` puts it on a manual clock, which only moves when it's told to; it is only
@@ -159,7 +160,14 @@ function seedOf(value, manual) {
     return manual ? 1 : freshSeed();
 }
 
-async function start({ host, preview = false, connectMedia = () => null, clock: clockMode = "real", seed } = {}) {
+async function start({
+    host,
+    preview = false,
+    connectMedia = () => null,
+    playSound = () => null,
+    clock: clockMode = "real",
+    seed,
+} = {}) {
     // Only a preview can run on the manual clock: the live overlay always runs on the real one.
     const manual = preview === true && clockMode === "manual";
     const app = new Application();
@@ -206,7 +214,7 @@ async function start({ host, preview = false, connectMedia = () => null, clock: 
         attachToTicker(tweener, app.ticker);
     }
     const random = createRandom(seedOf(seed, manual));
-    const elements = new Elements({ layers, tweener, connectMedia, loadFont, clock });
+    const elements = new Elements({ layers, tweener, connectMedia, playSound, loadFont, clock, seed: random.seed });
     return {
         renderer: app.renderer.name,
         error: null,

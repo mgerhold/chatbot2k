@@ -7,6 +7,7 @@ overlay (no acknowledgements, #345): a script's waits are timed from these durat
 
 from enum import StrEnum
 from typing import Final
+from typing import Literal
 from typing import final
 
 from pydantic import BaseModel
@@ -79,6 +80,23 @@ DURATIONS_MS: Final[dict[AnimationPreset, int]] = {
 
 # The longest animation a template may ask for.
 MAX_ANIMATION_MS: Final = 10_000
+
+# The easing functions of the overlay's tween engine (`Easing` in frontend/overlay/tween.js), for the motions of a
+# template's nodes (#577).
+type EasingName = Literal[
+    "linear",
+    "quadIn",
+    "quadOut",
+    "quadInOut",
+    "cubicIn",
+    "cubicOut",
+    "cubicInOut",
+    "sineInOut",
+    "backIn",
+    "backOut",
+    "backInOut",
+    "elasticOut",
+]
 
 
 @final

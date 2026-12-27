@@ -9,10 +9,18 @@
 // On the manual clock (#574, clock.js; previews only), GIFs and videos don't play on their own: they show the frame of
 // the clock's time since they started (videos are paused and sought), and a clip is removed when the clock passes its
 // end. On the real clock they play exactly as before.
+//
+// The timeline of a template's nodes (#577, timeline.js): nodes with a `motion` follow the clock from the moment the
+// element enters (`entry.start`), their exits from the moment it's hidden, and it's removed once both its own exit
+// animation and its nodes' exits are over. Its sound cues play on the same clock, through the mixer channel of its layer
+// (`playSound`, overlay.html; silent in a preview). A cue that is due once the element is removed doesn't play, and one
+// that still plays then stops. An element without node motions and sounds behaves exactly as before.
 import "pixi.js/gif";
 import { Assets, Container, Graphics, Rectangle, Sprite, Text, Texture, VideoSource } from "pixi.js";
 import { GifSprite } from "pixi.js/gif";
 import { animate } from "./animations.js";
+import { createRandom } from "./random.js";
+import { NodeTimeline } from "./timeline.js";
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./stage.js";
 
 const RELEASE_DELAY_MS = 60_000;
@@ -195,13 +203,26 @@ function videoFollowsClock(clock, video, { loop }) {
     };
 }
 
-/** Builds the display objects of a node. `cleanups` collects what to undo when the element is removed. */
-async function build(node, context, cleanups) {
+/**
+ * Builds the display objects of a node. `cleanups` collects what to undo when the element is removed; the nodes with a
+ * motion go into `context.timeline`, with their path in the tree ("" for the root, "0.1" for a grandchild).
+ */
+async function build(node, context, cleanups, path = "") {
+    const object = await buildNode(node, context, cleanups, path);
+    if (object && node.motion) context.timeline.push({ object, node, path });
+    return object;
+}
+
+async function buildNode(node, context, cleanups, path) {
     switch (node.type) {
         case "group": {
             const container = new Container();
             applyCommon(container, node);
-            const children = await Promise.all((node.children || []).map((child) => build(child, context, cleanups)));
+            const children = await Promise.all(
+                (node.children || []).map((child, index) =>
+                    build(child, context, cleanups, path ? `${path}.${index}` : String(index)),
+                ),
+            );
             for (const child of children) if (child) container.addChild(child);
             return container;
         }
@@ -313,8 +334,12 @@ async function buildMedia(node, context, cleanups) {
  * (overlay.html) and returns a function that disconnects it.
  */
 export class Elements {
-    constructor({ layers, tweener, connectMedia, startMedia, loadFont, clock = null }) {
+    constructor({ layers, tweener, connectMedia, startMedia, loadFont, clock = null, playSound = null, seed = 0 }) {
         this.layers = layers;
+        // Plays a sound cue (`{src, volume, layerId}`) and returns a function that stops it (or null: nothing plays).
+        this.playSound = playSound || (() => null);
+        // For elements without a seed of their own (from an older server).
+        this.seed = seed;
         this.tweener = tweener;
         // The renderer's clock (clock.js). Without one (unit use), media play on their own as on the real clock.
         this.clock = clock || { isManual: false };
@@ -349,6 +374,7 @@ export class Elements {
             connectMedia: (video, volume) => this.connectMedia(video, volume, element.layer_id ?? null),
             startMedia: this.startMedia,
             clock: this.clock,
+            timeline: [],
         };
         let root;
         try {
@@ -373,8 +399,50 @@ export class Elements {
         if (root) wrapper.addChild(root);
         entry.wrapper = wrapper;
         entry.base = anchor;
+        entry.random = createRandom(Number.isInteger(element.seed) ? element.seed : this.seed);
+        this.startTimeline(entry, new NodeTimeline(context.timeline));
         this.layers.container(element.layer_id ?? null).addChild(wrapper);
         await animate(this.tweener, wrapper, element.enter, "enter", anchor);
+    }
+
+    /** The clock's time (ms). */
+    now() {
+        return this.clock.now ? this.clock.now() : performance.now();
+    }
+
+    /** The timeline of the nodes and the sound cues (#577), from now (a replayed element: from the end of its intro). */
+    startTimeline(entry, timeline) {
+        const { element, wrapper } = entry;
+        const sounds = element.at_rest ? [] : element.sounds || [];
+        if (timeline.isEmpty && sounds.length === 0) return;
+        const clock = this.clock;
+        const now = () => this.now();
+        entry.start = now() - (element.at_rest ? timeline.restMs : 0);
+        entry.hiddenAt = null;
+        if (!timeline.isEmpty) {
+            timeline.measure(wrapper);
+            entry.timeline = timeline;
+            const apply = (time) => timeline.apply(time - entry.start, entry.hiddenAt);
+            apply(now());
+            if (clock.onChange) entry.cleanups.push(clock.onChange(apply));
+        }
+        entry.cues = [];
+        const playing = new Set();
+        for (const cue of sounds) {
+            if (!cue.src || !clock.after) continue;
+            const cancel = clock.after(Math.max(0, cue.at_ms || 0), () => {
+                if (!entry.wrapper) return;
+                entry.cues.push({ asset: cue.asset, at: Math.round(now() - entry.start) });
+                const stop = this.playSound({ src: cue.src, volume: cue.volume ?? 1, layerId: element.layer_id ?? null });
+                if (stop) playing.add(stop);
+            });
+            entry.cleanups.push(cancel);
+        }
+        // Removed: what still plays stops.
+        entry.cleanups.push(() => {
+            for (const stop of playing) stop();
+            playing.clear();
+        });
     }
 
     /** `element_hide`: lets the element leave and removes it. */
@@ -384,7 +452,19 @@ export class Elements {
         entry.hidden = exit || { preset: "none", duration_ms: 0 };
         this.byId.delete(id);
         if (!entry.wrapper) return; // still loading: removed once it's built
-        await animate(this.tweener, entry.wrapper, entry.hidden, "exit", entry.base);
+        const outroMs = entry.timeline ? entry.timeline.outroMs : 0;
+        // Without an exit animation of its own, an element whose nodes have exits stays until they're over.
+        const keepsShowing = outroMs > 0 && (entry.hidden.preset === "none" || !entry.hidden.duration_ms);
+        const leaving = keepsShowing
+            ? Promise.resolve()
+            : animate(this.tweener, entry.wrapper, entry.hidden, "exit", entry.base);
+        if (entry.timeline) {
+            // The nodes' exits count from now; it's removed once they and its own exit are over.
+            entry.hiddenAt = this.now() - entry.start;
+            await Promise.all([leaving, outroMs > 0 ? this.tweener.wait(outroMs) : null]);
+        } else {
+            await leaving;
+        }
         this.teardown(entry);
     }
 
@@ -554,6 +634,11 @@ export class Elements {
             y: entry.wrapper ? Math.round(entry.wrapper.y) : null,
             scale: entry.wrapper ? Math.round(entry.wrapper.scale.x * 1000) / 1000 : null,
             visible: entry.wrapper ? entry.wrapper.parent?.visible !== false : false,
+            // The timeline (#577): its seed, the nodes with a motion, and the sound cues it has played (ms after it
+            // entered).
+            ...(entry.random ? { seed: entry.random.seed } : {}),
+            ...(entry.timeline && entry.wrapper ? { nodes: entry.timeline.describe(entry.wrapper) } : {}),
+            ...(entry.cues ? { cues: entry.cues.map((cue) => ({ ...cue })) } : {}),
             // Clips (#432): the container they are in, where the video is drawn (fitted into its box), and whether it's
             // muted.
             ...(entry.isClip

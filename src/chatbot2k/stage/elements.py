@@ -18,6 +18,7 @@ Messages (server -> overlay, see `chatbot2k.stage.protocol`): `element_show` (`E
 (`ElementHideEvent`), `stage_elements` (`StageElementsEvent`).
 """
 
+import secrets
 import time
 import uuid
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ from chatbot2k.stage.animations import NO_ANIMATION
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.layers import load_stage_layers
 from chatbot2k.stage.templates import Node
+from chatbot2k.stage.templates import SoundCue
 from chatbot2k.stage.templates import StageTemplate
 
 if TYPE_CHECKING:
@@ -70,6 +72,13 @@ class ElementShow(BaseModel):
     exit: Animation
     # The text it shows, for the Stage page.
     text: str = ""
+    # Its template's sound cues, their URLs filled in (#577).
+    sounds: list[SoundCue] = []
+    # The seed of its random effects (#577): a new one for every element shown, so effects differ between runs.
+    seed: Optional[int] = None
+    # Shown as it is after its intro: enter motions and tweens have ended, its sounds have played (a persistent element
+    # replayed to an overlay that connects).
+    at_rest: bool = False
 
 
 @final
@@ -106,11 +115,18 @@ class ShownElement:
     # How long it is meant to show once it has entered (its template's `duration_ms`).
     duration_ms: int
     is_persistent: bool = False
+    # When the last enter motion of its nodes ends (its template's `intro_ms`, #577).
+    intro_ms: int = 0
+
+    @property
+    def entered_ms(self) -> int:
+        """How long it takes to enter: its enter animation and its nodes' enter motions run at the same time."""
+        return max(self.element.enter.duration_ms, self.intro_ms)
 
     def remaining_seconds(self, *, duration_ms: Optional[int] = None, now: Optional[float] = None) -> float:
         """How long until it has entered and then shown for `duration_ms` (default: its template's)."""
         shown_for: Final = self.duration_ms if duration_ms is None else duration_ms
-        ends_at: Final = self.shown_at + (self.element.enter.duration_ms + shown_for) / 1000.0
+        ends_at: Final = self.shown_at + (self.entered_ms + shown_for) / 1000.0
         return max(0.0, ends_at - (time.monotonic() if now is None else now))
 
 
@@ -142,6 +158,7 @@ async def show_element(
     enter: Animation,
     exit: Animation,
     layer_id: Optional[int],
+    sounds: tuple[SoundCue, ...] = (),
 ) -> ShownElement:
     """Sends a new element to the overlays (if none is connected, nothing shows) and returns it."""
     elements: Final = app_state.stage.elements
@@ -155,8 +172,12 @@ async def show_element(
         enter=enter,
         exit=exit,
         text=text,
+        sounds=list(sounds),
+        seed=secrets.randbits(32),
     )
-    shown: Final = ShownElement(element=element, shown_at=time.monotonic(), duration_ms=template.duration_ms)
+    shown: Final = ShownElement(
+        element=element, shown_at=time.monotonic(), duration_ms=template.duration_ms, intro_ms=template.intro_ms
+    )
     elements[element.id] = shown
     await app_state.publish_overlay_event(ElementShowEvent(element_show=element))
     app_state.stage.changes.notify()
@@ -195,8 +216,9 @@ def persist_element(app_state: "AppState", element_id: str) -> bool:
     if len(app_state.database.get_stage_elements()) >= MAX_PERSISTENT_ELEMENTS:
         raise ElementError(f"At most {MAX_PERSISTENT_ELEMENTS} elements can be persistent.")
     shown.is_persistent = True
-    # Replayed to overlays that connect later: they show it at once, without the enter animation.
-    replayed: Final = shown.element.model_copy(update={"enter": NO_ANIMATION})
+    # Replayed to overlays that connect later: they show it at once, without the enter animation, the nodes' intro and
+    # the sounds.
+    replayed: Final = shown.element.model_copy(update={"enter": NO_ANIMATION, "at_rest": True})
     app_state.database.add_stage_element(element_id, replayed.model_dump_json())
     app_state.stage.changes.notify()
     return True

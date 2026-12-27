@@ -480,6 +480,7 @@ async def test_stage_template(
             enter=enter,
             exit=parse_animation(chosen.exit, AnimationPhase.EXIT),
             layer_id=layer,
+            sounds=filled.sounds,
         )
     except (TemplateError, ElementError, UnknownAnimationError, LayerError) as error:
         if not is_htmx_request(request):

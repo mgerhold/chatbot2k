@@ -13,8 +13,26 @@ Coordinates are pixels of the 1920x1080 canvas. A node's `x`/`y` are relative to
 the element's anchor point: the pop and shake animations scale and shake around it. Text nodes may contain the
 placeholder `{text}` (the text a script passes); the server fills it in before it sends the element to the overlay, so
 the overlay never interprets a viewer's text.
+
+The timeline (#577, for the alert editor #349): an element plays in three phases, intro, hold and outro.
+
+- Any node (a group, too) can have a `motion`: an `enter` preset whose `at_ms` counts from the moment the element
+  shows, an `exit` preset whose `at_ms` counts from the moment it's hidden, and `tweens` of x, y, scale, rotation and
+  alpha (`at_ms` from the show, optionally `yoyo`: there and back again). Motions compose like the tree: a group's
+  motion moves, scales and fades its children with it, and the children's own motions play inside it. On one node,
+  the presets act on top of the tweens (fade and pop multiply alpha and scale, slides and shakes add an offset).
+- `sounds` are cues the overlay plays on the element's clock, through the mixer channel of the element's layer. A cue
+  that is due after the element was removed doesn't play, and one that still plays when it's removed stops.
+- `intro_ms` (the end of the last enter motion) and `outro_ms` (the end of the last exit motion, from the hide) are
+  known from the template, so the server times waits without asking the overlay. The hold in between is timed by the
+  server: it shows the element, waits, and hides it.
+- A text node can have a `slot` name, so a script can fill several texts into one template (`overlay.show_texts`).
+
+The element-level `enter`/`exit` animations stay as they are and animate the whole element around its anchor; the
+built-in templates use only those.
 """
 
+import builtins
 from dataclasses import dataclass
 from typing import Annotated
 from typing import Final
@@ -25,7 +43,11 @@ from typing import final
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import model_validator
 
+from chatbot2k.stage.animations import MAX_ANIMATION_MS
+from chatbot2k.stage.animations import AnimationPreset
+from chatbot2k.stage.animations import EasingName
 from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import AssetResolver
 
@@ -40,6 +62,93 @@ MAX_DURATION_MS: Final = 60_000
 type Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
 type Coordinate = Annotated[float, Field(ge=-10_000, le=10_000)]
 type Size = Annotated[float, Field(gt=0, le=10_000)]
+# When something starts on an element's timeline, in ms (from the show, or for exits from the hide).
+type TimelineMs = Annotated[int, Field(ge=0, le=MAX_DURATION_MS)]
+type Name = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")]
+# How many tweens a node may have, and how many sound cues a template.
+MAX_TWEENS: Final = 20
+MAX_SOUNDS: Final = 8
+
+_MIN_SCALE: Final = 0.0
+_MAX_SCALE: Final = 20.0
+
+
+@final
+class MotionClip(BaseModel):
+    """An enter or exit preset of a node: it starts `at_ms` after the show (enter) or the hide (exit) and takes
+    `duration_ms`. `easing`: the preset's own easing if `None`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    preset: AnimationPreset
+    at_ms: TimelineMs = 0
+    duration_ms: int = Field(default=400, ge=0, le=MAX_ANIMATION_MS)
+    easing: Optional[EasingName] = None
+
+    @property
+    def end_ms(self) -> int:
+        return self.at_ms + self.duration_ms
+
+
+type TweenProperty = Literal["x", "y", "scale", "rotation", "alpha"]
+
+
+@final
+class TweenClip(BaseModel):
+    """A property of a node going to `to`, from `at_ms` after the show, in `duration_ms`. A later tween of the same
+    property takes over from wherever the property is when it starts. With `yoyo`, it comes back to where it started,
+    in `duration_ms` again (so it takes twice as long)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    property: TweenProperty
+    to: float
+    at_ms: TimelineMs = 0
+    duration_ms: int = Field(default=400, ge=0, le=MAX_ANIMATION_MS)
+    easing: EasingName = "linear"
+    yoyo: bool = False
+
+    @model_validator(mode="after")
+    def _check_target(self) -> "TweenClip":
+        match self.property:
+            case "x" | "y":
+                valid = -10_000 <= self.to <= 10_000
+            case "alpha":
+                valid = 0.0 <= self.to <= 1.0
+            case "rotation":
+                valid = -360.0 <= self.to <= 360.0
+            case "scale":
+                valid = _MIN_SCALE < self.to <= _MAX_SCALE
+        if not valid:
+            raise ValueError(f"{self.to} is out of range for a tween of '{self.property}'.")
+        return self
+
+    # (`builtins.`: the field `property` shadows the decorator in the class body.)
+    @builtins.property
+    def end_ms(self) -> int:
+        return self.at_ms + self.duration_ms * (2 if self.yoyo else 1)
+
+
+@final
+class NodeMotion(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enter: Optional[MotionClip] = None
+    exit: Optional[MotionClip] = None
+    tweens: list[TweenClip] = Field(default_factory=list[TweenClip], max_length=MAX_TWEENS)
+
+
+@final
+class SoundCue(BaseModel):
+    """A sound asset the overlay plays `at_ms` after the element shows (`volume`: linear gain before the layer and the
+    mixer). The server fills in `src` (its URL) before it sends the element."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    asset: str = Field(min_length=1, max_length=200)
+    src: Optional[str] = None
+    at_ms: TimelineMs = 0
+    volume: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
 class _NodeBase(BaseModel):
@@ -50,7 +159,9 @@ class _NodeBase(BaseModel):
     alpha: float = Field(default=1.0, ge=0.0, le=1.0)
     # Degrees, clockwise.
     rotation: float = Field(default=0.0, ge=-360.0, le=360.0)
-    scale: float = Field(default=1.0, gt=0.0, le=20.0)
+    scale: float = Field(default=1.0, gt=_MIN_SCALE, le=_MAX_SCALE)
+    # Its own timeline (#577); `None`: it shows as it is for as long as the element shows.
+    motion: Optional[NodeMotion] = None
 
 
 @final
@@ -88,6 +199,8 @@ class TextNode(_NodeBase):
     max_width: Optional[Size] = None
     anchor_x: float = Field(default=0.0, ge=0.0, le=1.0)
     anchor_y: float = Field(default=0.0, ge=0.0, le=1.0)
+    # The name scripts fill this text in by (`overlay.show_texts`, #560); `None`: it gets the script's single text.
+    slot: Optional[Name] = None
 
 
 class _MediaNode(_NodeBase):
@@ -152,6 +265,25 @@ class StageTemplate(BaseModel):
     enter: str = "fade"
     exit: str = "fade"
     root: Node
+    # Sounds on the element's timeline (#577).
+    sounds: list[SoundCue] = Field(default_factory=list[SoundCue], max_length=MAX_SOUNDS)
+
+    @property
+    def intro_ms(self) -> int:
+        """When the last enter motion of its nodes ends, from the show (0 without node motions). Tweens may go on."""
+        return max((motion.enter.end_ms for motion in _motions(self.root) if motion.enter is not None), default=0)
+
+    @property
+    def outro_ms(self) -> int:
+        """When the last exit motion of its nodes ends, from the hide (0 without node motions)."""
+        return max((motion.exit.end_ms for motion in _motions(self.root) if motion.exit is not None), default=0)
+
+
+def _motions(node: Node) -> list[NodeMotion]:
+    own: Final = [] if node.motion is None else [node.motion]
+    if isinstance(node, GroupNode):
+        return own + [motion for child in node.children for motion in _motions(child)]
+    return own
 
 
 @final
@@ -165,6 +297,8 @@ class FilledTemplate:
     """A template's tree as the overlay gets it, and what's missing from it."""
 
     root: Node
+    # The template's sound cues that can play, their URLs in `src` (#577).
+    sounds: tuple[SoundCue, ...] = ()
     # One per asset that doesn't exist (or isn't of the right kind), for the script run (#348).
     warnings: tuple[str, ...] = ()
 
@@ -204,7 +338,21 @@ def fill_template(template: StageTemplate, text: str, assets: AssetResolver) -> 
         raise TemplateError(f"The text for a template can have at most {MAX_TEXT_LENGTH} characters.")
     warnings: Final[list[str]] = []
     root: Final = _fill(template.root, text, assets, warnings)
-    return FilledTemplate(root=root, warnings=tuple(dict.fromkeys(warnings)))
+    sounds: Final = tuple(_fill_sound(cue, assets, warnings) for cue in template.sounds)
+    return FilledTemplate(
+        root=root,
+        sounds=tuple(cue for cue in sounds if cue is not None),
+        warnings=tuple(dict.fromkeys(warnings)),
+    )
+
+
+def _fill_sound(cue: SoundCue, assets: AssetResolver, warnings: list[str]) -> Optional[SoundCue]:
+    asset: Final = assets.find(cue.asset)
+    if asset is None or asset.kind != AssetKind.SOUND:
+        what: Final = "doesn't exist" if asset is None else f"is a {asset.kind.value}, not a sound"
+        warnings.append(f"The asset '{cue.asset}' {what}, so no sound plays.")
+        return None
+    return cue.model_copy(update={"src": asset.url})
 
 
 def _shadowed_text(text: str, **style: object) -> TextNode:
