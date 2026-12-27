@@ -1,7 +1,7 @@
-"""Literal checks when saving (spec §7.1 step 2): a regular expression written as a string literal must compile
-(`s.matches(regex)`, §6.4; `chat.wait_regex`, `chat.collect_regex`, §6.3.1). Computed ones are checked when used."""
+"""Literal checks when saving (spec §7.1 step 2): a regular expression written as a string literal must compile, with
+the `regex` package that matches at runtime (`s.matches(regex)`, §6.4; `chat.wait_regex`, `chat.collect_regex`,
+§6.3.1). Computed ones are checked when used."""
 
-import re
 from typing import Final
 from typing import Optional
 
@@ -12,6 +12,7 @@ from chatbot2k.scripting.checker.walk import Calls
 from chatbot2k.scripting.checker.walk import descendants
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
+from chatbot2k.scripting.runtime import regexes
 
 # The built-ins whose first argument is a regular expression (methods by receiver type name).
 _REGEX_FUNCTIONS: Final = frozenset({"chat.wait_regex", "chat.collect_regex"})
@@ -44,12 +45,9 @@ def check_literals(script: ast.Script, calls: Calls) -> list[Diagnostic]:
         text = None if argument is None else _literal_text(argument)
         if argument is None or text is None:
             continue
-        try:
-            re.compile(text)
-        except re.error as error:
+        error = regexes.compile_error(text)
+        if error is not None:
             diagnostics.append(
-                Diagnostic.at(
-                    DiagnosticCode.INVALID_REGEX, f"`{text}` isn't a valid regular expression: {error}", argument.span
-                )
+                Diagnostic.at(DiagnosticCode.INVALID_REGEX, regexes.invalid_message(text, error), argument.span)
             )
     return diagnostics

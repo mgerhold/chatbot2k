@@ -2,6 +2,7 @@
 methods, the pausing of higher-order methods and the regex literal check."""
 
 import asyncio
+import time
 from typing import Final
 
 import pytest
@@ -18,6 +19,7 @@ from chatbot2k.scripting.compiler.program import CompiledScript
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
 from chatbot2k.scripting.parser import parse
+from chatbot2k.scripting.runtime import regexes
 from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import HIGHER_ORDER_YIELD_ELEMENTS
 from chatbot2k.scripting.runtime.values import NONE
@@ -169,11 +171,38 @@ def test_string_matches_with_a_computed_invalid_regex_fails_the_run() -> None:
     assert message.startswith("`(` isn't a valid regular expression:")
 
 
+def test_a_match_with_catastrophic_backtracking_is_stopped_by_the_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(regexes, "MATCH_TIMEOUT_SECONDS", 0.01)
+    started: Final = time.monotonic()
+    # `(a+)+$` is linear in the `regex` package for short inputs; `(a|aa)+$` still backtracks exponentially.
+    assert error_of('"{"a".repeat(40)}b".matches("(a|aa)+$")', "Bool") == (
+        "The pattern took too long to match (over 10 ms) and was stopped."
+    )
+    assert error_of('"{"a".repeat(5000)}b".matches("(a+)+$")', "Bool").startswith("The pattern took too long")
+    assert time.monotonic() - started < 2
+
+
+def test_regex_search_helper() -> None:
+    assert regexes.search("^ab", "ABC", ignore_case=True)
+    assert not regexes.search("^ab", "ABC")
+    assert regexes.MATCH_TIMEOUT_SECONDS == 0.05
+    with pytest.raises(ScriptFailure) as caught:
+        regexes.search("(a|aa)+$", "a" * 40 + "b", timeout_seconds=0.01)
+    assert caught.value.message == "The pattern took too long to match (over 10 ms) and was stopped."
+
+
+def test_the_save_time_check_accepts_the_syntax_of_the_regex_package() -> None:
+    # Possessive quantifiers and `\p{…}` exist in `regex` (and not in every Python's `re`).
+    source: Final = "export function f(s: String) ~> Bool { s.matches('\\p{L}++') }\n"
+    assert diagnostics_of(source) == ()
+    assert value_of(""""Grüße".matches('^\\p{L}++$')""", "Bool") is True
+
+
 def test_a_literal_regex_is_checked_when_saving() -> None:
     source: Final = 'export function f(s: String) ~> Bool { s.matches("(unclosed") }\n'
     found: Final = diagnostics_of(source)
     assert [d.code for d in found] == [DiagnosticCode.INVALID_REGEX]
-    assert found[0].message.startswith("`(unclosed` isn't a valid regular expression: missing ), unterminated")
+    assert found[0].message.startswith("`(unclosed` isn't a valid regular expression: missing ) at position 9")
     assert (found[0].line, found[0].column) == (1, 50)
 
 

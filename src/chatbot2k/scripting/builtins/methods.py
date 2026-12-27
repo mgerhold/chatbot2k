@@ -9,7 +9,6 @@ calls. The higher-order methods (those taking lambdas) are generator functions t
 """
 
 import math
-import re
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterator
@@ -27,6 +26,7 @@ from chatbot2k.scripting.checker.types import Type
 from chatbot2k.scripting.compiler.operators import checked_int
 from chatbot2k.scripting.compiler.operators import int_too_large
 from chatbot2k.scripting.compiler.operators import not_finite
+from chatbot2k.scripting.runtime import regexes
 from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import HIGHER_ORDER_YIELD_ELEMENTS
 from chatbot2k.scripting.runtime.run import Native
@@ -147,11 +147,8 @@ def _repeat(run: Run, text: str, count: int) -> str:
     return text * count
 
 
-def _matches(_run: Run, text: str, regex: str) -> bool:
-    try:
-        return re.search(regex, text) is not None
-    except re.error as error:
-        raise ScriptFailure(f"`{regex}` isn't a valid regular expression: {error}") from None
+def _matches(_run: Run, text: str, pattern: str) -> bool:
+    return regexes.search(pattern, text)
 
 
 # `Int` and `Float`.
