@@ -73,13 +73,22 @@ class CheckContext:
     # The names that exist for each name type (`"Asset"`, `"Clip"`, `"Template"`, `"Layer"`), to check name literals
     # when saving (§4.2); `None`: not checked (e.g. in tests that don't care).
     managed_names: Optional[Mapping[str, frozenset[str]]] = None
+    # The script setting "may control OBS" (§5.1): needed to call `obs.*` (§6.5).
+    may_control_obs: bool = False
 
     @staticmethod
     def for_triggers(
-        kinds: Iterable[TriggerKind], libraries: Optional[Mapping[str, LibraryInterface]] = None
+        kinds: Iterable[TriggerKind],
+        libraries: Optional[Mapping[str, LibraryInterface]] = None,
+        *,
+        may_control_obs: bool = False,
     ) -> "CheckContext":
         """The context of a script with these trigger kinds (none: a library), with the synthesized `Trigger`."""
-        return CheckContext(trigger=trigger_enum(kinds), libraries={} if libraries is None else libraries)
+        return CheckContext(
+            trigger=trigger_enum(kinds),
+            libraries={} if libraries is None else libraries,
+            may_control_obs=may_control_obs,
+        )
 
 
 @final
