@@ -36,7 +36,7 @@ def _benchmark_scenarios() -> list[str]:
     assert spec is not None and spec.loader is not None
     module: Final = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return list(module.SCENARIOS.values())
+    return [scenario.old for scenario in module.SCENARIOS.values()]  # The new-language ones: `test_script_bench.py`.
 
 
 def _trigger(source_code: str) -> TriggerKind:

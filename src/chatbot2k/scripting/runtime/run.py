@@ -22,7 +22,6 @@ from typing import Protocol
 from typing import final
 
 from chatbot2k.script_runs.budget import DEFAULT_MAX_STEPS
-from chatbot2k.script_runs.budget import YIELD_INTERVAL_STEPS
 from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.budget import step_budget_exceeded_message
 from chatbot2k.scripting.runtime.errors import ScriptFailure
@@ -30,6 +29,11 @@ from chatbot2k.scripting.source import Span
 
 # How deeply functions and lambdas may call each other (§7.3).
 MAX_CALL_DEPTH: Final = 100
+# Steps between two yields to the event loop at yield points (§7.3). Tuned with `tools/script-bench/` (see its README):
+# compiled code takes well below 1 µs per step, so 200 steps block the event loop for about 0.1 ms, and yielding more
+# often costs measurable time (about 2 µs per yield). The old engine's interval (`ExecutionBudget.yield_interval`) is
+# much shorter because its steps are about 30 times as slow; it doesn't apply here.
+YIELD_INTERVAL_STEPS: Final = 200
 
 type Native = Callable[..., object]
 
@@ -76,11 +80,12 @@ class Run:
         budget: Optional[ExecutionBudget] = None,
         stores: Optional[Stores] = None,
         max_call_depth: int = MAX_CALL_DEPTH,
+        yield_interval: int = YIELD_INTERVAL_STEPS,
         context: object = None,
     ) -> None:
         self.budget: Final = budget
         self.max_steps: Final = DEFAULT_MAX_STEPS if budget is None else budget.max_steps
-        self.interval: Final = YIELD_INTERVAL_STEPS if budget is None else budget.yield_interval
+        self.interval: Final = yield_interval
         self.left = self.max_steps
         self.yield_at = self.left - self.interval  # The next yield to the event loop, when `left` reaches it.
         self.depth = 0

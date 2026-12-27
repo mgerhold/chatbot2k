@@ -71,11 +71,30 @@ def test_loops_yield_to_the_event_loop() -> None:
         task = asyncio.create_task(ticker())
         await asyncio.sleep(0)
         ticks.clear()
-        await script.run(Run(budget=ExecutionBudget(yield_interval=20)))
+        await script.run(Run(yield_interval=20))
         task.cancel()
 
     asyncio.run(main())
     assert len(ticks) >= 50  # 2,001 steps, a yield every 20.
+
+
+def test_a_run_of_synchronous_code_yields_once_before_it_starts() -> None:
+    # Without a yield point, runs started at the same moment would run back to back without a break (#517).
+    script: Final = compiled_script('function main() { log("x"); }')
+    assert not script.functions["main"].suspends
+    order: list[str] = []
+
+    async def main() -> None:
+        async def other() -> None:
+            order.append("other")
+
+        task = asyncio.create_task(other())
+        await script.run(Run())
+        order.append("script")
+        await task
+
+    asyncio.run(main())
+    assert order == ["other", "script"]
 
 
 def test_the_timeout_of_the_run_supervision_stops_a_running_script() -> None:
