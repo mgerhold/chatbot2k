@@ -662,6 +662,57 @@ def test_a_library_gets_everything_but_review_and_no_triggers() -> None:
     assert library["trigger"] is None
 
 
+def _types(entries: list[BlockJson]) -> set[str]:
+    return {cast(str, entry["type"]) for entry in entries}
+
+
+def test_the_toolbox_has_the_type_picker_rows_and_patterns() -> None:
+    # PR 22: the blocks of the type picker, the declarations' rows and the pattern family (§8.2) are in the toolbox,
+    # and each of them reads back as what it stands for.
+    command: Final = _categories(_palette([TriggerKind.COMMAND]))
+    declarations: Final = _types(command["Declarations"])
+    assert {
+        "v3_parameter",
+        "v3_field_declaration",
+        "v3_variant_declaration",
+        "v3_type",
+        "v3_type_optional",
+    } <= declarations
+    assert "v3_type_bounded" in declarations
+    assert "v3_type_bounded" not in _types(_categories(_palette([]))["Declarations"])
+    logic: Final = _types(command["Logic"])
+    assert {
+        "v3_arm",
+        "v3_let_condition",
+        "v3_block",
+        "v3_pattern_wildcard",
+        "v3_pattern_binding",
+        "v3_pattern_variant",
+        "v3_pattern_int",
+        "v3_pattern_range",
+        "v3_pattern_text",
+        "v3_pattern_bool",
+        "v3_pattern_alternative",
+    } <= logic
+    assert "v3_as" in _types(command["Math"])
+    assert "v3_parse" in _types(command["Text"])
+    assert "v3_variant" in _types(command["Records & enums"])
+    map_type: Final = next(
+        entry
+        for entry in command["Declarations"]
+        if entry["type"] == "v3_type" and cast(BlockJson, entry["fields"])["NAME"] == "Map"
+    )
+    const: Final = {
+        "type": "v3_const",
+        "fields": {"NAME": "M", "EXPORTED": False},
+        "inputs": {
+            "TYPE": {"block": {key: value for key, value in map_type.items() if key != "kind"}},
+            "VALUE": {"block": {"type": "v3_map", "extraState": {"itemCount": 0}}},
+        },
+    }
+    assert blocks_to_code({"blocks": {"blocks": [const]}}).code == "const M: Map<String, Int> = [:];\n"
+
+
 def test_planned_built_ins_are_described_but_not_offered() -> None:
     found: Final = _palette([TriggerKind.COMMAND], may_control_obs=True)
     functions: Final = {
