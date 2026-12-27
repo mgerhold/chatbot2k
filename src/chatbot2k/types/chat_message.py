@@ -45,3 +45,5 @@ class ChatMessage(NamedTuple):
     replied_to: Optional[RepliedToMessage] = None
     # Whether the sender subscribes to the Twitch channel (always `False` on other platforms).
     sender_is_subscriber: bool = False
+    # Whether the sender is a VIP of the Twitch channel (always `False` on other platforms).
+    sender_is_vip: bool = False

@@ -23,6 +23,7 @@ from chatbot2k.scripting.runtime.run import Run
 from chatbot2k.scripting.runtime.values import INT_LIMIT
 from chatbot2k.scripting.runtime.values import NONE
 from chatbot2k.scripting.runtime.values import Duration
+from chatbot2k.scripting.runtime.values import EnumValue
 from chatbot2k.scripting.runtime.values import variant_value
 
 _INT: Final = re.compile(r"[+-]?[0-9]+(?:_[0-9]+)*")
@@ -85,17 +86,23 @@ def parse_duration(text: str) -> Optional[Duration]:
     return Duration(total)
 
 
-def _snake_case(name: str) -> str:
+def snake_case(name: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
 
 
-def _parse_variant(enum: EnumType, text: str) -> object:
-    """A variant name in snake_case or as written, case-insensitive (`GoldenKappa`, `golden_kappa`)."""
+def variant_named(enum: EnumType, text: str) -> Optional[EnumValue]:
+    """A variant name in snake_case or as written, case-insensitive (`GoldenKappa`, `golden_kappa`); `None` if it
+    isn't one of `enum`'s (data-less) variants."""
     wanted: Final = text.strip().lower()
     for variant in enum.variants:
-        if wanted in (variant.name.lower(), _snake_case(variant.name)):
+        if wanted in (variant.name.lower(), snake_case(variant.name)):
             return variant_value(enum, variant.name)
-    return NONE
+    return None
+
+
+def _parse_variant(enum: EnumType, text: str) -> object:
+    found: Final = variant_named(enum, text)
+    return NONE if found is None else found
 
 
 _PARSERS: Final[dict[Type, Callable[[str], object]]] = {
