@@ -332,7 +332,7 @@ class LiveStores:
     """The stores of all new-language scripts (one instance per bot, `AppState.live_stores`)."""
 
     def __init__(self, database: Database) -> None:
-        self._database: Final = database
+        self.database: Final = database
         self._entries: Final[dict[StoreKey, _Entry]] = {}
         self._listeners: Final[list[Callable[[StoreChange], None]]] = []
         self._dirty: Final[dict[StoreKey, _Entry]] = {}  # Stores whose row must be written.
@@ -364,7 +364,7 @@ class LiveStores:
                 return found
             return _Entry(key, type_, described, initial, per_user=per_user, attached=False)
         entry: Final = _Entry(key, type_, described, initial, per_user=per_user, attached=True)
-        row: Final = self._database.get_script_store(script_name=script.name, store_name=name)
+        row: Final = self.database.get_script_store(script_name=script.name, store_name=name)
         if row is not None:
             if _row_type(row) != described:
                 entry.attached = False  # Saved with another type: this script version isn't the saved one.
@@ -384,7 +384,7 @@ class LiveStores:
             except (StoreValueError, ValueError) as error:
                 logger.warning(f"The store {key.store_name!r} of {key.script_name!r} can't be read: {error}")
             return
-        for user_row in self._database.get_user_store_values(script_name=key.script_name, store_name=key.store_name):
+        for user_row in self.database.get_user_store_values(script_name=key.script_name, store_name=key.store_name):
             try:
                 value = from_json(json.loads(user_row.value_json), entry.type, signals)
             except (StoreValueError, ValueError) as error:
@@ -458,7 +458,7 @@ class LiveStores:
         if not (stores or users or deleted):
             return
         try:
-            self._database.write_store_values(stores=stores, user_values=users, deleted_user_values=deleted)
+            self.database.write_store_values(stores=stores, user_values=users, deleted_user_values=deleted)
         except Exception:
             logger.exception("Saving store values failed.")
 

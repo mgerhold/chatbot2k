@@ -70,6 +70,7 @@ from chatbot2k.routes import login
 from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
+from chatbot2k.scripting.stores import LiveStores
 from chatbot2k.stage.hub import StageHub
 from chatbot2k.stage.overlay_key import get_overlay_key
 from chatbot2k.tts.audio_store import TtsAudioStore
@@ -253,6 +254,8 @@ class E2EAppState:
         self.twitch_event_changes = ChangeSignal()
         # The chat messages per viewer and stream (#366), for the privacy page.
         self.chat_activity = ChatActivity(database=self.database)
+        # The stores of new-language scripts (for the privacy page), on the current database.
+        self._live_stores: Optional[LiveStores] = None
         # The level meters of the mixer, from the overlays to the admin pages.
         self.meter_relay = MeterRelay()
         # Runs the event scripts for replays and test runs on stream (#343); `None`: the bot isn't running. Tests set
@@ -337,6 +340,12 @@ class E2EAppState:
     ) -> None:
         """Like `AppState.play_clip_on_overlay` (the admin's "Play on stream", #457)."""
         await AppState.play_clip_on_overlay(self, clip_url, volume, sound_kind)  # type: ignore[arg-type]
+
+    @property
+    def live_stores(self) -> LiveStores:
+        if self._live_stores is None or self._live_stores.database is not self.database:
+            self._live_stores = LiveStores(self.database)
+        return self._live_stores
 
     @property
     def is_soundboard_enabled(self) -> bool:
