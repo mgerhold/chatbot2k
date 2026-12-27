@@ -5,6 +5,10 @@
 // them any more (after a grace period, so a repeated alert doesn't decode its GIF again). A GIF sprite is always
 // destroyed with `destroy(false)`: `destroy(true)` would destroy the shared source and break every other sprite of it
 // (and each GIF frame is a texture of its own, so sources are worth sharing).
+//
+// On the manual clock (#574, clock.js; previews only), GIFs and videos don't play on their own: they show the frame of
+// the clock's time since they started (videos are paused and sought), and a clip is removed when the clock passes its
+// end. On the real clock they play exactly as before.
 import "pixi.js/gif";
 import { Assets, Container, Graphics, Rectangle, Sprite, Text, Texture, VideoSource } from "pixi.js";
 import { GifSprite } from "pixi.js/gif";
@@ -134,6 +138,63 @@ function fitInto(sprite, width, height, box) {
     sprite.position.set(box.x + (box.width - sprite.width) / 2, box.y + (box.height - sprite.height) / 2);
 }
 
+/**
+ * Manual clock: shows the frame of a GIF sprite for the clock's time since it started. Returns a function that stops
+ * following the clock.
+ */
+function gifFollowsClock(clock, gif, { speed, loop }) {
+    const start = clock.now();
+    const frames = gif.source.frames;
+    const show = (now) => {
+        const duration = gif.duration;
+        if (!duration || frames.length < 2) return;
+        const elapsed = Math.max(0, now - start) * speed;
+        if (!loop && elapsed >= duration) {
+            gif.currentFrame = frames.length - 1;
+            return;
+        }
+        const local = elapsed % duration;
+        const index = frames.findIndex((frame) => frame.start <= local && frame.end > local);
+        gif.currentFrame = index < 0 ? frames.length - 1 : index;
+    };
+    show(clock.now());
+    return clock.onChange(show);
+}
+
+/**
+ * Manual clock: keeps a (paused) video at the clock's time since `restart()` was last called (or since now). Seeking is
+ * asynchronous: the clock's `settle()` waits for the `seeked` event.
+ */
+function videoFollowsClock(clock, video, { loop }) {
+    let start = clock.now();
+    const show = (now) => {
+        let time = Math.max(0, now - start) / 1000;
+        const duration = video.duration;
+        if (Number.isFinite(duration) && duration > 0) time = loop ? time % duration : Math.min(time, duration);
+        if (video.currentTime === time) return null;
+        const seeked = new Promise((resolve) => {
+            const done = () => {
+                video.removeEventListener("seeked", done);
+                video.removeEventListener("error", done);
+                resolve();
+            };
+            video.addEventListener("seeked", done);
+            video.addEventListener("error", done);
+        });
+        video.currentTime = time;
+        return seeked;
+    };
+    video.pause();
+    const stop = clock.onChange(show);
+    return {
+        stop,
+        restart() {
+            start = clock.now();
+            return show(start);
+        },
+    };
+}
+
 /** Builds the display objects of a node. `cleanups` collects what to undo when the element is removed. */
 async function build(node, context, cleanups) {
     switch (node.type) {
@@ -203,7 +264,13 @@ async function buildMedia(node, context, cleanups) {
         }
         case "gif": {
             const source = await context.assets.acquire(node.src, "gif");
-            const gif = new GifSprite({ source, animationSpeed: node.speed || 1, loop: node.loop ?? true, autoPlay: true });
+            const options = { source, animationSpeed: node.speed || 1, loop: node.loop ?? true, autoPlay: true };
+            if (context.clock.isManual) Object.assign(options, { autoPlay: false, autoUpdate: false });
+            const gif = new GifSprite(options);
+            if (context.clock.isManual) {
+                const timing = { speed: options.animationSpeed, loop: options.loop };
+                cleanups.push(gifFollowsClock(context.clock, gif, timing));
+            }
             // Not with the element's tree: destroy(false) keeps the shared source, which the cache releases.
             cleanups.push(() => {
                 gif.removeFromParent();
@@ -219,7 +286,9 @@ async function buildMedia(node, context, cleanups) {
             const texture = new Texture({ source: new VideoSource({ resource: video, autoPlay: false }) });
             const sprite = new Sprite(texture);
             const disconnect = context.connectMedia(video, node.volume ?? 1);
+            const follower = context.clock.isManual ? videoFollowsClock(context.clock, video, { loop: video.loop }) : null;
             cleanups.push(() => {
+                follower?.stop();
                 video.pause();
                 disconnect?.();
                 video.removeAttribute("src");
@@ -230,7 +299,7 @@ async function buildMedia(node, context, cleanups) {
             });
             applyCommon(sprite, node);
             sizeMedia(sprite, node, video.videoWidth, video.videoHeight);
-            context.startMedia(video);
+            if (!follower) context.startMedia(video);
             return sprite;
         }
         default:
@@ -244,9 +313,11 @@ async function buildMedia(node, context, cleanups) {
  * (overlay.html) and returns a function that disconnects it.
  */
 export class Elements {
-    constructor({ layers, tweener, connectMedia, startMedia, loadFont }) {
+    constructor({ layers, tweener, connectMedia, startMedia, loadFont, clock = null }) {
         this.layers = layers;
         this.tweener = tweener;
+        // The renderer's clock (clock.js). Without one (unit use), media play on their own as on the real clock.
+        this.clock = clock || { isManual: false };
         this.connectMedia = connectMedia;
         // A normal browser blocks unmuted autoplay until the page was clicked (OBS doesn't): then it plays muted.
         this.startMedia =
@@ -277,6 +348,7 @@ export class Elements {
             loadFont: this.loadFont,
             connectMedia: (video, volume) => this.connectMedia(video, volume, element.layer_id ?? null),
             startMedia: this.startMedia,
+            clock: this.clock,
         };
         let root;
         try {
@@ -325,7 +397,9 @@ export class Elements {
         const key = `clip:${id}`;
         const existing = this.byId.get(key);
         if (existing) {
-            if (existing.video) {
+            if (existing.restart) {
+                existing.restart();
+            } else if (existing.video) {
                 existing.video.currentTime = 0;
                 this.startMedia(existing.video);
             }
@@ -396,7 +470,9 @@ export class Elements {
             sprite.rotation = (rotation * Math.PI) / 180;
         }
         const disconnect = muted ? null : this.connectMedia(video, volume, layerId, kind);
+        const follower = this.clock.isManual ? videoFollowsClock(this.clock, video, { loop: false }) : null;
         entry.cleanups.push(() => {
+            follower?.stop();
             video.pause();
             disconnect?.();
             video.removeAttribute("src");
@@ -418,9 +494,26 @@ export class Elements {
             this.byId.delete(id);
             this.teardown(entry);
         };
-        video.addEventListener("ended", finish, { once: true });
         video.addEventListener("error", finish, { once: true });
-        this.startMedia(video);
+        if (!follower) {
+            video.addEventListener("ended", finish, { once: true });
+            this.startMedia(video);
+            return;
+        }
+        // Manual clock: a paused video never ends by itself. It's removed when the clock passes its end; played
+        // again (`showClip`), it starts over from the clock's time.
+        let cancelEnd = null;
+        const scheduleEnd = () => {
+            cancelEnd?.();
+            const duration = Number.isFinite(video.duration) ? video.duration * 1000 : 0;
+            cancelEnd = this.clock.after(duration, finish);
+        };
+        entry.cleanups.push(() => cancelEnd?.());
+        entry.restart = () => {
+            scheduleEnd();
+            return follower.restart();
+        };
+        scheduleEnd();
     }
 
     /** `stage_elements`: the persistent elements, after a (re)connect. Others that showed before are removed. */
@@ -471,6 +564,8 @@ export class Elements {
                       rotation: entry.clip ? entry.clip.rotation : null,
                       crop: entry.clip?.crop ? entry.clip.crop.map(Math.round) : null,
                       muted: entry.video ? entry.video.muted : null,
+                      // Where the video is (s).
+                      time: entry.video ? Math.round(entry.video.currentTime * 1000) / 1000 : null,
                       // (1: the video alone; a preview has no frame or label either, #475.)
                       parts: entry.wrapper ? entry.wrapper.children.length : null,
                   }

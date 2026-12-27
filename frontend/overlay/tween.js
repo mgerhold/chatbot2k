@@ -10,6 +10,9 @@
 // - A new tween on a property that another tween is animating takes the property over: the older tween stops
 //   animating that property (it keeps the others).
 //
+// - On a manual clock (clock.js, #574), `update(now)` may go back in time: a running tween then shows its value at
+//   `now` (its start values before it started). Tweens that have ended stay ended.
+//
 // The engine doesn't depend on PixiJS: call `update(now)` once per frame, or use `attachToTicker`.
 
 /** Easing functions: `t` in [0, 1] -> progress (0 at 0, 1 at 1; back and elastic overshoot in between). */
@@ -90,7 +93,11 @@ export class Tween {
     /** @internal Returns true while the tween runs. */
     step(now) {
         if (this.done) return false;
-        if (now < this.startTime) return true;
+        if (now < this.startTime) {
+            // Only on a manual clock that was sought back to before a running tween's start (#574): its start values.
+            if (this.started) for (const track of this.tracks) track.object[track.key] = track.from;
+            return true;
+        }
         if (!this.started) {
             this.started = true;
             for (const track of this.tracks) {

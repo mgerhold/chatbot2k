@@ -49,6 +49,11 @@
       const OVERLAY_KEY = PARAMS.get("key") || "";
       const IS_PREVIEW = ["1", "true"].includes(PARAMS.get("preview"));
       if (IS_PREVIEW) document.body.classList.add("preview");
+      // `?preview=1&clock=manual` (and optionally `&seed=<n>`): the renderer runs on a manual clock (#574) that only the
+      // tests (and later the alert editor's preview) move, through `window.overlayStage.clock`. Ignored without
+      // `preview=1`: the live overlay always runs on the real clock.
+      const CLOCK = IS_PREVIEW && PARAMS.get("clock") === "manual" ? "manual" : "real";
+      const SEED = CLOCK === "manual" ? PARAMS.get("seed") : null;
 
       function overlayUrl(path, extra = {}) {
         const url = new URL(path, location.href);
@@ -1258,7 +1263,13 @@
       let stage = null;
       const stageReady = (
         window.StageRenderer
-          ? window.StageRenderer.start({ host: document.getElementById("stage"), preview: IS_PREVIEW, connectMedia: connectVideo })
+          ? window.StageRenderer.start({
+              host: document.getElementById("stage"),
+              preview: IS_PREVIEW,
+              connectMedia: connectVideo,
+              clock: CLOCK,
+              seed: SEED,
+            })
           : Promise.resolve({ renderer: null, error: "The renderer's script didn't load." })
       )
         .catch((error) => ({ renderer: null, error: String((error && error.message) || error) }))
@@ -1301,6 +1312,10 @@
         status: () => ({ renderer: stage ? stage.renderer : null, error: stage ? stage.error : null, clientId }),
         layers: () => (stage && stage.layers ? stage.layers.state : null),
         elements: () => (stage && stage.elements ? stage.elements() : []),
+        // The manual clock's controls (frontend/overlay/main.js), or null on the real clock (the live overlay).
+        get clock() {
+          return (stage && stage.clock) || null;
+        },
       };
 
       // ---- SSE hookup with auto-reconnect ----
