@@ -24,11 +24,24 @@
             <h2 class="text-h2" id="live-notifications-heading">Channels</h2>
             <span class="pill" data-library-count>{{ channels | length }} channel{{ "" if channels | length == 1 else "s" }}</span>
         </div>
-        <div class="relative" data-library-controls{% if not channels %} hidden{% endif %}>
-            {{ icon("search", class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-muted") }}
-            <label class="sr-only" for="live-notification-search">Search channels</label>
-            <input class="input pl-10" type="search" id="live-notification-search" placeholder="Search channels" autocomplete="off"
-                   data-library-search>
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center" data-library-controls{% if not channels %} hidden{% endif %}>
+            <div class="relative flex-1">
+                {{ icon("search", class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-muted") }}
+                <label class="sr-only" for="live-notification-search">Search channels</label>
+                <input class="input pl-10" type="search" id="live-notification-search" placeholder="Search channels" autocomplete="off"
+                       data-library-search>
+            </div>
+            {#- Sorts the cards in the browser (frontend/components/library.js); by name without JavaScript. -#}
+            <div class="flex items-center gap-2">
+                <label class="flex-none text-small text-fg-secondary" for="live-notification-sort">Sort by</label>
+                <div class="select-wrapper">
+                    <select class="input" id="live-notification-sort" data-library-sort data-testid="live-notification-sort">
+                        <option value="name" data-order="asc" selected>Name</option>
+                        <option value="last-live" data-order="desc">Last live</option>
+                    </select>
+                    {{ icon("chevron", size="sm") }}
+                </div>
+            </div>
         </div>
 
         {% include "admin/partials/live_notification_list.html" %}

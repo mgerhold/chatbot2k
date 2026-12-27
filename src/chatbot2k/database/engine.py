@@ -174,6 +174,11 @@ def _store_rows(script_name: str, stores: Iterable[ScriptStoreData]) -> list[Scr
     ]
 
 
+def _as_utc(timestamp: datetime) -> datetime:
+    """SQLite returns the stored UTC timestamps without a time zone."""
+    return timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp
+
+
 def create_database_url(sqlite_db_path: Path) -> str:
     return f"sqlite:///{sqlite_db_path}"
 
@@ -1000,6 +1005,45 @@ class Database:
             return s.exec(
                 select(LiveNotificationChannel).where(LiveNotificationChannel.broadcaster_id == broadcaster_id)
             ).one_or_none()
+
+    def record_live_notification_channel_live(
+        self, *, broadcaster_id: str, started_at: datetime, now: datetime
+    ) -> bool:
+        """Records that a monitored channel is live (#97): its stream started at `started_at`, and the bot saw it live
+        at `now`. Returns whether the channel is monitored."""
+        with self._session() as s:
+            channel: Final = s.exec(
+                select(LiveNotificationChannel).where(LiveNotificationChannel.broadcaster_id == broadcaster_id)
+            ).first()
+            if channel is None:
+                return False
+            channel.live_since = started_at
+            channel.last_live_at = now if channel.last_live_at is None else max(now, _as_utc(channel.last_live_at))
+            s.add(channel)
+            s.commit()
+            return True
+
+    def update_live_notification_channels_live_status(
+        self, *, live_since_by_broadcaster_id: dict[str, datetime], now: datetime, offline_grace: timedelta
+    ) -> None:
+        """Records the result of a live check of all monitored channels (#97): the channels in
+        `live_since_by_broadcaster_id` are live (with their stream's start), all others offline. A channel the bot saw
+        live less than `offline_grace` ago stays live (Twitch's API can report a stream a little after its
+        `stream.online`)."""
+        with self._session() as s:
+            for channel in s.exec(select(LiveNotificationChannel)).all():
+                started_at = live_since_by_broadcaster_id.get(channel.broadcaster_id)
+                if started_at is not None:
+                    channel.live_since = started_at
+                    channel.last_live_at = now
+                elif channel.live_since is not None and (
+                    channel.last_live_at is None or now - _as_utc(channel.last_live_at) >= offline_grace
+                ):
+                    channel.live_since = None
+                else:
+                    continue
+                s.add(channel)
+            s.commit()
 
     def add_pending_soundboard_clip(
         self,

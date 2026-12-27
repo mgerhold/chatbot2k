@@ -20,6 +20,7 @@ import { initFileInputs } from "./components/file-input.js";
 import { initKeepSelection } from "./components/keep-selection.js";
 import { initLibraryContent } from "./components/library.js";
 import { initLimiterContent } from "./components/limiter.js";
+import { initLiveBadgeContent, initLiveBadges } from "./components/live-badge.js";
 import { initLiveReloads } from "./components/live-reload.js";
 import { initMixerDeskContent } from "./components/mixer-desk.js";
 import { initMixerMetersContent } from "./components/mixer-meters.js";
@@ -72,6 +73,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initSettingsForms();
     initUnsavedChanges();
     initLiveReloads();
+    initLiveBadges();
     initBusyRequests();
     initKeepSelection();
     initRunSettings();
@@ -120,6 +122,7 @@ htmx.onLoad((root) => {
     initMixerDeskContent(root);
     initMixerMetersContent(root);
     initLimiterContent(root);
+    initLiveBadgeContent(root);
     initSoundboardLiveStatusContent(root);
     initNotificationsContent(root);
     initSettingsFormContent(root);

@@ -26,6 +26,7 @@ from twitchAPI.type import AuthType
 from chatbot2k.app_state import AppState
 from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.config import Environment
+from chatbot2k.monitored_channel_status import record_stream_online
 from chatbot2k.twitch_events.parsing import parse_notification
 from chatbot2k.twitch_events.subscriptions import CHANNEL_EVENT_SUBSCRIPTIONS
 from chatbot2k.twitch_events.subscriptions import CHANNEL_EVENT_TYPES
@@ -203,6 +204,7 @@ class MonitoredStreamsManager:
                             await self._publish_channel_event(
                                 event, _payload_of(event.event), event.event.broadcaster_user_login
                             )
+                            self._record_monitored_channel_live(event)
                             await self._stream_live_callback(await self._fetch_stream_info_with_retries(event))
                         case ChannelRaidEvent():
                             await self._publish_channel_event(
@@ -245,6 +247,20 @@ class MonitoredStreamsManager:
             await self._app_state.twitch_events.publish(event)
         except Exception as e:
             logger.exception(f"Failed to pass on the Twitch event {metadata.message_id}: {e}")
+
+    def _record_monitored_channel_live(self, event: StreamOnlineEvent) -> None:
+        """A monitored channel went live: shown on the Live Notifications page (#97). The broadcaster's own channel is
+        followed by the chat activity instead (`chatbot2k.chat_activity`)."""
+        if event.event.broadcaster_user_login.lower() == self._app_state.config.twitch_channel.lower():
+            return
+        try:
+            record_stream_online(
+                self._app_state.database,
+                broadcaster_id=event.event.broadcaster_user_id,
+                started_at=event.event.started_at,
+            )
+        except Exception as e:
+            logger.exception(f"Failed to record that a monitored channel went live: {e}")
 
     async def _enqueue_event(self, event: _Event) -> None:
         # We use `put_nowait` here to avoid blocking the EventSub webhook processing. Twitch

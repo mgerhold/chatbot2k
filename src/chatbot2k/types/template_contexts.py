@@ -19,6 +19,19 @@ from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
 
 
+@final
+class LiveBadge(BaseModel):
+    """The LIVE badge in the app bar (#96), while the broadcaster's Twitch stream is live."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # When the stream started (ISO 8601; the badge's script keeps the uptime in its tooltip current).
+    started_at_iso: str
+    # How long the stream has been live, e.g. "1 h 23 min".
+    uptime: str
+    channel_url: str
+
+
 class CommonContext(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -41,6 +54,8 @@ class CommonContext(BaseModel):
     admin_needs_twitch_login: bool = False
     # Whether the moderator area is open to whoever is logged in (moderators and the broadcaster).
     is_moderator: bool = False
+    # The LIVE badge in the app bar (#96; `None` while the stream is offline). See `chatbot2k.live_badge`.
+    live_badge: Optional[LiveBadge] = None
 
 
 @final
@@ -283,6 +298,12 @@ class LiveNotificationChannel(BaseModel):
     broadcaster_twitch_url: str
     text_template: str
     target_channel: str
+    # When the channel was live (#97, see `chatbot2k.monitored_channel_status.ChannelLiveStatus`).
+    is_live: bool = False
+    live_status: str = "Not seen live yet"
+    live_status_tooltip: Optional[str] = None
+    live_status_iso: Optional[str] = None
+    live_sort_key: float = 0.0
 
 
 @final

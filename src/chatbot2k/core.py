@@ -25,6 +25,7 @@ from chatbot2k.entrance_sounds import EntranceSoundHandler
 from chatbot2k.event_log import EventLog
 from chatbot2k.event_scripts import create_event_script_handler
 from chatbot2k.live_notifications import MonitoredStreamsManager
+from chatbot2k.monitored_channel_status import MonitoredChannelStatus
 from chatbot2k.redemptions import create_redemption_handler
 from chatbot2k.redemptions import redemption_of_event
 from chatbot2k.script_versions import recompile_outdated_scripts
@@ -270,6 +271,10 @@ async def run_main_loop(app_state: AppState) -> None:
         task_group.create_task(app_state.chat_activity.run())
         # A stream that started while the bot was down (it missed `stream.online`).
         task_group.create_task(app_state.chat_activity.check_live_stream(twitch_chat.get_live_stream))
+        # When the monitored channels were live (#97).
+        task_group.create_task(
+            MonitoredChannelStatus(database=app_state.database, fetch_live_streams=twitch_chat.get_live_streams).run()
+        )
 
         while active_participant_indices:
             i, chat_message = await queue.get()

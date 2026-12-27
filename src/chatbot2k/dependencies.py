@@ -21,6 +21,7 @@ from chatbot2k.admin_navigation import ADMIN_NAV_OVERVIEW
 from chatbot2k.admin_navigation import admin_nav_group_of
 from chatbot2k.app_state import AppState
 from chatbot2k.globals import Globals
+from chatbot2k.live_badge import live_badge
 from chatbot2k.moderators import is_channel_moderator
 from chatbot2k.routes.auth_constants import JWT_ALG
 from chatbot2k.routes.auth_constants import SESSION_COOKIE
@@ -297,4 +298,5 @@ async def get_common_context(
         pending_clips_count=pending_clips_count,
         unread_notifications_count=unread_notifications_count,
         total_notifications_count=total_notifications_count,
+        live_badge=live_badge(app_state.database, channel=app_state.config.twitch_channel),
     )

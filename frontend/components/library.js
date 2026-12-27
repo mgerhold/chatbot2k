@@ -5,7 +5,9 @@
 // - a search input `[data-library-search]` / `[data-clip-search]`,
 // - optional: `[data-library-count]` ("3 clips"; nouns from `data-noun` / `data-noun-plural` on the root),
 //   `[data-library-summary]`, `[data-library-empty]`, `[data-library-no-results]`, `[data-library-controls]`,
-//   `[data-library-table]`.
+//   `[data-library-table]`,
+//   a sort select `[data-library-sort]`: each option's value names a `data-sort-<value>` attribute of the items (numbers
+//   compare as numbers, other texts alphabetically), its `data-order` is "asc" or "desc" (e.g. the Live Notifications).
 // In the admin soundboard, rows are added (upload), replaced (rename) and removed (delete) by htmx; the texts follow
 // automatically. Also resets the clip edit sheet when it closes.
 
@@ -53,6 +55,38 @@ function update(library) {
     }
 }
 
+function sortKey(row, attribute) {
+    const value = row.getAttribute(attribute) ?? "";
+    const number = Number(value);
+    return value !== "" && !Number.isNaN(number) ? number : value;
+}
+
+/** Puts the items in the order the sort select asks for (only moves them if the order changes). */
+function sort(library) {
+    const select = library.querySelector("[data-library-sort]");
+    const container = library.querySelector("[data-library-items]");
+    if (!select || !container) {
+        return;
+    }
+    const option = select.selectedOptions[0];
+    const attribute = `data-sort-${select.value}`;
+    const direction = option?.dataset.order === "desc" ? -1 : 1;
+    const rows = [...container.querySelectorAll(":scope > [data-library-item]")];
+    const sorted = [...rows].sort((a, b) => {
+        const [first, second] = [sortKey(a, attribute), sortKey(b, attribute)];
+        const order =
+            typeof first === "number" && typeof second === "number"
+                ? first - second
+                : String(first).localeCompare(String(second));
+        // Ties keep the server's order (by name).
+        return direction * order || rows.indexOf(a) - rows.indexOf(b);
+    });
+    if (sorted.every((row, index) => row === rows[index])) {
+        return;
+    }
+    container.append(...sorted);
+}
+
 function initLibrary(library) {
     if (library.dataset.libraryReady) {
         return;
@@ -61,10 +95,15 @@ function initLibrary(library) {
     library
         .querySelector("[data-library-search], [data-clip-search]")
         ?.addEventListener("input", () => update(library));
+    library.querySelector("[data-library-sort]")?.addEventListener("change", () => sort(library));
     const rows = library.querySelector("[data-library-items], #clip-rows");
     if (rows) {
-        new MutationObserver(() => update(library)).observe(rows, { childList: true });
+        new MutationObserver(() => {
+            sort(library);
+            update(library);
+        }).observe(rows, { childList: true });
     }
+    sort(library);
     update(library);
 }
 

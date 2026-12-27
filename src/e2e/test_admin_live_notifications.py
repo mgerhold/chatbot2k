@@ -1,5 +1,10 @@
 """End-to-end tests for the admin's live notifications (/admin/live-notifications), including the Twitch username
-lookup."""
+lookup, and when each channel was last live (#97)."""
+
+import re
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
 
 from playwright.sync_api import Page
 from playwright.sync_api import Route
@@ -90,3 +95,41 @@ def test_without_discord_the_channel_is_typed_in(page: Page, data: E2EData, e2e_
     sheet.get_by_role("button", name="Add", exact=True).click()
 
     expect(page.get_by_test_id("live-notification")).to_contain_text("to #alerts")
+
+
+def test_shows_when_each_channel_was_last_live_and_sorts_by_it(page: Page, data: E2EData) -> None:
+    now = datetime.now(UTC)
+    grace = timedelta(minutes=3)
+    for broadcaster_id in ("100", "200"):
+        data.database.add_live_notification_channel(
+            broadcaster_id=broadcaster_id, text_template="{broadcaster} is live!", target_channel="general"
+        )
+    # CoolViewer42 (100) was live three days ago; NightOwl (200) is live now.
+    three_days_ago = now - timedelta(days=3)
+    data.database.update_live_notification_channels_live_status(
+        live_since_by_broadcaster_id={"100": three_days_ago - timedelta(hours=2)},
+        now=three_days_ago,
+        offline_grace=grace,
+    )
+    data.database.update_live_notification_channels_live_status(
+        live_since_by_broadcaster_id={"200": now - timedelta(hours=1)}, now=now, offline_grace=grace
+    )
+
+    page.goto("/admin/live-notifications")
+
+    cards = page.get_by_test_id("live-notification")
+    expect(cards.nth(0)).to_contain_text("CoolViewer42")
+    expect(cards.nth(0).get_by_test_id("live-status")).to_have_text("Last live 3 days ago")
+    expect(cards.nth(0).locator("time")).to_have_attribute("title", re.compile(r"^Last live \w{3} \d+, \d{4}"))
+    expect(cards.nth(1)).to_contain_text("NightOwl")
+    expect(cards.nth(1).get_by_test_id("live-status")).to_have_text("Live now")
+    assert_accessible(page)
+
+    page.get_by_label("Sort by").select_option("last-live")
+
+    expect(cards.nth(0)).to_contain_text("NightOwl")
+    expect(cards.nth(1)).to_contain_text("CoolViewer42")
+
+    page.get_by_label("Sort by").select_option("name")
+
+    expect(cards.nth(0)).to_contain_text("CoolViewer42")

@@ -50,6 +50,7 @@ def app_state(database: Database) -> SimpleNamespace:
         database=database,
         config=SimpleNamespace(
             environment=Environment.DEVELOPMENT,
+            twitch_channel="streamer",
             jwt_secret=_SECRET,
             twitch_chatbot_web_interface_client_id="twitch-client",
             twitch_redirect_uri="http://testserver/auth/twitch/callback",

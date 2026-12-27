@@ -13,8 +13,11 @@ channel point redemptions, which Twitch also posts to the chat (see `twitch_chat
   The counts are kept in memory and stored every `PERSIST_INTERVAL_SECONDS`, at the end of the stream and when the bot
   stops. After a restart during a stream, the stored counts of the stream are loaded and counting goes on (the messages
   since the last time they were stored are lost if the bot crashed). At startup, the bot also asks Twitch whether the
-  channel is live (`check_live_stream`), so a stream that started while the bot was down is counted from then on.
+  channel is live (`check_live_stream`), so a stream that started while the bot was down is counted from then on, and
+  a stream that ended while the bot was down is ended.
   Messages while no stream is live only count for "messages since".
+- **Live badge:** the open stream is also what the web UI's LIVE badge shows (#96, `chatbot2k.live_badge`);
+  `stream_changes` tells it when a stream starts or ends.
 - **Personal data:** the counts per viewer are deleted `CHAT_ACTIVITY_RETENTION_DAYS` after the viewer's last message in
   the stream, and listed, exported and deleted on the privacy page (`chatbot2k.personal_data`). Deleting them
   (`forget_viewer`) also forgets them in memory; the streams' totals stay.
@@ -43,6 +46,7 @@ from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
 from chatbot2k.twitch_events.models import StreamOfflineEvent
 from chatbot2k.twitch_events.models import StreamOnlineEvent
 from chatbot2k.types.chat_message import ChatMessage
+from chatbot2k.utils.changes import ChangeSignal
 
 logger: Final = logging.getLogger(__name__)
 
@@ -57,6 +61,9 @@ PURGE_INTERVAL_SECONDS: Final = 60.0 * 60.0
 # Twitch ends a stream after 48 hours. A stream without an end that started longer ago than this when the bot starts
 # ended while the bot was down (it missed `stream.offline`).
 MAX_STREAM_DURATION: Final = timedelta(hours=48)
+# At startup, Twitch can report a stream that just started as offline for a little while. An open stream that started
+# longer ago than this when Twitch reports the channel as offline ended while the bot was down.
+STARTUP_OFFLINE_GRACE: Final = timedelta(minutes=10)
 
 
 @final
@@ -152,6 +159,12 @@ class ChatActivity:
         self._stream: Optional[_CurrentStream] = None
         # The stream that was live when the bot stopped is loaded on first use (the tables may not exist before).
         self._is_restored = False
+        self._stream_changes: Final = ChangeSignal()
+
+    @property
+    def stream_changes(self) -> ChangeSignal:
+        """Notified whenever a stream starts or ends (for the LIVE badge, #96)."""
+        return self._stream_changes
 
     # The API for the scripts and the stream summary.
 
@@ -232,16 +245,22 @@ class ChatActivity:
     async def check_live_stream(self, fetch_live_stream: Callable[[], Awaitable[Optional[LiveStream]]]) -> None:
         """At startup: asks Twitch whether the channel is live (`fetch_live_stream`), so a stream that started while
         the bot was down (it missed `stream.online`) is counted from now on. A stream that is still open in the database
-        is ended if Twitch reports a newer one. If Twitch reports the channel as offline, nothing changes (Twitch can
-        report a stream that just started a little late). If asking fails, a warning is logged and nothing changes."""
+        is ended if Twitch reports a newer one. If Twitch reports the channel as offline, an open stream that started
+        more than `STARTUP_OFFLINE_GRACE` ago is ended (the bot missed its `stream.offline`); a newer one stays (Twitch
+        can report a stream that just started a little late). If asking fails, a warning is logged and nothing
+        changes."""
         try:
             live: Final = await fetch_live_stream()
         except Exception as exception:
             logger.warning(f"Could not ask Twitch whether the channel is live ({type(exception).__name__}).")
             return
-        if live is None:
-            return
         self._restore()
+        if live is None:
+            stream = self._stream
+            if stream is not None and self._now() - stream.started_at > STARTUP_OFFLINE_GRACE:
+                logger.info("The stream ended while the bot was down.")
+                self._end_current_stream(ended_at=stream.last_message_at or stream.started_at)
+            return
         if self._stream is not None and live.started_at.astimezone(UTC) <= self._stream.started_at:
             # The same stream (or an older one, which Twitch can't report as live).
             return
@@ -369,6 +388,7 @@ class ChatActivity:
         )
         self._stream = self._load(stored)
         logger.info("Counting the chat messages of the live stream.")
+        self._stream_changes.notify()
 
     def _end_current_stream(self, *, ended_at: datetime) -> None:
         stream: Final = self._stream
@@ -378,6 +398,7 @@ class ChatActivity:
         self._database.end_twitch_stream(stream.id, ended_at=ended_at)
         self._stream = None
         logger.info("Stopped counting the chat messages of the stream that ended.")
+        self._stream_changes.notify()
 
     def _current_counts(self) -> list[ChatterCount]:
         stream: Final = self._stream
