@@ -123,6 +123,10 @@ class DiagnosticCode(StrEnum):
     TRIGGER_NOT_ALLOWED = "check.trigger-not-allowed"
     OBS_NOT_ALLOWED = "check.obs-not-allowed"
 
+    # Compiler (when saving).
+    INITIALIZER_FAILED = "compile.initializer-failed"
+    NOT_SUPPORTED_YET = "compile.not-supported-yet"
+
 
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)
