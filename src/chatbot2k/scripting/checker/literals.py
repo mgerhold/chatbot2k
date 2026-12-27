@@ -1,0 +1,55 @@
+"""Literal checks when saving (spec §7.1 step 2): a regular expression written as a string literal must compile
+(`s.matches(regex)`, §6.4; `chat.wait_regex`, `chat.collect_regex`, §6.3.1). Computed ones are checked when used."""
+
+import re
+from typing import Final
+from typing import Optional
+
+from chatbot2k.scripting import ast
+from chatbot2k.scripting.catalogue.methods import receiver_name
+from chatbot2k.scripting.checker.walk import CallKind
+from chatbot2k.scripting.checker.walk import Calls
+from chatbot2k.scripting.checker.walk import descendants
+from chatbot2k.scripting.diagnostics import Diagnostic
+from chatbot2k.scripting.diagnostics import DiagnosticCode
+
+# The built-ins whose first argument is a regular expression (methods by receiver type name).
+_REGEX_FUNCTIONS: Final = frozenset({"chat.wait_regex", "chat.collect_regex"})
+_REGEX_METHODS: Final = frozenset({("String", "matches")})
+
+
+def _literal_text(expression: ast.Expression) -> Optional[str]:
+    if isinstance(expression, ast.StringLiteral) and all(isinstance(part, str) for part in expression.parts):
+        return "".join(part for part in expression.parts if isinstance(part, str))
+    return None
+
+
+def _regex_argument(call: ast.Call, calls: Calls) -> Optional[ast.Expression]:
+    target: Final = calls.target(call)
+    if target.kind is CallKind.BUILTIN and target.builtin is not None:
+        is_regex = target.builtin.qualified_name in _REGEX_FUNCTIONS
+    elif target.kind is CallKind.METHOD and target.method is not None:
+        is_regex = (receiver_name(target.method.receiver), target.method.name) in _REGEX_METHODS
+    else:
+        return None
+    return call.arguments[0] if is_regex and call.arguments else None
+
+
+def check_literals(script: ast.Script, calls: Calls) -> list[Diagnostic]:
+    diagnostics: Final[list[Diagnostic]] = []
+    for node in descendants(script):
+        if not isinstance(node, ast.Call):
+            continue
+        argument = _regex_argument(node, calls)
+        text = None if argument is None else _literal_text(argument)
+        if argument is None or text is None:
+            continue
+        try:
+            re.compile(text)
+        except re.error as error:
+            diagnostics.append(
+                Diagnostic.at(
+                    DiagnosticCode.INVALID_REGEX, f"`{text}` isn't a valid regular expression: {error}", argument.span
+                )
+            )
+    return diagnostics

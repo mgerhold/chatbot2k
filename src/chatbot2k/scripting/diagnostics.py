@@ -122,6 +122,7 @@ class DiagnosticCode(StrEnum):
     NON_ATOMIC_STORE_ASSIGNMENT = "check.non-atomic-store-assignment"
     TRIGGER_NOT_ALLOWED = "check.trigger-not-allowed"
     OBS_NOT_ALLOWED = "check.obs-not-allowed"
+    INVALID_REGEX = "check.invalid-regex"
 
     # Compiler (when saving).
     INITIALIZER_FAILED = "compile.initializer-failed"

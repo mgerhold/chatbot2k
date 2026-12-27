@@ -4,9 +4,10 @@
   in the function's frame (a flat list). Index 0 holds the run, index 1 the value of a `return`; the parameters come
   next, in order. Lambdas use the frame of their function (they run only while it runs).
 - **May suspend:** a function compiles to an `async` closure only if it can reach a waiting built-in, `scripts.*` or
-  a yield point: a loop, or a call of a function that contains loops or recursion (so a recursive function suspends
-  too). Everything else is plain synchronous Python. Lambdas are always synchronous (they're pure, so they can't
-  wait): loops in them and the functions they call count steps without yielding.
+  a yield point: a loop, a higher-order method (`map`, `filter`, …, which pause every so many elements), or a call
+  of a function that contains loops or recursion (so a recursive function suspends too). Everything else is plain
+  synchronous Python. Lambdas are always synchronous (they're pure, so they can't wait): loops in them and the
+  functions they call count steps without yielding.
 """
 
 import inspect
@@ -16,12 +17,15 @@ from typing import Final
 
 from chatbot2k.scripting import ast
 from chatbot2k.scripting.catalogue.functions import BuiltinFunction
+from chatbot2k.scripting.catalogue.methods import Method
+from chatbot2k.scripting.catalogue.methods import receiver_name
 from chatbot2k.scripting.checker.scopes import Symbol
 from chatbot2k.scripting.checker.walk import CallKind
 from chatbot2k.scripting.checker.walk import Calls
 from chatbot2k.scripting.checker.walk import descendants
 from chatbot2k.scripting.checker.walk import is_lambda
 from chatbot2k.scripting.runtime.run import Natives
+from chatbot2k.scripting.runtime.run import pauses
 
 RUN_SLOT: Final = 0
 RETURN_SLOT: Final = 1
@@ -54,8 +58,16 @@ def suspending_functions(
                 target = calls.target(node)
                 if target.kind is CallKind.FUNCTION and target.function is not None:
                     callees[function].add(target.function)
-                elif target.kind is CallKind.SCRIPT or (
-                    target.kind is CallKind.BUILTIN and target.builtin is not None and waits(target.builtin, natives)
+                elif (
+                    target.kind is CallKind.SCRIPT
+                    or (
+                        target.kind is CallKind.BUILTIN
+                        and target.builtin is not None
+                        and waits(target.builtin, natives)
+                    )
+                    or (
+                        target.kind is CallKind.METHOD and target.method is not None and _pauses(target.method, natives)
+                    )
                 ):
                     suspending.add(function)
     for function in functions:  # Recursion: the function reaches itself.
@@ -81,3 +93,8 @@ def suspending_functions(
 def waits(builtin: BuiltinFunction, natives: Natives) -> bool:
     """Whether a built-in suspends: the catalogue says it waits, or its implementation is `async`."""
     return builtin.waits or inspect.iscoroutinefunction(natives.functions.get(builtin.qualified_name))
+
+
+def _pauses(method: Method, natives: Natives) -> bool:
+    """Whether a method is a higher-order one that pauses (see `runtime.run`)."""
+    return pauses(natives.methods.get((receiver_name(method.receiver) or "", method.name)))
