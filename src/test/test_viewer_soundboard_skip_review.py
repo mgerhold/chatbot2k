@@ -28,7 +28,8 @@ from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 
-_MODERATOR: Final = UserInfo(id="7", login="mod", display_name="Mod")
+_MODERATOR: Final = UserInfo(id="7", login="mod", display_name="<b>Mod</b>")
+_BROADCASTER_ID: Final = "1000"
 _HTMX: Final = {"HX-Request": "true"}
 
 
@@ -79,7 +80,7 @@ def _client(
     admin_needs_twitch_login: bool = False,
 ) -> TestClient:
     async def _resolve_broadcaster_id(app_state: object, user_id: str) -> Optional[str]:
-        return None
+        return _BROADCASTER_ID
 
     async def _get_file_extension_by_mime_type(contents: bytes) -> Optional[str]:
         return ".mp3"
@@ -153,12 +154,17 @@ def test_a_moderators_clip_is_added_right_away(
     assert _commands(database) == ["Boom"]
     assert _pending(database) == []
     [command] = database.get_soundboard_commands()
-    assert (command.uploader_twitch_id, command.uploader_twitch_display_name) == ("7", "Mod")
+    assert (command.uploader_twitch_id, command.uploader_twitch_display_name) == ("7", "<b>Mod</b>")
     assert (tmp_path / "clips" / command.filename).exists()
     assert app_state.reloads == 1
     assert "!Boom added" in response.headers["HX-Trigger"]
-    # Nothing is announced as a suggestion.
+    # No chat message, but the broadcaster is notified (with the moderator's name escaped).
     assert app_state.command_queue.empty()
+    [notification] = database.get_notifications(twitch_user_id=_BROADCASTER_ID)
+    assert notification.message.strip() == (
+        "The moderator &lt;b&gt;Mod&lt;/b&gt; has added the soundboard clip “!Boom” without review. "
+        + '<a href="/admin/soundboard">Open the soundboard</a> to listen to it, rename it or remove it.'
+    )
     [activity] = database.get_recent_moderator_activities(limit=10)
     assert activity.description == "added the clip !Boom (without review)"
     assert activity.moderator_twitch_user_id == "7"
@@ -236,6 +242,9 @@ def test_with_the_setting_off_a_moderators_clip_waits_for_review(
 
     assert _commands(database) == []
     assert _pending(database) == ["boom"]
+    # The usual notification about a suggested clip.
+    [notification] = database.get_notifications(twitch_user_id=_BROADCASTER_ID)
+    assert "suggested command" in notification.message
     [clip] = database.get_all_pending_soundboard_clips()
     assert clip.note == "For the reviewer"
 

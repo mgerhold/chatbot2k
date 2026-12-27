@@ -1328,6 +1328,29 @@ class ViewerSoundboardContext(ViewerContext):
 
 
 @final
+class ClipAddedWithoutReviewContext(BaseModel):
+    """The broadcaster's notification when a moderator's clip skipped the review (#134)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    moderator_display_name: str
+    command_name: str
+    soundboard_url: str
+
+
+@final
+class ClipAddedWithoutReviewEmailContext(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    broadcaster_name: str
+    moderator_display_name: str
+    moderator_id: str
+    command_name: str
+    soundboard_url: str
+    bot_name: str
+
+
+@final
 class NewPendingClipEmailContext(BaseModel):
     model_config = ConfigDict(frozen=True)
 

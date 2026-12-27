@@ -45,6 +45,8 @@ from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.broadcast_message import BroadcastMessage
 from chatbot2k.types.commands import SendTwitchBroadcastCommand
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
+from chatbot2k.types.template_contexts import ClipAddedWithoutReviewContext
+from chatbot2k.types.template_contexts import ClipAddedWithoutReviewEmailContext
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import NewPendingClipContext
 from chatbot2k.types.template_contexts import NewPendingClipEmailContext
@@ -836,6 +838,35 @@ async def _add_clip_without_review(
     record_moderator_activity(
         app_state.database, Moderator.on_the_web(current_user), f"added the clip !{name} (without review)"
     )
+
+    # The broadcaster is told, as about a suggested clip (but there's no chat message).
+    broadcaster_id: Final = await resolve_broadcaster_id(app_state, current_user.id)
+    if broadcaster_id is None:
+        logger.error("Cannot notify the broadcaster about the clip a moderator added without review.")
+    else:
+        await notify_user(
+            twitch_user_id=broadcaster_id,
+            templates=templates,
+            notification_template_name="notifications/clip_added_without_review.html",
+            notification_template_context=ClipAddedWithoutReviewContext(
+                moderator_display_name=current_user.display_name,
+                command_name=name,
+                soundboard_url=request.app.url_path_for("admin_soundboard"),
+            ),
+            email_template_name="emails/clip_added_without_review.txt.j2",
+            email_subject="New Soundboard Clip (Added Without Review)",
+            email_template_context=ClipAddedWithoutReviewEmailContext(
+                broadcaster_name=app_state.config.twitch_channel,
+                moderator_display_name=current_user.display_name,
+                moderator_id=current_user.id,
+                command_name=name,
+                soundboard_url=str(request.url_for("admin_soundboard")),
+                bot_name=app_state.database.retrieve_configuration_setting_or_default(
+                    ConfigurationSettingKind.BOT_NAME, f"Chatbot of {app_state.config.twitch_channel}"
+                ),
+            ),
+            app_state=app_state,
+        )
 
     if not is_htmx_request(request):
         return RedirectResponse(request.url_for("viewer_soundboard"), status_code=303)
