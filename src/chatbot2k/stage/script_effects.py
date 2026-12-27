@@ -42,6 +42,7 @@ from chatbot2k.stage.elements import persist_element
 from chatbot2k.stage.elements import resolve_layer
 from chatbot2k.stage.elements import show_element
 from chatbot2k.stage.templates import Node
+from chatbot2k.stage.templates import SoundCue
 from chatbot2k.stage.templates import StageTemplate
 from chatbot2k.stage.templates import fill_template
 from chatbot2k.stage.templates import require_template
@@ -66,6 +67,13 @@ class ElementRequest:
     layer_id: Optional[int]
     # As the script named it (`None`: the default layer), for test runs.
     layer_name: Optional[str] = None
+    # The template's sound cues that can play, their URLs filled in (#577).
+    sounds: tuple[SoundCue, ...] = ()
+
+    @property
+    def entered_ms(self) -> int:
+        """How long the element takes to enter: its enter animation and its nodes' enter motions (#577)."""
+        return max(self.enter.duration_ms, self.template.intro_ms)
 
 
 def element_request(
@@ -84,6 +92,7 @@ def element_request(
         exit=parse_animation(template.exit, AnimationPhase.EXIT),
         layer_id=resolve_layer(app_state, layer_name),
         layer_name=layer_name,
+        sounds=filled.sounds,
     )
     return request, list(filled.warnings)
 
@@ -202,6 +211,7 @@ class LiveStageEffects(StageEffects):
             enter=request.enter,
             exit=request.exit,
             layer_id=request.layer_id,
+            sounds=request.sounds,
         )
         self._handles.append(shown.element.id)
         return shown.element.id
@@ -357,7 +367,7 @@ class PreviewStageEffects(StageEffects):
             self._record(OverlayWaitEffect(handle=handle, seconds=0.0))
             return False
         shown_for: Final = request.template.duration_ms if duration_ms is None else duration_ms
-        self._record(OverlayWaitEffect(handle=handle, seconds=(request.enter.duration_ms + shown_for) / 1000.0))
+        self._record(OverlayWaitEffect(handle=handle, seconds=(request.entered_ms + shown_for) / 1000.0))
         return True
 
     @override

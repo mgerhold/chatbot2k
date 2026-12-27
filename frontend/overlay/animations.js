@@ -11,7 +11,14 @@ import { STAGE_HEIGHT, STAGE_WIDTH } from "./stage.js";
 const SLIDE_MARGIN = 40;
 
 function slideOffset(wrapper, preset) {
-    const bounds = wrapper.getBounds();
+    return slideOffsetOf(wrapper.getBounds(), preset);
+}
+
+/**
+ * How far something with these bounds (on the canvas) must move for a slide preset to take it just off screen. Also
+ * used for the slides of a template's nodes (timeline.js, #577), from the node's own bounds.
+ */
+export function slideOffsetOf(bounds, preset) {
     switch (preset) {
         case "slide-left":
             return { x: -(bounds.x + bounds.width) - SLIDE_MARGIN, y: 0 };

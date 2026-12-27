@@ -28,6 +28,16 @@ export class RealClock {
         const timer = setTimeout(callback, Math.max(0, ms));
         return () => clearTimeout(timer);
     }
+
+    /**
+     * Calls `listener(time)` on every frame, before it's rendered (the timelines of templates' nodes follow it, #577).
+     * Returns a function that removes it.
+     */
+    onChange(listener) {
+        const tick = (ticker) => listener(ticker.lastTime);
+        this.ticker.add(tick, undefined, 25 /* UPDATE_PRIORITY.HIGH, like the tweener */);
+        return () => this.ticker.remove(tick);
+    }
 }
 
 /** A clock that only moves when it's told to (`seek`, `step`, or `play` until `pause`). */
