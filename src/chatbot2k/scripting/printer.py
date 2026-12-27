@@ -709,7 +709,8 @@ _ESCAPES: Final = {
 }
 
 
-def _escape(text: str) -> str:
+def escape_text(text: str) -> str:
+    """`text` as the inside of a normal string literal: escapes for `\\`, `"`, control characters and braces."""
     result: Final[list[str]] = []
     for char in text:
         escaped = _ESCAPES.get(char)
@@ -728,7 +729,7 @@ def _string(parts: Sequence["str | ast.Interpolation"], *, raw: bool) -> _Doc:
     docs: Final[list[_Doc]] = ['"']
     for part in parts:
         if isinstance(part, str):
-            docs.append(_escape(part))
+            docs.append(escape_text(part))
             continue
         inner = _Flat(_expression(part.expression))
         # `{{` would be a literal brace: an interpolated block needs a space after the `{`.
@@ -770,7 +771,7 @@ def _pattern(pattern: ast.Pattern) -> str:
         case ast.IntPattern(value=value, text=text):
             return _signed(value, text)
         case ast.StringPattern(value=value, raw=raw):
-            return f"'{value}'" if raw else f'"{_escape(value)}"'
+            return f"'{value}'" if raw else f'"{escape_text(value)}"'
         case ast.BoolPattern(value=value):
             return "true" if value else "false"
         case ast.RangePattern(low=low, high=high, inclusive=inclusive, low_text=low_text, high_text=high_text):
