@@ -382,7 +382,7 @@
         <h2 class="text-h2" id="twitch-data-heading">Email, notifications and clips</h2>
         <p class="text-fg-secondary">
             These belong to a Twitch account. You haven't connected one, so nothing else is stored about you, apart from
-            quotes (below).
+            quotes and script values (below).
         </p>
     </section>
     {%- endif %}
@@ -432,6 +432,38 @@
             ({% for quote in data.created_quotes %}#{{ quote.id }}{{ ", " if not loop.last }}{% endfor %}). They are
             what someone else said, so they stay when you delete your data, but without your name.
         </p>
+        {%- endif %}
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="store-values-heading" data-testid="privacy-store-values">
+        <h2 class="text-h2" id="store-values-heading">Script values</h2>
+        {%- if data.store_values %}
+        <p class="text-fg-secondary">
+            Values the bot's scripts keep for you (e.g. points), with your name when they last changed. They are kept
+            until they are deleted.
+        </p>
+        {% call list(label="Script values") %}
+            {%- for value in data.store_values %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3" data-testid="privacy-store-value">
+                <div class="flex min-w-0 flex-col items-start gap-1">
+                    <p class="break-words">
+                        <span class="font-mono">{{ value.script }}.{{ value.store }}</span>: {{ value.value }}
+                    </p>
+                    <span class="text-small text-fg-secondary">
+                        {{- value.display_name }} on {{ "Discord" if value.platform == "discord" else "Twitch" }}
+                    </span>
+                </div>
+                {{ delete_entry("delete-store-value-" ~ loop.index, "Delete this value?",
+                                "The script forgets this value, as if you never had one. This can't be undone.",
+                                request.app.url_path_for("privacy_delete_store_value")
+                                ~ "?" ~ {"script": value.script, "store": value.store, "platform": value.platform} | urlencode) }}
+            </div>
+            {% endcall %}
+            {%- endfor %}
+        {% endcall %}
+        {%- else %}
+        {{ empty("No script values of you are stored.") }}
         {%- endif %}
     </section>
 

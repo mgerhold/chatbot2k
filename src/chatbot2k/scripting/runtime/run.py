@@ -107,12 +107,24 @@ class Natives:
 
 
 class Stores(Protocol):
-    """The run's access to the script's stores (PR 15 provides the real ones). Synchronous, so a read-change-write
-    without waiting in between is atomic."""
+    """The run's access to the script's stores (`chatbot2k.scripting.stores`). Synchronous, so a read-change-write
+    without waiting in between is atomic. `user` is the `User` value for a `per User` store, `None` otherwise."""
 
-    def get(self, name: str, user: Optional[object]) -> object: ...  # `user` only for a `per User` store.
+    def get(self, name: str, user: Optional[object]) -> object: ...
 
     def set(self, name: str, user: Optional[object], value: object) -> None: ...
+
+    def reset(self, name: str, user: Optional[object]) -> None:
+        """Back to the initial value; a per-user entry is removed."""
+        ...
+
+    def entries(self, name: str) -> list[tuple[object, object]]:
+        """The entries of a per-user store: `(user, value)`."""
+        ...
+
+    def version(self, name: str) -> int:
+        """Changes whenever the store is written (by any run)."""
+        ...
 
 
 @final
@@ -125,13 +137,33 @@ class NoStores:
     def set(self, name: str, user: Optional[object], value: object) -> None:
         raise AssertionError(f"store `{name}` written without stores")
 
+    def reset(self, name: str, user: Optional[object]) -> None:
+        raise AssertionError(f"store `{name}` reset without stores")
+
+    def entries(self, name: str) -> list[tuple[object, object]]:
+        raise AssertionError(f"store `{name}` read without stores")
+
+    def version(self, name: str) -> int:
+        raise AssertionError(f"store `{name}` read without stores")
+
 
 @final
 class Run:
     """What one run has used up (steps, call depth) and what it can use (stores, the budget and effects of the shared
     run infrastructure). Steps count down in `left`; the compiled code checks them inline, for speed."""
 
-    __slots__ = ("budget", "context", "depth", "interval", "left", "max_depth", "max_steps", "stores", "yield_at")
+    __slots__ = (
+        "budget",
+        "context",
+        "depth",
+        "interval",
+        "left",
+        "max_depth",
+        "max_steps",
+        "no_yield",
+        "stores",
+        "yield_at",
+    )
 
     def __init__(
         self,
@@ -151,6 +183,7 @@ class Run:
         self.max_depth: Final = max_call_depth
         self.stores: Final[Stores] = NoStores() if stores is None else stores
         self.context: Final = context  # For built-ins: e.g. the effects of the run (PR 13).
+        self.no_yield = False  # While set, `pause()` doesn't let the rest of the bot run (§5.6 rule 1).
 
     @property
     def steps(self) -> int:
@@ -174,4 +207,5 @@ class Run:
     async def pause(self) -> None:
         """Lets the rest of the bot run; called at yield points when `left` has reached `yield_at`."""
         self.yield_at = self.left - self.interval
-        await asyncio.sleep(0)
+        if not self.no_yield:
+            await asyncio.sleep(0)

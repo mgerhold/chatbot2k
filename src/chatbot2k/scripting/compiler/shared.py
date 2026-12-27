@@ -74,6 +74,7 @@ class Shared:
         self.bindings: Final = check.declarations.bindings
         self.calls: Final = Calls(script, check.declarations, check.expressions)
         self.natives: Final = natives
+        self.pure_store_assignments: Final = check.pure_store_assignments
         self.functions: Final = [item for item in script.items if isinstance(item, ast.FunctionDeclaration)]
         self._suspending: Final = {id(f) for f in suspending_functions(self.functions, self.calls, natives)}
         self._cells: Final[dict[tuple[int, bool], FunctionCell]] = {}

@@ -32,6 +32,7 @@ from chatbot2k.scripting.checker.triggers import check_triggers
 from chatbot2k.scripting.checker.unused import check_unused
 from chatbot2k.scripting.checker.walk import Calls
 from chatbot2k.scripting.diagnostics import Diagnostic
+from chatbot2k.scripting.source import Span
 
 
 @final
@@ -43,6 +44,8 @@ class ScriptCheck:
     expressions: ExpressionCheck
     statements: StatementCheck
     diagnostics: tuple[Diagnostic, ...]  # Of every phase, ordered by position.
+    # The spans of the store assignments with a pure right-hand side and indices (§5.6 rule 1).
+    pure_store_assignments: frozenset[Span] = frozenset()
 
 
 def check_script(script: ast.Script, context: Optional[CheckContext] = None) -> ScriptCheck:
@@ -52,6 +55,7 @@ def check_script(script: ast.Script, context: Optional[CheckContext] = None) -> 
     statements: Final = check_statements(script, declarations, expressions)
     main: Final = check_main(script, declarations, context_)
     calls: Final = Calls(script, declarations, expressions)
+    purity: Final = check_purity(script, declarations, calls)
     found: Final = [
         *declarations.diagnostics,
         *expressions.diagnostics,
@@ -59,7 +63,7 @@ def check_script(script: ast.Script, context: Optional[CheckContext] = None) -> 
         *main,
         *check_patterns(script, declarations, expressions),
         *check_unused(script, declarations, expressions, calls, context_),
-        *check_purity(script, declarations, calls),
+        *purity.diagnostics,
         *check_triggers(script, calls, context_),
         *check_literals(script, calls),
     ]
@@ -68,4 +72,5 @@ def check_script(script: ast.Script, context: Optional[CheckContext] = None) -> 
         expressions=expressions,
         statements=statements,
         diagnostics=tuple(sorted(found, key=lambda d: (d.line, d.column))),
+        pure_store_assignments=purity.pure_store_assignments,
     )

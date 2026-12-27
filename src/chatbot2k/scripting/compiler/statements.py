@@ -326,7 +326,34 @@ def _assignment(compiler: FunctionCompiler, statement: ast.AssignStatement) -> C
             value = set_(container, key, value)
         write(frame, user, value)
 
-    return _then_none(apply(as_tuple, codes), assign)
+    evaluated: Final = apply(as_tuple, codes)
+    if (
+        symbol.kind is SymbolKind.STORE
+        and evaluated.suspends
+        and statement.span in compiler.shared.pure_store_assignments
+    ):
+        return _atomic(evaluated, symbol.name, assign)
+    return _then_none(evaluated, assign)
+
+
+def _atomic(evaluated: Code, store: str, assign: Callable[[Frame, tuple[Value, ...]], None]) -> Code:
+    """A store assignment with a pure right-hand side that may yield (in a loop or a higher-order call): if the store
+    was written while it yielded, it's evaluated again without yielding (§5.6 rule 1)."""
+    fn: Final = evaluated.fn
+
+    async def run_atomic(frame: Frame) -> Value:
+        run = frame[0]
+        before = run.stores.version(store)
+        values = await fn(frame)
+        if run.stores.version(store) != before:
+            run.no_yield = True
+            try:
+                values = await fn(frame)
+            finally:
+                run.no_yield = False
+        assign(frame, values)
+
+    return Code(run_atomic, suspends=True)
 
 
 def _setter(type_: Type, span: Span) -> Callable[[Value, Value, Value], Value]:

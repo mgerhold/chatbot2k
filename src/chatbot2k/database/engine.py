@@ -76,6 +76,7 @@ from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.database.tables import TwitchStream
 from chatbot2k.database.tables import TwitchTokenSet
 from chatbot2k.database.tables import UserProfile
+from chatbot2k.database.tables import UserStoreValue
 from chatbot2k.models.parameterized_command import ParameterizedCommand as ParameterizedCommandModel
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.translation_key import TranslationKey
@@ -874,6 +875,104 @@ class Database:
             store.value_json = value_json
             s.add(store)
             s.commit()
+
+    # Stores of new-language scripts (#491, `chatbot2k.scripting.stores`): the `ScriptStore` row has the type and
+    # the value (for a per-user store: the initial value), the users' values of a per-user store are `UserStoreValue`s.
+
+    def write_store_values(
+        self,
+        *,
+        stores: Iterable[tuple[str, ScriptStoreData]] = (),
+        user_values: Iterable[UserStoreValue] = (),
+        deleted_user_values: Iterable[tuple[str, str, str, str]] = (),
+    ) -> None:
+        """Writes store values in one transaction: `stores` as `(script name, store)`, `user_values` (replacing the
+        user's row) and `deleted_user_values` as `(script name, store name, platform, user ID)`. Values of scripts that
+        don't exist (any more) are skipped."""
+        store_rows: Final = list(stores)
+        users: Final = list(user_values)
+        deleted: Final = list(deleted_user_values)
+        with self._session() as s:
+            names: Final = {name for name, _ in store_rows} | {row.script_name for row in users}
+            names.update(script_name for script_name, _, _, _ in deleted)
+            existing: Final = set(s.exec(select(Script.name).where(col(Script.name).in_(names))).all())
+            for script_name, store in store_rows:
+                if script_name in existing:
+                    s.merge(_store_rows(script_name, [store])[0])
+            for row in users:
+                if row.script_name in existing:
+                    s.merge(row)
+            for key in deleted:
+                row = s.get(UserStoreValue, key)
+                if row is not None:
+                    s.delete(row)
+            s.commit()
+
+    def get_user_store_values(self, *, script_name: str, store_name: str) -> list[UserStoreValue]:
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(UserStoreValue).where(
+                        UserStoreValue.script_name == script_name, UserStoreValue.store_name == store_name
+                    )
+                ).all()
+            )
+
+    def replace_v3_store_definitions(
+        self, script_name: str, *, kept: Iterable[str], new: Iterable[ScriptStoreData]
+    ) -> None:
+        """When a new-language script is saved: the stores in `kept` keep their rows (and users' values); the `new`
+        ones get their row with the initial value and lose their users' values; all other stores of the script are
+        deleted with their users' values."""
+        kept_names: Final = set(kept)
+        new_stores: Final = list(new)
+        with self._session() as s:
+            for row in s.exec(select(ScriptStore).where(ScriptStore.script_name == script_name)).all():
+                if row.store_name not in kept_names:
+                    s.delete(row)
+            s.exec(
+                delete(UserStoreValue)
+                .where(
+                    col(UserStoreValue.script_name) == script_name,
+                    col(UserStoreValue.store_name).not_in(kept_names),
+                )
+                .execution_options(synchronize_session=False)
+            )
+            s.flush()
+            s.add_all(_store_rows(script_name, new_stores))
+            s.commit()
+
+    def get_user_store_values_by_user(self, *, platform: str, user_id: str) -> list[UserStoreValue]:
+        """A user's values in per-user stores, by script and store."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(UserStoreValue)
+                    .where(UserStoreValue.platform == platform, UserStoreValue.user_id == user_id)
+                    .order_by(col(UserStoreValue.script_name), col(UserStoreValue.store_name))
+                ).all()
+            )
+
+    def delete_user_store_value(self, *, script_name: str, store_name: str, platform: str, user_id: str) -> bool:
+        """Deletes one user's value of a per-user store. Returns whether there was one."""
+        with self._session() as s:
+            row: Final = s.get(UserStoreValue, (script_name, store_name, platform, user_id))
+            if row is None:
+                return False
+            s.delete(row)
+            s.commit()
+            return True
+
+    def delete_user_store_values_by_user(self, *, platform: str, user_id: str) -> int:
+        """Deletes a user's values in all per-user stores. Returns how many there were."""
+        with self._session() as s:
+            result: Final = s.exec(
+                delete(UserStoreValue)
+                .where(col(UserStoreValue.platform) == platform, col(UserStoreValue.user_id) == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            s.commit()
+            return result.rowcount
 
     @staticmethod
     def _replace_stores(s: Session, script_name: str, stores: Iterable[ScriptStoreData]) -> None:

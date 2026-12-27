@@ -9,26 +9,31 @@ from pathlib import Path
 from typing import Final
 
 import pytest
+from sqlmodel import Session
 from sqlmodel import SQLModel
 
 from chatbot2k import personal_data
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import TwitchUserVariants
 from chatbot2k.database.tables import RewardRedemption
+from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import TwitchChatterCount
 from chatbot2k.database.tables import TwitchEventRecord
 from chatbot2k.database.tables import TwitchEventScriptRun
+from chatbot2k.database.tables import UserStoreValue
 from chatbot2k.personal_data import NOT_PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import BroadcasterEntry
 from chatbot2k.personal_data import ChatActivityData
 from chatbot2k.personal_data import EventScriptRunData
 from chatbot2k.personal_data import RedemptionData
+from chatbot2k.personal_data import StoreValueData
 from chatbot2k.personal_data import TwitchEventData
 from chatbot2k.personal_data import collect_personal_data
 from chatbot2k.personal_data import delete_broadcaster_entry
 from chatbot2k.personal_data import delete_pending_clip
 from chatbot2k.personal_data import delete_personal_data
+from chatbot2k.personal_data import delete_store_value_of_user
 from chatbot2k.personal_data import export_personal_data
 from chatbot2k.personal_data import remove_clip_credit
 from chatbot2k.types.user_info import DiscordUserInfo
@@ -438,3 +443,82 @@ def test_an_account_can_only_be_linked_once(database: Database) -> None:
         pass
     else:
         pytest.fail("The Discord account was linked to a second Twitch account.")
+
+
+# --- Values of per-user stores of scripts (#521) ---
+
+
+def _add_store_values(database: Database) -> None:
+    with Session(database._engine) as session:  # type: ignore[reportPrivateUsage]
+        session.add(Script(name="points", source_code="", script_json="{}"))
+        session.commit()
+    rows: Final = [
+        ("twitch", _VIEWER.id, _VIEWER.login, _VIEWER.display_name, "5"),
+        ("discord", _DISCORD.id, _DISCORD.username, _DISCORD.display_name, "2"),
+        ("twitch", _OTHER.id, _OTHER.login, _OTHER.display_name, "9"),
+        ("discord", _VIEWER.id, "same_id_on_discord", "Someone else", "1"),  # Same ID, other platform: not the viewer.
+    ]
+    database.write_store_values(
+        user_values=[
+            UserStoreValue(
+                script_name="points",
+                store_name="points",
+                platform=platform,
+                user_id=user_id,
+                login=login,
+                display_name=name,
+                value_json=value,
+            )
+            for platform, user_id, login, name, value in rows
+        ]
+    )
+
+
+_LINKED: Final = Viewer(logged_in_with=LoginPlatform.TWITCH, twitch=_VIEWER, discord=_DISCORD)
+
+
+def test_store_values_of_both_accounts_are_collected(database: Database) -> None:
+    _add_store_values(database)
+
+    data = collect_personal_data(database, _LINKED)
+
+    assert data.store_values == [
+        StoreValueData(
+            script="points", store="points", platform="twitch", login="viewer", display_name="Viewer", value="5"
+        ),
+        StoreValueData(
+            script="points",
+            store="points",
+            platform="discord",
+            login="viewer_dc",
+            display_name="Viewer on Discord",
+            value="2",
+        ),
+    ]
+    assert '"store_values"' in export_personal_data(database, _LINKED)
+    discord_only = Viewer(logged_in_with=LoginPlatform.DISCORD, twitch=None, discord=_DISCORD)
+    assert [value.value for value in collect_personal_data(database, discord_only).store_values] == ["2"]
+
+
+def test_one_store_value_can_be_deleted(database: Database) -> None:
+    _add_store_values(database)
+
+    assert not delete_store_value_of_user(
+        database, _as_viewer(_VIEWER), script="points", store="points", platform="discord"
+    )
+    assert delete_store_value_of_user(database, _as_viewer(_VIEWER), script="points", store="points", platform="twitch")
+    assert not delete_store_value_of_user(
+        database, _as_viewer(_VIEWER), script="points", store="points", platform="twitch"
+    )
+
+    assert collect_personal_data(database, _as_viewer(_VIEWER)).store_values == []
+    assert len(database.get_user_store_values(script_name="points", store_name="points")) == 3
+
+
+def test_delete_personal_data_deletes_the_store_values_of_both_accounts(database: Database) -> None:
+    _add_store_values(database)
+
+    delete_personal_data(database, _LINKED)
+
+    remaining = database.get_user_store_values(script_name="points", store_name="points")
+    assert sorted((row.platform, row.user_id) for row in remaining) == [("discord", _VIEWER.id), ("twitch", _OTHER.id)]

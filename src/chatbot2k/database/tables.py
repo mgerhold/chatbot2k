@@ -10,6 +10,7 @@ from sqlalchemy import Boolean
 from sqlalchemy import Column
 from sqlalchemy import Float
 from sqlalchemy import ForeignKey
+from sqlalchemy import Index
 from sqlalchemy import Integer
 from sqlalchemy import String
 from sqlalchemy import text
@@ -194,6 +195,30 @@ class ScriptStore(SQLModel, table=True):
     value_json: str  # JSON representation of the current `Value`.
 
     script: Script = Relationship(back_populates="stores")
+
+
+@final
+class UserStoreValue(SQLModel, table=True):
+    """One user's value of a per-user store (`store points: per User Int = 0;`) of a new-language script (#491, spec
+    §5.6). The store's type and initial value are in its `ScriptStore` row. Kept until deleted (privacy page, store
+    inspector, `store.reset`). The user's login and display name are those of the last write (for `store.top`)."""
+
+    __table_args__ = (Index("ix_userstorevalue_platform_user_id", "platform", "user_id"),)
+
+    script_name: str = Field(
+        sa_column=Column(
+            "script_name",
+            String,
+            ForeignKey("script.name", ondelete="CASCADE"),
+            primary_key=True,
+        )
+    )
+    store_name: str = Field(primary_key=True)
+    platform: str = Field(primary_key=True)  # "twitch" or "discord".
+    user_id: str = Field(primary_key=True)
+    login: str
+    display_name: str
+    value_json: str  # The value as JSON, for the store's type (`chatbot2k.scripting.stores`).
 
 
 @final

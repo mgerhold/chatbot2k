@@ -34,6 +34,7 @@ from chatbot2k.script_runs.effects import UnavailableEffects
 from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_runs.stores import StoreKey
 from chatbot2k.scripting.runtime.chat_waits import ChatWaits
+from chatbot2k.scripting.stores import LiveStores
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import AssignmentTypeError
@@ -107,6 +108,7 @@ class _MockAppState(AppState):
         self._review_board: Final = ReviewBoard()
         self._lanes: Final = LaneManager()
         self._chat_waits: Final = ChatWaits()
+        self._live_stores: Optional[LiveStores] = None
         self._stage: Final = StageHub()
         self._overlay_event_queues: Final[dict[UUID, asyncio.Queue[OverlayEvent]]] = {}
 
@@ -138,6 +140,13 @@ class _MockAppState(AppState):
     @override
     def chat_waits(self) -> ChatWaits:
         return self._chat_waits
+
+    @property
+    @override
+    def live_stores(self) -> LiveStores:
+        if self._live_stores is None:
+            self._live_stores = LiveStores(self.database)
+        return self._live_stores
 
     @property
     @override

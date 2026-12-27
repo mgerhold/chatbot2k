@@ -29,12 +29,14 @@ from chatbot2k.event_log import EVENT_RETENTION_DAYS
 from chatbot2k.personal_data import KEPT_AFTER_DELETION
 from chatbot2k.personal_data import BroadcasterEntry
 from chatbot2k.personal_data import PersonalData
+from chatbot2k.personal_data import account_id
 from chatbot2k.personal_data import collect_personal_data
 from chatbot2k.personal_data import delete_broadcaster_entry
 from chatbot2k.personal_data import delete_email
 from chatbot2k.personal_data import delete_pending_clip
 from chatbot2k.personal_data import delete_personal_data
 from chatbot2k.personal_data import delete_quote_of_user
+from chatbot2k.personal_data import delete_store_value_of_user
 from chatbot2k.personal_data import export_personal_data
 from chatbot2k.personal_data import remove_clip_credit
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
@@ -73,6 +75,7 @@ class PrivacyMessage(StrEnum):
     CLIP_DELETED = "clip_deleted"
     CREDIT_REMOVED = "credit_removed"
     QUOTE_DELETED = "quote_deleted"
+    STORE_VALUE_DELETED = "store_value_deleted"
     ENTRY_DELETED = "entry_deleted"
     ALREADY_GONE = "already_gone"
     NOT_CONFIRMED = "not_confirmed"
@@ -108,6 +111,8 @@ def _notice(message: PrivacyMessage) -> ProfileNotice:
             )
         case PrivacyMessage.QUOTE_DELETED:
             return ProfileNotice(tone="success", title="Quote deleted", text="Its number isn't used again.")
+        case PrivacyMessage.STORE_VALUE_DELETED:
+            return ProfileNotice(tone="success", title="Script value deleted")
         case PrivacyMessage.ENTRY_DELETED:
             return ProfileNotice(
                 tone="success",
@@ -292,6 +297,25 @@ async def privacy_delete_quote(
     return _back(request, PrivacyMessage.QUOTE_DELETED if deleted else PrivacyMessage.ALREADY_GONE)
 
 
+@router.post("/store-values/delete", name="privacy_delete_store_value")
+async def privacy_delete_store_value(  # noqa: PLR0913
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
+    script: Annotated[str, Query()],
+    store: Annotated[str, Query()],
+    platform: Annotated[str, Query()],
+) -> Response:
+    """Delete a value a script keeps for the viewer (a per-user store's entry of their Twitch or Discord account)."""
+    user_id: Final = account_id(viewer, platform)
+    if user_id is None or not delete_store_value_of_user(
+        app_state.database, viewer, script=script, store=store, platform=platform
+    ):
+        return _back(request, PrivacyMessage.ALREADY_GONE)
+    app_state.live_stores.forget_user_value(script, store, platform, user_id)
+    return _back(request, PrivacyMessage.STORE_VALUE_DELETED)
+
+
 @router.post("/credited-clips/remove-name", name="privacy_remove_clip_credit")
 async def privacy_remove_clip_credit(
     request: Request,
@@ -334,6 +358,11 @@ async def privacy_delete_everything(
     if confirm_login.strip().lower() != viewer.login_name.lower():
         return _back(request, PrivacyMessage.NOT_CONFIRMED)
     deleted_entries: Final = delete_personal_data(app_state.database, viewer)
+    # Also the values scripts keep for the viewer in memory.
+    if viewer.twitch is not None:
+        app_state.live_stores.forget_user("twitch", viewer.twitch.id)
+    if viewer.discord is not None:
+        app_state.live_stores.forget_user("discord", viewer.discord.id)
     if viewer.twitch is not None:
         # Also the counts of the current stream, which are in memory.
         app_state.chat_activity.forget_viewer(viewer.twitch.id)
