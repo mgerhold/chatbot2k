@@ -1754,6 +1754,18 @@ class Database:
             s.commit()
             return len(redemptions)
 
+    def get_reward_redemptions_between(self, *, since: datetime, until: datetime) -> list[RewardRedemption]:
+        """The redemptions from `since` to `until` (both included), the oldest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(RewardRedemption)
+                    .where(col(RewardRedemption.redeemed_at) >= since)
+                    .where(col(RewardRedemption.redeemed_at) <= until)
+                    .order_by(col(RewardRedemption.redeemed_at), col(RewardRedemption.id))
+                ).all()
+            )
+
     def get_reward_redemptions_by_status(self, status: str) -> list[RewardRedemption]:
         """The redemptions with the status, the oldest first."""
         with self._session() as s:
@@ -1928,6 +1940,21 @@ class Database:
             if kind is not None:
                 statement = statement.where(TwitchEventRecord.kind == kind)
             return list(s.exec(statement.order_by(desc(TwitchEventRecord.occurred_at)).limit(limit)).all())  # type: ignore[arg-type]
+
+    def get_twitch_events_between(
+        self, *, since: datetime, until: datetime, kinds: Iterable[str]
+    ) -> list[TwitchEventRecord]:
+        """The events of the kinds from `since` to `until` (both included), the oldest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(TwitchEventRecord)
+                    .where(col(TwitchEventRecord.kind).in_(list(kinds)))
+                    .where(col(TwitchEventRecord.occurred_at) >= since)
+                    .where(col(TwitchEventRecord.occurred_at) <= until)
+                    .order_by(col(TwitchEventRecord.occurred_at), col(TwitchEventRecord.message_id))
+                ).all()
+            )
 
     def count_twitch_events(self) -> int:
         with self._session() as s:
