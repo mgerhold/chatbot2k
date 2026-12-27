@@ -2,7 +2,7 @@
 // (Stage concept #345, spike #403). Built to static/js/overlay.bundle.js (a classic script, `npm run build:overlay`)
 // and loaded by templates/overlay.html, which owns the event stream and the audio mixer and calls into this API:
 //
-//   const stage = await window.StageRenderer.start({ host, preview, connectMedia });
+//   const stage = await window.StageRenderer.start({ host, preview, connectMedia, clock, seed });
 //   stage.renderer               // "webgl" | "webgpu" | "canvas", or null if no renderer started (see `stage.error`)
 //   stage.applyLayers(state)     // the `stage_layers` message
 //   stage.showElement(element)   // `element_show` (elements.js)
@@ -10,15 +10,32 @@
 //   stage.setElements(elements)  // `stage_elements` (the persistent elements, after connecting)
 //   stage.showClip(clip)         // a soundboard or entrance video on its layer (#432, elements.js)
 //   stage.previewClip(preview)   // `clip_preview`: a video while it's placed, like a real play (#464, #475)
+//   stage.random                 // the seeded random generator (random.js), the only randomness renderer code uses
+//   stage.clock                  // the manual clock's controls (below), or null on the real clock
 //
 // `connectMedia(video, volume, layerId, kind)` routes the sound of a video through the mixer (overlay.html) and returns
 // a function that disconnects it.
 //
+// The clock (#574, clock.js): by default the renderer runs on the real clock, the ticker's frame time, exactly as the
+// live overlay always has. `clock: "manual"` puts it on a manual clock, which only moves when it's told to; it is only
+// honoured together with `preview: true` (the overlay page passes it only for `?preview=1&clock=manual`), so the live
+// overlay can't end up on it, and a preview plays no sound anyway. Then `stage.clock` has:
+//
+//   clock.now()                  // ms since the renderer started (0 at first)
+//   await clock.seek(t)          // to t ms (backwards, too); resolves once every video shows its frame at t
+//   await clock.step(dt)         // forward by dt ms
+//   clock.play(), clock.pause()  // follow real time from where it is, and stop again
+//   clock.after(ms, callback)    // a callback on the clock (returns a function that cancels it)
+//   await clock.frame()          // the whole 1920×1080 canvas at the current time, as a PNG data URL
+//   clock.seed                   // the random generator's seed (`seed`, default 1)
+//
 // Rendering decisions (#403): PixiJS's default renderer selection (it can fall back to Canvas 2D); only when no
 // renderer starts at all, the overlay reports "rendering unavailable" to the Stage page. The canvas is scaled with
 // `resolution` (it renders at the size it is shown, so text stays crisp), letterboxed to 16:9.
-import { Application, Container } from "pixi.js";
+import { Application, Container, Rectangle } from "pixi.js";
+import { ManualClock, RealClock } from "./clock.js";
 import { Elements } from "./elements.js";
+import { createRandom, freshSeed } from "./random.js";
 import { attachToTicker, Tweener } from "./tween.js";
 
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./stage.js";
@@ -108,7 +125,43 @@ function loadFont(font) {
     return Promise.race([document.fonts.load(font).catch(() => {}), timeout]);
 }
 
-async function start({ host, preview = false, connectMedia = () => null } = {}) {
+/** The manual clock's controls for tests and previews (see the top of this file). */
+function manualControls(app, clock, seed) {
+    return {
+        seed,
+        now: () => clock.now(),
+        seek: async (t) => {
+            clock.seek(t);
+            await clock.settle();
+            return clock.now();
+        },
+        step: async (dt) => {
+            clock.step(dt);
+            await clock.settle();
+            return clock.now();
+        },
+        play: () => clock.play(),
+        pause: () => clock.pause(),
+        after: (ms, callback) => clock.after(ms, callback),
+        frame: () =>
+            app.renderer.extract.base64({
+                target: app.stage,
+                frame: new Rectangle(0, 0, STAGE_WIDTH, STAGE_HEIGHT),
+                resolution: 1,
+                format: "png",
+            }),
+    };
+}
+
+function seedOf(value, manual) {
+    const number = Number(value);
+    if (value != null && value !== "" && Number.isInteger(number)) return number >>> 0;
+    return manual ? 1 : freshSeed();
+}
+
+async function start({ host, preview = false, connectMedia = () => null, clock: clockMode = "real", seed } = {}) {
+    // Only a preview can run on the manual clock: the live overlay always runs on the real one.
+    const manual = preview === true && clockMode === "manual";
     const app = new Application();
     try {
         await app.init({
@@ -129,6 +182,7 @@ async function start({ host, preview = false, connectMedia = () => null } = {}) 
             setElements() {},
             showClip() {},
             previewClip() {},
+            clock: null,
             elements: () => [],
         };
     }
@@ -140,9 +194,19 @@ async function start({ host, preview = false, connectMedia = () => null } = {}) 
 
     registerFonts();
     const layers = new Layers(app.stage);
-    const tweener = new Tweener();
-    attachToTicker(tweener, app.ticker);
-    const elements = new Elements({ layers, tweener, connectMedia, loadFont });
+    let clock;
+    let tweener;
+    if (manual) {
+        clock = new ManualClock(app.ticker);
+        tweener = new Tweener({ now: () => clock.now() });
+        clock.onChange((time) => tweener.update(time));
+    } else {
+        clock = new RealClock(app.ticker);
+        tweener = new Tweener();
+        attachToTicker(tweener, app.ticker);
+    }
+    const random = createRandom(seedOf(seed, manual));
+    const elements = new Elements({ layers, tweener, connectMedia, loadFont, clock });
     return {
         renderer: app.renderer.name,
         error: null,
@@ -150,6 +214,8 @@ async function start({ host, preview = false, connectMedia = () => null } = {}) 
         app,
         layers,
         tweener,
+        random,
+        clock: manual ? manualControls(app, clock, random.seed) : null,
         applyLayers: (state) => layers.apply(state),
         showElement: (element) => elements.show(element),
         hideElement: (id, exit) => elements.hide(id, exit),
