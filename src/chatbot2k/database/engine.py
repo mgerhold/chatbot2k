@@ -1933,6 +1933,21 @@ class Database:
                 statement = statement.where(TwitchEventRecord.kind == kind)
             return list(s.exec(statement.order_by(desc(TwitchEventRecord.occurred_at)).limit(limit)).all())  # type: ignore[arg-type]
 
+    def get_twitch_events_between(
+        self, *, since: datetime, until: datetime, kinds: Iterable[str]
+    ) -> list[TwitchEventRecord]:
+        """The events of the kinds from `since` to `until` (both included), the oldest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(TwitchEventRecord)
+                    .where(col(TwitchEventRecord.kind).in_(list(kinds)))
+                    .where(col(TwitchEventRecord.occurred_at) >= since)
+                    .where(col(TwitchEventRecord.occurred_at) <= until)
+                    .order_by(col(TwitchEventRecord.occurred_at), col(TwitchEventRecord.message_id))
+                ).all()
+            )
+
     def count_twitch_events(self) -> int:
         with self._session() as s:
             return s.exec(select(func.count()).select_from(TwitchEventRecord)).one()

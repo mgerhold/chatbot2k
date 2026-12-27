@@ -22,10 +22,17 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.event_log import EVENT_RETENTION_DAYS
+from chatbot2k.event_log import REDEMPTION_KIND
 from chatbot2k.event_log import EventLog
 from chatbot2k.event_log import describe
+from chatbot2k.event_log import is_replayable
+from chatbot2k.event_log import kind_label
 from chatbot2k.event_log import record_of_event
+from chatbot2k.event_log import record_of_redemption
+from chatbot2k.event_log import redemption_reward
 from chatbot2k.event_scripts import ReplayError
+from chatbot2k.personal_data import collect_personal_data
+from chatbot2k.personal_data import export_personal_data
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_event_log
 from chatbot2k.routes import commands as commands_routes
@@ -47,8 +54,11 @@ from chatbot2k.twitch_events.models import SubscribeEvent
 from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.twitch_events.models import TwitchUser
 from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.changes import ChangeSignal
+from test.fake_redemption_notifications import redemption_notification
 from test.html_helpers import find_all_by_test_id
 
 _NOW: Final = datetime(2026, 12, 21, 18, 0, 0, tzinfo=UTC)
@@ -662,3 +672,89 @@ def test_a_replay_that_cannot_run_shows_why(database: Database) -> None:
     )
     assert without_bot.status_code == 503
     assert "The bot isn" in without_bot.headers["HX-Trigger"]
+
+
+# Channel point redemptions (#363): recorded for every reward, shown without a Replay button.
+
+
+@pytest.mark.asyncio
+async def test_redemptions_are_recorded_once_without_the_viewers_text(
+    database: Database, event_log: EventLog, changes: ChangeSignal
+) -> None:
+    notification: Final = redemption_notification(
+        message_id="redeem-1", at=_NOW, user=_VIEWER, title="Hydrate", user_input="my secret text"
+    )
+    version: Final = changes.version
+
+    assert await event_log.record_redemption(notification)
+    # Twitch delivers it again with the same message ID.
+    assert not await event_log.record_redemption(notification)
+
+    assert changes.version == version + 1
+    [record] = database.get_recent_twitch_events(limit=10)
+    assert record.kind == REDEMPTION_KIND
+    assert record.message_id == "redeem-1"
+    assert record.occurred_at.replace(tzinfo=UTC) == _NOW
+    assert (record.user_id, record.user_login, record.user_display_name) == ("1234", "cool_viewer", "Cool_Viewer")
+    assert record.user_message is None
+    assert "my secret text" not in record.raw_payload
+    assert json.loads(record.raw_payload)["reward"] == {"id": "reward-hydrate", "title": "Hydrate", "cost": 100}
+    assert redemption_reward(record) == ("reward-hydrate", "Hydrate")
+    assert describe(record) == "Cool_Viewer redeemed “Hydrate”"
+    assert kind_label(REDEMPTION_KIND) == "Redemptions"
+    assert not is_replayable(REDEMPTION_KIND)
+    [statistic] = database.get_twitch_event_daily_statistics()
+    assert (statistic.kind, statistic.count) == (REDEMPTION_KIND, 1)
+
+
+def test_a_redemption_without_a_reward_is_described_anyway() -> None:
+    record: Final = record_of_redemption(
+        message_id="redeem-1", occurred_at=_NOW, payload={"user_id": "1234", "user_name": "Cool_Viewer"}
+    )
+
+    assert redemption_reward(record) is None
+    assert describe(record) == "Cool_Viewer redeemed a reward"
+
+
+@pytest.mark.asyncio
+async def test_redemptions_are_deleted_like_the_other_events(database: Database, event_log: EventLog) -> None:
+    await event_log.record_redemption(
+        redemption_notification(
+            message_id="old", at=_NOW - timedelta(days=EVENT_RETENTION_DAYS, minutes=1), user=_VIEWER
+        )
+    )
+    await event_log.record_redemption(redemption_notification(message_id="recent", at=_NOW, user=_VIEWER))
+    await event_log.record_redemption(redemption_notification(message_id="other", at=_NOW, user=_RAIDER))
+
+    assert event_log.purge() == 1
+    viewer: Final = Viewer(
+        logged_in_with=LoginPlatform.TWITCH,
+        twitch=UserInfo(id=_VIEWER.user_id, login=_VIEWER.login, display_name=_VIEWER.display_name),
+        discord=None,
+    )
+    [listed] = collect_personal_data(database, viewer).twitch_events
+    assert listed.kind == REDEMPTION_KIND
+    assert "Hydrate" in export_personal_data(database, viewer)
+
+    assert database.delete_twitch_events_by_user(user_id=_VIEWER.user_id) == 1
+    assert [record.message_id for record in database.get_recent_twitch_events(limit=10)] == ["other"]
+
+
+@pytest.mark.asyncio
+async def test_the_page_lists_redemptions_without_a_replay_button(database: Database, event_log: EventLog) -> None:
+    _record(database, _follow("follow-1", at=_NOW - timedelta(minutes=1)))
+    await event_log.record_redemption(redemption_notification(message_id="redeem-1", at=_NOW, user=_VIEWER))
+    client: Final = _client(database)
+
+    page: Final = client.get("/admin/event-log")
+    events: Final = find_all_by_test_id(page.text, "event")
+    assert [event["data-kind"] for event in events] == [REDEMPTION_KIND, "follow"]
+    assert "Cool_Viewer redeemed “Hydrate”" in page.text
+    assert '<option value="redemption"' in page.text
+    assert len(find_all_by_test_id(page.text, "replay-event")) == 1
+
+    filtered: Final = client.get("/admin/event-log/events", params={"kind": REDEMPTION_KIND})
+    assert [event["data-kind"] for event in find_all_by_test_id(filtered.text, "event")] == [REDEMPTION_KIND]
+
+    dialog: Final = client.get("/admin/event-log/replay", params={"message_id": "redeem-1"})
+    assert dialog.status_code == 409

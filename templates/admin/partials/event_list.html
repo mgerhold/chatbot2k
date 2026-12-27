@@ -42,11 +42,13 @@
             <span data-testid="event-outcome" data-outcome="{{ event.outcome }}">{{ pill(label, tone=tone) }}</span>
             {%- endif %}
             <time class="ml-auto text-small text-fg-secondary" datetime="{{ event.occurred_at_iso }}">{{ event.occurred_at }}</time>
+            {%- if event.is_replayable %}
             {{ button("Replay", variant="ghost", icon="play",
                       attrs={"hx-get": request.app.url_path_for("admin_event_log_replay_dialog") ~ "?message_id=" ~ (event.message_id | urlencode),
                              "hx-target": "#replay-dialog-panel", "hx-swap": "innerHTML", "data-dialog-open": "replay-dialog",
                              "aria-haspopup": "dialog", "aria-label": "Replay: " ~ event.description,
                              "data-testid": "replay-event"}) }}
+            {%- endif %}
         </div>
         {%- if event.message %}
         <p class="break-words text-fg-secondary">“{{ event.message }}”</p>
@@ -69,6 +71,6 @@
 {%- elif kind_filter %}
 {{ empty_state("No events of this kind", "Choose “All events” to see the other kinds.", icon_name="inbox") }}
 {%- else %}
-{{ empty_state("No events yet", "Follows, subs, cheers, raids, hype trains and when the stream goes live show up here.", icon_name="inbox") }}
+{{ empty_state("No events yet", "Follows, subs, cheers, raids, hype trains, channel point redemptions and when the stream goes live show up here.", icon_name="inbox") }}
 {%- endif %}
 </div>

@@ -508,7 +508,7 @@ class TwitchEventCard(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     message_id: str
-    # A `TwitchEventKind` value, and how the filter calls it.
+    # A `TwitchEventKind` value (or "redemption"), and how the filter calls it.
     kind: str
     kind_label: str
     # What happened, e.g. "alice cheered 100 bits".
@@ -522,6 +522,8 @@ class TwitchEventCard(BaseModel):
     runs: list[EventScriptRunCard] = []
     # The replays by the broadcaster (#343, #418), after the runs when the event came in, the oldest first.
     replays: list[EventReplayCard] = []
+    # Whether it can be replayed (not redemptions, which no event script reacts to).
+    is_replayable: bool = True
 
 
 @final
