@@ -123,6 +123,7 @@ class DiagnosticCode(StrEnum):
     TRIGGER_NOT_ALLOWED = "check.trigger-not-allowed"
     OBS_NOT_ALLOWED = "check.obs-not-allowed"
     INVALID_REGEX = "check.invalid-regex"
+    CHAT_PATTERN_TOO_LONG = "check.chat-pattern-too-long"
 
     # Compiler (when saving).
     INITIALIZER_FAILED = "compile.initializer-failed"

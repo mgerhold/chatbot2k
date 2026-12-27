@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from chatbot2k.models.overlay_event import OverlayEvent
     from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
     from chatbot2k.moderation.reviews import ReviewBoard
+    from chatbot2k.scripting.runtime.chat_waits import ChatWaits
     from chatbot2k.tts.audio_store import TtsAudioStore
     from chatbot2k.tts.player import TtsPlayer
     from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
@@ -164,6 +165,11 @@ class AppState(ABC):
     @abstractmethod
     def lanes(self) -> LaneManager:
         """The lanes of the scripts (#342): what runs and what waits in them."""
+
+    @property
+    @abstractmethod
+    def chat_waits(self) -> ChatWaits:
+        """The runs of new-language scripts that wait for chat messages (`chat.wait`, `chat.collect`)."""
 
     @property
     @abstractmethod

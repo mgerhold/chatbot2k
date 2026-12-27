@@ -1,0 +1,207 @@
+"""`BotHost`: the host of a run of a new-language script in the bot (see `chatbot2k.scripting.builtins.host`).
+
+It brings the run's shared effects (`LiveEffects`, `PreviewEffects` or the recording ones of on-stream tests) together
+with the bot's lookups (moderation terms, Discord channels, templates, layers, assets, soundboard clips, lanes, the
+live stream, Twitch users) and the facts of the run tree (origin, caller, the trigger's platform). The run entry points
+(PR 14 and later) create one per run tree.
+
+A preview test run (`Origin.TEST_PREVIEW`, §7.7) doesn't wait: `time.wait` returns at once and `chat.wait`/
+`chat.collect` find nothing; both are noted in `notes` for the timeline.
+"""
+
+import asyncio
+import logging
+import time
+from collections.abc import Awaitable
+from collections.abc import Callable
+from random import Random
+from typing import Final
+from typing import Optional
+from typing import final
+
+from chatbot2k.app_state import AppState
+from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
+from chatbot2k.live_badge import live_since
+from chatbot2k.moderation.checks import CheckResult
+from chatbot2k.moderation.checks import Verdict
+from chatbot2k.moderation.text_moderation import check_texts
+from chatbot2k.script_runs.effects import DiscordMessage
+from chatbot2k.script_runs.effects import Effects
+from chatbot2k.scripting.builtins.host import Origin
+from chatbot2k.scripting.builtins.host import Platform
+from chatbot2k.scripting.builtins.users import user_value
+from chatbot2k.scripting.runtime.chat_waits import Matcher
+from chatbot2k.scripting.runtime.errors import ScriptFailure
+from chatbot2k.scripting.runtime.values import RecordValue
+from chatbot2k.scripting.runtime.values import UserValue
+from chatbot2k.scripting.runtime.values import duration_text
+from chatbot2k.stage.animations import Animation
+from chatbot2k.stage.assets import Asset
+from chatbot2k.stage.assets import asset_resolver
+from chatbot2k.stage.elements import ElementError
+from chatbot2k.stage.elements import resolve_layer
+from chatbot2k.stage.script_effects import ElementRequest
+from chatbot2k.stage.script_effects import element_request
+from chatbot2k.stage.templates import find_template
+from chatbot2k.tts.types import TtsLanguage
+from chatbot2k.utils.twitch import get_twitch_user_by_login
+
+logger: Final = logging.getLogger(__name__)
+
+# How long `users.twitch` waits for Twitch.
+TWITCH_LOOKUP_TIMEOUT_SECONDS: Final = 10.0
+
+type KnownUsers = Callable[[str, Platform], Optional[UserValue]]
+type TwitchLookup = Callable[[str], Awaitable[Optional[UserValue]]]
+
+
+@final
+class BotHost:
+    def __init__(  # noqa: PLR0913
+        self,
+        app_state: AppState,
+        effects: Effects,
+        *,
+        origin: Origin,
+        platform: Platform = Platform.TWITCH,
+        caller: Optional[UserValue] = None,
+        may_control_obs: bool = False,
+        # The users the bot knows, for `users.known` (the lookup of command arguments, PR 14). `None`: nobody.
+        known_users: Optional[KnownUsers] = None,
+        # `users.twitch`; `None`: Twitch's API (cached).
+        twitch_lookup: Optional[TwitchLookup] = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._app_state: Final = app_state
+        self._effects: Final = effects
+        self._origin: Final = origin
+        self._platform: Final = platform
+        self._caller: Final = caller
+        self._may_control_obs: Final = may_control_obs
+        self._known_users: Final = known_users
+        self._twitch_lookup: Final = twitch_lookup or self._ask_twitch
+        self._sleep: Final = sleep
+        self._random: Final = Random()  # noqa: S311 (not for security)
+        self._approved: Final[list[str]] = []  # Texts a moderator allowed (`text.review`).
+        self.logged: Final[list[str]] = []  # The run's `log` lines.
+        self.notes: Final[list[str]] = []  # Waits a preview run skipped, for the timeline.
+
+    @property
+    def preview(self) -> bool:
+        return self._origin is Origin.TEST_PREVIEW
+
+    # --- PR 12 ---
+
+    @property
+    def random(self) -> Random:
+        return self._random
+
+    def now_ms(self) -> int:
+        return int(time.time() * 1000)
+
+    def log(self, text: str) -> None:
+        self.logged.append(text)
+
+    def check_text(self, text: str) -> Verdict:
+        return self.moderate(text).verdict
+
+    def detect_language(self, text: str) -> TtsLanguage:
+        return self._app_state.tts_player.detect_language(text)
+
+    def name_exists(self, kind: str, name: str) -> bool:
+        match kind:
+            case "Asset":
+                return self.find_asset(name) is not None
+            case "Clip":
+                return self.find_clip(name) is not None
+            case "Template":
+                return find_template(name) is not None
+            case "Layer":
+                try:
+                    resolve_layer(self._app_state, name)
+                except ElementError:
+                    return False
+                return True
+            case _:
+                raise ValueError(f"`{kind}` isn't a name type")
+
+    async def wait(self, ms: int) -> None:
+        if self.preview:
+            self.notes.append(f"`time.wait` for {duration_text(ms)}: not waited in this test.")
+            return
+        await self._sleep(ms / 1000)
+
+    # --- PR 13 ---
+
+    @property
+    def effects(self) -> Effects:
+        return self._effects
+
+    @property
+    def origin(self) -> Origin:
+        return self._origin
+
+    @property
+    def caller(self) -> Optional[UserValue]:
+        return self._caller
+
+    @property
+    def platform(self) -> Platform:
+        return self._platform
+
+    @property
+    def may_control_obs(self) -> bool:
+        return self._may_control_obs
+
+    def moderate(self, text: str) -> CheckResult:
+        return check_texts(self._app_state.database, [text], approved=self._approved)
+
+    def approve_text(self, text: str) -> None:
+        self._approved.append(text)
+
+    def discord_message(self, channel: str, text: str) -> DiscordMessage:
+        return DiscordMessage.for_channel(self._app_state.database, channel, text)
+
+    def element_request(
+        self, template: str, text: str, enter: Optional[Animation], layer: Optional[str]
+    ) -> tuple[ElementRequest, list[str]]:
+        return element_request(self._app_state, template, text, enter, layer)
+
+    def find_asset(self, name: str) -> Optional[Asset]:
+        return asset_resolver(self._app_state.database).find(name)
+
+    def find_clip(self, name: str) -> Optional[tuple[str, float]]:
+        wanted: Final = name.strip().lower()
+        for command in self._app_state.database.get_soundboard_commands():
+            if command.name.lower() == wanted:
+                return f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{command.filename}", command.volume
+        return None
+
+    def lane_busy(self, name: str) -> bool:
+        return self._app_state.lanes.is_busy(name)
+
+    def stream_live(self) -> bool:
+        return live_since(self._app_state.database) is not None
+
+    async def twitch_user(self, login: str) -> Optional[UserValue]:
+        return await self._twitch_lookup(login)
+
+    async def _ask_twitch(self, login: str) -> Optional[UserValue]:
+        try:
+            async with asyncio.timeout(TWITCH_LOOKUP_TIMEOUT_SECONDS):
+                found: Final = await get_twitch_user_by_login(login.lower(), self._app_state)
+        except Exception:
+            logger.exception("Could not look up a Twitch user for a script.")
+            raise ScriptFailure("Twitch couldn't be asked about the user; try again later.") from None
+        return None if found is None else user_value(Platform.TWITCH, found.id, found.login, found.display_name)
+
+    def known_user(self, name: str, platform: Platform) -> Optional[UserValue]:
+        return None if self._known_users is None else self._known_users(name, platform)
+
+    async def wait_for_chat(
+        self, matches: Matcher, timeout_ms: int, *, collect: bool, description: str
+    ) -> list[RecordValue]:
+        if self.preview:
+            self.notes.append(f"{description}: not waited in this test; no message arrives.")
+            return []
+        return await self._app_state.chat_waits.wait(matches, timeout_ms, collect=collect)

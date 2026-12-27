@@ -31,13 +31,20 @@ from chatbot2k.mixer import SoundKind
 from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.stage.animations import Animation
+from chatbot2k.stage.animations import AnimationPhase
+from chatbot2k.stage.animations import parse_animation
 from chatbot2k.stage.assets import Asset
+from chatbot2k.stage.assets import AssetKind
+from chatbot2k.stage.assets import asset_resolver
 from chatbot2k.stage.elements import find_element
 from chatbot2k.stage.elements import hide_element
 from chatbot2k.stage.elements import persist_element
+from chatbot2k.stage.elements import resolve_layer
 from chatbot2k.stage.elements import show_element
 from chatbot2k.stage.templates import Node
 from chatbot2k.stage.templates import StageTemplate
+from chatbot2k.stage.templates import fill_template
+from chatbot2k.stage.templates import require_template
 
 if TYPE_CHECKING:
     from chatbot2k.app_state import AppState
@@ -59,6 +66,35 @@ class ElementRequest:
     layer_id: Optional[int]
     # As the script named it (`None`: the default layer), for test runs.
     layer_name: Optional[str] = None
+
+
+def element_request(
+    app_state: "AppState", template_name: str, text: str, enter: Optional[Animation], layer_name: Optional[str]
+) -> tuple[ElementRequest, list[str]]:
+    """The element a script asks for (`enter`, `layer_name`: `None` for the template's animation and the default
+    layer), with the warnings about its template (e.g. a missing asset). Raises `TemplateError` for an unknown template
+    and `ElementError` for an unknown layer."""
+    template: Final = require_template(template_name)
+    filled: Final = fill_template(template, text, asset_resolver(app_state.database))
+    request: Final = ElementRequest(
+        template=template,
+        root=filled.root,
+        text=text,
+        enter=enter or parse_animation(template.enter, AnimationPhase.ENTER),
+        exit=parse_animation(template.exit, AnimationPhase.EXIT),
+        layer_id=resolve_layer(app_state, layer_name),
+        layer_name=layer_name,
+    )
+    return request, list(filled.warnings)
+
+
+def sound_asset_problem(name: str, asset: Optional[Asset]) -> Optional[str]:
+    """Why the asset a script names can't play as a sound (`None`: it can)."""
+    if asset is None:
+        return f"the asset '{name}' doesn't exist, so no sound plays."
+    if asset.kind != AssetKind.SOUND:
+        return f"the asset '{name}' is a {asset.kind.value}, not a sound, so no sound plays."
+    return None
 
 
 class StageEffects(ABC):
@@ -87,6 +123,11 @@ class StageEffects(ABC):
     @abstractmethod
     async def play_sound(self, asset: Asset) -> None:
         """Plays a sound on the overlay (in the mixer channel of the overlay's sounds). Returns at once."""
+
+    async def play_clip(self, name: str, url: str, volume: float) -> None:
+        """Plays a soundboard clip on the overlay (on the soundboard's layer, also while the soundboard is off).
+        Returns at once."""
+        raise ExecutionError(_UNAVAILABLE)
 
     @abstractmethod
     async def warn(self, message: str) -> None:
@@ -189,6 +230,10 @@ class LiveStageEffects(StageEffects):
         await self._app_state.publish_overlay_event(
             SoundboardEvent(clip_url=asset.url, volume=1.0, sound_kind=SoundKind.OVERLAY)
         )
+
+    @override
+    async def play_clip(self, name: str, url: str, volume: float) -> None:
+        await self._app_state.play_clip_on_overlay(url, volume)
 
     @override
     async def warn(self, message: str) -> None:
@@ -328,6 +373,10 @@ class PreviewStageEffects(StageEffects):
         self._record(SoundEffect(asset=asset.name, url=asset.url))
 
     @override
+    async def play_clip(self, name: str, url: str, volume: float) -> None:
+        self._record(SoundEffect(asset=name, url=url))
+
+    @override
     async def warn(self, message: str) -> None:
         self._warnings.append(message)
         self._record(StageWarningEffect(message=message))
@@ -394,6 +443,11 @@ class RecordingStageEffects(StageEffects):
     async def play_sound(self, asset: Asset) -> None:
         await self._stage.play_sound(asset)
         self._record(SoundEffect(asset=asset.name, url=asset.url))
+
+    @override
+    async def play_clip(self, name: str, url: str, volume: float) -> None:
+        await self._stage.play_clip(name, url, volume)
+        self._record(SoundEffect(asset=name, url=url))
 
     @override
     async def warn(self, message: str) -> None:

@@ -1,16 +1,27 @@
-"""A fake host for running compiled scripts in tests: the real pure built-ins (PR 12) with a fake clock, seeded random
-numbers and recorded output, stub effects (until PR 13), stores in a dict, and helpers that parse, check, compile and
-run a source."""
+"""A fake host for running compiled scripts in tests: the real built-ins with a fake clock, seeded random numbers,
+recorded output, the shared preview effects (`PreviewEffects`, PR 0) for the effects of PR 13, fake lookups and chat
+messages, stores in a dict, and helpers that parse, check, compile and run a source."""
 
 import asyncio
+from collections.abc import Callable
 from collections.abc import Sequence
 from random import Random
 from typing import Any
 from typing import Final
 from typing import Optional
+from typing import override
 
+from chatbot2k.moderation.checks import CheckResult
 from chatbot2k.moderation.checks import Verdict
-from chatbot2k.scripting.builtins import pure_natives
+from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.script_runs.effects import DiscordMessage
+from chatbot2k.script_runs.effects import DiscordSendOutcome
+from chatbot2k.script_runs.effects import Effects
+from chatbot2k.script_runs.effects import TtsSayOutcome
+from chatbot2k.script_runs.preview_effects import PreviewEffects
+from chatbot2k.scripting.builtins import natives
+from chatbot2k.scripting.builtins.host import Origin
+from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.script import check_script
@@ -22,7 +33,19 @@ from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Native
 from chatbot2k.scripting.runtime.run import Natives
 from chatbot2k.scripting.runtime.run import Run
+from chatbot2k.scripting.runtime.values import RecordValue
 from chatbot2k.scripting.runtime.values import Timestamp
+from chatbot2k.scripting.runtime.values import UserValue
+from chatbot2k.stage.animations import Animation
+from chatbot2k.stage.animations import AnimationPhase
+from chatbot2k.stage.animations import parse_animation
+from chatbot2k.stage.assets import Asset
+from chatbot2k.stage.assets import StaticAssets
+from chatbot2k.stage.elements import ElementError
+from chatbot2k.stage.script_effects import ElementRequest
+from chatbot2k.stage.script_effects import StageEffects
+from chatbot2k.stage.templates import fill_template
+from chatbot2k.stage.templates import require_template
 from chatbot2k.tts.types import TtsLanguage
 
 NOW: Final = Timestamp(1_766_671_387_000)  # 2025-12-25 14:03:07 UTC
@@ -46,10 +69,59 @@ class FakeStores:
             self.per_user[(name, user)] = value
 
 
+class FakeEffects(Effects):
+    """The preview effects (they record everything), which also write the chat messages to the host's output."""
+
+    def __init__(self, preview: PreviewEffects, output: list[str]) -> None:
+        self.preview: Final = preview
+        self._output: Final = output
+
+    @property
+    @override
+    def stage(self) -> StageEffects:
+        return self.preview.stage
+
+    @override
+    async def send_chat_message(self, text: str) -> None:
+        await self.preview.send_chat_message(text)
+        self._output.append(text)
+
+    @override
+    async def send_chat_reply(self, text: str) -> None:
+        await self.preview.send_chat_reply(text)
+        self._output.append(text)
+
+    @override
+    async def send_discord_message(self, message: DiscordMessage) -> DiscordSendOutcome:
+        return await self.preview.send_discord_message(message)
+
+    @override
+    async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
+        return await self.preview.say(text, language)
+
+    @override
+    async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
+        await self.preview.skip_say(text, language, outcome, reason)
+
+    @override
+    async def request_review(self, text: str) -> ReviewDecision:
+        return await self.preview.request_review(text)
+
+
 class FakeHost:
     """The host of test runs (see `chatbot2k.scripting.builtins.host`): records what the built-ins did."""
 
-    def __init__(self, *, seed: int = 0) -> None:
+    def __init__(  # noqa: PLR0913
+        self,
+        *,
+        seed: int = 0,
+        origin: Origin = Origin.LIVE,
+        caller: Optional[UserValue] = None,
+        platform: Platform = Platform.TWITCH,
+        tts_outcome: TtsSayOutcome = TtsSayOutcome.PLAYED,
+        review_decision: ReviewDecision = ReviewDecision.ALLOWED,
+        is_overlay_connected: bool = True,
+    ) -> None:
         self.output: Final[list[str]] = []  # `log`, `chat.send` and `chat.reply`, in order.
         self.waited: Final[list[int]] = []  # The milliseconds of each `time.wait`.
         self.now = NOW.ms
@@ -57,6 +129,27 @@ class FakeHost:
         self.verdicts: Final[dict[str, Verdict]] = {}  # `text.check`: allowed unless listed.
         self.languages: Final[dict[str, TtsLanguage]] = {}  # `text.language`: English unless listed.
         self.names: Final[dict[str, set[str]]] = {}  # The managed names by name type (`"Asset"`, …).
+        # PR 13.
+        self.preview: Final = PreviewEffects(
+            tts_outcome=tts_outcome, review_decision=review_decision, is_overlay_connected=is_overlay_connected
+        )
+        self.effects: Final = FakeEffects(self.preview, self.output)
+        self.origin = origin
+        self.caller = caller
+        self.platform = platform
+        self.may_control_obs = False
+        self.approved: Final[list[str]] = []
+        self.discord_channels: Final[dict[str, tuple[int, bool]]] = {}  # By name: channel ID, pings allowed.
+        self.assets: Final[dict[str, Asset]] = {}
+        self.clips: Final[dict[str, tuple[str, float]]] = {}
+        self.layers: Final[dict[str, int]] = {}
+        self.busy_lanes: Final[set[str]] = set()
+        self.live = False
+        self.twitch_users: Final[dict[str, UserValue]] = {}  # By login.
+        self.known_users: Final[dict[tuple[str, Platform], UserValue]] = {}  # By name and platform.
+        # The chat messages that arrive while a run waits for chat, in order (`ChatMessage` records).
+        self.chat_messages: Final[list[RecordValue]] = []
+        self.chat_waits: Final[list[tuple[int, bool, str]]] = []  # Timeout, whether collecting, description.
 
     def now_ms(self) -> int:
         return self.now
@@ -65,7 +158,7 @@ class FakeHost:
         self.output.append(text)
 
     def check_text(self, text: str) -> Verdict:
-        return self.verdicts.get(text, Verdict.ALLOWED)
+        return Verdict.ALLOWED if text in self.approved else self.verdicts.get(text, Verdict.ALLOWED)
 
     def detect_language(self, text: str) -> TtsLanguage:
         return self.languages.get(text, TtsLanguage.ENGLISH)
@@ -77,13 +170,79 @@ class FakeHost:
         self.waited.append(ms)
         await asyncio.sleep(0)
 
+    def moderate(self, text: str) -> CheckResult:
+        return CheckResult(verdict=self.check_text(text), hits=())
+
+    def approve_text(self, text: str) -> None:
+        self.approved.append(text)
+
+    def discord_message(self, channel: str, text: str) -> DiscordMessage:
+        name: Final = channel.strip().lower()
+        configured: Final = self.discord_channels.get(name)
+        if configured is None:
+            return DiscordMessage.of(name, None, text)
+        return DiscordMessage.of(name, configured[0], text, allow_pings=configured[1])
+
+    def element_request(
+        self, template: str, text: str, enter: Optional[Animation], layer: Optional[str]
+    ) -> tuple[ElementRequest, list[str]]:
+        found: Final = require_template(template)
+        layers: Final = {name.casefold(): id_ for name, id_ in self.layers.items()}
+        if layer is not None and layer.casefold() not in layers:
+            raise ElementError(f"There is no layer '{layer}'.")
+        filled: Final = fill_template(found, text, StaticAssets(tuple(self.assets.values())))
+        request: Final = ElementRequest(
+            template=found,
+            root=filled.root,
+            text=text,
+            enter=enter or parse_animation(found.enter, AnimationPhase.ENTER),
+            exit=parse_animation(found.exit, AnimationPhase.EXIT),
+            layer_id=None if layer is None else layers[layer.casefold()],
+            layer_name=layer,
+        )
+        return request, list(filled.warnings)
+
+    def find_asset(self, name: str) -> Optional[Asset]:
+        return self.assets.get(name)
+
+    def find_clip(self, name: str) -> Optional[tuple[str, float]]:
+        return self.clips.get(name)
+
+    def lane_busy(self, name: str) -> bool:
+        return name in self.busy_lanes
+
+    def stream_live(self) -> bool:
+        return self.live
+
+    async def twitch_user(self, login: str) -> Optional[UserValue]:
+        await asyncio.sleep(0)
+        return self.twitch_users.get(login.lower())
+
+    def known_user(self, name: str, platform: Platform) -> Optional[UserValue]:
+        return self.known_users.get((name, platform))
+
+    async def wait_for_chat(
+        self, matches: Callable[[RecordValue], bool], timeout_ms: int, *, collect: bool, description: str
+    ) -> list[RecordValue]:
+        """The messages of `chat_messages` arrive at once; then the timeout is over (like `ChatWaits`, which has its
+        own tests)."""
+        self.chat_waits.append((timeout_ms, collect, description))
+        if self.origin is Origin.TEST_PREVIEW:
+            return []
+        found: Final[list[RecordValue]] = []
+        for message in self.chat_messages:
+            if collect and any(earlier[0] == message[0] for earlier in found):
+                continue
+            if matches(message):
+                found.append(message)
+                if not collect:
+                    break
+        await asyncio.sleep(0)
+        return found
+
     def natives(self, extra: Optional[dict[str, Native]] = None) -> Natives:
-        """The real built-ins of PR 12, plus stubs of `chat.send` and `chat.reply` (until PR 13)."""
-
-        def say(_run: Run, text: str) -> None:
-            self.output.append(text)
-
-        return pure_natives({"chat.send": say, "chat.reply": say, **(extra or {})})
+        """The real built-ins, plus `extra` stand-ins."""
+        return natives(extra)
 
     def run(self, **kwargs: Any) -> Run:  # noqa: ANN401
         """A `Run` with this host."""

@@ -41,6 +41,8 @@ class LiveEffects(Effects):
         # Posts a text to a Discord channel (by ID; whether mentions may ping) and returns whether it worked (see
         # `chatbot2k.discord_messages.discord_sender`). `None`: posting to Discord always fails.
         send_discord_message: Optional[Callable[[int, str, bool], Awaitable[bool]]] = None,
+        # Answers the message that started the run (`chat.reply` of the new language). `None`: like a chat message.
+        send_chat_reply: Optional[Callable[[str], Awaitable[None]]] = None,
     ) -> None:
         self._send_chat_message: Final = send_chat_message
         self._tts_player: Final = tts_player
@@ -48,6 +50,7 @@ class LiveEffects(Effects):
         self._tts_info: Final = tts_info
         self._stage: Final = stage
         self._send_discord_message: Final = send_discord_message
+        self._send_chat_reply: Final = send_chat_reply
         # Chat and Discord messages share the limit.
         self._messages_sent = 0
 
@@ -61,6 +64,15 @@ class LiveEffects(Effects):
         check_chat_message_limit(self._messages_sent)
         self._messages_sent += 1
         await self._send_chat_message(text)
+
+    @override
+    async def send_chat_reply(self, text: str) -> None:
+        if self._send_chat_reply is None:
+            await self.send_chat_message(text)
+            return
+        check_chat_message_limit(self._messages_sent)
+        self._messages_sent += 1
+        await self._send_chat_reply(text)
 
     @override
     async def send_discord_message(self, message: DiscordMessage) -> DiscordSendOutcome:

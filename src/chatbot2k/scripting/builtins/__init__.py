@@ -1,14 +1,25 @@
 """The implementations of the built-ins (spec §6), per namespace. `pure_natives()` gives those of PR 12: the methods of
-built-in types, `parse`, `log`, `time.*`, `random.*` and `text.check/clean/language`; the effects come with PR 13."""
+built-in types, `parse`, `log`, `time.*`, `random.*` and `text.check/clean/language`. `natives()` adds the effects of
+PR 13 (`chat`, `discord`, `tts`, `text.review`, `overlay`, `sound`, `lane`, `stream`, `run`, `users`, and the `obs` and
+`raid` placeholders). `store.*`, `signal.*` and `scripts.*` come with PR 15 and PR 18."""
 
 from typing import Final
 from typing import Optional
 
+from chatbot2k.scripting.builtins import chat
+from chatbot2k.scripting.builtins import discord
 from chatbot2k.scripting.builtins import log
+from chatbot2k.scripting.builtins import overlay
 from chatbot2k.scripting.builtins import parse
+from chatbot2k.scripting.builtins import placeholders
 from chatbot2k.scripting.builtins import random
+from chatbot2k.scripting.builtins import run
+from chatbot2k.scripting.builtins import sound
+from chatbot2k.scripting.builtins import stream
 from chatbot2k.scripting.builtins import text
 from chatbot2k.scripting.builtins import time
+from chatbot2k.scripting.builtins import tts
+from chatbot2k.scripting.builtins import users
 from chatbot2k.scripting.builtins.methods import METHODS
 from chatbot2k.scripting.runtime.run import Native
 from chatbot2k.scripting.runtime.run import Natives
@@ -21,7 +32,24 @@ PURE_FUNCTIONS: Final[dict[str, Native]] = {
     **text.FUNCTIONS,
 }
 
+EFFECT_FUNCTIONS: Final[dict[str, Native]] = {
+    **chat.FUNCTIONS,
+    **discord.FUNCTIONS,
+    **tts.FUNCTIONS,
+    **overlay.FUNCTIONS,
+    **sound.FUNCTIONS,
+    **stream.FUNCTIONS,
+    **run.FUNCTIONS,
+    **users.FUNCTIONS,
+    **placeholders.FUNCTIONS,
+}
+
 
 def pure_natives(extra: Optional[dict[str, Native]] = None) -> Natives:
-    """The built-ins of PR 12, plus `extra` namespace functions (e.g. effects)."""
+    """The built-ins of PR 12, plus `extra` namespace functions."""
     return Natives(functions={**PURE_FUNCTIONS, **(extra or {})}, methods=METHODS)
+
+
+def natives(extra: Optional[dict[str, Native]] = None) -> Natives:
+    """Every built-in implemented so far, plus `extra` namespace functions (tests: stand-ins)."""
+    return pure_natives({**EFFECT_FUNCTIONS, **(extra or {})})
