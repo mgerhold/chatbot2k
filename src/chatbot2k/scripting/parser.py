@@ -8,6 +8,8 @@ Declarations, statements and primaries are parsed by recursive descent. Binary a
 Pratt parser (`parse_expression`): each binary operator has a left and a right binding power derived from its level in
 the precedence table (§3.8). Non-associative levels (comparisons, ranges) report a chained second operator; `??` is
 right-associative; prefix operands bind like level 8, so the postfix operators (level 9) bind inside them.
+
+Comments are attached to the tree after parsing (`comments.attach_comments`).
 """
 
 from collections.abc import Callable
@@ -19,6 +21,7 @@ from typing import Optional
 from typing import final
 
 from chatbot2k.scripting import ast
+from chatbot2k.scripting.comments import attach_comments
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
 from chatbot2k.scripting.lexer import DurationValue
@@ -99,7 +102,7 @@ def parse(source: Source | str) -> ParseResult:
     source_: Final = source if isinstance(source, Source) else Source(source)
     lexed: Final = tokenize(source_)
     parser: Final = _Parser(source_, lexed.tokens)
-    script: Final = parser.parse_script()
+    script: Final = attach_comments(parser.parse_script(), lexed.tokens)
     diagnostics: Final = sorted((*lexed.diagnostics, *parser.diagnostics), key=lambda d: (d.line, d.column))
     return ParseResult(script=script, diagnostics=tuple(diagnostics))
 
@@ -296,7 +299,7 @@ class _Parser:
         if token.kind in {K.INT, K.FLOAT}:
             self._advance()
             value = _token_value(token, float) if token.kind is K.FLOAT else _token_value(token, int)
-            return ast.NumberBound(value=-value if negative else value, span=self._span_from(start))
+            return ast.NumberBound(value=-value if negative else value, text=token.lexeme, span=self._span_from(start))
         if token.kind is K.IDENTIFIER and not negative:
             name = self._name(self._advance())
             return ast.ConstantBound(name=name, span=name.span)
@@ -309,8 +312,15 @@ class _Parser:
     def _parse_record(self, *, exported: bool, start: Span) -> ast.RecordDeclaration:
         self._expect(K.RECORD, "`record`")
         name: Final = self._expect_name("a record name")
+        opening: Final = self._current().span
         fields: Final = self._parse_list(K.LEFT_BRACE, K.RIGHT_BRACE, self._parse_field, what="the record's fields")
-        return ast.RecordDeclaration(exported=exported, name=name, fields=tuple(fields), span=self._span_from(start))
+        return ast.RecordDeclaration(
+            exported=exported,
+            name=name,
+            fields=tuple(fields),
+            multiline=self._spans_lines(opening),
+            span=self._span_from(start),
+        )
 
     def _parse_field(self) -> ast.FieldDeclaration:
         name: Final = self._expect_name("a field name")
@@ -335,7 +345,13 @@ class _Parser:
                 "an enum needs at least one variant",
                 self._span(opening, self._previous.span),
             )
-        return ast.EnumDeclaration(exported=exported, name=name, variants=tuple(variants), span=self._span_from(start))
+        return ast.EnumDeclaration(
+            exported=exported,
+            name=name,
+            variants=tuple(variants),
+            multiline=self._spans_lines(opening),
+            span=self._span_from(start),
+        )
 
     def _parse_variant(self) -> ast.VariantDeclaration:
         name: Final = self._expect_name("a variant name")
@@ -702,14 +718,22 @@ class _Parser:
     def _parse_number_pattern(self) -> ast.IntPattern | ast.RangePattern:
         """`[-] int` or `[-] int ( "..<" | "..=" ) [-] int`."""
         start: Final = self._current().span
-        low: Final = self._parse_int_in_pattern()
+        low, low_text = self._parse_int_in_pattern()
         if not (self._at(K.DOT_DOT_LESS) or self._at(K.DOT_DOT_EQUALS)):
-            return ast.IntPattern(value=low, span=self._span_from(start))
+            return ast.IntPattern(value=low, text=low_text, span=self._span_from(start))
         inclusive: Final = self._advance().kind is K.DOT_DOT_EQUALS
-        high: Final = self._parse_int_in_pattern()
-        return ast.RangePattern(low=low, high=high, inclusive=inclusive, span=self._span_from(start))
+        high, high_text = self._parse_int_in_pattern()
+        return ast.RangePattern(
+            low=low,
+            high=high,
+            inclusive=inclusive,
+            low_text=low_text,
+            high_text=high_text,
+            span=self._span_from(start),
+        )
 
-    def _parse_int_in_pattern(self) -> int:
+    def _parse_int_in_pattern(self) -> tuple[int, str]:
+        """The value (with its sign) and the digits as written (without the sign)."""
         start: Final = self._current().span
         negative: Final = self._match(K.MINUS)
         token: Final = self._current()
@@ -728,7 +752,7 @@ class _Parser:
             )
         self._advance()
         value: Final = _token_value(token, int)
-        return -value if negative else value
+        return (-value if negative else value), token.lexeme
 
     def _parse_variant_pattern(self) -> ast.VariantPattern:
         library, enum, variant = self._parse_variant_path()
@@ -876,13 +900,13 @@ class _Parser:
         match token.kind:
             case K.INT:
                 self._advance()
-                return ast.IntLiteral(value=_token_value(token, int), span=token.span)
+                return ast.IntLiteral(value=_token_value(token, int), text=token.lexeme, span=token.span)
             case K.FLOAT:
                 self._advance()
-                return ast.FloatLiteral(value=_token_value(token, float), span=token.span)
+                return ast.FloatLiteral(value=_token_value(token, float), text=token.lexeme, span=token.span)
             case K.DURATION:
                 self._advance()
-                return ast.DurationLiteral(value=_token_value(token, DurationValue), span=token.span)
+                return ast.DurationLiteral(value=_token_value(token, DurationValue), text=token.lexeme, span=token.span)
             case K.TRUE | K.FALSE:
                 self._advance()
                 return ast.BoolLiteral(value=token.kind is K.TRUE, span=token.span)
@@ -1002,7 +1026,12 @@ class _Parser:
                 )
         self._advance()
         return ast.RecordLiteral(
-            library=library, name=name, fields=tuple(fields), base=base, span=self._span_from(first.span)
+            library=library,
+            name=name,
+            fields=tuple(fields),
+            base=base,
+            multiline=self._spans_lines(opening.span),
+            span=self._span_from(first.span),
         )
 
     def _parse_list_or_map(self) -> ast.ListLiteral | ast.MapLiteral:
@@ -1362,6 +1391,10 @@ class _Parser:
 
     def _span(self, start: Span, end: Span) -> Span:
         return self._source.span(start.start_offset, end.end_offset)
+
+    def _spans_lines(self, opening: Span) -> bool:
+        """Whether the last consumed token (a closing brace) is on another line than `opening`."""
+        return self._previous.span.start.line != opening.start.line
 
     def _span_from(self, start: Span) -> Span:
         """From the start of `start` to the end of the last consumed token."""

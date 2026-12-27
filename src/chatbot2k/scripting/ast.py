@@ -6,10 +6,16 @@ point at them. Naming rules, types and scopes aren't checked here: that's the ch
 
 Parentheses aren't kept: `(a + b) * c` is a `BinaryExpression` whose left operand is the sum. The printer adds the
 parentheses that precedence (§3.8) needs.
+
+Comments are kept (§2.2): declarations, statements, match arms, record fields, enum variants and a block's trailing
+value carry a `Layout` with the comments before them, the comments after them on the same line and whether an empty
+line precedes them. Comments before a closing `}` (or the end of the script) are the `end_comments` of the enclosing
+node. Comments elsewhere inside an expression move to the enclosing statement's `comments_before`.
 """
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Final
 from typing import Optional
 from typing import final
 
@@ -24,6 +30,29 @@ class Name:
 
     text: str
     span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Comment:
+    """A comment as written, delimiters included: `// …` (without the line break) or `/* … */`."""
+
+    text: str
+    blank_line_before: bool  # An empty line separates it from what precedes it.
+    span: Span
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Layout:
+    """The comments and empty lines around a declaration, statement, match arm, field, variant or block value."""
+
+    comments_before: tuple[Comment, ...] = ()  # Each on its own line(s) before the node.
+    blank_line_before: bool = False  # An empty line right before the node (after `comments_before`).
+    comments_after: tuple[Comment, ...] = ()  # After the node, starting on its last line.
+
+
+NO_LAYOUT: Final = Layout()
 
 
 # Types (§3.3).
@@ -58,6 +87,7 @@ class NumberBound:
     """A number as a bound of a bounded type; `value` includes a leading `-`."""
 
     value: int | float
+    text: Optional[str] = None  # As written (without the sign), for the printer; `None` in built trees.
     span: Span
 
 
@@ -95,6 +125,7 @@ type ParameterType = TypeExpression | BoundedType
 @dataclass(frozen=True, slots=True, kw_only=True)
 class IntLiteral:
     value: int
+    text: Optional[str] = None  # As written (`1_000`), for the printer; `None` in built trees.
     span: Span
 
 
@@ -102,6 +133,7 @@ class IntLiteral:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FloatLiteral:
     value: float
+    text: Optional[str] = None  # As written (`1_000.5`), for the printer; `None` in built trees.
     span: Span
 
 
@@ -109,6 +141,7 @@ class FloatLiteral:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DurationLiteral:
     value: DurationValue
+    text: Optional[str] = None  # As written (`1_500ms`), for the printer; `None` in built trees.
     span: Span
 
 
@@ -196,6 +229,8 @@ class Block:
 
     statements: tuple["Statement", ...]
     value: Optional["Expression"]
+    value_layout: Layout = NO_LAYOUT  # The comments around `value`.
+    end_comments: tuple[Comment, ...] = ()  # Before the closing `}`.
     span: Span
 
 
@@ -227,6 +262,7 @@ class MatchArm:
 
     pattern: "Pattern"
     body: "Expression"
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -237,6 +273,7 @@ class MatchExpression:
 
     scrutinee: "Expression"
     arms: tuple[MatchArm, ...]
+    end_comments: tuple[Comment, ...] = ()  # Before the closing `}` (or the end of the script).
     span: Span
 
 
@@ -346,6 +383,7 @@ class RecordLiteral:
     name: Name
     fields: tuple[FieldInitializer, ...]
     base: Optional["Expression"]
+    multiline: bool = False  # Written over several lines: the printer keeps one item per line.
     span: Span
 
 
@@ -445,6 +483,7 @@ class IntPattern:
     """An Int literal pattern; `value` includes a leading `-`."""
 
     value: int
+    text: Optional[str] = None  # As written (without the sign), for the printer; `None` in built trees.
     span: Span
 
 
@@ -473,6 +512,8 @@ class RangePattern:
     low: int
     high: int
     inclusive: bool
+    low_text: Optional[str] = None  # The bounds as written (without signs), for the printer.
+    high_text: Optional[str] = None
     span: Span
 
 
@@ -533,6 +574,7 @@ class LetStatement:
     target: Pattern
     type: Optional[TypeExpression]
     value: Expression
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -542,6 +584,7 @@ class AssignStatement:
     place: Place
     operator: AssignOperator
     value: Expression
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -552,6 +595,7 @@ class ExpressionStatement:
 
     expression: Expression
     semicolon: bool
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -564,6 +608,7 @@ class ForStatement:
     second: Optional[Name]
     iterable: Expression
     body: Block
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -572,18 +617,21 @@ class ForStatement:
 class WhileStatement:
     condition: Expression
     body: Block
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)
 class BreakStatement:
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ContinueStatement:
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -591,6 +639,7 @@ class ContinueStatement:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ReturnStatement:
     value: Optional[Expression]
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -600,6 +649,7 @@ class SpawnStatement:
     """`spawn call;`."""
 
     call: Call
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -626,6 +676,7 @@ class ImportDeclaration:
 
     library: Name
     alias: Optional[Name]
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -646,6 +697,7 @@ class FunctionDeclaration:
     parameters: tuple[Parameter, ...]
     return_type: Optional[TypeExpression]
     body: Block
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -656,6 +708,7 @@ class FieldDeclaration:
 
     name: Name
     type: TypeExpression
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -665,6 +718,9 @@ class RecordDeclaration:
     exported: bool
     name: Name
     fields: tuple[FieldDeclaration, ...]
+    end_comments: tuple[Comment, ...] = ()  # Before the closing `}` (or the end of the script).
+    layout: Layout = NO_LAYOUT
+    multiline: bool = False  # Written over several lines: the printer keeps one item per line.
     span: Span
 
 
@@ -675,6 +731,7 @@ class VariantDeclaration:
 
     name: Name
     fields: Optional[tuple[FieldDeclaration, ...]]
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -684,6 +741,9 @@ class EnumDeclaration:
     exported: bool
     name: Name
     variants: tuple[VariantDeclaration, ...]  # At least one.
+    end_comments: tuple[Comment, ...] = ()  # Before the closing `}` (or the end of the script).
+    layout: Layout = NO_LAYOUT
+    multiline: bool = False  # Written over several lines: the printer keeps one item per line.
     span: Span
 
 
@@ -694,6 +754,7 @@ class ConstDeclaration:
     name: Name
     type: TypeExpression
     value: Expression
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -707,6 +768,7 @@ class StoreDeclaration:
     per_user: bool
     type: TypeExpression
     initial_value: Expression
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -715,6 +777,7 @@ class StoreDeclaration:
 class SignalDeclaration:
     exported: bool
     name: Name
+    layout: Layout = NO_LAYOUT
     span: Span
 
 
@@ -731,4 +794,5 @@ class Script:
     """A whole script: its top-level items in source order."""
 
     items: tuple[TopItem, ...]
+    end_comments: tuple[Comment, ...] = ()  # Before the closing `}` (or the end of the script).
     span: Span
