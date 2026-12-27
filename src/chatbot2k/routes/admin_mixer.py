@@ -11,6 +11,7 @@ overlays at once (see `chatbot2k.mixer`). The level meters (#385) come from the 
 """
 
 import asyncio
+import json
 import random
 import time
 from collections.abc import AsyncIterator
@@ -40,28 +41,35 @@ from chatbot2k.database.engine import placement_of
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.mixer import EFFECT_DESCRIPTIONS
+from chatbot2k.mixer import EFFECT_LABELS
 from chatbot2k.mixer import MASTER
 from chatbot2k.mixer import MASTER_ICON
 from chatbot2k.mixer import MASTER_LABEL
+from chatbot2k.mixer import MAX_EFFECTS
 from chatbot2k.mixer import MAX_GROUP_NAME_LENGTH
 from chatbot2k.mixer import MAX_GROUPS
 from chatbot2k.mixer import STRIP_ICONS
+from chatbot2k.mixer import EffectType
 from chatbot2k.mixer import MixerChannelState
 from chatbot2k.mixer import MixerError
 from chatbot2k.mixer import MixerState
 from chatbot2k.mixer import MixerTestEvent
 from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import StripKind
+from chatbot2k.mixer import add_effect
 from chatbot2k.mixer import add_group
 from chatbot2k.mixer import delete_group
 from chatbot2k.mixer import kind_icon
 from chatbot2k.mixer import kind_label
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.mixer import parse_strip_key
+from chatbot2k.mixer import remove_effect
 from chatbot2k.mixer import rename_group
+from chatbot2k.mixer import reorder_effects
 from chatbot2k.mixer import set_group_icon
+from chatbot2k.mixer import update_effect
 from chatbot2k.mixer import update_group
-from chatbot2k.mixer import update_limiter
 from chatbot2k.mixer import update_master
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_event import SoundboardEvent
@@ -119,7 +127,7 @@ def _control(
             "volume": strip.volume,
             "is_muted": strip.is_muted,
             "is_soloed": strip.is_soloed,
-            "limiter": strip.limiter,
+            "effects": list(strip.effects),
             "fader_position": db_position(gain_db(strip.volume)),
             "fader_label": format_db(gain_db(strip.volume)),
             "input_gain_label": format_db(strip.input_gain_db),
@@ -207,6 +215,9 @@ def _render_page(
         strip_icons=list(STRIP_ICONS),
         max_group_name_length=MAX_GROUP_NAME_LENGTH,
         max_groups=MAX_GROUPS,
+        effect_menu=[(kind.value, label, EFFECT_DESCRIPTIONS[kind]) for kind, label in EFFECT_LABELS.items()],
+        effect_labels={kind.value: label for kind, label in EFFECT_LABELS.items()},
+        max_effects=MAX_EFFECTS,
     )
     return templates.TemplateResponse(request=request, name="admin/mixer.html", context=context.model_dump())
 
@@ -373,35 +384,99 @@ async def set_mixer_channel(
     return Response(status_code=200)
 
 
-@final
-class _SetLimiterRequest(BaseModel):
-    """The settings to change (the others stay). The ranges are those of `LimiterSettings`."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    is_bypassed: Optional[bool] = None
-    ceiling_db: Optional[float] = None
-    output_gain_db: Optional[float] = None
-    release_ms: Optional[float] = None
-    lookahead_ms: Optional[float] = None
-
-
-@router.post("/{channel}/limiter", name="set_mixer_channel_limiter")
-async def set_mixer_channel_limiter(
+@router.post("/{channel}/effects", name="add_mixer_effect")
+async def add_mixer_effect(
     channel: str,
-    request_data: _SetLimiterRequest,
+    request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    effect_type: Annotated[str, Form(alias="type")] = "",
 ) -> Response:
-    """Changes settings of a strip's limiter (#386).
-
-    Sent by the limiter's settings (`frontend/components/limiter.js`).
-    """
+    """Adds an effect to a strip's chain (#398; the "Add effect" menu): bypassed, with its default settings. The page
+    swaps the desk, and opens the new effect's settings."""
     _require_strip(app_state.database, channel)
     try:
-        await update_limiter(app_state, channel, request_data.model_dump(exclude_none=True))
+        kind: Final = EffectType(effect_type)
+    except ValueError:
+        return _mixer_error(request, MixerError("Choose an effect from the list."))
+    try:
+        _state, effect = await add_effect(app_state, channel, kind)
+    except MixerError as error:
+        return _mixer_error(request, error)
+    response: Final = _updated_page(
+        request, app_state, templates, common_context, f"Added {EFFECT_LABELS[kind]} (bypassed)."
+    )
+    if is_htmx_request(request):
+        # (mixer-desk.js opens its settings once the desk is swapped.)
+        response.headers["HX-Trigger-After-Settle"] = json.dumps(
+            {"mixer-effect-added": {"key": f"{channel}/{effect.id}"}}
+        )
+    return response
+
+
+@final
+class _ReorderEffectsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Every effect of the strip, each once, in the new order.
+    ids: list[int]
+
+
+@router.post("/{channel}/effects/order", name="reorder_mixer_effects")
+async def reorder_mixer_effects(
+    channel: str,
+    request_data: _ReorderEffectsRequest,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> Response:
+    """Puts a strip's effects into a new order (dragged on the mixer page, #398)."""
+    _require_strip(app_state.database, channel)
+    try:
+        await reorder_effects(app_state, channel, request_data.ids)
+    except MixerError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return Response(status_code=200)
+
+
+@router.post("/{channel}/effects/{effect_id}", name="set_mixer_effect")
+async def set_mixer_effect(
+    channel: str,
+    effect_id: int,
+    request_data: dict[str, bool | float | str],
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> Response:
+    """Changes settings of an effect, its bypass too (#386, #398; the others stay; the ranges are those of its
+    settings model in `chatbot2k.mixer`). Sent by its settings (`frontend/components/effects.js`)."""
+    _require_strip(app_state.database, channel)
+    strip: Final = load_mixer_state(app_state.database).strip(channel)
+    if strip is None or strip.effect(effect_id) is None:
+        raise HTTPException(status_code=404, detail="This effect doesn't exist (any more).")
+    try:
+        await update_effect(app_state, channel, effect_id, request_data)
     except (ValidationError, MixerError) as error:
         raise _unprocessable(error) from error
     return Response(status_code=200)
+
+
+@router.post("/{channel}/effects/{effect_id}/delete", name="remove_mixer_effect")
+async def remove_mixer_effect(
+    channel: str,
+    effect_id: int,
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """Removes an effect from a strip's chain (#398); the page swaps the desk."""
+    _require_strip(app_state.database, channel)
+    strip: Final = load_mixer_state(app_state.database).strip(channel)
+    effect: Final = strip.effect(effect_id) if strip is not None else None
+    try:
+        await remove_effect(app_state, channel, effect_id)
+    except MixerError as error:
+        return _mixer_error(request, error)
+    label: Final = EFFECT_LABELS[effect.type] if effect is not None else "the effect"
+    return _updated_page(request, app_state, templates, common_context, f"Removed {label}.")
 
 
 @router.post("/{channel}/icon", name="set_mixer_channel_icon")

@@ -83,7 +83,7 @@
       // The Stage layers are the input channels; the kinds of sound (soundboard, entrance_sound, tts, overlay) go to the
       // layer they're routed to (`sound_routes`), or without a route straight to the master (through `directBus`).
       // Elements' videos go to their element's layer. A layer feeds the master or a group; a group feeds the master.
-      // A strip is: input gain -> effect slots (the limiter) -> fader (volume, mute, solo; a layer's also off while it's
+      // A strip is: input gain -> effect chain (#398) -> fader (volume, mute, solo; a layer's also off while it's
       // hidden, unless it plays while hidden, #433) -> level meter. The master strip has no input gain. The admin pages
       // change the strips live (`mixer` events, also sent when the overlay connects); the test tone of the mixer plays
       // through the same strips. Strips are named by key: "master", "layer-<id>", "group-<id>".
@@ -101,7 +101,7 @@
       const DEFAULT_STRIP = { input_gain_db: 0.0, volume: 1.0, is_muted: false, is_soloed: false, effects: [] };
       const mixerState = { master: { ...DEFAULT_STRIP }, layers: [], groups: [], sound_routes: {} };
       let audioContext = null;
-      // key -> { name, input: GainNode, fader: GainNode, limiter, meter, to }
+      // key -> { name, input: GainNode, fader: GainNode, effects: [effect], wiring, meter, to } (see "Effects" below)
       const strips = new Map();
       // Sounds without a layer -> the master (off while something is soloed).
       let directBus = null;
@@ -210,7 +210,7 @@
       }
 
       function createStrip(key, to) {
-        const strip = { name: key, input: audioContext.createGain(), fader: audioContext.createGain(), to };
+        const strip = { name: key, input: audioContext.createGain(), fader: audioContext.createGain(), effects: [], to };
         strip.input.gain.value = inputGain(key);
         strip.fader.gain.value = faderGain(key);
         gainTargets.set(strip.input, strip.input.gain.value);
@@ -227,20 +227,30 @@
         return createStrip(key, ensureStrip(outputKey(key)).input);
       }
 
-      // Connects input -> (limiter) -> fader -> (meter) -> next; the limiter and the meter once the worklet is loaded.
-      function wireStrip(strip) {
+      // Connects input -> effects -> fader -> (meter) -> next: the effects that process (not bypassed; a limiter
+      // always, it bypasses itself without a delay), and the meter once the worklet is loaded. Only rewired when that
+      // changes (a rewire may click, a changed setting doesn't).
+      function wireStrip(strip, force = true) {
+        syncEffects(strip);
+        if (metersReady && !strip.meter) addMeter(strip);
+        const active = strip.effects.filter((effect) => effect.processes());
+        const wiring = active.map((effect) => effect.key).join(",");
+        if (!force && wiring === strip.wiring) return;
+        strip.wiring = wiring;
         strip.input.disconnect();
+        for (const effect of strip.effects) effect.output.disconnect();
         strip.fader.disconnect();
-        if (strip.limiter) strip.limiter.disconnect();
         if (strip.meter) strip.meter.disconnect();
-        if (metersReady && !strip.limiter) addWorkletNodes(strip);
-        if (strip.limiter) {
-          strip.input.connect(strip.limiter);
-          strip.limiter.connect(strip.fader);
+        let previous = strip.input;
+        for (const effect of active) {
+          previous.connect(effect.input);
+          previous = effect.output;
+        }
+        previous.connect(strip.fader);
+        if (strip.meter) {
           strip.fader.connect(strip.meter);
           strip.meter.connect(strip.to);
         } else {
-          strip.input.connect(strip.fader);
           strip.fader.connect(strip.to);
         }
       }
@@ -249,13 +259,13 @@
         const strip = strips.get(key);
         if (!strip) return;
         strips.delete(key);
-        for (const node of [strip.input, strip.limiter, strip.fader, strip.meter]) {
+        for (const node of [strip.input, strip.fader, strip.meter]) {
           try { node && node.disconnect(); } catch {}
         }
-        if (strip.limiter) strip.limiter.port.onmessage = null;
+        for (const effect of strip.effects) effect.dispose();
+        strip.effects = [];
         if (strip.meter) strip.meter.port.onmessage = null;
         meterReadings.delete(key);
-        limiterReadings.delete(key);
         // A sound on a deleted layer goes on, straight to the master.
         for (const entry of routedMedia) {
           if (entry.key !== key) continue;
@@ -264,7 +274,7 @@
         }
       }
 
-      // Every layer and group the mixer knows has its strip (so its limiter runs, and the meters show it, from the
+      // Every layer and group the mixer knows has its strip (so its effects run, and the meters show it, from the
       // start), each connected to where it goes now; the strips of deleted layers and groups go.
       function syncStrips() {
         const wanted = new Set(["master", ...mixerState.groups.map((g) => groupKey(g.id)), ...mixerState.layers.map((l) => layerKey(l.id))]);
@@ -404,7 +414,7 @@
           for (const [key, strip] of strips) {
             setGain(strip.input, inputGain(key));
             setGain(strip.fader, faderGain(key));
-            if (strip.limiter) configureLimiter(key, strip.limiter);
+            wireStrip(strip, false);
           }
           setGain(directBus, directGain());
         }
@@ -444,23 +454,33 @@
         else ctx.resume().then(play, () => {});
       }
 
-      // ---- Limiters (#386) and level meters (#385) ----
-      // AudioWorklets (static/overlay/mixer-worklet.js) in every channel strip: the limiter in its effect slot, the
-      // meter after the fader. A bypassed limiter passes the sound unchanged (and without its lookahead delay). The
-      // meters measure post-fader, so a muted channel shows nothing. About 20 times a second the overlay sends the
+      // ---- Effects (#386, #398) and level meters (#385) ----
+      // Every strip has an effect chain (`effects` of its state, in signal order). Each effect is built from its type
+      // (`EFFECT_BUILDERS`) as `{ key, input, output, processes(), configure(settings), dispose() }`: it gets its settings
+      // at once and again on every change (live, without rebuilding it). Most are native Web Audio nodes; the limiter
+      // is an AudioWorklet (static/overlay/mixer-worklet.js), and so is the level meter after each fader. A bypassed
+      // effect isn't wired into the strip (it costs nothing); a bypassed limiter stays wired and passes the sound
+      // unchanged (and without its lookahead delay). Effects are keyed "<strip>/<id>".
+      // The meters measure post-fader, so a muted channel shows nothing. About 20 times a second the overlay sends the
       // levels (dBFS) of all of them, and the meters of the limiters that aren't bypassed, over a WebSocket to
       // `/overlay/meters`; the mixer shows them. The master meter's reports set the pace (timers are slowed down in
       // background tabs; the audio isn't).
       // AudioWorklet needs a secure context (https or localhost): elsewhere (e.g. an OBS "Local file" page) there are
-      // no limiters and no meters, and the console says why.
+      // no limiters and no meters, and the console says why; the other effects still work.
       const METER_WORKLET_URL = {{ asset_url("overlay/mixer-worklet.js") | tojson }};
+      // The impulse responses of the reverb (made by tools/generate_reverb_impulses.py).
+      const REVERB_URLS = {
+        room: {{ asset_url("overlay/reverb/room.wav") | tojson }},
+        hall: {{ asset_url("overlay/reverb/hall.wav") | tojson }},
+        cave: {{ asset_url("overlay/reverb/cave.wav") | tojson }},
+      };
       // A meter that reported nothing for this long (e.g. the audio context stopped) counts as silent.
       const METER_STALE_AFTER = 150; // ms
       let metersReady = false;
       let metersOffReason = null;
       const meterReadings = new Map(); // strip key -> { peak, rms, at, peakSinceSend }
-      // strip key -> { input, output, gainReduction, gainReductionMax, at } (linear; peaks and the most gain reduction
-      // since the last frame); no entry while the limiter is bypassed.
+      // effect key -> { input, output, gainReduction, gainReductionMax, at } (linear; peaks and the most gain
+      // reduction since the last frame); no entry while the limiter is bypassed.
       const limiterReadings = new Map();
       let meterSocket = null;
 
@@ -487,28 +507,8 @@
         );
       }
 
-      function addWorkletNodes(strip) {
+      function addMeter(strip) {
         const channel = strip.name;
-        const limiter = new AudioWorkletNode(audioContext, "limiter", {
-          processorOptions: { settings: limiterSettings(channel) },
-        });
-        limiter.port.onmessage = (event) => {
-          const report = event.data;
-          if (!report) {
-            limiterReadings.delete(channel);
-            return;
-          }
-          const previous = limiterReadings.get(channel);
-          limiterReadings.set(channel, {
-            input: { peak: Math.max(report.input.peak, previous ? previous.input.peak : 0), rms: report.input.rms },
-            output: { peak: Math.max(report.output.peak, previous ? previous.output.peak : 0), rms: report.output.rms },
-            gainReduction: report.gainReduction,
-            gainReductionMax: Math.min(report.gainReductionMax, previous ? previous.gainReductionMax : 1),
-            at: performance.now(),
-          });
-        };
-        strip.limiter = limiter;
-
         const meter = new AudioWorkletNode(audioContext, "level-meter");
         meter.port.onmessage = (event) => {
           const { peak, rms } = event.data;
@@ -520,9 +520,391 @@
         strip.meter = meter;
       }
 
-      // The settings of a channel's limiter, as the worklet takes them.
-      function limiterSettings(channel) {
-        const settings = (stripState(channel).effects || []).find((effect) => effect.type === "limiter") || {};
+      // Builds the strip's effects that are new, configures those that stay, and drops those that are gone (by ID; an
+      // effect whose type changed is built again). Without the worklet, there is no limiter.
+      function syncEffects(strip) {
+        const wanted = stripState(strip.name).effects || [];
+        const existing = new Map(strip.effects.map((effect) => [effect.id, effect]));
+        const next = [];
+        for (const settings of wanted) {
+          let effect = existing.get(settings.id);
+          if (effect && effect.type !== settings.type) effect = null;
+          if (effect) {
+            existing.delete(settings.id);
+            effect.configure(settings);
+          } else {
+            const build = EFFECT_BUILDERS[settings.type];
+            if (!build) continue;
+            effect = build(`${strip.name}/${settings.id}`, settings);
+            if (!effect) continue;
+            effect.id = settings.id;
+            effect.type = settings.type;
+            effect.configure(settings);
+          }
+          next.push(effect);
+        }
+        for (const effect of existing.values()) {
+          try { effect.output.disconnect(); } catch {}
+          effect.dispose();
+        }
+        strip.effects = next;
+      }
+
+      // Sets an effect's parameter: smoothly while something plays, at once while nothing does (see setGain).
+      function setParam(param, value) {
+        if (!isAnythingPlaying()) {
+          param.cancelScheduledValues(0);
+          param.value = value;
+          return;
+        }
+        const now = audioContext.currentTime;
+        param.cancelScheduledValues(0);
+        param.setValueAtTime(param.value, now);
+        param.setTargetAtTime(value, now, 0.02);
+      }
+
+      const dbGain = (db) => 10 ** (db / 20);
+
+      // An effect made of native nodes between an input and an output gain; `processes()` while it isn't bypassed.
+      function nativeEffect(key, parts) {
+        const input = audioContext.createGain();
+        const output = audioContext.createGain();
+        let bypassed = true;
+        const effect = {
+          key,
+          input,
+          output,
+          processes: () => !bypassed,
+          configure(settings) {
+            bypassed = settings.is_bypassed !== false;
+            parts.configure(settings);
+          },
+          dispose() {
+            for (const node of [input, output, ...parts.nodes]) {
+              try { node.disconnect(); } catch {}
+            }
+            for (const source of parts.sources || []) {
+              try { source.stop(); } catch {}
+            }
+          },
+        };
+        parts.connect(input, output);
+        for (const source of parts.sources || []) source.start();
+        return effect;
+      }
+
+      function filter(type, q = null) {
+        const node = audioContext.createBiquadFilter();
+        node.type = type;
+        if (q !== null) node.Q.value = q;
+        return node;
+      }
+
+      // Connects nodes one after the other (and disconnects what they fed before: call it before other connections).
+      function chainNodes(nodes) {
+        for (let i = 0; i < nodes.length - 1; i++) {
+          nodes[i].disconnect();
+          nodes[i].connect(nodes[i + 1]);
+        }
+      }
+
+      // Soft clipping: tanh of the input times `drive` (linear), normalized so full scale stays at full scale.
+      function clipCurve(drive) {
+        const curve = new Float32Array(1024);
+        const norm = Math.tanh(drive);
+        for (let i = 0; i < curve.length; i++) {
+          const x = (i / (curve.length - 1)) * 2 - 1;
+          curve[i] = Math.tanh(drive * x) / norm;
+        }
+        return curve;
+      }
+
+      // White noise (2 s, looped), made once.
+      let noiseBuffer = null;
+      function getNoiseBuffer() {
+        if (noiseBuffer) return noiseBuffer;
+        noiseBuffer = audioContext.createBuffer(1, audioContext.sampleRate * 2, audioContext.sampleRate);
+        const samples = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+        return noiseBuffer;
+      }
+
+      // The impulse responses, each loaded once (a promise of the AudioBuffer, or of null if it couldn't load).
+      const reverbImpulses = new Map();
+      function reverbImpulse(space) {
+        if (!reverbImpulses.has(space)) {
+          const url = REVERB_URLS[space] || REVERB_URLS.room;
+          reverbImpulses.set(
+            space,
+            fetch(url)
+              .then((response) => {
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return response.arrayBuffer();
+              })
+              .then((data) => audioContext.decodeAudioData(data))
+              .catch((error) => {
+                console.log(`Reverb '${space}' didn't load (${error}).`);
+                return null;
+              })
+          );
+        }
+        return reverbImpulses.get(space);
+      }
+
+      // The telephone effect's presets: band (Hz), a resonance, distortion (drive) and how much crackle.
+      const TELEPHONE_PRESETS = {
+        telephone: { low: 400, high: 3400, peakHz: 1800, peakDb: 4, peakQ: 1.2, drive: 4, noise: 1.0, level: 1.4 },
+        radio: { low: 250, high: 5000, peakHz: 1200, peakDb: 3, peakQ: 0.9, drive: 2.5, noise: 1.6, level: 1.2 },
+        megaphone: { low: 600, high: 3200, peakHz: 1500, peakDb: 8, peakQ: 2.0, drive: 10, noise: 0.6, level: 1.0 },
+      };
+
+      const EFFECT_BUILDERS = {
+        limiter(key, settings) {
+          if (!metersReady) return null;
+          const node = new AudioWorkletNode(audioContext, "limiter", {
+            processorOptions: { settings: limiterSettings(settings) },
+          });
+          node.port.onmessage = (event) => {
+            const report = event.data;
+            if (!report) {
+              limiterReadings.delete(key);
+              return;
+            }
+            const previous = limiterReadings.get(key);
+            limiterReadings.set(key, {
+              input: { peak: Math.max(report.input.peak, previous ? previous.input.peak : 0), rms: report.input.rms },
+              output: { peak: Math.max(report.output.peak, previous ? previous.output.peak : 0), rms: report.output.rms },
+              gainReduction: report.gainReduction,
+              gainReductionMax: Math.min(report.gainReductionMax, previous ? previous.gainReductionMax : 1),
+              at: performance.now(),
+            });
+          };
+          return {
+            key,
+            input: node,
+            output: node,
+            processes: () => true,
+            configure: (next) => node.port.postMessage(limiterSettings(next)),
+            dispose() {
+              node.port.onmessage = null;
+              try { node.disconnect(); } catch {}
+              limiterReadings.delete(key);
+            },
+          };
+        },
+
+        // High-pass, low shelf, three peaking bands, high shelf, low-pass; the passes only while they're on.
+        eq(key) {
+          const highPass = filter("highpass", Math.SQRT1_2);
+          const lowShelf = filter("lowshelf");
+          const bands = [filter("peaking"), filter("peaking"), filter("peaking")];
+          const highShelf = filter("highshelf");
+          const lowPass = filter("lowpass", Math.SQRT1_2);
+          let input = null;
+          let output = null;
+          let passes = null;
+          return nativeEffect(key, {
+            nodes: [highPass, lowShelf, ...bands, highShelf, lowPass],
+            connect(from, to) {
+              input = from;
+              output = to;
+            },
+            configure(s) {
+              setParam(highPass.frequency, s.high_pass_hz);
+              setParam(lowShelf.frequency, s.low_shelf_hz);
+              setParam(lowShelf.gain, s.low_shelf_gain_db);
+              bands.forEach((band, i) => {
+                setParam(band.frequency, s[`band_${i + 1}_hz`]);
+                setParam(band.gain, s[`band_${i + 1}_gain_db`]);
+                setParam(band.Q, s[`band_${i + 1}_q`]);
+              });
+              setParam(highShelf.frequency, s.high_shelf_hz);
+              setParam(highShelf.gain, s.high_shelf_gain_db);
+              setParam(lowPass.frequency, s.low_pass_hz);
+              const wanted = `${Boolean(s.is_high_pass_on)},${Boolean(s.is_low_pass_on)}`;
+              if (wanted !== passes) {
+                passes = wanted;
+                input.disconnect();
+                chainNodes([
+                  input,
+                  ...(s.is_high_pass_on ? [highPass] : []),
+                  lowShelf,
+                  ...bands,
+                  highShelf,
+                  ...(s.is_low_pass_on ? [lowPass] : []),
+                  output,
+                ]);
+              }
+            },
+          });
+        },
+
+        // The dry sound, plus a delay that feeds back into itself.
+        echo(key) {
+          const dry = audioContext.createGain();
+          const delay = audioContext.createDelay(2.5);
+          const feedback = audioContext.createGain();
+          const wet = audioContext.createGain();
+          return nativeEffect(key, {
+            nodes: [dry, delay, feedback, wet],
+            connect(input, output) {
+              input.connect(dry);
+              dry.connect(output);
+              input.connect(delay);
+              delay.connect(feedback);
+              feedback.connect(delay);
+              delay.connect(wet);
+              wet.connect(output);
+            },
+            configure(s) {
+              setParam(delay.delayTime, s.time_ms / 1000);
+              setParam(feedback.gain, s.feedback_percent / 100);
+              setParam(wet.gain, s.mix_percent / 100);
+            },
+          });
+        },
+
+        // A stereo panner, whose position an oscillator moves for auto-pan.
+        pan(key) {
+          const panner = audioContext.createStereoPanner();
+          const lfo = audioContext.createOscillator();
+          const depth = audioContext.createGain();
+          depth.gain.value = 0;
+          return nativeEffect(key, {
+            nodes: [panner, lfo, depth],
+            sources: [lfo],
+            connect(input, output) {
+              input.connect(panner);
+              panner.connect(output);
+              lfo.connect(depth);
+              depth.connect(panner.pan);
+            },
+            configure(s) {
+              setParam(panner.pan, s.position / 100);
+              setParam(depth.gain, s.auto_pan_depth_percent / 100);
+              setParam(lfo.frequency, s.auto_pan_rate_hz);
+            },
+          });
+        },
+
+        // A band-pass with a resonance, soft clipping, and noise times the sound (crackle that follows it).
+        telephone(key) {
+          const highPass1 = filter("highpass", Math.SQRT1_2);
+          const highPass2 = filter("highpass", Math.SQRT1_2);
+          const lowPass1 = filter("lowpass", Math.SQRT1_2);
+          const lowPass2 = filter("lowpass", Math.SQRT1_2);
+          const peak = filter("peaking");
+          const shaper = audioContext.createWaveShaper();
+          shaper.oversample = "2x";
+          const level = audioContext.createGain();
+          const noise = audioContext.createBufferSource();
+          noise.buffer = getNoiseBuffer();
+          noise.loop = true;
+          // Noise times the band-passed sound: its gain is 0 plus the sound.
+          const crackle = audioContext.createGain();
+          crackle.gain.value = 0;
+          const noiseAmount = audioContext.createGain();
+          let preset = null;
+          let noisePercent = null;
+          const nodes = [highPass1, highPass2, lowPass1, lowPass2, peak, shaper, level, noise, crackle, noiseAmount];
+          return nativeEffect(key, {
+            nodes,
+            sources: [noise],
+            connect(input, output) {
+              chainNodes([input, highPass1, highPass2, lowPass1, lowPass2, peak, shaper, level, output]);
+              peak.connect(crackle.gain);
+              noise.connect(crackle);
+              crackle.connect(noiseAmount);
+              noiseAmount.connect(output);
+            },
+            configure(s) {
+              const values = TELEPHONE_PRESETS[s.preset] || TELEPHONE_PRESETS.telephone;
+              if (s.preset !== preset) {
+                preset = s.preset;
+                for (const node of [highPass1, highPass2]) setParam(node.frequency, values.low);
+                for (const node of [lowPass1, lowPass2]) setParam(node.frequency, values.high);
+                setParam(peak.frequency, values.peakHz);
+                setParam(peak.gain, values.peakDb);
+                setParam(peak.Q, values.peakQ);
+                shaper.curve = clipCurve(values.drive);
+                setParam(level.gain, values.level);
+                noisePercent = null;
+              }
+              if (s.noise_percent !== noisePercent) {
+                noisePercent = s.noise_percent;
+                setParam(noiseAmount.gain, (s.noise_percent / 100) * values.noise * 0.5);
+              }
+            },
+          });
+        },
+
+        // Soft clipping after the drive, a low-pass for the tone, mixed with the dry sound, then the output gain.
+        distortion(key) {
+          const dry = audioContext.createGain();
+          const shaper = audioContext.createWaveShaper();
+          shaper.oversample = "4x";
+          const tone = filter("lowpass", Math.SQRT1_2);
+          const wet = audioContext.createGain();
+          const level = audioContext.createGain();
+          let drive = null;
+          return nativeEffect(key, {
+            nodes: [dry, shaper, tone, wet, level],
+            connect(input, output) {
+              chainNodes([input, shaper, tone, wet, level, output]);
+              input.connect(dry);
+              dry.connect(level);
+            },
+            configure(s) {
+              const gain = dbGain(s.drive_db);
+              if (s.drive_db !== drive) {
+                drive = s.drive_db;
+                // (Unnormalized: quiet sounds get louder with the drive, loud ones are clipped at full scale.)
+                const curve = clipCurve(gain);
+                const norm = Math.tanh(gain);
+                for (let i = 0; i < curve.length; i++) curve[i] *= norm;
+                shaper.curve = curve;
+              }
+              setParam(tone.frequency, s.tone_hz);
+              const mix = s.mix_percent / 100;
+              // Half the drive's boost is taken back, so turning up the drive doesn't make everything much louder.
+              setParam(wet.gain, mix / Math.sqrt(gain));
+              setParam(dry.gain, 1 - mix);
+              setParam(level.gain, dbGain(s.output_gain_db));
+            },
+          });
+        },
+
+        // The dry sound, plus a convolution with the space's impulse response after the pre-delay.
+        reverb(key) {
+          const dry = audioContext.createGain();
+          const preDelay = audioContext.createDelay(0.25);
+          const convolver = audioContext.createConvolver();
+          const wet = audioContext.createGain();
+          let space = null;
+          return nativeEffect(key, {
+            nodes: [dry, preDelay, convolver, wet],
+            connect(input, output) {
+              chainNodes([input, preDelay, convolver, wet, output]);
+              input.connect(dry);
+              dry.connect(output);
+            },
+            configure(s) {
+              if (s.space !== space) {
+                space = s.space;
+                const wanted = s.space;
+                reverbImpulse(wanted).then((buffer) => {
+                  if (buffer && space === wanted) convolver.buffer = buffer;
+                });
+              }
+              setParam(preDelay.delayTime, s.pre_delay_ms / 1000);
+              setParam(wet.gain, s.mix_percent / 100);
+            },
+          });
+        },
+      };
+
+      // A limiter's settings, as the worklet takes them.
+      function limiterSettings(settings) {
         return {
           enabled: settings.is_bypassed === false,
           ceilingDb: settings.ceiling_db,
@@ -530,10 +912,6 @@
           releaseMs: settings.release_ms,
           lookaheadMs: settings.lookahead_ms,
         };
-      }
-
-      function configureLimiter(channel, limiter) {
-        limiter.port.postMessage(limiterSettings(channel));
       }
 
       // A gain reduction in dB (0 or less), rounded to 0.1 dB.
@@ -642,8 +1020,15 @@
           offReason: metersOffReason,
           connected: !!meterSocket && meterSocket.readyState === WebSocket.OPEN,
         }),
-        // The strips whose limiter isn't bypassed and runs.
+        // The limiters that aren't bypassed and run (effect keys, "<strip>/<id>").
         activeLimiters: () => [...limiterReadings.keys()],
+        // A strip's effects in the graph, in order, as `{ id, type, processes }` (null: no such strip).
+        effects: (key) => {
+          const strip = strips.get(key);
+          return strip ? strip.effects.map((effect) => ({ id: effect.id, type: effect.type, processes: effect.processes() })) : null;
+        },
+        // The effects wired into a strip now, in order (their keys; bypassed ones aren't).
+        wiring: (key) => (strips.has(key) ? strips.get(key).wiring.split(",").filter(Boolean) : null),
       };
 
       function resumeAudio() {

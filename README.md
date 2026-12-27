@@ -161,8 +161,11 @@ from then on. The files are stored next to the soundboard clips (`static/soundbo
 are separate.
 
 The overlay mixes the sound itself, so add it to OBS once and mix in the admin area. The **Audio Mixer** page
-(broadcaster only) has a strip per layer (input gain, a limiter, fader up to +6 dB, mute, solo, a level meter, an icon
-and a **Test** button) and the **Master** strip. A fresh install only has the master. The kinds of sounds arrive on
+(broadcaster only) has a strip per layer (input gain, an effect chain, fader up to +6 dB, mute, solo, a level meter, an
+icon and a **Test** button) and the **Master** strip. A fresh install only has the master. Each strip's effect chain
+starts with a limiter; **Add effect** adds an EQ, echo, pan (with auto-pan), telephone/radio/megaphone, distortion,
+reverb or another limiter (any of them as often as you like, on the master too). Drag an effect by its grip to reorder
+it; every effect is bypassed until you switch it on. The kinds of sounds arrive on
 the layers they are routed to (**Sources** on the mixer page, or "Sounds on layers" on the Stage page):
 
 | Kind | Plays |

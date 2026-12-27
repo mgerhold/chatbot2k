@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import computed_field
 
-from chatbot2k.mixer import LimiterSettings
+from chatbot2k.mixer import EffectSettings
 from chatbot2k.moderation.reviews import ADMIN_REVIEWS_PATH
 from chatbot2k.personal_data import PersonalData
 from chatbot2k.types.clip_placement import ClipPlacement
@@ -405,7 +405,8 @@ class MixerChannelControl(BaseModel):
     # A hidden, silent layer: the mute button is grayed out (unmuting plays it while hidden).
     is_muted_while_hidden: bool = False
     is_soloed: bool
-    limiter: LimiterSettings
+    # Its effect chain, in signal order (#398).
+    effects: list[EffectSettings]
     # For the strips of the mixer page (see `chatbot2k.utils.desk_fader`).
     fader_position: float
     fader_label: str
@@ -1066,6 +1067,11 @@ class AdminMixerContext(AdminContext):
     max_groups: int
     # The dB scale beside the faders: (label, position in % of the travel, whether it's 0 dB).
     fader_scale: list[tuple[str, float, bool]]
+    # The "Add effect" menu (#398): (type, name, description).
+    effect_menu: list[tuple[str, str, str]]
+    # The name of each type of effect.
+    effect_labels: dict[str, str]
+    max_effects: int
 
 
 @final

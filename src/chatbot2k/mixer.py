@@ -13,8 +13,9 @@ the routing table (`StageSoundRoute`, set on the mixer page or the Stage page) s
 without a route goes straight to the master. The chain of a sound: clip × clip volume → layer strip → (group strip) →
 master strip.
 
-A strip is, in signal order: input gain → effect slots → fader → mute and solo. The effect slots are the same for every
-strip and in a fixed order (`EFFECT_SLOTS`; for now only the limiter of #386). Every effect has a bypass switch, on by
+A strip is, in signal order: input gain → effect chain → fader → mute and solo. The chain (#398) is a free list: the
+broadcaster adds effects of any type (`EffectType`, each type as often as wanted, on the master too), removes them and
+puts them in any order. A strip that was never changed has one limiter (#386). Every effect has a bypass switch, on by
 default: nothing processes the sound unless it was switched on. The master has no input gain and no solo.
 
 Solo ("solo in place"): while any layer or group is soloed, only these are heard: a soloed layer, every layer of a
@@ -24,22 +25,27 @@ straight to the master are silent then, too. The master is never silenced by a s
 The overlay mixes the sound itself (Web Audio API, see `templates/overlay.html`), so this works in OBS with "Control
 audio via OBS" (#345); an overlay that seems to ignore the mixer is an old page (#382).
 
-Strips are named by a key: "master", "layer-<id>" or "group-<id>" (the meters, the limiters and the overlay use it).
+Strips are named by a key: "master", "layer-<id>" or "group-<id>" (the meters, the effects and the overlay use it); an
+effect by its strip's key and its ID within the strip ("<strip>/<id>", e.g. for the limiters' meters).
 The settings are saved in the database: the master's in `MixerChannelSetting`, a layer's with the layer
-(`StageLayer`), a group's with the group (`MixerGroup`), and every limiter in `LimiterSetting` (by key). Every change
+(`StageLayer`), a group's with the group (`MixerGroup`), and every strip's effects in `MixerEffectChain` (by key, as
+JSON). Every change
 is sent to the connected overlays at once (`MixerEvent`), so it also changes sounds that are playing; an overlay that
 (re)connects gets the current state first.
 
 To add a kind of sound: add it to `SoundKind`, `_KIND_LABELS` and `_KIND_ICONS`, and send the kind along with the
-overlay event that plays the sound. To add an effect: add its settings model to `EffectSettings` and its type to
-`EFFECT_SLOTS` (in signal order), a table for its settings, and its node to the overlay.
+overlay event that plays the sound. To add a type of effect: add its type to `EffectType`, `EFFECT_LABELS` and
+`EFFECT_DESCRIPTIONS`, its settings model to `EffectSettings`, its settings to `templates/components/mixer.html`, and
+its nodes to the overlay (`EFFECT_BUILDERS` in `templates/overlay.html`).
 """
 
+import logging
 import re
 from collections.abc import Iterable
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING
+from typing import Annotated
 from typing import Final
 from typing import Literal
 from typing import Optional
@@ -49,13 +55,17 @@ from typing import final
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import TypeAdapter
+from pydantic import ValidationError
 from pydantic import model_validator
 
-from chatbot2k.database.tables import LimiterSetting
+from chatbot2k.database.tables import MixerEffectChain
 
 if TYPE_CHECKING:
     from chatbot2k.app_state import AppState
     from chatbot2k.database.engine import Database
+
+logger: Final = logging.getLogger(__name__)
 
 
 @final
@@ -178,8 +188,14 @@ class StripKind(StrEnum):
 
 
 _STRIP_KEY: Final = re.compile(r"^(?:master|(layer|group)-([1-9][0-9]{0,9}))$")
-# A strip key, as the meters and the limiters use it.
+# A strip key, as the meters use it.
 STRIP_KEY_PATTERN: Final = _STRIP_KEY.pattern
+# An effect of a strip: "<strip key>/<effect ID>" (the limiters' meters use it).
+EFFECT_KEY_PATTERN: Final = r"^(?:master|(?:layer|group)-[1-9][0-9]{0,9})/[1-9][0-9]{0,4}$"
+
+
+def effect_key(strip_key: str, effect_id: int) -> str:
+    return f"{strip_key}/{effect_id}"
 
 
 def layer_key(layer_id: int) -> str:
@@ -203,18 +219,41 @@ def parse_strip_key(key: str) -> tuple[StripKind, Optional[int]]:
 
 @final
 class EffectType(StrEnum):
+    """The kinds of effect a strip can have (#386, #398). Every kind can be in a chain more than once."""
+
+    EQ = "eq"
+    ECHO = "echo"
+    PAN = "pan"
+    TELEPHONE = "telephone"
+    DISTORTION = "distortion"
+    REVERB = "reverb"
     LIMITER = "limiter"
 
 
-@final
-class LimiterSettings(BaseModel):
-    """The limiter of a strip (#386): its output never goes above the ceiling (plus the output gain). Bypassed (the
-    default), the sound passes unchanged and without the lookahead delay."""
+# How many effects a strip can have.
+MAX_EFFECTS: Final = 12
+# Effect IDs are unique within their strip (not reused while the chain has a higher one).
+MAX_EFFECT_ID: Final = 99_999
+
+type EffectId = Annotated[int, Field(ge=1, le=MAX_EFFECT_ID)]
+
+
+class _Effect(BaseModel):
+    """What every effect has: its ID within the strip, and a bypass switch (on by default, #392: bypassed, the effect
+    doesn't touch the sound)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    type: Literal[EffectType.LIMITER] = EffectType.LIMITER
+    id: EffectId = 1
     is_bypassed: bool = True
+
+
+@final
+class LimiterSettings(_Effect):
+    """A limiter (#386): its output never goes above the ceiling (plus the output gain). Bypassed, the sound passes
+    unchanged and without the lookahead delay."""
+
+    type: Literal[EffectType.LIMITER] = EffectType.LIMITER
     # The limited signal never goes above it (dBFS).
     ceiling_db: float = Field(default=-1.0, ge=-30.0, le=0.0)
     # Makeup gain after limiting (dB).
@@ -225,15 +264,157 @@ class LimiterSettings(BaseModel):
     lookahead_ms: float = Field(default=5.0, ge=1.0, le=10.0)
 
 
-# The settings of any effect (a union discriminated by `type` once there are more).
-type EffectSettings = LimiterSettings
+MIN_EQ_GAIN_DB: Final = -18.0
+MAX_EQ_GAIN_DB: Final = 18.0
 
-# The effect slots of every strip, in signal order.
-EFFECT_SLOTS: Final[tuple[EffectType, ...]] = (EffectType.LIMITER,)
+type EqGain = Annotated[float, Field(ge=MIN_EQ_GAIN_DB, le=MAX_EQ_GAIN_DB)]
+type EqFrequency = Annotated[float, Field(ge=20.0, le=20_000.0)]
+type EqQ = Annotated[float, Field(ge=0.1, le=18.0)]
 
 
-def _default_effects() -> tuple[EffectSettings, ...]:
-    return (LimiterSettings(),)
+@final
+class EqSettings(_Effect):
+    """An equalizer (#398): high-pass, low shelf, three peaking bands, high shelf and low-pass, in that order. At 0 dB
+    and with the passes off, it doesn't change the sound."""
+
+    type: Literal[EffectType.EQ] = EffectType.EQ
+    is_high_pass_on: bool = False
+    high_pass_hz: EqFrequency = 80.0
+    low_shelf_hz: EqFrequency = 120.0
+    low_shelf_gain_db: EqGain = 0.0
+    band_1_hz: EqFrequency = 300.0
+    band_1_gain_db: EqGain = 0.0
+    band_1_q: EqQ = 1.0
+    band_2_hz: EqFrequency = 1_000.0
+    band_2_gain_db: EqGain = 0.0
+    band_2_q: EqQ = 1.0
+    band_3_hz: EqFrequency = 3_500.0
+    band_3_gain_db: EqGain = 0.0
+    band_3_q: EqQ = 1.0
+    high_shelf_hz: EqFrequency = 8_000.0
+    high_shelf_gain_db: EqGain = 0.0
+    is_low_pass_on: bool = False
+    low_pass_hz: EqFrequency = 12_000.0
+
+
+type Percent = Annotated[float, Field(ge=0.0, le=100.0)]
+
+
+@final
+class EchoSettings(_Effect):
+    """An echo (#398): the sound repeats after `time_ms`, each repeat `feedback_percent` as loud as the one before."""
+
+    type: Literal[EffectType.ECHO] = EffectType.ECHO
+    time_ms: float = Field(default=350.0, ge=10.0, le=2_000.0)
+    feedback_percent: float = Field(default=35.0, ge=0.0, le=90.0)
+    # How much of the echo is heard (the dry sound stays at full level).
+    mix_percent: Percent = 30.0
+
+
+@final
+class PanSettings(_Effect):
+    """Panning (#398): the stereo position (−100 left … +100 right), and auto-pan, which moves the sound from side to
+    side (`auto_pan_depth_percent` 0: off)."""
+
+    type: Literal[EffectType.PAN] = EffectType.PAN
+    position: float = Field(default=0.0, ge=-100.0, le=100.0)
+    auto_pan_depth_percent: Percent = 0.0
+    auto_pan_rate_hz: float = Field(default=0.5, ge=0.05, le=10.0)
+
+
+@final
+class TelephonePreset(StrEnum):
+    TELEPHONE = "telephone"
+    RADIO = "radio"
+    MEGAPHONE = "megaphone"
+
+
+@final
+class TelephoneSettings(_Effect):
+    """Telephone, radio or megaphone (#398): a band-pass, a little distortion and some noise that follows the sound (so
+    silence stays silent). The preset sets the band and the distortion."""
+
+    type: Literal[EffectType.TELEPHONE] = EffectType.TELEPHONE
+    preset: TelephonePreset = TelephonePreset.TELEPHONE
+    noise_percent: Percent = 25.0
+
+
+@final
+class DistortionSettings(_Effect):
+    """Distortion (#398): soft clipping after `drive_db` of gain, then a low-pass (`tone_hz`) and the output gain."""
+
+    type: Literal[EffectType.DISTORTION] = EffectType.DISTORTION
+    drive_db: float = Field(default=12.0, ge=0.0, le=40.0)
+    tone_hz: float = Field(default=6_000.0, ge=500.0, le=20_000.0)
+    # How much of the distorted sound is heard (the rest is the dry sound).
+    mix_percent: Percent = 100.0
+    output_gain_db: float = Field(default=0.0, ge=-24.0, le=12.0)
+
+
+@final
+class ReverbSpace(StrEnum):
+    """The impulse responses of the reverb (static/overlay/reverb/, made by tools/generate_reverb_impulses.py)."""
+
+    ROOM = "room"
+    HALL = "hall"
+    CAVE = "cave"
+
+
+@final
+class ReverbSettings(_Effect):
+    """Reverb (#398): a convolution with a recorded-like room (`space`)."""
+
+    type: Literal[EffectType.REVERB] = EffectType.REVERB
+    space: ReverbSpace = ReverbSpace.ROOM
+    # How much of the reverb is heard (the dry sound stays at full level).
+    mix_percent: Percent = 25.0
+    # Silence before the reverb starts.
+    pre_delay_ms: float = Field(default=0.0, ge=0.0, le=200.0)
+
+
+# The settings of any effect, told apart by `type`.
+type EffectSettings = Annotated[
+    LimiterSettings | EqSettings | EchoSettings | PanSettings | TelephoneSettings | DistortionSettings | ReverbSettings,
+    Field(discriminator="type"),
+]
+
+# The names in the "Add effect" menu and on the effect slots, in the menu's order.
+EFFECT_LABELS: Final[dict[EffectType, str]] = {
+    EffectType.EQ: "EQ",
+    EffectType.ECHO: "Echo",
+    EffectType.PAN: "Pan",
+    EffectType.TELEPHONE: "Telephone",
+    EffectType.DISTORTION: "Distortion",
+    EffectType.REVERB: "Reverb",
+    EffectType.LIMITER: "Limiter",
+}
+
+EFFECT_DESCRIPTIONS: Final[dict[EffectType, str]] = {
+    EffectType.EQ: "Filters, shelves and three bands",
+    EffectType.ECHO: "Repeats the sound",
+    EffectType.PAN: "Left or right, or moving",
+    EffectType.TELEPHONE: "Telephone, radio or megaphone",
+    EffectType.DISTORTION: "Drive and tone",
+    EffectType.REVERB: "Room, hall or cave",
+    EffectType.LIMITER: "A ceiling for the level",
+}
+
+_EFFECT_ADAPTER: Final = TypeAdapter[EffectSettings](EffectSettings)
+_EFFECTS_ADAPTER: Final = TypeAdapter(tuple[EffectSettings, ...])
+
+
+def default_effects() -> tuple[EffectSettings, ...]:
+    """The chain of a strip that was never changed: one limiter, bypassed (as before #398)."""
+    return (LimiterSettings(id=1),)
+
+
+def effects_from_json(text: str) -> tuple[EffectSettings, ...]:
+    """A saved chain (raises `ValidationError` if it isn't one)."""
+    return _EFFECTS_ADAPTER.validate_json(text)
+
+
+def effects_to_json(effects: Iterable[EffectSettings]) -> str:
+    return _EFFECTS_ADAPTER.dump_json(tuple(effects)).decode("utf-8")
 
 
 @final
@@ -248,18 +429,18 @@ class MixerChannelState(BaseModel):
     volume: float = Field(default=1.0, ge=0.0, le=MAX_VOLUME)
     is_muted: bool = False
     is_soloed: bool = False
-    # One per slot of `EFFECT_SLOTS`, in that order.
-    effects: tuple[EffectSettings, ...] = Field(default_factory=_default_effects)
+    # The effect chain, in signal order (#398).
+    effects: tuple[EffectSettings, ...] = Field(default_factory=default_effects, max_length=MAX_EFFECTS)
 
     @model_validator(mode="after")
-    def _check_effect_slots(self) -> Self:
-        if tuple(effect.type for effect in self.effects) != EFFECT_SLOTS:
-            raise ValueError(f"The effects must fill the slots {[slot.value for slot in EFFECT_SLOTS]} in order")
+    def _check_effect_ids(self) -> Self:
+        ids: Final = [effect.id for effect in self.effects]
+        if len(set(ids)) != len(ids):
+            raise ValueError("The effects of a strip need different IDs")
         return self
 
-    @property
-    def limiter(self) -> LimiterSettings:
-        return next(effect for effect in self.effects if effect.type == EffectType.LIMITER)
+    def effect(self, effect_id: int) -> Optional[EffectSettings]:
+        return next((effect for effect in self.effects if effect.id == effect_id), None)
 
 
 @final
@@ -421,7 +602,7 @@ class MixerError(ValueError):
 
 
 def _strip(
-    limiters: Mapping[str, LimiterSettings],
+    chains: Mapping[str, tuple[EffectSettings, ...]],
     key: str,
     *,
     input_gain_db: float = 0.0,
@@ -434,22 +615,33 @@ def _strip(
         volume=min(MAX_VOLUME, max(0.0, volume)),
         is_muted=is_muted,
         is_soloed=is_soloed and key != MASTER,
-        effects=(limiters.get(key, LimiterSettings()),),
+        effects=chains.get(key, default_effects()),
     )
 
 
+def _load_chains(database: "Database") -> dict[str, tuple[EffectSettings, ...]]:
+    chains: Final[dict[str, tuple[EffectSettings, ...]]] = {}
+    for row in database.get_mixer_effect_chains():
+        try:
+            effects = effects_from_json(row.effects_json)
+            # (Checks the IDs and the length.)
+            MixerChannelState(effects=effects)
+        except ValidationError:
+            logger.warning(f"The saved effects of the mixer strip {row.channel!r} are invalid; using the defaults.")
+            continue
+        chains[row.channel] = effects
+    return chains
+
+
 def load_mixer_state(database: "Database") -> MixerState:
-    limiters: Final = {
-        setting.channel: LimiterSettings.model_validate(setting.model_dump(exclude={"channel"}))
-        for setting in database.get_limiter_settings()
-    }
+    chains: Final = _load_chains(database)
     master_setting: Final = next(
         (setting for setting in database.get_mixer_channel_settings() if setting.channel == MASTER), None
     )
     master: Final = (
-        _strip(limiters, MASTER)
+        _strip(chains, MASTER)
         if master_setting is None
-        else _strip(limiters, MASTER, volume=master_setting.volume, is_muted=master_setting.is_muted)
+        else _strip(chains, MASTER, volume=master_setting.volume, is_muted=master_setting.is_muted)
     )
     groups: Final = tuple(
         GroupStrip(
@@ -458,7 +650,7 @@ def load_mixer_state(database: "Database") -> MixerState:
             icon=group.icon,
             position=position,
             strip=_strip(
-                limiters,
+                chains,
                 group_key(group.id),
                 input_gain_db=group.input_gain_db,
                 volume=group.volume,
@@ -480,7 +672,7 @@ def load_mixer_state(database: "Database") -> MixerState:
             is_visible=layer.is_visible,
             plays_while_hidden=layer.plays_while_hidden,
             strip=_strip(
-                limiters,
+                chains,
                 layer_key(layer.id),
                 input_gain_db=layer.input_gain_db,
                 volume=layer.volume,
@@ -546,15 +738,75 @@ async def update_group(app_state: "AppState", group_id: int, changes: Mapping[st
     return await publish_mixer(app_state)
 
 
-async def update_limiter(app_state: "AppState", key: str, changes: Mapping[str, object]) -> MixerState:
-    """Saves the changed settings of a strip's limiter (validated: `LimiterSettings` raises `ValidationError`; an
-    unknown strip: `MixerError`) and sends the new state to the connected overlays."""
+def _require_strip_state(app_state: "AppState", key: str) -> MixerChannelState:
     strip: Final = load_mixer_state(app_state.database).strip(key)
     if strip is None:
         raise MixerError("This strip doesn't exist (any more).")
-    settings: Final = LimiterSettings.model_validate({**strip.limiter.model_dump(), **changes})
-    app_state.database.store_limiter_setting(LimiterSetting(channel=key, **settings.model_dump(exclude={"type"})))
+    return strip
+
+
+def _require_effect(strip: MixerChannelState, effect_id: int) -> EffectSettings:
+    effect: Final = strip.effect(effect_id)
+    if effect is None:
+        raise MixerError("This effect doesn't exist (any more).")
+    return effect
+
+
+async def _store_effects(app_state: "AppState", key: str, effects: Iterable[EffectSettings]) -> MixerState:
+    validated: Final = MixerChannelState(effects=tuple(effects)).effects
+    app_state.database.store_mixer_effect_chain(MixerEffectChain(channel=key, effects_json=effects_to_json(validated)))
     return await publish_mixer(app_state)
+
+
+def _with_new_effect(effects: tuple[EffectSettings, ...], effect: EffectSettings) -> tuple[EffectSettings, ...]:
+    """The chain with the new effect at its place: at the end, but before the limiters at the end (a limiter stays
+    last, as the ceiling), unless it's a limiter itself."""
+    position = len(effects)
+    if effect.type != EffectType.LIMITER:
+        while position > 0 and effects[position - 1].type == EffectType.LIMITER:
+            position -= 1
+    return (*effects[:position], effect, *effects[position:])
+
+
+async def add_effect(app_state: "AppState", key: str, effect_type: EffectType) -> tuple[MixerState, EffectSettings]:
+    """Adds an effect (bypassed, with its default settings) to a strip's chain (see `_with_new_effect` for where)."""
+    strip: Final = _require_strip_state(app_state, key)
+    if len(strip.effects) >= MAX_EFFECTS:
+        raise MixerError(f"A strip can have at most {MAX_EFFECTS} effects.")
+    effect_id: Final = max((effect.id for effect in strip.effects), default=0) + 1
+    if effect_id > MAX_EFFECT_ID:
+        raise MixerError("Remove an effect first.")
+    effect: Final = _EFFECT_ADAPTER.validate_python({"type": effect_type, "id": effect_id})
+    return await _store_effects(app_state, key, _with_new_effect(strip.effects, effect)), effect
+
+
+async def update_effect(app_state: "AppState", key: str, effect_id: int, changes: Mapping[str, object]) -> MixerState:
+    """Saves changed settings of an effect, its bypass switch too (validated by its model: raises `ValidationError`;
+    an unknown strip or effect: `MixerError`), and sends the new state to the connected overlays."""
+    if "id" in changes or "type" in changes:
+        raise MixerError("An effect's ID and type can't be changed.")
+    strip: Final = _require_strip_state(app_state, key)
+    effect: Final = _require_effect(strip, effect_id)
+    updated: Final = type(effect).model_validate({**effect.model_dump(), **changes})
+    return await _store_effects(
+        app_state, key, (updated if other.id == effect_id else other for other in strip.effects)
+    )
+
+
+async def remove_effect(app_state: "AppState", key: str, effect_id: int) -> MixerState:
+    strip: Final = _require_strip_state(app_state, key)
+    _require_effect(strip, effect_id)
+    return await _store_effects(app_state, key, (effect for effect in strip.effects if effect.id != effect_id))
+
+
+async def reorder_effects(app_state: "AppState", key: str, effect_ids: Iterable[int]) -> MixerState:
+    """Puts a strip's effects into a new order (`effect_ids`: all of its effects' IDs, each once)."""
+    strip: Final = _require_strip_state(app_state, key)
+    order: Final = list(effect_ids)
+    if sorted(order) != sorted(effect.id for effect in strip.effects):
+        raise MixerError("The effects changed meanwhile. Reload the page.")
+    by_id: Final = {effect.id: effect for effect in strip.effects}
+    return await _store_effects(app_state, key, (by_id[effect_id] for effect_id in order))
 
 
 def check_icon(icon: str) -> str:

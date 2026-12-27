@@ -1,4 +1,4 @@
-{#- Parts of the audio mixer: level meters (#385), limiters (#386), and the channel strips of the mixer page (#392). -#}
+{#- Parts of the audio mixer: level meters (#385), effects (#386, #398), and the channel strips of the mixer page (#392). -#}
 {% from "components/buttons.html" import button %}
 {% from "components/forms.html" import switch %}
 {% from "components/icons.html" import icon %}
@@ -13,32 +13,57 @@
 </span>
 {%- endmacro %}
 
-{#- A slider for a setting with a unit, e.g. "−1.0 dBFS" (frontend/components/limiter.js saves it while dragging).
+{#- A slider for a setting with a unit, e.g. "−1.0 dBFS" (frontend/components/effects.js saves it while dragging).
     The read-out is a button: clicking it lets you type the value (frontend/components/value-entry.js).
-    `field`: the name in the saved JSON. `digits`: decimals shown. -#}
-{% macro setting_slider(field, label, value, min, max, step, unit, id, digits=1) -%}
-{%- set text = (("%." ~ digits ~ "f") | format(value) | replace("-", "−")) ~ " " ~ unit -%}
-<div class="setting-slider" data-setting-slider data-field="{{ field }}" data-unit="{{ unit }}" data-digits="{{ digits }}">
+    `field`: the name in the saved JSON. `digits`: decimals shown. `scale`: "log" for frequencies (the range input
+    then goes from 0 to 1000 and effects.js converts). `format`: "pan" shows L/C/R. -#}
+{% macro setting_slider(field, label, value, min, max, step, unit, id, digits=1, scale="linear", format=None) -%}
+{%- set text = (("%." ~ digits ~ "f") | format(value) | replace("-", "−")) ~ (" " ~ unit if unit else "") -%}
+<div class="setting-slider" data-setting-slider data-field="{{ field }}" data-unit="{{ unit }}" data-digits="{{ digits }}"
+     data-scale="{{ scale }}" data-min="{{ min }}" data-max="{{ max }}" data-step="{{ step }}" data-value="{{ value }}"
+     {%- if format %} data-format="{{ format }}"{% endif %}>
     <div class="setting-slider-header">
         <label for="{{ id }}">{{ label }}</label>
         <button type="button" class="value-entry setting-slider-value" data-setting-value data-value-entry
                 data-value-entry-for="{{ id }}" data-value-entry-unit="{{ unit }}"
-                data-value-entry-label="{{ label }} in {{ unit }}" aria-label="Edit {{ label | lower }}">{{ text }}</button>
+                data-value-entry-label="{{ label }}{{ ' in ' ~ unit if unit else '' }}" aria-label="Edit {{ label | lower }}">{{ text }}</button>
     </div>
+    {%- if scale == "log" %}
+    <input type="range" class="range" id="{{ id }}" min="0" max="1000" step="1" value="0" aria-valuetext="{{ text }}"
+           data-setting-input>
+    {%- else %}
     <input type="range" class="range" id="{{ id }}" min="{{ min }}" max="{{ max }}" step="{{ step }}"
            value="{{ value }}" aria-valuetext="{{ text }}" data-setting-input
            style="--range-fill: {{ (value - min) / (max - min) * 100 }}%">
+    {%- endif %}
 </div>
 {%- endmacro %}
 
-{#- The limiter's settings (bypass switch, meters, sliders), in the popover of its effect slot on the mixer page. -#}
-{% macro limiter_settings(channel, id) -%}
-{%- set limiter = channel.limiter -%}
-{{ switch("is_bypassed", "Bypass", checked=limiter.is_bypassed, id=id ~ "-bypass",
-          attrs={"data-limiter-bypass": "", "aria-label": "Bypass the limiter of " ~ channel.label}) }}
+{#- An on/off setting of an effect (not its bypass), e.g. the EQ's high-pass. -#}
+{% macro setting_switch(field, label, checked, id) -%}
+{{ switch(field, label, checked=checked, id=id, attrs={"data-setting-switch": "", "data-field": field}) }}
+{%- endmacro %}
+
+{#- A choice of an effect, e.g. the reverb's space. `options`: (value, label) pairs. -#}
+{% macro setting_select(field, label, value, options, id) -%}
+<div class="field">
+    <label class="field-label" for="{{ id }}">{{ label }}</label>
+    <div class="select-wrapper">
+        <select class="input" id="{{ id }}" data-setting-select data-field="{{ field }}">
+            {%- for option_value, option_label in options %}
+            <option value="{{ option_value }}"{% if option_value == value %} selected{% endif %}>{{ option_label }}</option>
+            {%- endfor %}
+        </select>
+        {{ icon("chevron", size="sm") }}
+    </div>
+</div>
+{%- endmacro %}
+
+{#- The settings of an effect by its type (#386, #398), in the popover of its slot. `label`: the strip's name. -#}
+{% macro effect_settings(effect, label, is_master, id) -%}
+{%- if effect.type == "limiter" -%}
 <p class="text-small text-warning" data-limiter-inactive data-testid="limiter-inactive" role="status" hidden>
     Limiter inactive: the overlay doesn't run it. Reload the overlay page (e.g. in OBS).</p>
-<p class="text-small text-danger" data-limiter-error role="alert" hidden></p>
 <div class="limiter-meters effect-meters" aria-hidden="true">
     <span>In</span>
     {{ level_meter({"data-limiter-meter": "input", "data-testid": "limiter-input"}) }}
@@ -50,13 +75,169 @@
     <span>Out</span>
     {{ level_meter({"data-limiter-meter": "output", "data-testid": "limiter-output"}) }}
 </div>
-{{ setting_slider("ceiling_db", "Ceiling", limiter.ceiling_db, -30, 0, 0.5, "dBFS", id ~ "-ceiling") }}
-{{ setting_slider("output_gain_db", "Output gain", limiter.output_gain_db, 0, 12, 0.5, "dB", id ~ "-output-gain") }}
-{{ setting_slider("release_ms", "Release", limiter.release_ms, 10, 1000, 10, "ms", id ~ "-release", digits=0) }}
-{{ setting_slider("lookahead_ms", "Lookahead", limiter.lookahead_ms, 1, 10, 0.5, "ms", id ~ "-lookahead") }}
-<p class="text-small text-fg-secondary">Keeps the {{ channel.label if channel.channel != "master" else "overall" }}
-    output below the ceiling; the output gain makes it louder afterwards. Lookahead delays the sound a little (a few
-    ms). Bypassed, the sound passes unchanged.</p>
+{{ setting_slider("ceiling_db", "Ceiling", effect.ceiling_db, -30, 0, 0.5, "dBFS", id ~ "-ceiling") }}
+{{ setting_slider("output_gain_db", "Output gain", effect.output_gain_db, 0, 12, 0.5, "dB", id ~ "-output-gain") }}
+{{ setting_slider("release_ms", "Release", effect.release_ms, 10, 1000, 10, "ms", id ~ "-release", digits=0) }}
+{{ setting_slider("lookahead_ms", "Lookahead", effect.lookahead_ms, 1, 10, 0.5, "ms", id ~ "-lookahead") }}
+<p class="text-small text-fg-secondary">Keeps the {{ label if not is_master else "overall" }} output below the ceiling;
+    the output gain makes it louder afterwards. Lookahead delays the sound a little (a few ms).</p>
+{%- elif effect.type == "eq" -%}
+<fieldset class="effect-group">
+    <legend>High-pass</legend>
+    {{ setting_switch("is_high_pass_on", "On", effect.is_high_pass_on, id ~ "-hp-on") }}
+    {{ setting_slider("high_pass_hz", "Frequency", effect.high_pass_hz, 20, 1000, 1, "Hz", id ~ "-hp", digits=0, scale="log") }}
+</fieldset>
+<fieldset class="effect-group">
+    <legend>Low shelf</legend>
+    {{ setting_slider("low_shelf_gain_db", "Gain", effect.low_shelf_gain_db, -18, 18, 0.5, "dB", id ~ "-ls-gain") }}
+    {{ setting_slider("low_shelf_hz", "Frequency", effect.low_shelf_hz, 20, 1000, 1, "Hz", id ~ "-ls", digits=0, scale="log") }}
+</fieldset>
+{%- for band in [1, 2, 3] %}
+<fieldset class="effect-group">
+    <legend>Band {{ band }}</legend>
+    {{ setting_slider("band_" ~ band ~ "_gain_db", "Gain", effect["band_" ~ band ~ "_gain_db"], -18, 18, 0.5, "dB", id ~ "-b" ~ band ~ "-gain") }}
+    {{ setting_slider("band_" ~ band ~ "_hz", "Frequency", effect["band_" ~ band ~ "_hz"], 20, 20000, 1, "Hz", id ~ "-b" ~ band, digits=0, scale="log") }}
+    {{ setting_slider("band_" ~ band ~ "_q", "Q (width)", effect["band_" ~ band ~ "_q"], 0.1, 18, 0.1, "", id ~ "-b" ~ band ~ "-q", digits=1, scale="log") }}
+</fieldset>
+{%- endfor %}
+<fieldset class="effect-group">
+    <legend>High shelf</legend>
+    {{ setting_slider("high_shelf_gain_db", "Gain", effect.high_shelf_gain_db, -18, 18, 0.5, "dB", id ~ "-hs-gain") }}
+    {{ setting_slider("high_shelf_hz", "Frequency", effect.high_shelf_hz, 1000, 20000, 1, "Hz", id ~ "-hs", digits=0, scale="log") }}
+</fieldset>
+<fieldset class="effect-group">
+    <legend>Low-pass</legend>
+    {{ setting_switch("is_low_pass_on", "On", effect.is_low_pass_on, id ~ "-lp-on") }}
+    {{ setting_slider("low_pass_hz", "Frequency", effect.low_pass_hz, 1000, 20000, 1, "Hz", id ~ "-lp", digits=0, scale="log") }}
+</fieldset>
+<p class="text-small text-fg-secondary">At 0 dB and with the passes off, the EQ doesn't change the sound.</p>
+{%- elif effect.type == "echo" -%}
+{{ setting_slider("time_ms", "Time", effect.time_ms, 10, 2000, 10, "ms", id ~ "-time", digits=0) }}
+{{ setting_slider("feedback_percent", "Feedback", effect.feedback_percent, 0, 90, 1, "%", id ~ "-feedback", digits=0) }}
+{{ setting_slider("mix_percent", "Mix", effect.mix_percent, 0, 100, 1, "%", id ~ "-mix", digits=0) }}
+<p class="text-small text-fg-secondary">The sound repeats after the time; each repeat is as loud as the feedback says.
+    The mix sets how loud the echo is.</p>
+{%- elif effect.type == "pan" -%}
+{{ setting_slider("position", "Position", effect.position, -100, 100, 1, "", id ~ "-position", digits=0, format="pan") }}
+{{ setting_slider("auto_pan_depth_percent", "Auto-pan depth", effect.auto_pan_depth_percent, 0, 100, 1, "%", id ~ "-depth", digits=0) }}
+{{ setting_slider("auto_pan_rate_hz", "Auto-pan rate", effect.auto_pan_rate_hz, 0.05, 10, 0.01, "Hz", id ~ "-rate", digits=2, scale="log") }}
+<p class="text-small text-fg-secondary">Auto-pan moves the sound from side to side around the position (depth 0: off).</p>
+{%- elif effect.type == "telephone" -%}
+{{ setting_select("preset", "Sound", effect.preset,
+                  [("telephone", "Telephone"), ("radio", "Radio"), ("megaphone", "Megaphone")], id ~ "-preset") }}
+{{ setting_slider("noise_percent", "Noise", effect.noise_percent, 0, 100, 1, "%", id ~ "-noise", digits=0) }}
+<p class="text-small text-fg-secondary">A narrow band, a little distortion, and crackle that follows the sound (silence
+    stays silent).</p>
+{%- elif effect.type == "distortion" -%}
+{{ setting_slider("drive_db", "Drive", effect.drive_db, 0, 40, 0.5, "dB", id ~ "-drive") }}
+{{ setting_slider("tone_hz", "Tone", effect.tone_hz, 500, 20000, 1, "Hz", id ~ "-tone", digits=0, scale="log") }}
+{{ setting_slider("mix_percent", "Mix", effect.mix_percent, 0, 100, 1, "%", id ~ "-mix", digits=0) }}
+{{ setting_slider("output_gain_db", "Output gain", effect.output_gain_db, -24, 12, 0.5, "dB", id ~ "-output-gain") }}
+{%- elif effect.type == "reverb" -%}
+{{ setting_select("space", "Space", effect.space, [("room", "Room"), ("hall", "Hall"), ("cave", "Cave")], id ~ "-space") }}
+{{ setting_slider("mix_percent", "Mix", effect.mix_percent, 0, 100, 1, "%", id ~ "-mix", digits=0) }}
+{{ setting_slider("pre_delay_ms", "Pre-delay", effect.pre_delay_ms, 0, 200, 1, "ms", id ~ "-pre-delay", digits=0) }}
+{%- endif %}
+{%- endmacro %}
+
+{#- An effect slot of a strip (#386, #398): a grip to drag it (or move it with the arrow keys), the power light (on =
+    not bypassed), and the name, which opens its settings (with its bypass switch and "Remove"). `desk_swap`: the htmx
+    attributes that swap the desk after removing it. -#}
+{% macro effect_slot(channel, effect, effect_labels, desk_swap) -%}
+{%- set ch = channel.channel -%}
+{%- set key = ch ~ "/" ~ effect.id -%}
+{%- set id = "strip-" ~ ch ~ "-effect-" ~ effect.id -%}
+{%- set name = effect_labels[effect.type] -%}
+{%- set is_limiter = effect.type == "limiter" -%}
+<li class="effect-slot" data-effect data-effect-key="{{ key }}" data-effect-id="{{ effect.id }}"
+    data-effect-type="{{ effect.type }}" data-testid="effect"
+    data-url="{{ request.app.url_path_for('set_mixer_effect', channel=ch, effect_id=effect.id) }}"
+    data-enabled="{{ 'false' if effect.is_bypassed else 'true' }}"
+    {%- if is_limiter %} data-limiter data-limiter-channel="{{ key }}"{% endif %}>
+    <button type="button" class="effect-slot-grip" data-effect-grip data-testid="effect-grip"
+            aria-label="Move {{ name }} of {{ channel.label }} (arrow keys)" title="Drag to reorder">
+        {{- icon("grip", size="xs") -}}
+    </button>
+    <button type="button" class="effect-slot-power" data-effect-power
+            aria-pressed="{{ 'false' if effect.is_bypassed else 'true' }}"
+            aria-label="{{ name }} of {{ channel.label }} on"><span class="effect-led"></span></button>
+    <button type="button" class="effect-slot-open" popovertarget="{{ id }}" data-testid="effect-open"
+            aria-label="{{ name }} settings, {{ channel.label }}" title="{{ name }}">
+        <span class="effect-slot-title"><span>{{ name }}</span>{{ icon("chevron", size="sm") }}</span>
+        <span class="effect-slot-state" data-effect-state data-state="{{ 'off' if effect.is_bypassed else 'on' }}">
+            {{- "Bypassed" if effect.is_bypassed else "On" -}}
+        </span>
+        {%- if is_limiter %}
+        <span class="effect-slot-reduction" aria-hidden="true">
+            <span class="reduction-meter" data-limiter-meter="reduction">
+                <span class="reduction-meter-bar"></span>
+                <span class="reduction-meter-max"></span>
+            </span>
+            <span class="tabular-nums" data-limiter-reduction-text>0.0</span>
+        </span>
+        {%- endif %}
+    </button>
+    <div class="effect-popover" popover id="{{ id }}" role="dialog" aria-labelledby="{{ id }}-title"
+         data-effect-popover="{{ key }}">
+        <div class="effect-popover-handle" aria-hidden="true"></div>
+        <div class="effect-popover-header">
+            <h2 class="text-h3" id="{{ id }}-title">{{ name }} · {{ channel.label }}</h2>
+            {{ button("Close", variant="ghost", icon="x", icon_only=True,
+                      attrs={"popovertarget": id, "popovertargetaction": "hide"}) }}
+        </div>
+        <div class="effect-popover-body">
+            {{ switch("is_bypassed", "Bypass", checked=effect.is_bypassed, id=id ~ "-bypass",
+                      attrs={"data-effect-bypass": "", "aria-label": "Bypass " ~ name ~ " of " ~ channel.label}) }}
+            <p class="text-small text-danger" data-effect-error role="alert" hidden></p>
+            {{ effect_settings(effect, channel.label, channel.kind == "master", id) }}
+            <p class="text-small text-fg-secondary">Bypassed, the sound passes unchanged.</p>
+            <form class="effect-popover-footer" method="post"
+                  action="{{ request.app.url_path_for('remove_mixer_effect', channel=ch, effect_id=effect.id) }}"
+                  hx-post="{{ request.app.url_path_for('remove_mixer_effect', channel=ch, effect_id=effect.id) }}"
+                  {{ desk_swap | xmlattr }}>
+                {{ button("Remove " ~ name, variant="secondary", type="submit", icon="x", class="text-danger",
+                          attrs={"data-testid": "effect-remove"}) }}
+            </form>
+        </div>
+    </div>
+</li>
+{%- endmacro %}
+
+{#- The effect chain of a strip (#398): its slots in signal order, then "Add effect" (a menu of the effect types). -#}
+{% macro effect_chain(channel, effect_menu, effect_labels, max_effects) -%}
+{%- set ch = channel.channel -%}
+{%- set id = "strip-" ~ ch -%}
+{%- set desk_swap = {"hx-target": "#mixer-desk-area", "hx-select": "#mixer-desk-area", "hx-swap": "outerHTML"} -%}
+<ol class="effect-chain" data-effect-chain data-testid="effect-chain" aria-label="Effects of {{ channel.label }}"
+    data-url="{{ request.app.url_path_for('reorder_mixer_effects', channel=ch) }}">
+    {%- for effect in channel.effects %}
+    {{ effect_slot(channel, effect, effect_labels, desk_swap) }}
+    {%- endfor %}
+</ol>
+{%- if channel.effects | length < max_effects %}
+<button type="button" class="effect-add" popovertarget="{{ id }}-add-effect" data-testid="effect-add"
+        aria-label="Add an effect to {{ channel.label }}">{{ icon("plus", size="xs") }}<span>Add effect</span></button>
+<div class="effect-popover effect-menu" popover id="{{ id }}-add-effect" role="dialog"
+     aria-labelledby="{{ id }}-add-effect-title">
+    <div class="effect-popover-handle" aria-hidden="true"></div>
+    <div class="effect-popover-header">
+        <h2 class="text-h3" id="{{ id }}-add-effect-title">Add effect · {{ channel.label }}</h2>
+        {{ button("Close", variant="ghost", icon="x", icon_only=True,
+                  attrs={"popovertarget": id ~ "-add-effect", "popovertargetaction": "hide"}) }}
+    </div>
+    <form class="effect-menu-list" method="post" action="{{ request.app.url_path_for('add_mixer_effect', channel=ch) }}"
+          hx-post="{{ request.app.url_path_for('add_mixer_effect', channel=ch) }}" {{ desk_swap | xmlattr }}>
+        {%- for type, label, description in effect_menu %}
+        <button type="submit" name="type" value="{{ type }}" class="effect-menu-item" data-testid="effect-menu-item">
+            <span class="font-semibold">{{ label }}</span>
+            <span class="text-small text-fg-secondary">{{ description }}</span>
+        </button>
+        {%- endfor %}
+    </form>
+</div>
+{%- else %}
+<p class="text-small text-fg-muted">At most {{ max_effects }} effects.</p>
+{%- endif %}
 {%- endmacro %}
 
 {#- A strip of the mixer page (#392, #435): a layer, a group or the master. Top to bottom in signal order: input gain
@@ -64,8 +245,8 @@
     mute / solo (not on the master) / test, and the nameplate (a layer's or group's icon opens the icon picker; a
     layer's also names the sounds routed to it and links to the layer on the Stage page; a group's has a pen that opens
     its rename and delete dialog, #456, #463). Saved and sent to the overlay at once by
-    frontend/components/mixer-desk.js (the limiter by limiter.js). `groups`: the groups a layer can feed. -#}
-{% macro channel_strip(channel, fader_scale, groups=[], strip_icons=[]) -%}
+    frontend/components/mixer-desk.js (the effects by effects.js). `groups`: the groups a layer can feed. -#}
+{% macro channel_strip(channel, fader_scale, groups=[], strip_icons=[], effect_menu=[], effect_labels={}, max_effects=0) -%}
 {%- set ch = channel.channel -%}
 {%- set id = "strip-" ~ ch -%}
 {%- set is_master = channel.kind == "master" -%}
@@ -99,38 +280,7 @@
     </div>
     <div class="strip-section">
         <span class="strip-label">Effects</span>
-        {%- set limiter = channel.limiter %}
-        <div class="effect-slot" data-limiter data-limiter-channel="{{ ch }}" data-testid="limiter"
-             data-url="{{ request.app.url_path_for('set_mixer_channel_limiter', channel=ch) }}"
-             data-enabled="{{ 'false' if limiter.is_bypassed else 'true' }}">
-            <button type="button" class="effect-slot-power" data-limiter-power
-                    aria-pressed="{{ 'false' if limiter.is_bypassed else 'true' }}"
-                    aria-label="Limiter of {{ channel.label }} on"><span class="effect-led"></span></button>
-            <button type="button" class="effect-slot-open" popovertarget="{{ id }}-limiter"
-                    aria-label="Limiter settings, {{ channel.label }}">
-                <span class="effect-slot-title"><span>Limiter</span>{{ icon("chevron", size="sm") }}</span>
-                <span class="effect-slot-state" data-limiter-state data-state="{{ 'off' if limiter.is_bypassed else 'on' }}">
-                    {{- "Bypassed" if limiter.is_bypassed else "On" -}}
-                </span>
-                <span class="effect-slot-reduction" aria-hidden="true">
-                    <span class="reduction-meter" data-limiter-meter="reduction">
-                        <span class="reduction-meter-bar"></span>
-                        <span class="reduction-meter-max"></span>
-                    </span>
-                    <span class="tabular-nums" data-limiter-reduction-text>0.0</span>
-                </span>
-            </button>
-            <div class="effect-popover" popover id="{{ id }}-limiter" role="dialog"
-                 aria-labelledby="{{ id }}-limiter-title">
-                <div class="effect-popover-handle" aria-hidden="true"></div>
-                <div class="effect-popover-header">
-                    <h2 class="text-h3" id="{{ id }}-limiter-title">Limiter · {{ channel.label }}</h2>
-                    {{ button("Close", variant="ghost", icon="x", icon_only=True,
-                              attrs={"popovertarget": id ~ "-limiter", "popovertargetaction": "hide"}) }}
-                </div>
-                <div class="effect-popover-body">{{ limiter_settings(channel, id ~ "-limiter") }}</div>
-            </div>
-        </div>
+        {{ effect_chain(channel, effect_menu, effect_labels, max_effects) }}
     </div>
     <div class="strip-section strip-section-compact">
         {#- Where the strip goes (#435): a layer feeds the master or a group, a group the master. #}

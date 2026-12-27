@@ -42,9 +42,9 @@ from chatbot2k.database.tables import DiscordScriptChannel
 from chatbot2k.database.tables import EmailVerificationToken
 from chatbot2k.database.tables import EntranceSound
 from chatbot2k.database.tables import LaneLimits
-from chatbot2k.database.tables import LimiterSetting
 from chatbot2k.database.tables import LiveNotificationChannel
 from chatbot2k.database.tables import MixerChannelSetting
+from chatbot2k.database.tables import MixerEffectChain
 from chatbot2k.database.tables import MixerGroup
 from chatbot2k.database.tables import ModerationTerm
 from chatbot2k.database.tables import ModeratorActivity
@@ -2415,15 +2415,15 @@ class Database:
         with self._session() as s:
             return list(s.exec(select(MixerChannelSetting)).all())
 
-    def get_limiter_settings(self) -> list[LimiterSetting]:
-        """The saved limiter settings of the audio mixer's channels (channels that were never changed have no row)."""
+    def get_mixer_effect_chains(self) -> list[MixerEffectChain]:
+        """The saved effect chains of the audio mixer's strips (strips that were never changed have no row)."""
         with self._session() as s:
-            return list(s.exec(select(LimiterSetting)).all())
+            return list(s.exec(select(MixerEffectChain)).all())
 
-    def store_limiter_setting(self, setting: LimiterSetting) -> None:
-        """Saves the limiter settings of a channel of the audio mixer (validated by `chatbot2k.mixer`)."""
+    def store_mixer_effect_chain(self, chain: MixerEffectChain) -> None:
+        """Saves the effect chain of a strip of the audio mixer (validated by `chatbot2k.mixer`)."""
         with self._session() as s:
-            s.merge(setting)
+            s.merge(chain)
             s.commit()
 
     def store_mixer_channel_setting(
@@ -2539,10 +2539,10 @@ class Database:
                 .where(col(StageSoundRoute.layer_id) == layer_id)
                 .execution_options(synchronize_session=False)
             )
-            # Its strip's limiter (#435).
-            limiter: Final = s.get(LimiterSetting, f"layer-{layer_id}")
-            if limiter is not None:
-                s.delete(limiter)
+            # Its strip's effects (#435, #398).
+            chain: Final = s.get(MixerEffectChain, f"layer-{layer_id}")
+            if chain is not None:
+                s.delete(chain)
             s.delete(layer)
             s.commit()
             return True
@@ -2603,9 +2603,9 @@ class Database:
             for layer in s.exec(select(StageLayer).where(col(StageLayer.group_id) == group_id)).all():
                 layer.group_id = None
                 s.add(layer)
-            limiter: Final = s.get(LimiterSetting, f"group-{group_id}")
-            if limiter is not None:
-                s.delete(limiter)
+            chain: Final = s.get(MixerEffectChain, f"group-{group_id}")
+            if chain is not None:
+                s.delete(chain)
             s.delete(group)
             s.commit()
             return True
