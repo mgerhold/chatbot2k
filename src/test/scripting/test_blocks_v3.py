@@ -5,21 +5,30 @@ blocks → code → blocks gives the same blocks. Then the shapes the frontend r
 make code, and the "add missing arms" and "when triggered" logic.
 """
 
+import dataclasses
 import json
 from typing import Final
 from typing import Optional
 from typing import cast
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from chatbot2k.routes.admin_visual_scripts import v3_router
 from chatbot2k.scripting import ast
+from chatbot2k.scripting.blocks.arms import DroppedArm
 from chatbot2k.scripting.blocks.arms import missing_arm_blocks
 from chatbot2k.scripting.blocks.arms import regenerate_when_triggered
 from chatbot2k.scripting.blocks.arms import when_triggered_block
 from chatbot2k.scripting.blocks.from_blocks import blocks_to_code
 from chatbot2k.scripting.blocks.model import BlockJson
 from chatbot2k.scripting.blocks.model import Json
+from chatbot2k.scripting.blocks.palette import offered
+from chatbot2k.scripting.blocks.palette import palette
 from chatbot2k.scripting.blocks.to_blocks import script_to_blocks
+from chatbot2k.scripting.catalogue.functions import NAMESPACE_FUNCTIONS
+from chatbot2k.scripting.catalogue.functions import Status
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.lexer import tokenize
@@ -559,9 +568,261 @@ def test_when_triggered_arms_follow_the_triggers() -> None:
     regenerated: Final = regenerate_when_triggered(
         workspace, [TriggerKind.RAID, TriggerKind.CHEER, TriggerKind.COMMAND]
     )
-    assert _code(regenerated) == (
+    assert regenerated.dropped == (DroppedArm("Follow", empty=False),)
+    assert regenerated.needs_confirmation
+    assert _code(regenerated.workspace) == (
         "function main(trigger: Trigger) {\n    match trigger {\n        Trigger::Command(_) => {}\n"
         + "        Trigger::Cheer(_) => {}\n        // raids\n        Trigger::Raid(e) => go(e),\n    }\n}\n"
     )
     assert _code(workspace) == print_script(_parse(source))  # The workspace itself is unchanged.
-    assert regenerate_when_triggered(workspace, []) == workspace
+    assert regenerate_when_triggered(workspace, []).workspace == workspace
+
+
+def test_removing_only_empty_arms_needs_no_confirmation() -> None:
+    source: Final = (
+        "function main(trigger: Trigger) {\n    match trigger {\n        Trigger::Follow(e) => {}\n"
+        + "        Trigger::Raid(_) => go(),\n        // comment only\n        Trigger::Cheer(_) => {}\n    }\n}\n"
+    )
+    without_follow: Final = regenerate_when_triggered(_blocks(source), [TriggerKind.RAID, TriggerKind.CHEER])
+    assert without_follow.dropped == (DroppedArm("Follow", empty=True),)
+    assert not without_follow.needs_confirmation
+    only_raid: Final = regenerate_when_triggered(_blocks(source), [TriggerKind.RAID])
+    assert only_raid.dropped == (DroppedArm("Follow", empty=True), DroppedArm("Cheer", empty=False))
+    assert only_raid.needs_confirmation
+    unchanged: Final = regenerate_when_triggered(
+        _blocks(source), [TriggerKind.FOLLOW, TriggerKind.RAID, TriggerKind.CHEER]
+    )
+    assert unchanged.dropped == ()
+
+
+# Calls.
+
+
+def test_trailing_empty_argument_slots_are_left_out() -> None:
+    call: Final[BlockJson] = {
+        "type": "v3_call",
+        "fields": {"NAMESPACE": "overlay", "NAME": "show"},
+        "extraState": {"argCount": 4, "statement": True},
+        "inputs": {"ARG0": {"block": {"type": "v3_text", "fields": {"TEXT": "alert", "RAW": False}}}},
+    }
+    assert _code(_workspace(_function(call))) == 'function f() {\n    overlay.show("alert");\n}\n'
+    del cast(BlockJson, call["inputs"])["ARG0"]
+    cast(BlockJson, call["inputs"])["ARG1"] = {"block": {"type": "v3_text", "fields": {"TEXT": "x", "RAW": False}}}
+    assert _messages(_workspace(_function(call))) == [(None, "a value is missing")]
+
+
+# Palette and toolbox.
+
+
+def _palette(kinds: list[TriggerKind], source: str = "", *, may_control_obs: bool = False) -> BlockJson:
+    context: Final = CheckContext.for_triggers(kinds, may_control_obs=may_control_obs)
+    return cast(BlockJson, json.loads(json.dumps(palette(_parse(source), context))))
+
+
+def _categories(found: BlockJson) -> dict[str, list[BlockJson]]:
+    toolbox_: Final = cast(BlockJson, found["toolbox"])
+    return {
+        cast(str, category["name"]): cast(list[BlockJson], category["contents"])[1:]
+        for category in cast(list[BlockJson], toolbox_["contents"])
+    }
+
+
+def _offered_calls(found: BlockJson) -> set[str]:
+    calls: Final[set[str]] = set()
+    for contents in _categories(found).values():
+        for entry in contents:
+            if entry["type"] == "v3_call":
+                fields = cast(BlockJson, entry["fields"])
+                calls.add(f"{fields['NAMESPACE']}.{fields['NAME']}".lstrip("."))
+    return calls
+
+
+def test_the_toolbox_offers_what_every_trigger_kind_allows() -> None:
+    command: Final = _offered_calls(_palette([TriggerKind.COMMAND]))
+    assert {"chat.reply", "tts.say", "chat.send", "log", "time.wait"} <= command
+    assert "text.review" not in command
+    reward: Final = _offered_calls(_palette([TriggerKind.REWARD]))
+    assert "text.review" in reward
+    assert "chat.reply" not in reward
+    mixed: Final = _offered_calls(_palette([TriggerKind.COMMAND, TriggerKind.FOLLOW]))
+    assert "chat.reply" not in mixed
+    assert "tts.say" in mixed
+    daemon: Final = _offered_calls(_palette([TriggerKind.DAEMON]))
+    assert "tts.say" not in daemon
+
+
+def test_a_library_gets_everything_but_review_and_no_triggers() -> None:
+    library: Final = _palette([])
+    calls: Final = _offered_calls(library)
+    assert {"chat.reply", "tts.say"} <= calls
+    assert "text.review" not in calls
+    categories: Final = _categories(library)
+    assert "Triggers" not in categories
+    assert all(block["type"] != "v3_main" for block in categories["Declarations"])
+    assert library["trigger"] is None
+
+
+def test_planned_built_ins_are_described_but_not_offered() -> None:
+    found: Final = _palette([TriggerKind.COMMAND], may_control_obs=True)
+    functions: Final = {
+        f"{function['namespace']}.{function['name']}": function
+        for function in cast(list[BlockJson], found["functions"])
+    }
+    assert functions["stream.summary"]["offered"] is False
+    assert functions["obs.scene"]["offered"] is False
+    assert functions["chat.send"]["offered"] is True
+    assert "stream.summary" not in _offered_calls(found)
+    assert functions["overlay.show"]["parameters"] == [
+        {"name": "template", "type": "Template", "default": None, "mode": "value"},
+        {"name": "text", "type": "String", "default": '""', "mode": "value"},
+        {"name": "animation", "type": "Animation?", "default": "none", "mode": "value"},
+        {"name": "layer", "type": "Layer?", "default": "none", "mode": "value"},
+    ]
+
+
+def test_obs_needs_the_script_setting() -> None:
+    scene: Final = dataclasses.replace(NAMESPACE_FUNCTIONS["obs"]["scene"], status=Status.AVAILABLE)
+    kinds: Final = frozenset({TriggerKind.COMMAND})
+    assert not offered(scene, kinds, may_control_obs=False)
+    assert offered(scene, kinds, may_control_obs=True)
+
+
+def test_the_triggers_category_holds_when_triggered_payload_fields_and_decisions() -> None:
+    reward: Final = _categories(_palette([TriggerKind.REWARD]))
+    triggers: Final = reward["Triggers"]
+    assert triggers[0]["type"] == "v3_when_triggered"
+    fields: Final = [
+        (cast(BlockJson, _input(entry, "TARGET")["fields"])["NAME"], cast(BlockJson, entry["fields"])["FIELD"])
+        for entry in triggers
+        if entry["type"] == "v3_field"
+    ]
+    assert ("redemption", "input") in fields
+    assert [entry["type"] for entry in triggers[-2:]] == ["v3_fulfill", "v3_refund"]
+    main: Final = next(entry for entry in reward["Declarations"] if entry["type"] == "v3_main")
+    assert _input(main, "RESULT") == {"type": "v3_type", "fields": {"LIBRARY": "", "NAME": "Decision"}}
+    events: Final = _categories(_palette([TriggerKind.FOLLOW, TriggerKind.CHEER]))["Triggers"]
+    event_fields: Final = [cast(BlockJson, entry["fields"])["FIELD"] for entry in events if entry["type"] == "v3_field"]
+    assert event_fields.count("user") == 1  # Shared fields are offered once.
+    assert "bits" in event_fields
+
+
+def test_the_palette_includes_the_scripts_own_declarations() -> None:
+    source: Final = (
+        "record Entry { user: String, amount: Int }\nenum Mood { Happy, Sad(reason: String) }\n"
+        + "const LIMIT: Int = 3;\nstore points: per User Int = 0;\nsignal done;\n\n"
+        + "function main() {}\n\nfunction score(e: Entry, mutable bonus: Int?) ~> Int {\n    e.amount\n}\n"
+    )
+    found: Final = _palette([TriggerKind.COMMAND], source)
+    declarations: Final = cast(BlockJson, found["declarations"])
+    assert declarations["functions"] == [
+        {
+            "name": "score",
+            "exported": False,
+            "parameters": [
+                {"name": "e", "type": "Entry", "mutable": False},
+                {"name": "bonus", "type": "Int?", "mutable": True},
+            ],
+            "result": "Int",
+        }
+    ]
+    assert declarations["stores"] == [{"name": "points", "exported": False, "type": "Int", "perUser": True}]
+    types: Final = cast(BlockJson, found["types"])
+    assert {"Entry", "Mood", "Trigger", "List", "User", "Decision"} <= set(cast(list[str], types["names"]))
+    categories: Final = _categories(found)
+    records: Final = categories["Records & enums"]
+    assert {
+        "type": "v3_variant",
+        "kind": "block",
+        "fields": {"LIBRARY": "", "ENUM": "Mood", "VARIANT": "Sad"},
+        "extraState": {"argCount": 1},
+    } in records
+    assert any(entry["type"] == "v3_record_value" for entry in records)
+    assert {"kind": "block", "type": "v3_get", "fields": {"NAME": "LIMIT"}} in categories["Variables"]
+    assert any(entry["type"] == "v3_item_at" for entry in categories["Variables"])
+    assert {"kind": "block", "type": "v3_get", "fields": {"NAME": "done"}} in categories["Signals"]
+    functions: Final = categories["Functions"]
+    assert functions[0] == {
+        "kind": "block",
+        "type": "v3_call",
+        "fields": {"NAMESPACE": "", "NAME": "score"},
+        "extraState": {"argCount": 2},
+    }
+    assert all(entry["type"] != "v3_main" for entry in categories["Declarations"])  # `main` exists already.
+
+
+def test_the_toolbox_categories_follow_the_spec_order() -> None:
+    names: Final = list(_categories(_palette([TriggerKind.COMMAND])))
+    assert names[:12] == [
+        "Declarations",
+        "Logic",
+        "Loops",
+        "Variables",
+        "Math",
+        "Text",
+        "Lists",
+        "Maps",
+        "Records & enums",
+        "Options",
+        "Time",
+        "Triggers",
+    ]
+    assert names[-2:] == ["Functions", "Code"]
+
+
+# Endpoints (unrouted until PR 16: tested on an app of their own).
+
+
+@pytest.fixture
+def client() -> TestClient:
+    app: Final = FastAPI()
+    app.include_router(v3_router)
+    return TestClient(app)
+
+
+def test_endpoint_from_code_and_to_code(client: TestClient) -> None:
+    opened: Final = client.post("/scripts/v3/blocks/from-code", json={"source": "function main( ) {go( 1 );}"})
+    assert opened.status_code == 200
+    workspace: Final = opened.json()["workspace"]
+    generated: Final = client.post("/scripts/v3/blocks/to-code", json={"workspace": workspace})
+    assert generated.json() == {"code": "function main() {\n    go(1);\n}\n", "problems": []}
+    broken: Final = client.post("/scripts/v3/blocks/from-code", json={"source": "function main( {"})
+    assert broken.status_code == 422
+    assert broken.json()["diagnostics"][0]["line"] == 1
+    assert client.post("/scripts/v3/blocks/to-code", content=b"not json").status_code == 400
+
+
+def test_endpoint_palette(client: TestClient) -> None:
+    found: Final = client.post("/scripts/v3/blocks/palette", json={"source": "", "triggers": ["reward"]})
+    assert found.status_code == 200
+    assert found.json()["triggers"] == ["reward"]
+    assert client.post("/scripts/v3/blocks/palette", json={"triggers": ["nope"]}).status_code == 400
+
+
+def test_endpoint_missing_arms(client: TestClient) -> None:
+    source: Final = "function main(t: Trigger) {\n    match t {\n        Trigger::Raid(_) => {}\n    }\n}\n"
+    workspace: Final = _with_match_id(_blocks(source))
+    found: Final = client.post(
+        "/scripts/v3/blocks/missing-arms",
+        json={"workspace": workspace, "blockId": "m", "triggers": ["follow", "raid"]},
+    )
+    assert found.status_code == 200
+    assert len(found.json()["arms"]) == 1
+    unknown: Final = client.post(
+        "/scripts/v3/blocks/missing-arms", json={"workspace": workspace, "blockId": "x", "triggers": ["raid"]}
+    )
+    assert unknown.status_code == 422
+
+
+def test_endpoint_when_triggered(client: TestClient) -> None:
+    source: Final = (
+        "function main(trigger: Trigger) {\n    match trigger {\n        Trigger::Follow(e) => go(e),\n"
+        + "        Trigger::Raid(_) => {}\n    }\n}\n"
+    )
+    found: Final = client.post(
+        "/scripts/v3/blocks/when-triggered", json={"workspace": _blocks(source), "triggers": ["raid"]}
+    ).json()
+    assert found["dropped"] == [{"variant": "Follow", "empty": False}]
+    assert found["needsConfirmation"] is True
+    assert _code(found["workspace"]) == (
+        "function main(trigger: Trigger) {\n    match trigger {\n        Trigger::Raid(_) => {}\n    }\n}\n"
+    )

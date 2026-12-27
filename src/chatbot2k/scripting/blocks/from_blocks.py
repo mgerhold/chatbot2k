@@ -198,6 +198,12 @@ class _Reader:
     def _numbered[T](self, block: _Block, prefix: str, key: str, read: Callable[[_Block, str], T]) -> tuple[T, ...]:
         return tuple(read(block, f"{prefix}{index}") for index in range(self._count(block, key)))
 
+    def _call_arguments(self, block: _Block) -> tuple[ast.Expression, ...]:
+        """The arguments of a call block; trailing empty slots are left out (optional parameters, §8.2)."""
+        count: Final = self._count(block, "argCount")
+        used: Final = max((i + 1 for i in range(count) if self._input(block, f"ARG{i}") is not None), default=0)
+        return tuple(self._value(block, f"ARG{index}") for index in range(used))
+
     def _stack(self, block: _Block, name: str) -> list[_Block]:
         result: Final[list[_Block]] = []
         current = self._input(block, name)
@@ -562,9 +568,7 @@ class _Reader:
                         span=NO_SPAN,
                     )
                 )
-                return ast.Call(
-                    callee=callee, arguments=self._numbered(block, "ARG", "argCount", self._value), span=NO_SPAN
-                )
+                return ast.Call(callee=callee, arguments=self._call_arguments(block), span=NO_SPAN)
             case "v3_method":
                 method = ast.FieldAccess(
                     target=self._value(block, "TARGET"),
@@ -572,9 +576,7 @@ class _Reader:
                     optional=self._flag(block, "OPTIONAL"),
                     span=NO_SPAN,
                 )
-                return ast.Call(
-                    callee=method, arguments=self._numbered(block, "ARG", "argCount", self._value), span=NO_SPAN
-                )
+                return ast.Call(callee=method, arguments=self._call_arguments(block), span=NO_SPAN)
             case "v3_block":
                 return self._body(block, "BODY")
             case "v3_if":

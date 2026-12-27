@@ -6,5 +6,5 @@ blocks → code gives `print_script(parse(code))`, comments and empty lines incl
 
 The blocks are a Blockly workspace in its JSON serialization (`{"blocks": {"languageVersion": 0, "blocks": […]}}`);
 `model` describes the shapes. `palette` lists what the toolbox offers for a script and its trigger kinds; `arms` holds
-the "add missing arms" and "when triggered" logic.
+the "add missing arms" and "when triggered" logic. The endpoints are `v3_router` in `routes/admin_visual_scripts.py`.
 """

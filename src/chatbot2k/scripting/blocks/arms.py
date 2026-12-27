@@ -4,7 +4,8 @@
   arms don't cover completely, in declaration order. The type comes from the checker, so the script must parse.
 - **When triggered:** a `match` on `main`'s trigger with one arm per enabled trigger kind (in the order of `Trigger`'s
   variants). When the triggers change, arms of kinds that are still enabled are kept as they are, arms of disabled
-  kinds are removed and new kinds get a new arm.
+  kinds are removed and new kinds get a new arm. The result lists the removed arms and whether each is empty: the
+  editor removes empty arms silently and asks before removing arms that hold blocks (#491, 2026-12-27).
 
 New arms have empty bodies, and `_` for the variant's data: a binding would be an unused name (an error, §4.12) until
 the body uses it.
@@ -13,9 +14,11 @@ the body uses it.
 import copy
 from collections.abc import Iterable
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Final
 from typing import Optional
 from typing import cast
+from typing import final
 
 from chatbot2k.scripting import ast
 from chatbot2k.scripting.blocks.from_blocks import NO_SPAN
@@ -160,23 +163,55 @@ def _arm_variant(arm: BlockJson) -> Optional[str]:
     return cast(Optional[str], fields.get("VARIANT")) if isinstance(fields, dict) else None
 
 
-def regenerate_when_triggered(workspace: object, kinds: Iterable[TriggerKind]) -> object:
-    """`workspace` (a copy) with the arms of every "when triggered" block in `main` regenerated for `kinds`."""
+@final
+@dataclass(frozen=True, slots=True)
+class DroppedArm:
+    """An arm of a "when triggered" block that regenerating removes, because its trigger kind is disabled.
+
+    `empty`: it holds no blocks and no comments, so the editor removes it silently; otherwise it asks first (#491).
+    """
+
+    variant: str  # `Raid`, …
+    empty: bool
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class RegeneratedWorkspace:
+    workspace: object  # A copy of the workspace with the regenerated arms.
+    dropped: tuple[DroppedArm, ...]  # In the order of the blocks.
+
+    @property
+    def needs_confirmation(self) -> bool:
+        return any(not arm.empty for arm in self.dropped)
+
+
+def regenerate_when_triggered(workspace: object, kinds: Iterable[TriggerKind]) -> RegeneratedWorkspace:
+    """`workspace` (a copy) with the arms of every "when triggered" block in `main` regenerated for `kinds`, and the
+    arms that are removed. The editor applies it right away if no removed arm holds blocks, and asks first otherwise."""
     enabled: Final = _enabled(kinds)
     result: Final[object] = copy.deepcopy(workspace)
     root: Final = _object(result)
+    dropped: Final[list[DroppedArm]] = []
     if enabled and root is not None:
-        _regenerate(root, enabled)
-    return result
+        _regenerate(root, enabled, dropped)
+    return RegeneratedWorkspace(result, tuple(dropped))
 
 
 def _object(value: object) -> Optional[dict[str, Json]]:
     return cast(dict[str, Json], value) if isinstance(value, dict) else None
 
 
-def _regenerate(workspace: dict[str, Json], enabled: list[TriggerKind]) -> None:
+def _is_empty_arm(arm: BlockJson) -> bool:
+    inputs: Final = _object(arm.get("inputs")) or {}
+    state: Final = _object(arm.get("extraState")) or {}
+    return set(inputs) <= {"PATTERN"} and not state.get("bodies") and not state.get("layout")
+
+
+def _regenerate(workspace: dict[str, Json], enabled: list[TriggerKind], dropped: list[DroppedArm]) -> None:
     top: Final = workspace.get("blocks")
     top_blocks: Final = top.get("blocks") if isinstance(top, dict) else None
+    names: Final = {kind.variant_name for kind in enabled}
     for main in top_blocks if isinstance(top_blocks, list) else []:
         if not (isinstance(main, dict) and main.get("type") == "v3_main"):
             continue
@@ -185,10 +220,13 @@ def _regenerate(workspace: dict[str, Json], enabled: list[TriggerKind]) -> None:
                 continue
             inputs = child_object(found, "inputs")
             arms_input = inputs.get("ARMS")
-            existing = {
-                _arm_variant(arm): arm
-                for arm in _stack(arms_input.get("block") if isinstance(arms_input, dict) else None)
-            }
+            old_arms = _stack(arms_input.get("block") if isinstance(arms_input, dict) else None)
+            existing = {_arm_variant(arm): arm for arm in old_arms}
+            dropped.extend(
+                DroppedArm(variant or "", _is_empty_arm(arm))
+                for variant, arm in existing.items()
+                if variant not in names
+            )
             arms = [
                 existing.get(kind.variant_name) or arm_blocks(_EMPTY_SCRIPT, [_trigger_arm(kind)])[0]
                 for kind in enabled
