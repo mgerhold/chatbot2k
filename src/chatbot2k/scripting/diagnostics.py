@@ -93,6 +93,23 @@ class DiagnosticCode(StrEnum):
     PATTERN_TYPE = "check.pattern-type"
     UNKNOWN_MANAGED_NAME = "check.unknown-managed-name"
 
+    # Checker: statements, calls and `main`.
+    NOT_ASSIGNABLE = "check.not-assignable"
+    MISPLACED_JUMP = "check.misplaced-jump"
+    RETURN_VALUE = "check.return-value"
+    UNREACHABLE_CODE = "check.unreachable-code"
+    MISSING_RETURN = "check.missing-return"
+    NOT_A_STORE_PLACE = "check.not-a-store-place"
+    INVALID_SPAWN = "check.invalid-spawn"
+    MAIN_CALLED = "check.main-called"
+    MISSING_MAIN = "check.missing-main"
+    MAIN_IN_LIBRARY = "check.main-in-library"
+    MAIN_SIGNATURE = "check.main-signature"
+    INVALID_ARGUMENT_TYPE = "check.invalid-argument-type"
+    MISPLACED_BOUNDED_TYPE = "check.misplaced-bounded-type"
+    INVALID_BOUND = "check.invalid-bound"
+    CONFLICTING_TRIGGERS = "check.conflicting-triggers"
+
 
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)
