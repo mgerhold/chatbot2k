@@ -5,6 +5,7 @@ from abc import ABC
 from abc import abstractmethod
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import TYPE_CHECKING
 from typing import Final
 from typing import Optional
 from typing import final
@@ -16,6 +17,9 @@ from chatbot2k.stage.script_effects import StageEffects
 from chatbot2k.stage.script_effects import UnavailableStageEffects
 from chatbot2k.tts.types import TtsLanguage
 
+if TYPE_CHECKING:
+    from chatbot2k.database.engine import Database
+
 # How many messages one script run may send with 'chat_send' and 'discord_send' (together), so that a loop can't flood
 # the chat or Discord.
 MAX_CHAT_MESSAGES_PER_RUN: Final = 5
@@ -23,10 +27,15 @@ MAX_CHAT_MESSAGES_PER_RUN: Final = 5
 MAX_DISCORD_MESSAGE_LENGTH: Final = 2000
 
 
+@final
+class ChatMessageLimitError(ExecutionError):
+    """A script run tried to send more chat and Discord messages than `MAX_CHAT_MESSAGES_PER_RUN`."""
+
+
 def check_chat_message_limit(messages_sent: int) -> None:
     """Raises if a script run that already sent `messages_sent` messages (chat and Discord) may not send another one."""
     if messages_sent >= MAX_CHAT_MESSAGES_PER_RUN:
-        raise ExecutionError(
+        raise ChatMessageLimitError(
             f"A script may send at most {MAX_CHAT_MESSAGES_PER_RUN} chat messages ('chat_send' and 'discord_send' "
             + "together)."
         )
@@ -87,6 +96,19 @@ class DiscordMessage:
             allow_pings=allow_pings,
         )
 
+    @classmethod
+    def for_channel(cls, database: "Database", channel: str, text: str) -> "DiscordMessage":
+        """The message for the channel a script names (as configured on the Discord Channels page; case and surrounding
+        spaces don't matter)."""
+        name: Final = channel.strip().lower()
+        configured: Final = database.get_discord_script_channel(name) if name else None
+        return cls.of(
+            name,
+            None if configured is None else configured.discord_channel_id,
+            text,
+            allow_pings=configured is not None and configured.allow_pings,
+        )
+
     def problem(self) -> Optional[DiscordSendOutcome]:
         """Why the message can't be posted at all, whoever posts it."""
         if self.channel_id is None:
@@ -102,6 +124,11 @@ class Effects(ABC):
 
     @abstractmethod
     async def send_chat_message(self, text: str) -> None: ...
+
+    async def send_chat_reply(self, text: str) -> None:
+        """Answers the message that started the run (the new language's `chat.reply`), in its chat. Same limit as
+        `send_chat_message`; by default, it is sent like one."""
+        await self.send_chat_message(text)
 
     @abstractmethod
     async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:

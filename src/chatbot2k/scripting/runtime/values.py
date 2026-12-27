@@ -171,7 +171,7 @@ class UserValue(RecordValue):
     __slots__ = ()
 
     def __eq__(self, other: object) -> bool:
-        return type(other) is UserValue and self[0] == other[0]
+        return isinstance(other, UserValue) and self[0] == other[0]
 
     def __hash__(self) -> int:
         return hash(self[0])

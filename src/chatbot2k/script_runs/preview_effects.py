@@ -26,6 +26,8 @@ from chatbot2k.tts.types import TtsLanguage
 @dataclass(frozen=True)
 class ChatMessageEffect:
     text: str
+    # Whether it answers the message that started the run (`chat.reply` of the new language).
+    is_reply: bool = False
 
 
 @final
@@ -106,6 +108,11 @@ class PreviewEffects(Effects):
     async def send_chat_message(self, text: str) -> None:
         check_chat_message_limit(self._messages_sent())
         self.recorded.append(ChatMessageEffect(text=text))
+
+    @override
+    async def send_chat_reply(self, text: str) -> None:
+        check_chat_message_limit(self._messages_sent())
+        self.recorded.append(ChatMessageEffect(text=text, is_reply=True))
 
     @override
     async def send_discord_message(self, message: DiscordMessage) -> DiscordSendOutcome:

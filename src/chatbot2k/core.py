@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Sequence
@@ -30,6 +31,7 @@ from chatbot2k.quote_bans import run_ban_sync
 from chatbot2k.redemptions import create_redemption_handler
 from chatbot2k.redemptions import redemption_of_event
 from chatbot2k.script_versions import recompile_outdated_scripts
+from chatbot2k.scripting.builtins.chat import chat_message_value
 from chatbot2k.types.broadcast_message import BroadcastMessage
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_message import ChatMessage
@@ -288,6 +290,11 @@ async def run_main_loop(app_state: AppState) -> None:
                 case ChatMessage():
                     if chats[i] is twitch_chat:
                         _count_chat_message(app_state, chat_message, bot_user_id=twitch_chat.bot_user_id)
+                    _deliver_to_waiting_scripts(
+                        app_state,
+                        chat_message,
+                        bot_user_id=twitch_chat.bot_user_id if chats[i] is twitch_chat else None,
+                    )
                     entrance_sound_to_play = (
                         None
                         if not chats[i].feature_flags.can_trigger_entrance_sounds
@@ -353,6 +360,21 @@ def _count_chat_message(app_state: AppState, chat_message: ChatMessage, *, bot_u
             app_state.chat_activity.count_message(chatter)
     except Exception:
         logger.exception("Counting a chat message failed.")
+
+
+def _deliver_to_waiting_scripts(app_state: AppState, chat_message: ChatMessage, *, bot_user_id: Optional[str]) -> None:
+    """Hands a viewer's chat message to the runs waiting for chat (`chat.wait`, new-language scripts). The bot's own
+    messages never count. A failure must not keep the message from being processed."""
+    if app_state.chat_waits.waiting_count == 0:
+        return
+    try:
+        if chat_message.sender is None or chat_message.sender.user_id == bot_user_id:
+            return
+        message: Final = chat_message_value(chat_message, int(time.time() * 1000))
+        if message is not None:
+            app_state.chat_waits.deliver(message)
+    except Exception:
+        logger.exception("Handing a chat message to waiting scripts failed.")
 
 
 async def _process_chat_message(

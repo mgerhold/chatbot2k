@@ -43,15 +43,12 @@ from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.animations import AnimationPhase
 from chatbot2k.stage.animations import UnknownAnimationError
 from chatbot2k.stage.animations import parse_animation
-from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import asset_resolver
 from chatbot2k.stage.elements import ElementError
-from chatbot2k.stage.elements import resolve_layer
-from chatbot2k.stage.script_effects import ElementRequest
+from chatbot2k.stage.script_effects import element_request
+from chatbot2k.stage.script_effects import sound_asset_problem
 from chatbot2k.stage.templates import MAX_DURATION_MS
 from chatbot2k.stage.templates import TemplateError
-from chatbot2k.stage.templates import fill_template
-from chatbot2k.stage.templates import require_template
 from chatbot2k.tts.types import TtsLanguage
 
 if TYPE_CHECKING:
@@ -922,15 +919,9 @@ class _DiscordSendFunction(BuiltinFunction):
     async def execute(self, *args: "Expression", context: "ExecutionContext") -> str:
         if context.environment.redemption is None and context.environment.event is None:
             raise ExecutionError(f"'{self.name}' is only available in reward scripts and event scripts.")
-        channel: Final = (await _evaluate_string(self.name, args[0], context)).strip().lower()
+        channel: Final = await _evaluate_string(self.name, args[0], context)
         text: Final = await _evaluate_string(self.name, args[1], context)
-        configured: Final = context.app_state.database.get_discord_script_channel(channel) if channel else None
-        message: Final = DiscordMessage.of(
-            channel,
-            None if configured is None else configured.discord_channel_id,
-            text,
-            allow_pings=configured is not None and configured.allow_pings,
-        )
+        message: Final = DiscordMessage.for_channel(context.app_state.database, channel, text)
         outcome: Final = await context.environment.effects.send_discord_message(message)
         return outcome.value
 
@@ -1250,21 +1241,10 @@ class _OverlayShowFunction(BuiltinFunction):
         )
         layer_name: Final = await _evaluate_string(self.name, args[3], context) if len(args) > 3 else ""
         try:
-            template = require_template(template_name)
-            filled = fill_template(template, text, asset_resolver(context.app_state.database))
-            layer_id = resolve_layer(context.app_state, layer_name or None)
-            request = ElementRequest(
-                template=template,
-                root=filled.root,
-                text=text,
-                enter=enter or parse_animation(template.enter, AnimationPhase.ENTER),
-                exit=parse_animation(template.exit, AnimationPhase.EXIT),
-                layer_id=layer_id,
-                layer_name=layer_name or None,
-            )
+            request, warnings = element_request(context.app_state, template_name, text, enter, layer_name or None)
             stage = context.environment.effects.stage
-            for warning in filled.warnings:
-                await stage.warn(f"'{self.name}' with the template '{template.name}': {warning}")
+            for warning in warnings:
+                await stage.warn(f"'{self.name}' with the template '{request.template.name}': {warning}")
             return await stage.show(request)
         except (TemplateError, ElementError) as e:
             raise _stage_error(e) from None
@@ -1400,9 +1380,9 @@ class _SoundPlayFunction(BuiltinFunction):
         name: Final = await _evaluate_string(self.name, args[0], context)
         asset: Final = asset_resolver(context.app_state.database).find(name)
         stage: Final = context.environment.effects.stage
-        if asset is None or asset.kind != AssetKind.SOUND:
-            what: Final = "doesn't exist" if asset is None else f"is a {asset.kind.value}, not a sound"
-            await stage.warn(f"'{self.name}': the asset '{name}' {what}, so no sound plays.")
+        problem: Final = sound_asset_problem(name, asset)
+        if problem is not None or asset is None:
+            await stage.warn(f"'{self.name}': {problem}")
             return ""
         await stage.play_sound(asset)
         return ""
