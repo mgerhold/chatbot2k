@@ -81,3 +81,18 @@ def test_searching_quotes(page: Page, data: E2EData) -> None:
 
     expect(page.get_by_test_id("quote")).to_have_count(1)
     expect(page.get_by_test_id("quote")).to_contain_text("about dogs")
+
+
+@pytest.mark.usefixtures("moderator")
+def test_a_moderator_shows_a_quote_of_an_unbanned_viewer_again(page: Page, data: E2EData) -> None:
+    quote_id = data.add_quote("banned words", quoted="BannedPerson")
+    data.database.set_quotes_of_user_hidden(platform="twitch", user_id="2", hidden=True)
+    page.goto("/moderation/quotes")
+    quote = page.get_by_test_id("quote")
+    expect(quote).to_contain_text("Hidden: banned")
+    assert_accessible(page)
+
+    quote.get_by_role("button", name=f"Show quote #{quote_id} again").click()
+
+    expect(page.get_by_test_id("quotes-notice")).to_contain_text(f"Quote #{quote_id} is shown again.")
+    expect(page.get_by_test_id("quote")).not_to_contain_text("Hidden: banned")

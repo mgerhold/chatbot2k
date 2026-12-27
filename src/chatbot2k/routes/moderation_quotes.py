@@ -34,6 +34,7 @@ from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.dependencies import get_templates
 from chatbot2k.moderator_activity import Moderator
+from chatbot2k.quote_bans import show_quote_again
 from chatbot2k.quotes import DecisionOutcome
 from chatbot2k.quotes import QuoteStatus
 from chatbot2k.quotes import as_utc
@@ -69,6 +70,7 @@ class QuotesMessage(StrEnum):
     REJECTED = "rejected"
     CORRECTED = "corrected"
     DELETED = "deleted"
+    SHOWN_AGAIN = "shown_again"
     UNCHANGED = "unchanged"
     TOO_LONG = "too_long"
     ALREADY_GONE = "already_gone"
@@ -85,6 +87,8 @@ def _notice(message: QuotesMessage, quote_id: Optional[int]) -> QuotesNotice:
             return QuotesNotice(tone="success", title=f"{which} was saved.")
         case QuotesMessage.DELETED:
             return QuotesNotice(tone="success", title=f"{which} was deleted. Its number isn't used again.")
+        case QuotesMessage.SHOWN_AGAIN:
+            return QuotesNotice(tone="success", title=f"{which} is shown again.")
         case QuotesMessage.UNCHANGED:
             return QuotesNotice(tone="info", title=f"{which} was already like that.")
         case QuotesMessage.TOO_LONG:
@@ -287,3 +291,16 @@ async def delete_quote_route(
     if not delete_quote(app_state.database, quote_id, moderator=Moderator.on_the_web(moderator)):
         return _back(request, QuotesMessage.ALREADY_GONE, quote_id)
     return _back(request, QuotesMessage.DELETED, quote_id)
+
+
+@router.post("/quotes/{quote_id}/show", name="show_quote_again")
+async def show_quote_again_route(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    quote_id: int,
+) -> Response:
+    """Shows a quote that was hidden because its author was banned (e.g. after an unban the bot can't see)."""
+    if not show_quote_again(app_state.database, quote_id, moderator=Moderator.on_the_web(moderator)):
+        return _back(request, QuotesMessage.ALREADY_GONE, quote_id)
+    return _back(request, QuotesMessage.SHOWN_AGAIN, quote_id)

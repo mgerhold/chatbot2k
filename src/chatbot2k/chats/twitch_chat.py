@@ -13,7 +13,9 @@ from typing import override
 
 from twitchAPI.chat import Chat as TwitchChatClient
 from twitchAPI.chat import ChatMessage as TwitchChatMessage
+from twitchAPI.chat import ClearChatEvent
 from twitchAPI.chat import EventData
+from twitchAPI.chat import MessageDeletedEvent
 from twitchAPI.helper import first
 from twitchAPI.oauth import UserAuthenticator
 from twitchAPI.object.api import TwitchUser
@@ -26,6 +28,8 @@ from chatbot2k.chat_activity import LiveStream
 from chatbot2k.chats.chat import Chat
 from chatbot2k.models.twitch_chat_message_metadata import TwitchChatMessageMetadata
 from chatbot2k.models.twitch_chat_message_metadata import replied_to_of
+from chatbot2k.quote_bans import on_chat_cleared
+from chatbot2k.quote_bans import on_message_deleted
 from chatbot2k.types.broadcast_message import BroadcastMessage
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
@@ -88,8 +92,17 @@ class TwitchChat(Chat):
         async def _on_message(message: TwitchChatMessage) -> None:
             await self._on_message(message)
 
+        async def _on_message_deleted(event: MessageDeletedEvent) -> None:
+            self._on_message_deleted(event)
+
+        async def _on_chat_cleared(event: ClearChatEvent) -> None:
+            self._on_chat_cleared(event)
+
         client.register_event(ChatEvent.READY, _on_ready)
         client.register_event(ChatEvent.MESSAGE, _on_message)
+        # Quotes of deleted messages and of banned viewers (#282).
+        client.register_event(ChatEvent.MESSAGE_DELETE, _on_message_deleted)
+        client.register_event(ChatEvent.CHAT_CLEARED, _on_chat_cleared)
 
         self._twitch_chat_client: Final = client
         self._twitch_chat_client.start()
@@ -220,6 +233,15 @@ class TwitchChat(Chat):
         logging.info(f"Twitch chat client is ready. Going to join channel '{self._channel}'...")
         await ready_event.chat.join_room(self._channel)
         logging.info(f"Twitch chat client has joined channel '{self._channel}'.")
+
+    def _on_message_deleted(self, event: MessageDeletedEvent) -> None:
+        # The chat client runs its own event loop: the database is used on the bot's.
+        self._app_loop.call_soon_threadsafe(on_message_deleted, self._app_state.database, event.message_id)
+
+    def _on_chat_cleared(self, event: ClearChatEvent) -> None:
+        self._app_loop.call_soon_threadsafe(
+            on_chat_cleared, self._app_state.database, event.banned_user_id, event.duration
+        )
 
     async def _on_message(self, message: TwitchChatMessage) -> None:
         self._app_loop.call_soon_threadsafe(
