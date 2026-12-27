@@ -19,3 +19,5 @@ class ChatResponse(NamedTuple):
     text: str
     chat_message: ChatMessage  # The chat message that triggered this response.
     attachment: Optional[ChatAttachment]  # Media file to post along with (or instead of) the text, if any.
+    # Whether to answer `chat_message` as a reply where the platform supports it (Twitch's and Discord's replies).
+    is_reply: bool = False

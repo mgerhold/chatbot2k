@@ -16,6 +16,7 @@ from chatbot2k.scripting.runtime.values import UserValue
 from chatbot2k.scripting.runtime.values import optional_value
 from chatbot2k.scripting.runtime.values import record_class
 from chatbot2k.scripting.runtime.values import variant_value
+from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.permission_level import PermissionLevel
@@ -43,12 +44,21 @@ _LEVELS: Final = {
 _PLATFORMS: Final = {ChatPlatform.TWITCH: Platform.TWITCH, ChatPlatform.DISCORD: Platform.DISCORD}
 
 
-def chat_user_value(user: ChatUser, level: PermissionLevel) -> Optional[UserValue]:
-    """The `User` of someone in a chat (`None` on the mock chat). VIPs aren't known here yet: `Level::Regular`."""
+def chat_user_value(user: ChatUser, level: PermissionLevel, *, is_vip: bool = False) -> Optional[UserValue]:
+    """The `User` of someone in a chat (`None` on the mock chat), with the level the chat tells: the broadcaster, a
+    moderator, a VIP (Twitch badges) or `Level::Regular`."""
     platform: Final = _PLATFORMS.get(user.platform)
     if platform is None:
         return None
-    return user_value(platform, user.user_id, user.login, user.display_name, _LEVELS[level])
+    name: Final = "Vip" if is_vip and level is PermissionLevel.VIEWER else _LEVELS[level]
+    return user_value(platform, user.user_id, user.login, user.display_name, name)
+
+
+def sender_value(message: ChatMessage) -> Optional[UserValue]:
+    """The `User` who sent a chat message (`None` if the chat doesn't say, e.g. the mock chat)."""
+    if message.sender is None:
+        return None
+    return chat_user_value(message.sender, message.sender_permission_level, is_vip=message.sender_is_vip)
 
 
 def platform_of(value: EnumValue) -> Platform:

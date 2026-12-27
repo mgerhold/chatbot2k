@@ -10,7 +10,7 @@ from chatbot2k.script_runs.effects import MAX_CHAT_MESSAGES_PER_RUN
 from chatbot2k.script_runs.effects import ChatMessageLimitError
 from chatbot2k.scripting.builtins.host import host_of
 from chatbot2k.scripting.builtins.host import waiting
-from chatbot2k.scripting.builtins.users import chat_user_value
+from chatbot2k.scripting.builtins.users import sender_value
 from chatbot2k.scripting.catalogue.records import BUILTIN_RECORDS
 from chatbot2k.scripting.runtime import regexes
 from chatbot2k.scripting.runtime.chat_waits import MAX_CHAT_PATTERN_LENGTH
@@ -36,7 +36,7 @@ CHAT_LIMIT_MESSAGE: Final = (
 
 def chat_message_value(message: ChatMessage, time_ms: int) -> Optional[RecordValue]:
     """The `ChatMessage` record of a message in a chat (`None` if the chat doesn't say who sent it)."""
-    user: Final = None if message.sender is None else chat_user_value(message.sender, message.sender_permission_level)
+    user: Final = sender_value(message)
     if user is None:
         return None
     return record_class(BUILTIN_RECORDS["ChatMessage"])((user, message.text, Timestamp(time_ms)))

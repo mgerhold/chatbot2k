@@ -185,6 +185,21 @@ class ChatActivity:
             counts, key=lambda count: (-count.messages, count.user.display_name.casefold(), count.user.user_id)
         )[:count]
 
+    def find_chatter(self, name: str) -> Optional[Chatter]:
+        """A viewer who chatted in the current stream, by login or display name (case-insensitive; the latest message
+        first). Only the counts in memory: the stored ones are searched by `Database.find_known_twitch_user`."""
+        self._restore()
+        stream: Final = self._stream
+        if stream is None:
+            return None
+        wanted: Final = name.lower()
+        found: Final = [
+            tally
+            for tally in stream.tallies.values()
+            if wanted in (tally.chatter.login.lower(), tally.chatter.display_name.lower())
+        ]
+        return max(found, key=lambda tally: tally.last_message_at).chatter if found else None
+
     def current_or_last_stream(self) -> Optional[StreamChatActivity]:
         """The messages in the current stream, or in the last one while no stream is live. `None` before the first
         stream."""

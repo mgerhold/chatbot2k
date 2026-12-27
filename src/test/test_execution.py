@@ -99,7 +99,6 @@ async def _execute(
     return output
 
 
-@final
 class _MockAppState(AppState):
     def __init__(self, database: Optional[Database] = None, tts_player: Optional[TtsPlayer] = None) -> None:
         self._config: Final = Config()

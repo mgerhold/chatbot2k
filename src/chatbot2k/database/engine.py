@@ -1999,6 +1999,41 @@ class Database:
         with self._session() as s:
             return s.exec(select(func.count()).select_from(TwitchEventRecord)).one()
 
+    def find_known_twitch_user(self, name: str) -> Optional[tuple[str, str, str]]:
+        """A Twitch user the bot has seen in this channel, by login or display name (case-insensitive): in the chat
+        (`TwitchChatterCount`, the latest message first), then in the event log (the latest event first). Returns the
+        user ID, the login and the display name as last seen; `None` if nobody has that name."""
+        wanted: Final = name.lower()
+        with self._session() as s:
+            chatter: Final = s.exec(
+                select(TwitchChatterCount)
+                .where(
+                    or_(
+                        func.lower(TwitchChatterCount.user_login) == wanted,
+                        func.lower(TwitchChatterCount.user_display_name) == wanted,
+                    )
+                )
+                .order_by(desc(col(TwitchChatterCount.last_message_at)))
+                .limit(1)
+            ).first()
+            if chatter is not None:
+                return chatter.user_id, chatter.user_login, chatter.user_display_name
+            event: Final = s.exec(
+                select(TwitchEventRecord)
+                .where(
+                    col(TwitchEventRecord.user_id).is_not(None),
+                    or_(
+                        func.lower(TwitchEventRecord.user_login) == wanted,
+                        func.lower(TwitchEventRecord.user_display_name) == wanted,
+                    ),
+                )
+                .order_by(desc(col(TwitchEventRecord.occurred_at)))
+                .limit(1)
+            ).first()
+            if event is None or event.user_id is None:
+                return None
+            return event.user_id, event.user_login or "", event.user_display_name or event.user_login or ""
+
     def get_twitch_events_by_user(self, *, user_id: str) -> list[TwitchEventRecord]:
         """The events a viewer caused, the newest first."""
         with self._session() as s:

@@ -81,6 +81,31 @@ def discord_user_of(user: discord.User | discord.Member) -> ChatUser:
     )
 
 
+def find_discord_user(message: Message, name: str) -> Optional[ChatUser]:
+    """The user that `name` means in the context of a Discord message: a mention in it ("<@123>"), or a name (with or
+    without "@") of a member the client knows in the message's server or of a user the message mentions."""
+    mention: Final = _MENTION.fullmatch(name.strip())
+    if mention is not None:
+        user_id: Final = int(mention.group(1))
+        return next((discord_user_of(user) for user in message.mentions if user.id == user_id), None)
+    as_written: Final = name.strip().removeprefix("@")
+    wanted: Final = as_written.lower()
+    if not wanted:
+        return None
+    if message.guild is not None:
+        member: Final = message.guild.get_member_named(as_written)
+        if member is not None:
+            return discord_user_of(member)
+    return next(
+        (
+            discord_user_of(user)
+            for user in message.mentions
+            if wanted in (user.name.lower(), user.display_name.lower())
+        ),
+        None,
+    )
+
+
 async def replied_to_of(message: Message) -> Optional[RepliedToMessage]:
     """The message that a Discord message replies to. Discord usually sends it along; otherwise it is fetched."""
     reference: Final = message.reference
@@ -222,6 +247,8 @@ class DiscordChat(Chat):
             try:
                 if response.attachment is not None:
                     await DiscordChat._send_attachment(metadata.message, response.text, response.attachment)
+                elif response.is_reply:
+                    await metadata.message.reply(response.text)
                 else:
                     await metadata.message.channel.send(response.text)
             except Exception as e:
@@ -348,28 +375,7 @@ class DiscordChat(Chat):
         metadata: Final = chat_message.meta_data
         if not isinstance(metadata, DiscordChatMessageMetadata):
             return None
-        message: Final = metadata.message
-        mention: Final = _MENTION.fullmatch(name.strip())
-        if mention is not None:
-            user_id: Final = int(mention.group(1))
-            return next((discord_user_of(user) for user in message.mentions if user.id == user_id), None)
-        as_written: Final = name.strip().removeprefix("@")
-        wanted: Final = as_written.lower()
-        if not wanted:
-            return None
-        # A name instead of a mention: one of the members the client knows.
-        if message.guild is not None:
-            member: Final = message.guild.get_member_named(as_written)
-            if member is not None:
-                return discord_user_of(member)
-        return next(
-            (
-                discord_user_of(user)
-                for user in message.mentions
-                if wanted in (user.name.lower(), user.display_name.lower())
-            ),
-            None,
-        )
+        return find_discord_user(metadata.message, name)
 
     def _dictionary_cooldown_messages(self) -> int:
         value: Final = self._app_state.database.retrieve_configuration_setting_or_default(

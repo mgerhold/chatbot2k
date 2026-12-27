@@ -55,6 +55,18 @@ type KnownUsers = Callable[[str, Platform], Optional[UserValue]]
 type TwitchLookup = Callable[[str], Awaitable[Optional[UserValue]]]
 
 
+async def ask_twitch(app_state: AppState, login: str) -> Optional[UserValue]:
+    """A Twitch account by login (Twitch's API, cached); `None` if there is none. Raises `ScriptFailure` if Twitch
+    can't be asked."""
+    try:
+        async with asyncio.timeout(TWITCH_LOOKUP_TIMEOUT_SECONDS):
+            found: Final = await get_twitch_user_by_login(login.lower(), app_state)
+    except Exception:
+        logger.exception("Could not look up a Twitch user for a script.")
+        raise ScriptFailure("Twitch couldn't be asked about the user; try again later.") from None
+    return None if found is None else user_value(Platform.TWITCH, found.id, found.login, found.display_name)
+
+
 @final
 class BotHost:
     def __init__(  # noqa: PLR0913
@@ -66,7 +78,7 @@ class BotHost:
         platform: Platform = Platform.TWITCH,
         caller: Optional[UserValue] = None,
         may_control_obs: bool = False,
-        # The users the bot knows, for `users.known` (the lookup of command arguments, PR 14). `None`: nobody.
+        # The users the bot knows, for `users.known` (`runs.known_users`). `None`: nobody.
         known_users: Optional[KnownUsers] = None,
         # `users.twitch`; `None`: Twitch's API (cached).
         twitch_lookup: Optional[TwitchLookup] = None,
@@ -187,13 +199,7 @@ class BotHost:
         return await self._twitch_lookup(login)
 
     async def _ask_twitch(self, login: str) -> Optional[UserValue]:
-        try:
-            async with asyncio.timeout(TWITCH_LOOKUP_TIMEOUT_SECONDS):
-                found: Final = await get_twitch_user_by_login(login.lower(), self._app_state)
-        except Exception:
-            logger.exception("Could not look up a Twitch user for a script.")
-            raise ScriptFailure("Twitch couldn't be asked about the user; try again later.") from None
-        return None if found is None else user_value(Platform.TWITCH, found.id, found.login, found.display_name)
+        return await ask_twitch(self._app_state, login)
 
     def known_user(self, name: str, platform: Platform) -> Optional[UserValue]:
         return None if self._known_users is None else self._known_users(name, platform)

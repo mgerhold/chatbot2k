@@ -165,7 +165,11 @@ class TwitchChat(Chat):
     @override
     async def send_responses(self, responses: Sequence[ChatResponse]) -> None:
         for response in responses:
-            await self._send_message(response.text)
+            metadata = response.chat_message.meta_data
+            if response.is_reply and isinstance(metadata, TwitchChatMessageMetadata):
+                await self._send_reply(metadata.message, response.text)
+            else:
+                await self._send_message(response.text)
 
     @override
     async def send_broadcast(self, message: BroadcastMessage) -> None:
@@ -264,6 +268,7 @@ class TwitchChat(Chat):
                 ),
                 replied_to=replied_to_of(message),
                 sender_is_subscriber=message.user.subscriber,
+                sender_is_vip=message.user.vip,
             ),
         )
 
@@ -273,6 +278,13 @@ class TwitchChat(Chat):
             return
         logging.info(f"Sending message to Twitch chat: {message}")
         await self._twitch_chat_client.send_message(self._channel, message)
+
+    async def _send_reply(self, message: TwitchChatMessage, text: str) -> None:
+        if not self._twitch_chat_client.is_ready():
+            logging.warning("Twitch chat client is not ready. Cannot send reply.")
+            return
+        logging.info(f"Replying in Twitch chat: {text}")
+        await message.reply(text)
 
     async def get_live_stream(self) -> Optional[LiveStream]:
         """The channel's stream if it is live (e.g. for the chat activity at startup), `None` if it is offline."""

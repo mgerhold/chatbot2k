@@ -1,0 +1,617 @@
+"""Running a new-language script for one trigger (spec §5.2–§5.4, §5.9, §7.5, §7.6): `run_v3_script()`.
+
+Dark until the developer flag of PR 16: only tests use it. A run goes like this:
+
+1. **Who may run it** (§5.9): a chat command (and a chat pattern message) runs the script only if the sender has at
+   least the script's permission setting; otherwise nothing happens, like for every command.
+2. **Command arguments** (§5.4) are parsed before the run (no lane, no budget). If they don't fit, the bot replies with
+   what went wrong and the usage line, and the script doesn't run. `User` arguments are looked up on the trigger's
+   platform: from Twitch among the Twitch users the bot knows (`known_users`), then on Twitch; from Discord among the
+   mentions of the message and the server members the bot knows, without a fallback.
+3. **The run**: `main` gets the `Trigger` value (`chatbot2k.scripting.triggers`) and the arguments, with a `BotHost`
+   (the run tree's caller, platform and origin), the shared effects and supervision of `chatbot2k.script_runs` (the
+   script timeout, the waiting budget, the concurrency cap, the script's lane).
+4. **Errors** (§7.5) fail the run: a live command or chat pattern run replies with the error; the others report it in
+   the result (the Event Log for events, the redemption for rewards, the timeline for test runs).
+5. **Reward decisions** (§7.6): the `Decision` that a reward script's `main` returns becomes the result's
+   `RedemptionDecision`; a run that fails or is cancelled before `main` returns has none, so the redemption is refunded
+   (`RewardScriptResult`, which `chatbot2k.redemptions.RedemptionHandler` applies).
+"""
+
+import logging
+from collections.abc import Awaitable
+from collections.abc import Callable
+from collections.abc import Sequence
+from dataclasses import dataclass
+from dataclasses import field
+from datetime import datetime
+from enum import StrEnum
+from typing import Final
+from typing import Optional
+from typing import final
+
+from chatbot2k.app_state import AppState
+from chatbot2k.chats.discord_chat import find_discord_user
+from chatbot2k.command_handlers.script_command_handler import script_max_steps
+from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
+from chatbot2k.discord_messages import discord_sender
+from chatbot2k.lanes import DropReason
+from chatbot2k.lanes import LaneDroppedError
+from chatbot2k.lanes import LaneTicket
+from chatbot2k.models.discord_chat_message_metadata import DiscordChatMessageMetadata
+from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.script_runs.budget import ExecutionBudget
+from chatbot2k.script_runs.effects import Effects
+from chatbot2k.script_runs.live_effects import LiveEffects
+from chatbot2k.script_runs.redemptions import Redemption
+from chatbot2k.script_runs.redemptions import RedemptionDecision
+from chatbot2k.script_runs.redemptions import RedemptionDecisionKind
+from chatbot2k.script_runs.runs import DEFAULT_MAX_WAITING_SECONDS
+from chatbot2k.script_runs.runs import RewardScriptResult
+from chatbot2k.script_runs.runs import ScriptTimeoutError
+from chatbot2k.script_runs.runs import supervise_run
+from chatbot2k.scripting.arguments import ArgumentError
+from chatbot2k.scripting.arguments import CommandSignature
+from chatbot2k.scripting.arguments import command_signature
+from chatbot2k.scripting.arguments import parse_arguments
+from chatbot2k.scripting.arguments import usage_line
+from chatbot2k.scripting.builtins import natives
+from chatbot2k.scripting.builtins.chat import chat_message_value
+from chatbot2k.scripting.builtins.host import Origin
+from chatbot2k.scripting.builtins.host import Platform
+from chatbot2k.scripting.builtins.users import chat_user_value
+from chatbot2k.scripting.builtins.users import sender_value
+from chatbot2k.scripting.builtins.users import user_value
+from chatbot2k.scripting.catalogue.triggers import TriggerKind
+from chatbot2k.scripting.checker.declarations import CheckContext
+from chatbot2k.scripting.checker.script import check_script
+from chatbot2k.scripting.checker.types import EnumType
+from chatbot2k.scripting.compiler.program import CompiledScript
+from chatbot2k.scripting.compiler.program import compile_script
+from chatbot2k.scripting.diagnostics import Diagnostic
+from chatbot2k.scripting.parser import parse
+from chatbot2k.scripting.runtime.bot_host import BotHost
+from chatbot2k.scripting.runtime.bot_host import KnownUsers
+from chatbot2k.scripting.runtime.bot_host import TwitchLookup
+from chatbot2k.scripting.runtime.bot_host import ask_twitch
+from chatbot2k.scripting.runtime.errors import ScriptFailure
+from chatbot2k.scripting.runtime.run import Natives
+from chatbot2k.scripting.runtime.run import Run
+from chatbot2k.scripting.runtime.run import Stores
+from chatbot2k.scripting.runtime.values import EnumValue
+from chatbot2k.scripting.runtime.values import RecordValue
+from chatbot2k.scripting.runtime.values import UserValue
+from chatbot2k.scripting.triggers import command_call_value
+from chatbot2k.scripting.triggers import event_value
+from chatbot2k.scripting.triggers import redemption_value
+from chatbot2k.scripting.triggers import script_call_value
+from chatbot2k.scripting.triggers import trigger_value
+from chatbot2k.twitch_events.cheermotes import DEFAULT_CHEERMOTE_PREFIXES
+from chatbot2k.twitch_events.models import TwitchEvent
+from chatbot2k.types.chat_command import ChatCommand
+from chatbot2k.types.chat_command import command_text_of
+from chatbot2k.types.chat_message import ChatMessage
+from chatbot2k.types.chat_response import ChatResponse
+from chatbot2k.types.permission_level import PermissionLevel
+
+logger: Final = logging.getLogger(__name__)
+
+type SendText = Callable[[str], Awaitable[None]]
+
+
+@final
+class Permission(StrEnum):
+    """The script's permission setting (§5.9): who may run it from chat and call it. "viewer" admits everyone."""
+
+    VIEWER = "viewer"
+    MODERATOR = "moderator"
+    BROADCASTER = "broadcaster"
+
+
+# The lowest `Level` each setting admits (`Level` isn't ordered in scripts, but here it is).
+_LEVEL_ORDER: Final = {"Regular": 0, "Vip": 0, "Moderator": 1, "Broadcaster": 2}
+_PERMISSION_ORDER: Final = {Permission.VIEWER: 0, Permission.MODERATOR: 1, Permission.BROADCASTER: 2}
+
+
+def permits(permission: Permission, user: Optional[UserValue]) -> bool:
+    """Whether the permission setting admits `user` (by its `level`; nobody known: only "viewer")."""
+    if permission is Permission.VIEWER:
+        return True
+    if user is None:
+        return False
+    level: Final = user[5]
+    if not isinstance(level, EnumValue):
+        raise TypeError("`User.level` is an enum value")
+    return _LEVEL_ORDER[level.variant.name] >= _PERMISSION_ORDER[permission]
+
+
+# --- Where chat messages go ---
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class ChatTargets:
+    """Where a run's chat messages go: `send` for `chat.send` (the chat the run belongs to: the command's chat,
+    otherwise Twitch); `reply` answers the triggering message (`chat.reply`, argument errors and the error of a failed
+    command run); `None` without a triggering message."""
+
+    send: SendText
+    reply: Optional[SendText] = None
+
+
+def chat_targets_of(message: ChatMessage) -> ChatTargets:
+    """The targets of a run that a chat message started: its chat, and replies to it where the platform has them."""
+
+    async def send(text: str) -> None:
+        await message.sender_chat.send_responses([ChatResponse(text=text, chat_message=message, attachment=None)])
+
+    async def reply(text: str) -> None:
+        await message.sender_chat.send_responses(
+            [ChatResponse(text=text, chat_message=message, attachment=None, is_reply=True)]
+        )
+
+    return ChatTargets(send=send, reply=reply)
+
+
+def live_effects(
+    app_state: AppState,
+    targets: ChatTargets,
+    *,
+    request_review: Optional[Callable[[str], Awaitable[ReviewDecision]]] = None,
+) -> LiveEffects:
+    """The real effects of a live run, with `chat.send` and `chat.reply` going to `targets`."""
+    # Imported here: the overlay's effects import the stage, which imports much of the bot.
+    from chatbot2k.stage.script_effects import LiveStageEffects  # noqa: PLC0415
+
+    return LiveEffects(
+        send_chat_message=targets.send,
+        send_chat_reply=targets.reply,
+        tts_player=app_state.tts_player,
+        request_review=request_review,
+        stage=LiveStageEffects(app_state),
+        send_discord_message=discord_sender(app_state),
+    )
+
+
+# --- Known users (§5.4, §6.3.12) ---
+
+
+def known_users(app_state: AppState, message: Optional[ChatMessage] = None) -> KnownUsers:
+    """The users the bot knows, by login or display name, for `User` arguments and `users.known`:
+
+    - Twitch: the viewers who chatted in the current stream, then those in the stored chat activity and the event log
+      (the latest first). The broadcaster's level is `Broadcaster`, everyone else's `Regular` (no badges are kept).
+    - Discord: the users the triggering Discord message mentions and the members of its server the bot knows; without
+      a Discord message, nobody.
+    """
+    channel: Final = app_state.config.twitch_channel.lower()
+
+    def find(name: str, platform: Platform) -> Optional[UserValue]:
+        wanted: Final = name.strip().removeprefix("@").strip()
+        if not wanted:
+            return None
+        if platform is Platform.DISCORD:
+            metadata = None if message is None else message.meta_data
+            if not isinstance(metadata, DiscordChatMessageMetadata):
+                return None
+            found = find_discord_user(metadata.message, name.strip())
+            return None if found is None else chat_user_value(found, PermissionLevel.VIEWER)
+        chatter = app_state.chat_activity.find_chatter(wanted)
+        known = (
+            (chatter.user_id, chatter.login, chatter.display_name)
+            if chatter is not None
+            else app_state.database.find_known_twitch_user(wanted)
+        )
+        if known is None:
+            return None
+        user_id, login, display_name = known
+        level = "Broadcaster" if login.lower() == channel else "Regular"
+        return user_value(Platform.TWITCH, user_id, login, display_name, level)
+
+    return find
+
+
+# --- Scripts ---
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class V3Script:
+    """A compiled new-language script with what a run needs from its settings."""
+
+    name: str
+    compiled: CompiledScript
+    trigger: Optional[EnumType]  # Its `Trigger` enum (`None`: a library, which can't run).
+    signature: CommandSignature
+    permission: Permission = Permission.VIEWER
+    may_control_obs: bool = False
+
+
+def prepare_v3_script(  # noqa: PLR0913
+    name: str,
+    source: str,
+    kinds: Sequence[TriggerKind],
+    *,
+    permission: Permission = Permission.VIEWER,
+    may_control_obs: bool = False,
+    natives_: Optional[Natives] = None,
+) -> V3Script | tuple[Diagnostic, ...]:
+    """Parses, checks and compiles a script with these trigger kinds; its diagnostics if it has errors."""
+    parsed: Final = parse(source)
+    if parsed.diagnostics:
+        return tuple(parsed.diagnostics)
+    context: Final = CheckContext.for_triggers(kinds, may_control_obs=may_control_obs)
+    check: Final = check_script(parsed.script, context)
+    if check.diagnostics:
+        return check.diagnostics
+    compiled: Final = compile_script(name, parsed.script, check, natives_ or natives())
+    if compiled.script is None:
+        return compiled.diagnostics
+    if context.trigger is None:
+        raise ValueError("a library can't run")
+    return V3Script(
+        name=name,
+        compiled=compiled.script,
+        trigger=context.trigger,
+        signature=command_signature(parsed.script, check, compiled.script.constants),
+        permission=permission,
+        may_control_obs=may_control_obs,
+    )
+
+
+# --- What starts a run ---
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class CommandStart:
+    """A chat command (Twitch or Discord); its words are the command arguments."""
+
+    command: ChatCommand
+    time_ms: int
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class ChatPatternStart:
+    """A chat message that matched the script's chat pattern trigger (#337, planned)."""
+
+    message: ChatMessage
+    time_ms: int
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class RewardStart:
+    """A channel point redemption; `redemption.user_input` is already cleaned as the reward's settings say."""
+
+    redemption: Redemption
+    redeemed_at: datetime
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class EventStart:
+    event: TwitchEvent
+    cheermote_prefixes: frozenset[str] = DEFAULT_CHEERMOTE_PREFIXES
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class CalledStart:
+    """A call by another script (PR 18): the arguments come from the caller, the run tree's caller and platform are
+    inherited."""
+
+    script: str  # The calling script.
+    caller: Optional[UserValue]
+    platform: Platform
+    arguments: tuple[object, ...] = ()
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class DaemonStart:
+    """A daemon (#357, planned): its run tree's caller is the broadcaster."""
+
+    broadcaster: UserValue
+
+
+type RunStart = CommandStart | ChatPatternStart | RewardStart | EventStart | CalledStart | DaemonStart
+
+
+# --- The result ---
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class V3RunResult:
+    ran: bool  # Whether `main` started (not if refused or the arguments didn't fit).
+    # Why it didn't run: the permission setting, or the argument error with the usage line.
+    refused: Optional[str] = None
+    error: Optional[str] = None  # Why it failed or timed out.
+    error_line: Optional[int] = None
+    dropped: Optional[DropReason] = None  # Dropped from its lane, or cancelled when the lane was cleared.
+    decision: Optional[RedemptionDecision] = None  # Reward runs: the decision `main` returned.
+    log: tuple[str, ...] = ()  # The run's `log` lines.
+    warnings: tuple[str, ...] = field(default=())  # Waits a preview run skipped.
+
+    def reward_result(self) -> RewardScriptResult:
+        """For `RedemptionHandler`: no decision means the redemption is refunded (the error is on the redemption)."""
+        error: Final = self.error or self.refused
+        if self.decision is None and error is None and self.dropped is None:
+            raise AssertionError("a reward run without a decision failed or was dropped")
+        return RewardScriptResult(
+            output=None, decision=self.decision, error=error, error_line=self.error_line, dropped=self.dropped
+        )
+
+
+def decision_of(value: object) -> RedemptionDecision:
+    """The `Decision` a reward script's `main` returned."""
+    if not isinstance(value, EnumValue) or value.enum_type.name != "Decision":
+        raise TypeError(f"a reward script's `main` returns a `Decision`, not {value!r}")
+    match value.variant.name:
+        case "Fulfill":
+            return RedemptionDecision(RedemptionDecisionKind.FULFILL)
+        case "Refund":
+            reason = value[0]
+            if not isinstance(reason, str):
+                raise TypeError("`Decision::Refund` carries a `String`")
+            return RedemptionDecision(RedemptionDecisionKind.REFUND, reason)
+        case other:
+            raise ValueError(f"`Decision` has no variant `{other}`")
+
+
+def error_reply(command: str, error: str, *, timed_out: bool = False) -> str:
+    """The reply to a live command run that failed (as for old-language scripts)."""
+    if timed_out:
+        return f"Script '!{command}' execution timed out ({error})"
+    return f"An error occurred while executing the script '!{command}': {error}"
+
+
+# --- The run ---
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class _Prepared:
+    trigger: RecordValue | None
+    kind: TriggerKind
+    caller: Optional[UserValue]
+    platform: Platform
+    message: Optional[ChatMessage] = None
+    command: Optional[ChatCommand] = None
+    arguments: tuple[object, ...] = ()
+
+
+def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: PLR0911
+    """The trigger kind, payload, caller and platform of a start; why it can't run if the chat doesn't say who sent
+    the message (e.g. the mock chat)."""
+    match start:
+        case CommandStart(command=command, time_ms=time_ms):
+            message = command.source_message
+            user = sender_value(message)
+            if user is None:
+                return "The chat doesn't say who sent the command."
+            parts = command_text_of(message).split(maxsplit=1)
+            call = command_call_value(
+                name=command.name,
+                user=user,
+                text=message.text,
+                arguments=parts[1] if len(parts) > 1 else "",
+                time_ms=time_ms,
+            )
+            return _Prepared(
+                trigger=call,
+                kind=TriggerKind.COMMAND,
+                caller=user,
+                platform=_platform_of(user),
+                message=message,
+                command=command,
+            )
+        case ChatPatternStart(message=message, time_ms=time_ms):
+            record = chat_message_value(message, time_ms)
+            if record is None:
+                return "The chat doesn't say who sent the message."
+            user = record[0]
+            if not isinstance(user, UserValue):
+                raise TypeError("`ChatMessage.user` is a `User`")
+            return _Prepared(
+                trigger=record, kind=TriggerKind.CHAT_PATTERN, caller=user, platform=_platform_of(user), message=message
+            )
+        case RewardStart(redemption=redemption, redeemed_at=redeemed_at):
+            record = redemption_value(
+                redemption, redeemed_at=redeemed_at, broadcaster_login=app_state.config.twitch_channel
+            )
+            user = record[0]
+            return _Prepared(
+                trigger=record,
+                kind=TriggerKind.REWARD,
+                caller=user if isinstance(user, UserValue) else None,
+                platform=Platform.TWITCH,
+            )
+        case EventStart(event=event, cheermote_prefixes=prefixes):
+            kind, record = event_value(event, cheermote_prefixes=prefixes)
+            user = record[0] if record.record_type.fields and record.record_type.fields[0].name == "user" else None
+            return _Prepared(
+                trigger=record,
+                kind=kind,
+                caller=user if isinstance(user, UserValue) else None,
+                platform=Platform.TWITCH,
+            )
+        case CalledStart(script=script, caller=caller, platform=platform, arguments=arguments):
+            return _Prepared(
+                trigger=script_call_value(script=script, caller=caller),
+                kind=TriggerKind.CALLED,
+                caller=caller,
+                platform=platform,
+                arguments=arguments,
+            )
+        case DaemonStart(broadcaster=broadcaster):
+            return _Prepared(trigger=None, kind=TriggerKind.DAEMON, caller=broadcaster, platform=Platform.TWITCH)
+
+
+def _platform_of(user: UserValue) -> Platform:
+    platform: Final = user[1]
+    if not isinstance(platform, EnumValue):
+        raise TypeError("`User.platform` is an enum value")
+    return Platform(platform.variant.name)
+
+
+async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
+    app_state: AppState,
+    script: V3Script,
+    start: RunStart,
+    *,
+    targets: ChatTargets,
+    effects: Optional[Effects] = None,
+    origin: Origin = Origin.LIVE,
+    lane: Optional[LaneTicket] = None,
+    stores: Optional[Stores] = None,
+    twitch_lookup: Optional[TwitchLookup] = None,
+    timeout_seconds: Optional[float] = None,
+    max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
+    max_steps: Optional[int] = None,
+) -> V3RunResult:
+    """Runs the script for `start` (see the module's description). `effects`: the run's effects (`None`: the live
+    ones, with `targets`); `lane`: the script's lane (`None`: it starts at once, e.g. test runs); `stores`: until PR 15,
+    the stores live in memory (`None`: new ones with the initial values). Errors are returned, not raised."""
+    trigger_enum: Final = script.trigger
+    if trigger_enum is None:
+        raise ValueError("a library can't run")
+    prepared: Final = _prepare(app_state, start)
+    if isinstance(prepared, str):
+        return V3RunResult(ran=False, refused=prepared)
+    live: Final = origin is Origin.LIVE
+    command: Final = prepared.command
+    from_chat: Final = prepared.kind in (TriggerKind.COMMAND, TriggerKind.CHAT_PATTERN)
+
+    # 1. Who may run it (§5.9).
+    if from_chat and not permits(script.permission, prepared.caller):
+        logger.info(f"Script {script.name!r}: the sender may not run it (permission {script.permission.value}).")
+        return V3RunResult(ran=False, refused=f"Only {script.permission.value}s and above may run this script.")
+
+    users: Final = known_users(app_state, prepared.message)
+    host: Final = BotHost(
+        app_state,
+        effects or live_effects(app_state, targets),
+        origin=origin,
+        platform=prepared.platform,
+        caller=prepared.caller,
+        may_control_obs=script.may_control_obs,
+        known_users=users,
+        twitch_lookup=twitch_lookup,
+    )
+
+    # 2. Command arguments (§5.4), before the run.
+    arguments: list[object] = list(prepared.arguments)
+    if command is not None:
+        parsed = await parse_arguments(
+            command.arguments,
+            script.signature,
+            find_user=_user_lookup(app_state, prepared, users, twitch_lookup),
+            name_exists=host.name_exists,
+        )
+        if isinstance(parsed, ArgumentError):
+            message = f"{parsed.message} {usage_line(command.name, script.signature)}"
+            if live and targets.reply is not None:
+                await targets.reply(message)
+            return V3RunResult(ran=False, refused=message)
+        arguments = parsed
+    if script.signature.takes_trigger:
+        arguments.insert(0, trigger_value(trigger_enum, prepared.kind, prepared.trigger))
+    elif trigger_enum.variant(prepared.kind.variant_name) is None:
+        raise ValueError(f"the script has no trigger of the kind `{prepared.kind.value}`")
+
+    # 3. The run.
+    budget: Final = ExecutionBudget(max_steps=max_steps or script_max_steps(app_state.database))
+    run_stores: Final = stores or MemoryStores(dict(script.compiled.store_initial_values))
+    run: Final = Run(budget=budget, stores=run_stores, context=host)
+    returned: list[object] = []
+
+    async def execute() -> Optional[str]:
+        returned.append(await script.compiled.run(run, arguments))
+        return None
+
+    async def supervised() -> Optional[str]:
+        return await supervise_run(
+            execute,
+            budget=budget,
+            effects=host.effects,
+            timeout_seconds=timeout_seconds or script_timeout_seconds(app_state.database),
+            max_waiting_seconds=max_waiting_seconds,
+        )
+
+    error: Optional[str] = None
+    error_line: Optional[int] = None
+    dropped: Optional[DropReason] = None
+    timed_out = False
+    try:
+        await (supervised() if lane is None else lane.run(supervised))
+    except LaneDroppedError as dropped_error:
+        dropped = dropped_error.reason  # Logged by the lanes; nothing is replied.
+        error = str(dropped_error)
+    except ScriptTimeoutError as timeout:
+        error = f"Timed out: {timeout}"
+        timed_out = True
+    except ScriptFailure as failure:
+        error = str(failure)
+        error_line = None if failure.span is None else failure.span.start.line
+    except Exception as unexpected:  # A bug of the engine or the bot, not of the script.
+        logger.exception(f"Running the script {script.name!r} failed.")
+        error = str(unexpected)
+
+    # 4. Errors (§7.5).
+    if error is not None and dropped is None and live and from_chat and targets.reply is not None:
+        name = command.name if command is not None else script.name
+        await targets.reply(error_reply(name, str(error).removeprefix("Timed out: "), timed_out=timed_out))
+
+    # 5. Reward decisions (§7.6).
+    decision: Final = (
+        decision_of(returned[0]) if prepared.kind is TriggerKind.REWARD and error is None and returned else None
+    )
+    return V3RunResult(
+        ran=True,
+        error=error,
+        error_line=error_line,
+        dropped=dropped,
+        decision=decision,
+        log=tuple(host.logged),
+        warnings=tuple(host.notes),
+    )
+
+
+def _user_lookup(
+    app_state: AppState, prepared: _Prepared, users: KnownUsers, twitch_lookup: Optional[TwitchLookup]
+) -> Callable[[str], Awaitable[Optional[UserValue]]]:
+    """`User` arguments on the trigger's platform (§5.4): known users, then Twitch (Twitch only)."""
+
+    async def find(word: str) -> Optional[UserValue]:
+        known: Final = users(word, prepared.platform)
+        if known is not None or prepared.platform is Platform.DISCORD:
+            return known
+        login: Final = word.strip().removeprefix("@").strip()
+        if not login or not login.replace("_", "").isalnum():
+            return None
+        try:
+            if twitch_lookup is not None:
+                return await twitch_lookup(login)
+            return await ask_twitch(app_state, login)
+        except ScriptFailure:
+            return None  # Twitch can't be asked: the usage error, like a name that doesn't exist.
+
+    return find
+
+
+@final
+class MemoryStores:
+    """The stores of a run in memory, from their initial values (until PR 15 brings the stored ones)."""
+
+    def __init__(self, initial: dict[str, object]) -> None:
+        self._initial: Final = initial
+        self._values: Final[dict[tuple[str, Optional[object]], object]] = {}
+
+    def get(self, name: str, user: Optional[object]) -> object:
+        return self._values.get((name, user), self._initial[name])
+
+    def set(self, name: str, user: Optional[object], value: object) -> None:
+        self._values[(name, user)] = value
