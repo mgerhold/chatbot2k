@@ -9,8 +9,8 @@ new language (engine `v3`, the closure compiler of #491). See README.md next to 
 
 import argparse
 import asyncio
-import functools
 import inspect
+import random
 import statistics
 import time
 from collections.abc import Awaitable
@@ -174,62 +174,44 @@ def old_runner(source: str, options: Options) -> Runner:
 # The new engine (#491). Imported only when used, so that the benchmark also works with older versions.
 
 
-def _v3_natives() -> object:
-    """The built-ins the scenarios use. Until the real ones exist (#518), the benchmark brings its own, written like
-    them: plain functions that count the elements they create or visit (and the comparisons of `sort_by`)."""
-    from chatbot2k.scripting.runtime.run import Natives  # noqa: PLC0415
-    from chatbot2k.scripting.runtime.run import Run  # noqa: PLC0415
-    from chatbot2k.scripting.runtime.values import RangeValue  # noqa: PLC0415
+class _V3Host:
+    """The host of a benchmark run (see `chatbot2k.scripting.builtins.host`): it collects the output of `log`, like the
+    old engine's output. The scenarios use no other host service."""
 
-    def log(run: Run, text: str) -> None:
-        cast(list[str], run.context).append(text)  # Each run collects its output, like the old engine.
+    def __init__(self) -> None:
+        self.output: Final[list[str]] = []
+        self.random: Final = random.Random(0)  # noqa: S311 (not for security)
 
-    def to_list(run: Run, range_: RangeValue) -> tuple[int, ...]:
-        run.count(len(range_.range))
-        return tuple(range_.range)
+    def now_ms(self) -> int:
+        return int(time.time() * 1000)
 
-    def map_(run: Run, items: tuple[object, ...], function: Callable[[object], object]) -> tuple[object, ...]:
-        run.count(len(items))
-        return tuple(function(item) for item in items)
+    def log(self, text: str) -> None:
+        self.output.append(text)
 
-    def fold(
-        run: Run, items: tuple[object, ...], initial: object, function: Callable[[object, object], object]
-    ) -> object:
-        run.count(len(items))
-        result = initial
-        for item in items:
-            result = function(result, item)
-        return result
+    def check_text(self, text: str) -> Any:  # noqa: ANN401
+        raise NotImplementedError
 
-    def sort_by(run: Run, items: tuple[object, ...], less: Callable[[object, object], bool]) -> tuple[object, ...]:
-        def compare(a: object, b: object) -> int:
-            run.count(1)
-            return -1 if less(a, b) else 1 if less(b, a) else 0
+    def detect_language(self, text: str) -> Any:  # noqa: ANN401
+        raise NotImplementedError
 
-        return tuple(sorted(items, key=functools.cmp_to_key(compare)))
+    def name_exists(self, kind: str, name: str) -> bool:
+        return False
 
-    return Natives(
-        functions={"log": log},
-        methods={
-            ("Range", "to_list"): to_list,
-            ("List", "map"): map_,
-            ("List", "fold"): fold,
-            ("List", "sort_by"): sort_by,
-        },
-    )
+    async def wait(self, ms: int) -> None:
+        await asyncio.sleep(ms / 1000)
 
 
 def v3_runner(source: str, options: Options) -> Runner:
     from chatbot2k.script_runs.budget import DEFAULT_SCRIPT_RUN_LIMITER  # noqa: PLC0415
     from chatbot2k.script_runs.budget import ScriptRunLimiter  # noqa: PLC0415
     from chatbot2k.script_runs.runs import supervise_run  # noqa: PLC0415
+    from chatbot2k.scripting.builtins import pure_natives  # noqa: PLC0415
     from chatbot2k.scripting.catalogue.triggers import TriggerKind  # noqa: PLC0415
     from chatbot2k.scripting.checker.declarations import CheckContext  # noqa: PLC0415
     from chatbot2k.scripting.checker.script import check_script  # noqa: PLC0415
     from chatbot2k.scripting.compiler.program import compile_script  # noqa: PLC0415
     from chatbot2k.scripting.parser import parse  # noqa: PLC0415
     from chatbot2k.scripting.runtime.run import YIELD_INTERVAL_STEPS  # noqa: PLC0415
-    from chatbot2k.scripting.runtime.run import Natives  # noqa: PLC0415
     from chatbot2k.scripting.runtime.run import Run  # noqa: PLC0415
 
     parsed: Final = parse(source)
@@ -238,7 +220,7 @@ def v3_runner(source: str, options: Options) -> Runner:
     check: Final = check_script(parsed.script, CheckContext.for_triggers([TriggerKind.COMMAND]))
     if check.diagnostics:
         raise SystemExit(f"The scenario doesn't check: {check.diagnostics}")
-    result: Final = compile_script("bench", parsed.script, check, cast(Natives, _v3_natives()))
+    result: Final = compile_script("bench", parsed.script, check, pure_natives())
     script: Final = result.script
     if script is None:
         raise SystemExit(f"The scenario doesn't compile: {result.diagnostics}")
@@ -250,11 +232,11 @@ def v3_runner(source: str, options: Options) -> Runner:
     async def run() -> object:
         budget = ExecutionBudget()
 
-        output: list[str] = []
+        host = _V3Host()
 
         async def execute() -> str:
-            await script.run(Run(budget=budget, yield_interval=yield_interval, context=output))
-            return "".join(output)
+            await script.run(Run(budget=budget, yield_interval=yield_interval, context=host))
+            return "".join(host.output)
 
         return await supervise_run(
             execute, budget=budget, effects=UnavailableEffects(), timeout_seconds=TIMEOUT_SECONDS, limiter=limiter

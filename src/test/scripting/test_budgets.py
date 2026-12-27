@@ -94,7 +94,7 @@ def test_a_run_of_synchronous_code_yields_once_before_it_starts() -> None:
             order.append("other")
 
         task = asyncio.create_task(other())
-        await script.run(Run())
+        await script.run(fake_run())
         order.append("script")
         await task
 
