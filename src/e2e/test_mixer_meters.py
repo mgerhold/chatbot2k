@@ -5,10 +5,12 @@ import time
 from typing import Final
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
 from chatbot2k.database.tables import MixerEffectChain
+from chatbot2k.mixer import CompressorSettings
 from chatbot2k.mixer import LimiterSettings
 from chatbot2k.mixer import effects_to_json
 from chatbot2k.mixer import load_mixer_state
@@ -205,3 +207,70 @@ def test_without_levels_the_limiters_arent_called_inactive(page: Page, e2e_state
     expect(page.get_by_test_id("meter-status")).to_contain_text("whether the limiters run")
     page.wait_for_timeout(1500)
     expect(limiter.get_by_test_id("limiter-inactive")).to_be_hidden()
+
+
+class _Overlay:
+    """An overlay page. Its URL carries the overlay's key, so it's kept out of failure output: pytest shows the
+    arguments of failing frames, and this `repr` doesn't show the URL."""
+
+    def __init__(self, page: Page) -> None:
+        self.page = page
+
+    def __repr__(self) -> str:
+        return "<overlay page>"
+
+    def open(self, state: E2EAppState) -> None:
+        """Opens the overlay (a Playwright error would name the URL) and waits until it sends levels."""
+        connected_before: Final = set(state.overlay_event_queues)
+        try:
+            self.page.goto(state.overlay_url())
+        except PlaywrightError:
+            raise AssertionError("The overlay page didn't load") from None
+        self.page.mouse.click(1, 1)
+        self.wait_for("window.overlayMixer.meters().connected")
+        deadline: Final = time.monotonic() + 5
+        while not set(state.overlay_event_queues) - connected_before:
+            assert time.monotonic() < deadline, "The overlay didn't connect to /overlay/events"
+            time.sleep(0.05)
+
+    def wait_for(self, expression: str, arg: object = None) -> None:
+        self.page.wait_for_function(expression, arg=arg, polling=100)
+
+
+def test_a_compressor_switched_on_reduces_a_loud_strip_and_shows_it(page: Page, e2e_state: E2EAppState) -> None:
+    overlay: Final = _Overlay(page.context.new_page())
+    overlay.open(e2e_state)
+    page.bring_to_front()
+    page.goto("/admin/mixer")
+    strip: Final = page.locator(f'[data-strip-channel="{_TTS}"]')
+    strip.get_by_role("button", name="Add an effect to TTS").click()
+    page.get_by_role("dialog", name="Add effect · TTS").get_by_role("button", name="Compressor").click()
+    compressor: Final = page.locator(f'[data-effect-key="{_TTS}/2"]')
+    settings: Final = page.get_by_role("dialog", name="Compressor · TTS")
+    expect(settings).to_be_visible()
+    settings.get_by_role("switch", name="Bypass Compressor of TTS").uncheck()
+    expect(compressor.locator("[data-effect-state]")).to_have_text("On")
+    # Threshold −24 dBFS, ratio 4, hard knee: a sine at −6 dBFS peak (18 dB over) comes out 13.5 dB lower.
+    settings.get_by_role("slider", name="Threshold").fill("-24")
+    settings.get_by_role("slider", name="Knee").fill("0")
+    overlay.wait_for("(key) => window.overlayMixer.activeLimiters().includes(key)", f"{_TTS}/2")
+    assert_accessible(page)
+
+    audio_id: Final = e2e_state.tts_audio_store.add(tone_wav(8.0, amplitude=0.5), keep_for_seconds=60)
+    e2e_state.send_to_overlays(TtsEvent(tts_audio_url=f"/overlay/tts/{audio_id}.wav", volume=1.0))
+
+    _wait_for_level(page, _TTS, "peakDb", -19.5)
+    page.wait_for_function(
+        """(key) => {
+            const meter = document.querySelector(`[data-limiter-channel="${key}"] [data-limiter-meter="reduction"]`);
+            return Math.abs(Number(meter.dataset.reductionDb || 99) + 13.5) <= 1.5;
+        }""",
+        arg=f"{_TTS}/2",
+        polling=100,
+    )
+    expect(compressor.locator("[data-limiter-reduction-text]")).not_to_have_text("0.0")
+    expect(compressor.get_by_test_id("limiter-inactive")).to_be_hidden()
+
+    tts_strip: Final = load_mixer_state(e2e_state.database).strip(_TTS)
+    assert tts_strip is not None
+    assert tts_strip.effects[0] == CompressorSettings(id=2, is_bypassed=False, threshold_db=-24.0, knee_db=0.0)

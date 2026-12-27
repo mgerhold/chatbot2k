@@ -206,6 +206,9 @@ def _label(effect_type: EffectType) -> str:
         EffectType.TELEPHONE: "Telephone",
         EffectType.DISTORTION: "Distortion",
         EffectType.REVERB: "Reverb",
+        EffectType.COMPRESSOR: "Compressor",
+        EffectType.BITCRUSHER: "Bitcrusher",
+        EffectType.ROBOT: "Robot voice",
         EffectType.LIMITER: "Limiter",
     }[effect_type]
 
