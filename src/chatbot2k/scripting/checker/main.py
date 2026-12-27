@@ -22,17 +22,14 @@ from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.declarations import DeclarationCheck
+from chatbot2k.scripting.checker.inference import parse_allowed
 from chatbot2k.scripting.checker.scopes import SymbolKind
-from chatbot2k.scripting.checker.types import BOOL
-from chatbot2k.scripting.checker.types import DURATION
 from chatbot2k.scripting.checker.types import FLOAT
 from chatbot2k.scripting.checker.types import INT
 from chatbot2k.scripting.checker.types import STRING
 from chatbot2k.scripting.checker.types import USER
-from chatbot2k.scripting.checker.types import EnumType
 from chatbot2k.scripting.checker.types import ListType
 from chatbot2k.scripting.checker.types import OptionType
-from chatbot2k.scripting.checker.types import PrimitiveType
 from chatbot2k.scripting.checker.types import Type
 from chatbot2k.scripting.checker.types import describe
 from chatbot2k.scripting.diagnostics import Diagnostic
@@ -47,7 +44,7 @@ _ARGUMENT_KINDS: Final = frozenset({TriggerKind.COMMAND, TriggerKind.CALLED})
 _REWARD_SIGNATURE: Final = "function main(trigger: Trigger) ~> Decision"
 _ARGUMENT_TYPES: Final = (
     "`String`, `Int`, `Float`, `Bool`, `Duration`, `User`, `Asset`, `Clip`, `Template`, `Layer`, a bounded number "
-    + "(`Int(1..=100)`) or an enum without data of the script"
+    + "(`Int(1..=100)`) or an enum without data"
 )
 
 
@@ -71,12 +68,9 @@ def check_main(script: ast.Script, declarations: DeclarationCheck, context: Chec
 
 
 def _is_argument_scalar(type_: Type) -> bool:
-    """A type that one word of a command can be parsed into (§5.4)."""
-    if type_ in (STRING, INT, FLOAT, BOOL, DURATION, USER):
-        return True
-    if isinstance(type_, PrimitiveType):
-        return type_.name_type
-    return isinstance(type_, EnumType) and type_.library is None and not type_.builtin and not type_.has_data
+    """A type that one word of a command can be parsed into (§5.4): `String`, `User` and the targets of `parse<T>`
+    (numbers, `Bool`, `Duration`, name types and every enum without data except `Trigger`, #491 2026-12-27)."""
+    return type_ in (STRING, USER) or parse_allowed(type_)
 
 
 @final

@@ -6,6 +6,12 @@ from typing import Final
 import pytest
 
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
+from chatbot2k.scripting.checker.declarations import CheckContext
+from chatbot2k.scripting.checker.declarations import LibraryInterface
+from chatbot2k.scripting.checker.types import STRING
+from chatbot2k.scripting.checker.types import EnumType
+from chatbot2k.scripting.checker.types import Field
+from chatbot2k.scripting.checker.types import Variant
 from chatbot2k.scripting.diagnostics import DiagnosticCode
 from test.scripting.checker_helpers import script_error
 from test.scripting.checker_helpers import script_errors
@@ -132,6 +138,8 @@ def test_command_arguments_need_command_or_called_triggers() -> None:
         "a: String, b: Int, c: Float, d: Bool, e: Duration, f: User",
         "a: Asset, b: Clip, c: Template, d: Layer",
         "color: Color",
+        "platform: Platform, level: Level, language: Language, side: Side",
+        "colors: List<Color>",
         "amount: Int(1..=100), ratio: Float(0.0..<1.0)",
         "amount: Int(1..=MAX), ratio: Float(-1.5..=RATIO)",
         "target: User, length: Duration, reason: String?",
@@ -147,7 +155,7 @@ def test_valid_command_arguments(signature: str) -> None:
 
 _ALLOWED: Final = (
     "`String`, `Int`, `Float`, `Bool`, `Duration`, `User`, `Asset`, `Clip`, `Template`, `Layer`, a bounded number "
-    + "(`Int(1..=100)`) or an enum without data of the script (optional `T?` at the end, or a final `List<T>`)"
+    + "(`Int(1..=100)`) or an enum without data (optional `T?` at the end, or a final `List<T>`)"
 )
 
 
@@ -158,7 +166,8 @@ _ALLOWED: Final = (
         "Map<String, Int>",
         "Entry",
         "Mood",
-        "Platform",
+        "Trigger?",
+        "Animation",
         "Element",
         "Signal",
         "Range",
@@ -176,6 +185,24 @@ def test_invalid_command_argument_types(type_: str) -> None:
     else:
         source = _main(f"a: {type_}")
     assert script_error(source) == (C.INVALID_ARGUMENT_TYPE, f"`{written}` can't be a command argument: use {_ALLOWED}")
+
+
+def test_library_enums_without_data_are_command_arguments() -> None:
+    kind = EnumType("Kind", library="history")
+    kind.variants = (Variant("Follow", None), Variant("Raid", None))
+    mood = EnumType("Mood", library="history")
+    mood.variants = (Variant("Happy", None), Variant("Sad", (Field("reason", STRING),)))
+    libraries = {"event_history": LibraryInterface(types={"Kind": kind, "Mood": mood})}
+    context = CheckContext.for_triggers([K.COMMAND], libraries)
+    prefix = "import event_history as history;\n"
+    assert (
+        script_errors(f"{prefix}function main(kind: history.Kind, more: List<history.Kind>) {{}}\n", context=context)
+        == []
+    )
+    assert script_error(f"{prefix}function main(mood: history.Mood) {{}}\n", context=context) == (
+        C.INVALID_ARGUMENT_TYPE,
+        f"`history.Mood` can't be a command argument: use {_ALLOWED}",
+    )
 
 
 def test_optional_arguments_are_trailing() -> None:
