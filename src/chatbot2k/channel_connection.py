@@ -38,9 +38,9 @@ REQUIRED_SCOPES: Final = (AuthScope.CHANNEL_READ_REDEMPTIONS, AuthScope.CHANNEL_
 # the features that need them fall back or tell the broadcaster to reconnect. What each one is for, for the Twitch
 # Channel page.
 OPTIONAL_SCOPE_PURPOSES: Final = {
-    # `chatbot2k.moderators` and `chatbot2k.moderation.twitch_moderation`.
-    AuthScope.MODERATION_READ: "check who moderates your channel (also for moderators who log in with Discord), and "
-    + "check viewers' texts with Twitch's AutoMod",
+    # `chatbot2k.moderators`, `chatbot2k.moderation.twitch_moderation` and `chatbot2k.quote_bans`.
+    AuthScope.MODERATION_READ: "check who moderates your channel (also for moderators who log in with Discord), "
+    + "check viewers' texts with Twitch's AutoMod, and show the quotes of unbanned viewers again",
     AuthScope.MODERATOR_READ_BLOCKED_TERMS: "import your channel's blocked terms on the Text Moderation page",
     # The Twitch events of the channel (`chatbot2k.twitch_events`).
     AuthScope.MODERATOR_READ_FOLLOWERS: "learn about new followers",

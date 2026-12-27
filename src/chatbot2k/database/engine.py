@@ -2294,6 +2294,73 @@ class Database:
             s.commit()
             return True
 
+    def delete_quotes_of_message(self, *, message_id: str) -> list[int]:
+        """Deletes the quotes of a chat message (e.g. when Twitch reports that it was deleted). Returns their IDs."""
+        with self._session() as s:
+            quotes: Final = s.exec(select(Quote).where(Quote.message_id == message_id)).all()
+            ids: Final = [quote.id for quote in quotes if quote.id is not None]
+            for quote in quotes:
+                s.delete(quote)
+            s.commit()
+            return ids
+
+    def set_quotes_of_user_hidden(self, *, platform: str, user_id: str, hidden: bool) -> list[int]:
+        """Hides the quotes of a user while they are banned (`hidden`), or shows them again. Returns the IDs of the
+        quotes that changed."""
+        with self._session() as s:
+            quotes: Final = s.exec(
+                select(Quote).where(
+                    Quote.quoted_platform == platform,
+                    Quote.quoted_user_id == user_id,
+                    col(Quote.is_hidden_while_banned).is_(not hidden),
+                )
+            ).all()
+            for quote in quotes:
+                quote.is_hidden_while_banned = hidden
+                s.add(quote)
+            s.commit()
+            return [quote.id for quote in quotes if quote.id is not None]
+
+    def has_quotes_of_platform(self, *, platform: str) -> bool:
+        """Whether there are quotes of people on this platform (with a user ID)."""
+        with self._session() as s:
+            return (
+                s.exec(
+                    select(Quote.id).where(Quote.quoted_platform == platform, col(Quote.quoted_user_id).is_not(None))
+                ).first()
+                is not None
+            )
+
+    def sync_hidden_quotes(self, *, platform: str, banned_user_ids: set[str]) -> tuple[list[int], list[int]]:
+        """Hides the quotes of the banned users and shows the hidden quotes of everyone else again. Returns the IDs
+        of the quotes that were hidden and of those shown again."""
+        hidden: Final[list[int]] = []
+        shown: Final[list[int]] = []
+        with self._session() as s:
+            quotes: Final = s.exec(
+                select(Quote).where(Quote.quoted_platform == platform, col(Quote.quoted_user_id).is_not(None))
+            ).all()
+            for quote in quotes:
+                is_banned = quote.quoted_user_id in banned_user_ids
+                if quote.is_hidden_while_banned == is_banned or quote.id is None:
+                    continue
+                quote.is_hidden_while_banned = is_banned
+                s.add(quote)
+                (hidden if is_banned else shown).append(quote.id)
+            s.commit()
+        return hidden, shown
+
+    def set_quote_hidden(self, *, id_: int, hidden: bool) -> bool:
+        """Hides a quote while its author is banned, or shows it again. Returns whether the quote exists."""
+        with self._session() as s:
+            quote: Final = s.get(Quote, id_)
+            if quote is None:
+                return False
+            quote.is_hidden_while_banned = hidden
+            s.add(quote)
+            s.commit()
+            return True
+
     def get_quotes_of_user(self, *, platform: str, user_id: str) -> list[Quote]:
         """The quotes of what a user said, the oldest first."""
         with self._session() as s:

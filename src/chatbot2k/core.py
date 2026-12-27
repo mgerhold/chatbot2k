@@ -26,6 +26,7 @@ from chatbot2k.event_log import EventLog
 from chatbot2k.event_scripts import create_event_script_handler
 from chatbot2k.live_notifications import MonitoredStreamsManager
 from chatbot2k.monitored_channel_status import MonitoredChannelStatus
+from chatbot2k.quote_bans import run_ban_sync
 from chatbot2k.redemptions import create_redemption_handler
 from chatbot2k.redemptions import redemption_of_event
 from chatbot2k.script_versions import recompile_outdated_scripts
@@ -269,6 +270,8 @@ async def run_main_loop(app_state: AppState) -> None:
         task_group.create_task(event_log.run())
         task_group.create_task(event_script_handler.run())
         task_group.create_task(app_state.chat_activity.run())
+        # Shows the quotes of unbanned viewers again (#282).
+        task_group.create_task(run_ban_sync(app_state.database, app_state.channel_connection))
         # A stream that started while the bot was down (it missed `stream.online`).
         task_group.create_task(app_state.chat_activity.check_live_stream(twitch_chat.get_live_stream))
         # When the monitored channels were live (#97).

@@ -221,6 +221,21 @@ def test_deleting_for_good(client: TestClient, database: Database) -> None:
     ]
 
 
+def test_showing_a_quote_hidden_because_of_a_ban_again(client: TestClient, database: Database) -> None:
+    quote_id: Final = _add(database, "banned words", status="approved")
+    database.set_quotes_of_user_hidden(platform="twitch", user_id="9", hidden=True)
+
+    page: Final = client.get("/moderation/quotes").text
+    assert "Hidden: banned" in page and f'aria-label="Show quote #{quote_id} again"' in page
+
+    shown: Final = client.post(f"/moderation/quotes/{quote_id}/show")
+    assert shown.status_code == 303 and "message=shown_again" in shown.headers["location"]
+    quote: Final = database.get_quote(id_=quote_id)
+    assert quote is not None and not quote.is_hidden_while_banned
+    assert "Show quote #" not in client.get("/moderation/quotes").text
+    assert "already_gone" in client.post("/moderation/quotes/999/show").headers["location"]
+
+
 def test_searching_and_filtering(client: TestClient, database: Database) -> None:
     _add(database, "about cats", status="approved")
     _add(database, "about dogs", status="approved", quoted="DogPerson")

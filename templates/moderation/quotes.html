@@ -52,7 +52,8 @@
         <p class="text-fg-secondary">
             Viewers add quotes in chat with <code>!quote add</code> (as a reply to a message, or with the text). Quotes
             of moderators are approved right away; the others wait here. Only approved quotes are shown with
-            <code>!quote</code>.
+            <code>!quote</code>. Quotes of viewers banned on Twitch are hidden until the ban is lifted; if the message
+            of a quote is deleted on Twitch, the quote is deleted too.
         </p>
     </header>
 
@@ -103,6 +104,11 @@
                 <div class="flex flex-wrap gap-2">
                     {%- if quote.status != "approved" %}{{ decide_form(quote, approve=True) }}{% endif %}
                     {%- if quote.status != "rejected" %}{{ decide_form(quote, approve=False) }}{% endif %}
+                    {%- if quote.is_hidden_while_banned %}
+                    <form method="post" action="{{ request.app.url_path_for('show_quote_again', quote_id=quote.id) }}">
+                        {{ button("Show again", type="submit", attrs={"aria-label": "Show quote #" ~ quote.id ~ " again"}) }}
+                    </form>
+                    {%- endif %}
                     {{ button("Edit", icon="edit", attrs={"data-dialog-open": edit_id, "aria-haspopup": "dialog",
                                                           "aria-label": "Edit quote #" ~ quote.id}) }}
                     {{ button("Delete", variant="ghost", attrs={"data-dialog-open": delete_id, "aria-haspopup": "dialog",
