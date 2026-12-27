@@ -17,6 +17,7 @@ from playwright.sync_api import Page
 from playwright.sync_api import expect
 
 from chatbot2k.database.engine import Database
+from chatbot2k.database.tables import Quote
 from chatbot2k.utils.twitch import TwitchUserInfo
 from e2e.server import BROADCASTER
 
@@ -159,6 +160,36 @@ class E2EData:
             uploader_twitch_display_name=BROADCASTER.display_name if own else uploader,
             may_persist_uploader_info=True,
         )
+
+    def add_quote(
+        self,
+        text: str,
+        *,
+        status: str = "approved",
+        quoted: str = "Viewer",
+        own: bool = False,
+        edited_text: str | None = None,
+    ) -> int:
+        """A quote (#282) of something `quoted` said; with `own`, of the signed-in user. Returns its ID."""
+        quote: Final = self.database.add_quote(
+            Quote(
+                status=status,
+                chat_platform="twitch",
+                quoted_platform="twitch",
+                quoted_user_id=BROADCASTER.id if own else "2",
+                quoted_login=BROADCASTER.login if own else quoted.lower(),
+                quoted_display_name=BROADCASTER.display_name if own else quoted,
+                creator_platform="twitch",
+                creator_user_id="3",
+                creator_login="creator",
+                creator_display_name="Creator",
+                original_text=text,
+                edited_text=edited_text,
+                created_at=datetime(2026, 12, 20, 20, 0, tzinfo=UTC),
+            )
+        )
+        assert quote.id is not None
+        return quote.id
 
 
 def assert_accessible(page: Page) -> None:

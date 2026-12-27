@@ -63,6 +63,24 @@ def test_delete_one_entry(page: Page, data: E2EData) -> None:
     expect(clips).to_contain_text("!gong")
 
 
+def test_delete_a_quote(page: Page, data: E2EData) -> None:
+    quote_id = data.add_quote("I <b>never</b> said that", own=True)
+    data.add_quote("someone else's words")
+    page.goto("/viewer/privacy")
+    quotes = page.get_by_test_id("privacy-quotes")
+    expect(quotes).to_contain_text(f"#{quote_id} “I <b>never</b> said that”")
+    expect(quotes).not_to_contain_text("someone else's words")
+
+    quotes.get_by_role("button", name="Delete").click()
+    dialog = page.get_by_role("dialog", name=f"Delete quote #{quote_id}?")
+    expect(dialog).to_be_visible()
+    assert_accessible(page)
+    dialog.get_by_role("button", name="Delete").click()
+
+    expect(page.get_by_test_id("privacy-notice")).to_contain_text("Quote deleted")
+    expect(quotes).to_contain_text("No quotes of you are stored.")
+
+
 def test_delete_redemptions(page: Page, data: E2EData) -> None:
     data.database.add_reward_redemption(
         RewardRedemption(

@@ -25,8 +25,10 @@ from chatbot2k.app_state import AppState
 from chatbot2k.chat_activity import LiveStream
 from chatbot2k.chats.chat import Chat
 from chatbot2k.models.twitch_chat_message_metadata import TwitchChatMessageMetadata
+from chatbot2k.models.twitch_chat_message_metadata import replied_to_of
 from chatbot2k.types.broadcast_message import BroadcastMessage
 from chatbot2k.types.chat_message import ChatMessage
+from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
@@ -35,6 +37,12 @@ from chatbot2k.types.feature_flags import FormattingSupport
 from chatbot2k.types.live_notification import LiveNotification
 from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.shoutout_command import ShoutoutCommand
+from chatbot2k.types.stream_context import StreamContext
+
+logger: Final = logging.getLogger(__name__)
+
+# How long asking Twitch about a user or the stream may take (e.g. while creating a quote).
+_TWITCH_API_TIMEOUT_SECONDS: Final = 5.0
 
 # Twitch's Get Streams takes at most 100 user IDs.
 _MAX_IDS_PER_REQUEST: Final = 100
@@ -226,6 +234,14 @@ class TwitchChat(Chat):
                     else (PermissionLevel.MODERATOR if message.user.mod else PermissionLevel.VIEWER)
                 ),
                 meta_data=TwitchChatMessageMetadata(message=message),
+                sender=ChatUser(
+                    platform=ChatPlatform.TWITCH,
+                    user_id=message.user.id,
+                    login=message.user.name,
+                    display_name=message.user.display_name or message.user.name,
+                ),
+                replied_to=replied_to_of(message),
+                sender_is_subscriber=message.user.subscriber,
             ),
         )
 
@@ -252,6 +268,44 @@ class TwitchChat(Chat):
             async for stream in self._twitch_chat_client.twitch.get_streams(user_id=batch, first=_MAX_IDS_PER_REQUEST):
                 started_at_by_user_id[stream.user_id] = stream.started_at
         return started_at_by_user_id
+
+    @override
+    async def find_user(self, name: str, chat_message: ChatMessage) -> Optional[ChatUser]:
+        login: Final = name.removeprefix("@").strip().lower()
+        if not login:
+            return None
+        try:
+            async with asyncio.timeout(_TWITCH_API_TIMEOUT_SECONDS):
+                user: Final = await first(self._twitch_chat_client.twitch.get_users(logins=[login]))
+        except Exception:
+            logger.exception(f"Could not look up the Twitch user '{login}'.")
+            return None
+        if user is None:
+            return None
+        return ChatUser(
+            platform=ChatPlatform.TWITCH,
+            user_id=user.id,
+            login=user.login,
+            display_name=user.display_name or user.login,
+        )
+
+    @override
+    async def current_stream(self) -> Optional[StreamContext]:
+        login: Final = self._channel.lower()
+        try:
+            async with asyncio.timeout(_TWITCH_API_TIMEOUT_SECONDS):
+                stream: Final = await first(self._twitch_chat_client.twitch.get_streams(user_login=[login]))
+        except Exception:
+            logger.exception("Could not ask Twitch about the live stream.")
+            return None
+        if stream is None:
+            return None
+        return StreamContext(
+            started_at=stream.started_at,
+            title=getattr(stream, "title", None) or "",
+            game=getattr(stream, "game_name", None) or "",
+            tags=tuple(getattr(stream, "tags", None) or ()),
+        )
 
     async def _is_channel_live(self) -> bool:
         return await self.get_live_stream() is not None

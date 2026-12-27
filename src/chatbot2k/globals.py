@@ -21,6 +21,7 @@ from chatbot2k.command_handlers.dictionary_handler import DictionaryHandler
 from chatbot2k.command_handlers.giveaway_enter_handler import GiveawayEnterCommand
 from chatbot2k.command_handlers.giveaway_handler import GiveawayCommand
 from chatbot2k.command_handlers.loader import load_commands
+from chatbot2k.command_handlers.quote_handler import QuoteHandler
 from chatbot2k.command_handlers.soundboard_handlers import SoundboardHandler
 from chatbot2k.command_handlers.tts_handler import TtsHandler
 from chatbot2k.config import Config
@@ -33,6 +34,7 @@ from chatbot2k.meters import MeterRelay
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.moderation.reviews import ReviewBoard
+from chatbot2k.quotes import QuoteDisplayState
 from chatbot2k.stage.hub import StageHub
 from chatbot2k.translations_manager import TranslationsManager
 from chatbot2k.tts.audio_store import TtsAudioStore
@@ -60,6 +62,8 @@ class Globals(AppState):
         self._monitored_channels_changed: Final = asyncio.Event()
         self._overlay_event_queues: Final[dict[UUID, asyncio.Queue[OverlayEvent]]] = {}
         self._soundboard_state_event_queues: Final[dict[UUID, asyncio.Queue[SoundboardStateEvent]]] = {}
+        # What `!quote` remembers (the last random quote, the cooldown), kept when the command handlers are reloaded.
+        self._quote_display_state: Final = QuoteDisplayState()
         self._command_handlers = self._reload_command_handlers()
         self._broadcasters: Final = Globals._load_broadcasters(self)
         self._dictionary: Final = Globals._load_dictionary(self.database)
@@ -272,6 +276,7 @@ class Globals(AppState):
         command_handlers.append(DictionaryHandler(self))
         command_handlers.append(SoundboardHandler(self))
         command_handlers.append(TtsHandler(self))
+        command_handlers.append(QuoteHandler(self, display_state=self._quote_display_state))
         return command_handlers
 
     @staticmethod

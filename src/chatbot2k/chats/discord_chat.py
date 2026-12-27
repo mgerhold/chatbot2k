@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import time
 from collections import defaultdict
 from collections.abc import AsyncGenerator
@@ -21,6 +22,8 @@ from chatbot2k.chats.chat import Chat
 from chatbot2k.models.discord_chat_message_metadata import DiscordChatMessageMetadata
 from chatbot2k.types.broadcast_message import BroadcastMessage
 from chatbot2k.types.chat_message import ChatMessage
+from chatbot2k.types.chat_message import ChatUser
+from chatbot2k.types.chat_message import RepliedToMessage
 from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.chat_response import ChatAttachment
 from chatbot2k.types.chat_response import ChatResponse
@@ -37,6 +40,9 @@ if TYPE_CHECKING:
 
 logger: Final = logging.getLogger(__name__)
 
+# A mention of a user, e.g. "<@123>" (or "<@!123>", from older clients).
+_MENTION: Final = re.compile(r"<@!?(\d+)>")
+
 # Upload limit of Discord for guilds without boosts (and for DMs).
 _DEFAULT_FILESIZE_LIMIT: Final = 10 * 1024 * 1024
 
@@ -51,6 +57,8 @@ class DiscordChatMessage(NamedTuple):
     sender_name: str
     sender_permission_level: PermissionLevel
     meta_data: Any  # Platform-specific metadata.
+    sender: Optional[ChatUser] = None
+    replied_to: Optional[RepliedToMessage] = None
 
     def to_chat_message(self, sender_chat: Chat) -> ChatMessage:
         return ChatMessage(
@@ -59,7 +67,38 @@ class DiscordChatMessage(NamedTuple):
             sender_chat=sender_chat,
             sender_permission_level=self.sender_permission_level,
             meta_data=self.meta_data,
+            sender=self.sender,
+            replied_to=self.replied_to,
         )
+
+
+def discord_user_of(user: discord.User | discord.Member) -> ChatUser:
+    return ChatUser(
+        platform=ChatPlatform.DISCORD,
+        user_id=str(user.id),
+        login=user.name,
+        display_name=user.display_name,
+    )
+
+
+async def replied_to_of(message: Message) -> Optional[RepliedToMessage]:
+    """The message that a Discord message replies to. Discord usually sends it along; otherwise it is fetched."""
+    reference: Final = message.reference
+    if reference is None or reference.message_id is None:
+        return None
+    parent = reference.resolved if isinstance(reference.resolved, Message) else reference.cached_message
+    if parent is None:
+        try:
+            parent = await message.channel.fetch_message(reference.message_id)
+        except discord.DiscordException:
+            logger.warning(f"Could not fetch the Discord message {reference.message_id} that a message replies to.")
+            return None
+    return RepliedToMessage(
+        message_id=str(parent.id),
+        author=discord_user_of(parent.author),
+        # Mentions as names (e.g. "@someone" instead of "<@123>").
+        text=parent.clean_content,
+    )
 
 
 @final
@@ -95,6 +134,8 @@ class _DiscordClient(Client):
                 sender_name=message.author.name,
                 sender_permission_level=permissions_level,
                 meta_data=DiscordChatMessageMetadata(message=message),
+                sender=discord_user_of(message.author),
+                replied_to=await replied_to_of(message),
             )
         )
 
@@ -301,6 +342,34 @@ class DiscordChat(Chat):
         # Words in spoilers and code aren't explained (#503): an explanation would reveal the spoiler, and code isn't
         # prose.
         return strip_discord_hidden_text(chat_message.text)
+
+    @override
+    async def find_user(self, name: str, chat_message: ChatMessage) -> Optional[ChatUser]:
+        metadata: Final = chat_message.meta_data
+        if not isinstance(metadata, DiscordChatMessageMetadata):
+            return None
+        message: Final = metadata.message
+        mention: Final = _MENTION.fullmatch(name.strip())
+        if mention is not None:
+            user_id: Final = int(mention.group(1))
+            return next((discord_user_of(user) for user in message.mentions if user.id == user_id), None)
+        as_written: Final = name.strip().removeprefix("@")
+        wanted: Final = as_written.lower()
+        if not wanted:
+            return None
+        # A name instead of a mention: one of the members the client knows.
+        if message.guild is not None:
+            member: Final = message.guild.get_member_named(as_written)
+            if member is not None:
+                return discord_user_of(member)
+        return next(
+            (
+                discord_user_of(user)
+                for user in message.mentions
+                if wanted in (user.name.lower(), user.display_name.lower())
+            ),
+            None,
+        )
 
     def _dictionary_cooldown_messages(self) -> int:
         value: Final = self._app_state.database.retrieve_configuration_setting_or_default(

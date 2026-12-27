@@ -34,6 +34,7 @@ from chatbot2k.personal_data import delete_broadcaster_entry
 from chatbot2k.personal_data import delete_email
 from chatbot2k.personal_data import delete_pending_clip
 from chatbot2k.personal_data import delete_personal_data
+from chatbot2k.personal_data import delete_quote_of_user
 from chatbot2k.personal_data import export_personal_data
 from chatbot2k.personal_data import remove_clip_credit
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
@@ -71,6 +72,7 @@ class PrivacyMessage(StrEnum):
     CHAT_ACTIVITY_DELETED = "chat_activity_deleted"
     CLIP_DELETED = "clip_deleted"
     CREDIT_REMOVED = "credit_removed"
+    QUOTE_DELETED = "quote_deleted"
     ENTRY_DELETED = "entry_deleted"
     ALREADY_GONE = "already_gone"
     NOT_CONFIRMED = "not_confirmed"
@@ -104,6 +106,8 @@ def _notice(message: PrivacyMessage) -> ProfileNotice:
             return ProfileNotice(
                 tone="success", title="Name removed", text="The clip stays on the soundboard without your name."
             )
+        case PrivacyMessage.QUOTE_DELETED:
+            return ProfileNotice(tone="success", title="Quote deleted", text="Its number isn't used again.")
         case PrivacyMessage.ENTRY_DELETED:
             return ProfileNotice(
                 tone="success",
@@ -186,6 +190,11 @@ def _dates(app_state: AppState, data: PersonalData) -> PrivacyPageDates:
         newest_twitch_event=format_upload_date(occurred_at[-1], timezone, locale) if occurred_at else None,
         oldest_chat_activity=format_upload_date(streamed_at[0], timezone, locale) if streamed_at else None,
         newest_chat_activity=format_upload_date(streamed_at[-1], timezone, locale) if streamed_at else None,
+        quotes={
+            quote.id: date
+            for quote in [*data.quotes, *data.created_quotes]
+            if (date := format_upload_date(quote.created_at, timezone, locale)) is not None
+        },
     )
 
 
@@ -269,6 +278,18 @@ async def privacy_delete_pending_clip(
 ) -> Response:
     deleted: Final = delete_pending_clip(app_state.database, current_user.id, clip_id)
     return _back(request, PrivacyMessage.ALREADY_GONE if deleted is None else PrivacyMessage.CLIP_DELETED)
+
+
+@router.post("/quotes/{quote_id}/delete", name="privacy_delete_quote")
+async def privacy_delete_quote(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
+    quote_id: int,
+) -> Response:
+    """Delete a quote of something the viewer said (with their Twitch or Discord account)."""
+    deleted: Final = delete_quote_of_user(app_state.database, viewer, quote_id)
+    return _back(request, PrivacyMessage.QUOTE_DELETED if deleted else PrivacyMessage.ALREADY_GONE)
 
 
 @router.post("/credited-clips/remove-name", name="privacy_remove_clip_credit")

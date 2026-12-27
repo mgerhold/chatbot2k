@@ -1277,6 +1277,8 @@ class PrivacyPageDates(BaseModel):
     # When the first and the last stream with counted chat messages started.
     oldest_chat_activity: Optional[str] = None
     newest_chat_activity: Optional[str] = None
+    # By quote ID (the quotes of the viewer and the ones they created).
+    quotes: dict[int, str] = {}
 
 
 @final
