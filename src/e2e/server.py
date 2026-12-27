@@ -486,6 +486,7 @@ def common_context(app_state: E2EAppState) -> CommonContext:
             viewer is not None and viewer.logged_in_with == LoginPlatform.DISCORD and viewer.twitch == BROADCASTER
         ),
         pending_clips_count=app_state.database.get_number_of_pending_soundboard_clips(),
+        pending_quotes_count=app_state.database.get_number_of_pending_quotes(),
         unread_notifications_count=0,
         total_notifications_count=0,
         live_badge=live_badge_of(app_state.database, channel=BROADCASTER.login),

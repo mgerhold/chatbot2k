@@ -1,6 +1,6 @@
 """The moderator area (#320): the dashboard with the live controls, the redemptions and who did what; the pending clips
-(see `chatbot2k.routes.admin.moderator_router`); the TTS queue (see `chatbot2k.routes.moderation_tts`); and the lanes
-(see `chatbot2k.routes.moderation_lanes`).
+(see `chatbot2k.routes.admin.moderator_router`); the TTS queue (see `chatbot2k.routes.moderation_tts`); the lanes
+(see `chatbot2k.routes.moderation_lanes`); and the quotes (see `chatbot2k.routes.moderation_quotes`).
 
 Open to the channel's moderators and the broadcaster, logged in with Twitch or with a Discord account linked to their
 Twitch account (see `chatbot2k.moderators`).
@@ -28,6 +28,7 @@ from chatbot2k.dependencies import get_templates
 from chatbot2k.moderator_activity import MODERATOR_ACTIVITY_RETENTION_DAYS
 from chatbot2k.routes import admin
 from chatbot2k.routes import moderation_lanes
+from chatbot2k.routes import moderation_quotes
 from chatbot2k.routes import moderation_tts
 from chatbot2k.routes.admin_reward_scripts import held_texts_count
 from chatbot2k.routes.admin_reward_scripts import redemption_cards
@@ -121,3 +122,7 @@ router.include_router(moderation_tts.router)
 
 # The Lanes page (#342), in the moderator area like the TTS queue.
 router.include_router(moderation_lanes.router)
+
+
+# The Quotes page (#282).
+router.include_router(moderation_quotes.router)

@@ -41,6 +41,16 @@
                     </select>
                     {{ icon("chevron", size="sm") }}
                 </div>
+                {%- elif field.input == "select" %}
+                <div class="select-wrapper">
+                    <select class="input" id="{{ id }}" name="{{ field.name }}" required aria-describedby="{{ described }}"
+                            {%- if field.error %} aria-invalid="true"{% endif %}>
+                        {%- for value, option_label in field.options %}
+                        <option value="{{ value }}"{% if value == field.value %} selected{% endif %}>{{ option_label }}</option>
+                        {%- endfor %}
+                    </select>
+                    {{ icon("chevron", size="sm") }}
+                </div>
                 {%- elif field.input == "number" %}
                 <div class="flex items-center gap-3">
                     <input class="input w-32" type="number" inputmode="numeric" id="{{ id }}" name="{{ field.name }}"

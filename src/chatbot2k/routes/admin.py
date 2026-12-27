@@ -50,6 +50,8 @@ from chatbot2k.models.soundboard_event import ClipPreviewEvent
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.monitored_channel_status import channel_live_status
+from chatbot2k.quotes import DEFAULT_QUOTE_COOLDOWN_SECONDS
+from chatbot2k.quotes import QuoteSubmitters
 from chatbot2k.routes import admin_assets
 from chatbot2k.routes import admin_components
 from chatbot2k.routes import admin_discord_channels
@@ -62,6 +64,7 @@ from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import admin_twitch_channel
 from chatbot2k.routes import admin_visual_scripts
 from chatbot2k.routes import moderation_lanes
+from chatbot2k.routes import moderation_quotes
 from chatbot2k.routes import moderation_tts
 from chatbot2k.routes.workspace_pages import ADMIN_LAYOUT
 from chatbot2k.routes.workspace_pages import MODERATION_LAYOUT
@@ -155,6 +158,8 @@ _GENERAL_SETTINGS: Final = (
     ConfigurationSettingKind.LOCALE,
     ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS,
     ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER,
+    ConfigurationSettingKind.QUOTE_SUBMITTERS,
+    ConfigurationSettingKind.QUOTE_COOLDOWN_SECONDS,
     ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT,
     ConfigurationSettingKind.SCRIPT_MAX_STEPS,
     ConfigurationSettingKind.DICTIONARY_TWITCH_COOLDOWN_SECONDS,
@@ -273,6 +278,14 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
             pending_clips_count,
             "pending",
             "pending",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.QUOTES,
+            "Quotes",
+            "admin_quotes",
+            database.get_number_of_pending_quotes(),
+            "waiting",
+            "waiting",
         ),
         _section_summary(
             AdminDashboardActivePage.ENTRANCE_SOUNDS,
@@ -406,10 +419,12 @@ class _SettingSpec:
     name: str
     label: str
     help: str
-    input: Literal["text", "number", "timezone", "locale", "switch"] = "text"
+    input: Literal["text", "number", "timezone", "locale", "switch", "select"] = "text"
     minimum: Optional[int] = None
     unit: Optional[str] = None
     default: str = ""
+    # The choices of a "select": (value, label).
+    options: tuple[tuple[str, str], ...] = ()
 
 
 _SETTINGS_GROUPS: Final[tuple[tuple[str, str, tuple[_SettingSpec, ...]], ...]] = (
@@ -490,6 +505,33 @@ _SETTINGS_GROUPS: Final[tuple[tuple[str, str, tuple[_SettingSpec, ...]], ...]] =
         ),
     ),
     (
+        "Quotes",
+        "Who can add quotes in chat, and how often viewers can show one.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.QUOTE_SUBMITTERS,
+                "quote_submitters",
+                "Who can add quotes",
+                "Quotes of viewers wait for a moderator's approval. Discord doesn't know who subscribes, so with "
+                + "“Subscribers and moderators” only moderators can add quotes there.",
+                input="select",
+                default=QuoteSubmitters.EVERYONE.value,
+                options=tuple((submitters.value, submitters.label) for submitters in QuoteSubmitters),
+            ),
+            _SettingSpec(
+                ConfigurationSettingKind.QUOTE_COOLDOWN_SECONDS,
+                "quote_cooldown_seconds",
+                "Cooldown of !quote",
+                "How long viewers wait after a quote was shown before !quote shows the next one. Moderators don't "
+                + "wait.",
+                input="number",
+                minimum=0,
+                unit="seconds",
+                default=str(DEFAULT_QUOTE_COOLDOWN_SECONDS),
+            ),
+        ),
+    ),
+    (
         "Scripting",
         "Limits for script commands.",
         (
@@ -557,6 +599,8 @@ def _validate_setting(spec: _SettingSpec, value: str) -> Optional[str]:
             return None if value in dict(get_common_locales()) else "Choose a locale from the list."
         case "switch":
             return None
+        case "select":
+            return None if value in (option for option, _ in spec.options) else "Choose one of the options."
         case "number":
             minimum: Final = spec.minimum or 0
             if not value.isdigit() or int(value) < minimum:
@@ -587,6 +631,7 @@ def _general_settings_response(
                     error=(errors or {}).get(spec.name),
                     minimum=spec.minimum,
                     unit=spec.unit,
+                    options=list(spec.options),
                 )
                 for spec in specs
             ],
@@ -3075,6 +3120,7 @@ router.include_router(admin_visual_scripts.router)
 router.include_router(admin_text_moderation.router)
 router.include_router(admin_event_log.router)
 router.include_router(admin_discord_channels.router)
-# The pages shared with the moderator area (#495): the TTS queue and the lanes.
+# The pages shared with the moderator area (#495): the TTS queue, the lanes and the quotes.
 router.include_router(moderation_tts.admin_router)
 router.include_router(moderation_lanes.admin_router)
+router.include_router(moderation_quotes.admin_router)

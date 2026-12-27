@@ -269,3 +269,32 @@ class QuoteDisplayState:
 
     def record_shown(self, platform: ChatPlatform, *, now: Optional[float] = None) -> None:
         self.last_shown_at[platform] = now if now is not None else time.monotonic()
+
+
+def correct_quote(database: Database, quote_id: int, text: str, *, moderator: Moderator) -> bool:
+    """Sets the text that is shown (a moderator fixes a typo): the original stays. An empty text, or the original,
+    shows the original again. Returns whether the quote exists."""
+    quote: Final = database.get_quote(id_=quote_id)
+    if quote is None:
+        return False
+    corrected: Final = text.strip()
+    edited_text: Final = None if not corrected or corrected == quote.original_text else corrected
+    if edited_text == quote.edited_text:
+        return True
+    database.update_quote_text(id_=quote_id, edited_text=edited_text)
+    record_moderator_activity(
+        database,
+        moderator,
+        f"corrected the quote #{quote_id}"
+        if edited_text is not None
+        else f"restored the original text of quote #{quote_id}",
+    )
+    return True
+
+
+def delete_quote(database: Database, quote_id: int, *, moderator: Moderator) -> bool:
+    """Deletes a quote for good (its ID isn't used again). Returns whether it existed."""
+    if not database.delete_quote(id_=quote_id):
+        return False
+    record_moderator_activity(database, moderator, f"deleted the quote #{quote_id}")
+    return True

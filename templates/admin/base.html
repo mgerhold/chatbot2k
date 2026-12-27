@@ -2,7 +2,7 @@
 {% from "components/icons.html" import icon %}
 {% from "components/navigation.html" import nav_item, bottom_nav_item with context %}
 {% from "components/overlays.html" import dialog %}
-{% from "components/badges.html" import pending_clips_badge %}
+{% from "components/badges.html" import pending_clips_badge, count_badge %}
 
 {#- Admin layout: sidebar from 1024 px; below that a bottom navigation with the live tools (Queue, Soundboard)
     and "More", which opens a full-screen menu with all sections and the account links. -#}
@@ -16,9 +16,13 @@
 {%- set current_group = admin_nav_group_of(active_page) %}
 {%- set open_group_key = current_group.key if current_group else admin_nav_groups[0].key %}
 
+{%- set quotes_badge = count_badge(pending_quotes_count, label="%d waiting" % pending_quotes_count,
+                                 attrs={"data-testid": "pending-quotes-badge"}) if pending_quotes_count else None %}
+
 {% macro nav_entry(entry) -%}
 {{ nav_item(request.app.url_path_for(entry.route_name), entry.label, entry.icon, active=(active_page == entry.page),
-            badge_html=(pending_clips_badge(pending_clips_count) if entry.page == "pending_clips" else None)) }}
+            badge_html=(pending_clips_badge(pending_clips_count) if entry.page == "pending_clips"
+                        else quotes_badge if entry.page == "quotes" else None)) }}
 {%- endmacro %}
 
 {#- `id_prefix` keeps the ids of the sidebar and the "More" sheet apart. -#}
@@ -35,6 +39,8 @@
             {%- if group.entries | selectattr("page", "equalto", "pending_clips") | list %}
             {#- Shown only while the group is closed, so the count of clips to review is never hidden. -#}
             <span class="nav-group-badge" data-testid="nav-group-badge">{{ pending_clips_badge(pending_clips_count) }}</span>
+            {%- elif quotes_badge and group.entries | selectattr("page", "equalto", "quotes") | list %}
+            <span class="nav-group-badge" data-testid="nav-group-badge">{{ quotes_badge }}</span>
             {%- endif %}
             {{ icon("chevron", size="sm", class="nav-group-chevron") }}
         </button>

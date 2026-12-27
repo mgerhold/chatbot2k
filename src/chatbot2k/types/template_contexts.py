@@ -56,6 +56,8 @@ class CommonContext(BaseModel):
     is_moderator: bool = False
     # The LIVE badge in the app bar (#96; `None` while the stream is offline). See `chatbot2k.live_badge`.
     live_badge: Optional[LiveBadge] = None
+    # Quotes waiting for a moderator's approval (#282).
+    pending_quotes_count: int = 0
 
 
 @final
@@ -216,6 +218,7 @@ class AdminDashboardActivePage(StrEnum):
     # The pages shared with the moderator area (#495): the same values as there (`ModerationActivePage`).
     TTS_QUEUE = "tts_queue"
     LANES = "lanes"
+    QUOTES = "quotes"
 
 
 class AdminContext(CommonContext):
@@ -234,11 +237,13 @@ class SettingField(BaseModel):
     label: str
     help: str
     # "switch": on/off, with the value "true" or "false".
-    input: Literal["text", "number", "timezone", "locale", "switch"]
+    input: Literal["text", "number", "timezone", "locale", "switch", "select"]
     value: str
     error: Optional[str] = None
     minimum: Optional[int] = None
     unit: Optional[str] = None  # Shown after number fields, e.g. "seconds".
+    # The choices of a "select": (value, label).
+    options: list[tuple[str, str]] = []
 
 
 @final
@@ -880,6 +885,7 @@ class ModerationActivePage(StrEnum):
     PENDING_CLIPS = "pending_clips"
     TTS_QUEUE = "tts_queue"
     LANES = "lanes"
+    QUOTES = "quotes"
 
 
 class ModerationContext(CommonContext):
@@ -915,6 +921,55 @@ class ModerationLanesContext(WorkspacePageContext):
     limits: list[LaneLimitsForm]
     default_max_waiting_runs: int
     default_max_age_seconds: int
+
+
+@final
+class QuoteCard(BaseModel):
+    """A quote on the Quotes page (#282). Texts and names are escaped by the template."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    # "pending", "approved" or "rejected".
+    status: str
+    # The text that is shown (the corrected one, if any), and the original if it was corrected.
+    text: str
+    original_text: Optional[str]
+    quoted_name: str
+    # "Twitch" or "Discord".
+    quoted_platform: str
+    # `None` after the creator deleted their data.
+    creator_name: Optional[str]
+    created_at: str  # Formatted for the broadcaster's locale and time zone.
+    # Where it was created: "Twitch" or "Discord".
+    chat: str
+    # The stream when it was created, e.g. "1:23:45 into “Coding” (Software)" (`None` if not on stream).
+    stream: Optional[str]
+    # Who approved or rejected it.
+    decided_by: Optional[str]
+    is_hidden_while_banned: bool
+
+
+@final
+class QuotesNotice(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    tone: Literal["success", "info", "warning", "danger"]
+    title: str
+
+
+@final
+class QuotesPageContext(WorkspacePageContext):
+    model_config = ConfigDict(frozen=True)
+
+    pending: list[QuoteCard]
+    quotes: list[QuoteCard]
+    # How many quotes match the search and the status filter (more than `quotes` if there are too many to show).
+    total: int
+    search: str
+    # "" (all), "pending", "approved" or "rejected".
+    status: str
+    notice: Optional[QuotesNotice] = None
 
 
 @final
