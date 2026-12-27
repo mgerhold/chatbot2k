@@ -577,3 +577,56 @@ def test_delete_everything_covers_both_linked_accounts(
     # The Twitch login (on another device) ends, too.
     assert database.get_twitch_token_set(user_id=_VIEWER.id) is None
     assert revoked == ["access"]
+
+
+def _add_quote(database: Database, *, platform: str, user_id: str, text: str, creator_id: str = "8") -> int:
+    from chatbot2k.database.tables import Quote
+
+    quote: Final = database.add_quote(
+        Quote(
+            status="approved",
+            chat_platform=platform,
+            quoted_platform=platform,
+            quoted_user_id=user_id,
+            quoted_login="viewer",
+            quoted_display_name="Viewer",
+            creator_platform=platform,
+            creator_user_id=creator_id,
+            creator_login="someone",
+            creator_display_name="Someone",
+            original_text=text,
+            created_at=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
+        )
+    )
+    assert quote.id is not None
+    return quote.id
+
+
+def test_quotes_are_listed_escaped_and_deletable(client: TestClient, database: Database) -> None:
+    quote_id: Final = _add_quote(database, platform="twitch", user_id=_VIEWER.id, text="<script>x</script> wow")
+    _add_quote(database, platform="twitch", user_id="8", text="by someone else", creator_id=_VIEWER.id)
+
+    page: Final = client.get("/viewer/privacy").text
+
+    assert "&lt;script&gt;x&lt;/script&gt; wow" in page
+    quotes: Final = _section(page, "privacy-quotes")
+    assert f"#{quote_id}" in quotes and "by someone else" not in quotes
+    assert "You created 1 quote (#2)" in " ".join(quotes.split())
+    response: Final = client.post(f"/viewer/privacy/quotes/{quote_id}/delete")
+    assert response.status_code == 303 and "quote_deleted" in response.headers["location"]
+    assert database.get_quote(id_=quote_id) is None
+    # Not someone else's quote.
+    assert "already_gone" in client.post("/viewer/privacy/quotes/2/delete").headers["location"]
+    assert database.get_quote(id_=2) is not None
+
+
+def test_a_discord_only_viewer_sees_and_deletes_their_quotes(
+    client: TestClient, database: Database, logged_in: list[Viewer]
+) -> None:
+    _log_in_with_discord(database, logged_in, linked=False)
+    quote_id: Final = _add_quote(database, platform="discord", user_id=_DISCORD.id, text="said on discord")
+
+    assert "said on discord" in _section(client.get("/viewer/privacy").text, "privacy-quotes")
+    client.post(f"/viewer/privacy/quotes/{quote_id}/delete")
+
+    assert database.get_quote(id_=quote_id) is None

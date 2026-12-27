@@ -48,8 +48,10 @@
                 your name is removed from
                 approved clips. Entries the broadcaster set up for you are deleted, too, and the broadcaster is told
                 about it.
+                Quotes of what you said are deleted, and your name is removed from quotes you created.
                 {%- else %}
-                Your Discord login is deleted.
+                Your Discord login and quotes of what you said are deleted, and your name is removed from quotes you
+                created.
                 {%- endif %}
                 {%- if data.link %} This covers your Twitch and your Discord account, and disconnects them.{% endif %}
                 You're logged out on every device. <strong class="text-fg">This can't be undone.</strong>
@@ -379,15 +381,64 @@
     <section class="card flex flex-col gap-3" aria-labelledby="twitch-data-heading" data-testid="privacy-no-twitch">
         <h2 class="text-h2" id="twitch-data-heading">Email, notifications and clips</h2>
         <p class="text-fg-secondary">
-            These belong to a Twitch account. You haven't connected one, so nothing else is stored about you.
+            These belong to a Twitch account. You haven't connected one, so nothing else is stored about you, apart from
+            quotes (below).
         </p>
     </section>
     {%- endif %}
 
+    <section class="card flex flex-col gap-3" aria-labelledby="quotes-heading" data-testid="privacy-quotes">
+        <h2 class="text-h2" id="quotes-heading">Quotes</h2>
+        {%- if data.quotes %}
+        <p class="text-fg-secondary">
+            Quotes of what you said in chat or on stream, with your name at that time. If you delete one, its number
+            isn't used again.
+        </p>
+        {% call list(label="Quotes of you") %}
+            {%- for quote in data.quotes %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3" data-testid="privacy-quote">
+                <div class="flex min-w-0 flex-col items-start gap-1">
+                    <p class="break-words">
+                        <span class="font-mono text-fg-secondary">#{{ quote.id }}</span>
+                        “{{ quote.edited_text if quote.edited_text is not none else quote.text }}”
+                    </p>
+                    <span class="text-small text-fg-secondary">
+                        {{- quote.display_name }} on {{ "Discord" if quote.platform == "discord" else "Twitch" }}
+                        {%- if quote.id in dates.quotes %} · {{ dates.quotes[quote.id] }}{% endif %}
+                        {%- if quote.status == "pending" %} · Waiting for approval
+                        {%- elif quote.status == "rejected" %} · Rejected
+                        {%- elif quote.hidden_while_banned %} · Hidden
+                        {%- endif %}
+                    </span>
+                    {%- if quote.edited_text is not none %}
+                    <p class="break-words text-small text-fg-secondary">As written: “{{ quote.text }}”</p>
+                    {%- endif %}
+                </div>
+                {{ delete_entry("delete-quote-" ~ quote.id, "Delete quote #" ~ quote.id ~ "?",
+                                "The quote is deleted, and its number isn't used again. This can't be undone.",
+                                request.app.url_path_for("privacy_delete_quote", quote_id=quote.id)) }}
+            </div>
+            {% endcall %}
+            {%- endfor %}
+        {% endcall %}
+        {%- else %}
+        {{ empty("No quotes of you are stored.") }}
+        {%- endif %}
+        {%- set created = data.created_quotes | length %}
+        {%- if created %}
+        <p class="text-fg-secondary" data-testid="privacy-created-quotes">
+            You created {{ created }} quote{{ "" if created == 1 else "s" }}
+            ({% for quote in data.created_quotes %}#{{ quote.id }}{{ ", " if not loop.last }}{% endfor %}). They are
+            what someone else said, so they stay when you delete your data, but without your name.
+        </p>
+        {%- endif %}
+    </section>
+
     <section class="card flex flex-col gap-3" aria-labelledby="not-listed-heading" data-testid="privacy-not-listed">
         <h2 class="text-h2" id="not-listed-heading">What isn't listed here</h2>
         <ul class="flex list-disc flex-col gap-1 pl-5 text-fg-secondary">
-            <li>The texts of chat messages aren't stored.</li>
+            <li>The texts of chat messages aren't stored, except quoted ones (see Quotes).</li>
             <li>The server log records your Twitch or Discord user ID each time you log in.</li>
             <li>
                 Custom chat commands can store values, e.g. counters, that mention your name. They can't be assigned to

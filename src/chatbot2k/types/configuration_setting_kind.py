@@ -13,6 +13,12 @@ class ConfigurationSettingKind(Enum):
     # "true" or "false": whether clips uploaded by the channel's moderators are approved right away instead of waiting
     # for review (#134). Off if not set.
     MODERATORS_SKIP_CLIP_APPROVAL = "moderators_skip_clip_approval"
+    # Who may add quotes (#282): a `QuoteSubmitters` value ("everyone", "subscribers" or "moderators"). Everyone if
+    # not set.
+    QUOTE_SUBMITTERS = "quote_submitters"
+    # How many seconds viewers (not moderators) have to wait after a quote was shown before `!quote` shows the next
+    # one (`chatbot2k.quotes.DEFAULT_QUOTE_COOLDOWN_SECONDS` if not set).
+    QUOTE_COOLDOWN_SECONDS = "quote_cooldown_seconds"
     SCRIPT_EXECUTION_TIMEOUT = "script_execution_timeout"
     # How many steps a script run may take (see `chatbot2k.script_runs.budget.ExecutionBudget`). The
     # engine's default if not set.

@@ -50,6 +50,7 @@ from chatbot2k.database.tables import Notification
 from chatbot2k.database.tables import Parameter
 from chatbot2k.database.tables import ParameterizedCommand
 from chatbot2k.database.tables import PendingSoundboardClip
+from chatbot2k.database.tables import Quote
 from chatbot2k.database.tables import RaidEventAction
 from chatbot2k.database.tables import ReceivedTwitchMessage
 from chatbot2k.database.tables import RewardRedemption
@@ -2194,6 +2195,109 @@ class Database:
                     .limit(limit)
                 ).all()
             )
+
+    def add_quote(self, quote: Quote) -> Quote:
+        """Stores a new quote and returns it with its ID."""
+        with self._session() as s:
+            s.add(quote)
+            s.commit()
+            s.refresh(quote)
+            return quote
+
+    def get_quote(self, *, id_: int) -> Optional[Quote]:
+        with self._session() as s:
+            return s.get(Quote, id_)
+
+    def get_quote_by_message_id(self, *, message_id: str) -> Optional[Quote]:
+        """The quote of a chat message that isn't rejected (there is at most one), if any."""
+        with self._session() as s:
+            return s.exec(
+                select(Quote).where(Quote.message_id == message_id, Quote.status != "rejected").order_by(col(Quote.id))
+            ).first()
+
+    def get_shown_quote_ids(self) -> list[int]:
+        """The IDs of the quotes `!quote` can show: approved and not hidden."""
+        with self._session() as s:
+            return [
+                id_
+                for id_ in s.exec(
+                    select(Quote.id).where(Quote.status == "approved", col(Quote.is_hidden_while_banned).is_(False))
+                ).all()
+                if id_ is not None
+            ]
+
+    def decide_quote(self, *, id_: int, status: str, decided_by: str, decided_at: datetime) -> Optional[Quote]:
+        """Approves or rejects a quote (`status`). Returns the changed quote, `None` if there is none with this ID."""
+        with self._session() as s:
+            quote: Final = s.get(Quote, id_)
+            if quote is None:
+                return None
+            quote.status = status
+            quote.decided_by = decided_by
+            quote.decided_at = decided_at
+            s.add(quote)
+            s.commit()
+            s.refresh(quote)
+            return quote
+
+    def delete_quote(self, *, id_: int) -> bool:
+        """Deletes a quote (its ID isn't used again). Returns whether it existed."""
+        with self._session() as s:
+            quote: Final = s.get(Quote, id_)
+            if quote is None:
+                return False
+            s.delete(quote)
+            s.commit()
+            return True
+
+    def get_quotes_of_user(self, *, platform: str, user_id: str) -> list[Quote]:
+        """The quotes of what a user said, the oldest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(Quote)
+                    .where(Quote.quoted_platform == platform, Quote.quoted_user_id == user_id)
+                    .order_by(col(Quote.id))
+                ).all()
+            )
+
+    def get_quotes_created_by(self, *, platform: str, user_id: str) -> list[Quote]:
+        """The quotes a user created, the oldest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(Quote)
+                    .where(Quote.creator_platform == platform, Quote.creator_user_id == user_id)
+                    .order_by(col(Quote.id))
+                ).all()
+            )
+
+    def delete_quotes_of_user(self, *, platform: str, user_id: str) -> int:
+        """Deletes the quotes of what a user said. Returns how many there were."""
+        with self._session() as s:
+            result: Final = s.exec(
+                delete(Quote)
+                .where(col(Quote.quoted_platform) == platform, col(Quote.quoted_user_id) == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            s.commit()
+            return result.rowcount
+
+    def remove_creator_from_quotes(self, *, platform: str, user_id: str) -> int:
+        """Removes a user as the creator from the quotes they created (the quotes stay). Returns how many there
+        were."""
+        with self._session() as s:
+            quotes: Final = s.exec(
+                select(Quote).where(Quote.creator_platform == platform, Quote.creator_user_id == user_id)
+            ).all()
+            for quote in quotes:
+                quote.creator_platform = None
+                quote.creator_user_id = None
+                quote.creator_login = None
+                quote.creator_display_name = None
+                s.add(quote)
+            s.commit()
+            return len(quotes)
 
     def get_mixer_channel_settings(self) -> list[MixerChannelSetting]:
         """The saved settings of the audio mixer's channels (channels that were never changed have no row)."""

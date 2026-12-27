@@ -71,6 +71,16 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
         "twitchchattercount.user_id",
         "twitchchattercount.user_login",
         "twitchchattercount.user_display_name",
+        "quote.quoted_platform",
+        "quote.quoted_user_id",
+        "quote.quoted_login",
+        "quote.quoted_display_name",
+        "quote.original_text",
+        "quote.edited_text",
+        "quote.creator_platform",
+        "quote.creator_user_id",
+        "quote.creator_login",
+        "quote.creator_display_name",
     }
 )
 
@@ -88,6 +98,10 @@ NOT_PERSONAL_DATA_COLUMNS: Final[dict[str, str]] = {
     "twitchchannelconnection.twitch_user_id": _CHANNEL_CONNECTION_REASON,
     "twitchchannelconnection.twitch_login": _CHANNEL_CONNECTION_REASON,
     "moderatoractivity.moderator_twitch_user_id": _MODERATOR_ACTIVITY_REASON,
+    "quote.decided_by": (
+        "The name of the moderator who approved or rejected a quote, in their role. Kept with the quote, also after "
+        + "the moderator deletes their data (see `KEPT_AFTER_DELETION`)."
+    ),
 }
 
 # Data about a user that is deliberately kept after "Delete everything", with the reason. Shown on the privacy page.
@@ -97,13 +111,16 @@ KEPT_AFTER_DELETION: Final = (
     "If you are a moderator: what you did in the moderator area or with the moderator chat commands (e.g. approving a "
     + "clip) is shown there with your Twitch name, so everyone sees who did what. It is deleted automatically after "
     + f"{MODERATOR_ACTIVITY_RETENTION_DAYS} days.",
+    "If you are a moderator: your name stays on the quotes you approved or rejected, as long as the quotes exist.",
+    "Quotes you created stay (they are what someone else said), but without your name and user ID.",
 )
 
 _NOTES: Final = (
     "Twitch login tokens aren't part of this export because they are secrets. They are deleted when you log out.",
     "Discord login tokens aren't stored: they are revoked right after you log in with Discord.",
     "Uploaded clip files aren't part of this export, only their file names.",
-    "The texts of chat messages aren't stored, only how many you sent in the channel's Twitch chat per stream. These "
+    "The texts of chat messages aren't stored (except quoted ones), only how many you sent in the channel's Twitch "
+    + "chat per stream. These "
     + f"counts are deleted automatically {CHAT_ACTIVITY_RETENTION_DAYS} days after your last message in the stream. "
     + "The total of all viewers' messages per stream is kept, without names or IDs.",
     "The server log records the Twitch or Discord user ID of every login.",
@@ -111,6 +128,7 @@ _NOTES: Final = (
     f"Channel point redemptions are deleted automatically after {REDEMPTION_RETENTION_DAYS} days.",
     f"Twitch events (e.g. follows, subs, cheers and raids) are deleted automatically after {EVENT_RETENTION_DAYS} "
     + "days. Anonymous daily statistics (how many there were) are kept, without names or IDs.",
+    "Quotes you created only list their IDs here: their texts are what someone else said.",
     *KEPT_AFTER_DELETION,
 )
 
@@ -304,6 +322,44 @@ class ChatActivityData(BaseModel):
 
 
 @final
+class QuoteData(BaseModel):
+    """A quote of something the user said (#282)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    # "pending", "approved" or "rejected".
+    status: str
+    text: str
+    # As a moderator corrected it, if they did.
+    edited_text: Optional[str]
+    created_at: datetime
+    # The user's account the quote is of ("twitch" or "discord"), and their names then.
+    platform: str
+    login: str
+    display_name: str
+    # The ID of the quoted chat message, if it was quoted by replying to it.
+    message_id: Optional[str]
+    # Hidden while the user is banned from the Twitch channel.
+    hidden_while_banned: bool
+
+
+@final
+class CreatedQuoteData(BaseModel):
+    """A quote the user created (of what someone else said, so only the quote's ID and when)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    status: str
+    created_at: datetime
+    # The user's account they created it with ("twitch" or "discord"), and their names then.
+    platform: str
+    login: Optional[str]
+    display_name: Optional[str]
+
+
+@final
 class PersonalData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -324,6 +380,9 @@ class PersonalData(BaseModel):
     twitch_events: list[TwitchEventData]
     # The newest stream first.
     chat_activity: list[ChatActivityData] = []
+    # Of both accounts (Twitch and Discord), the oldest first.
+    quotes: list[QuoteData] = []
+    created_quotes: list[CreatedQuoteData] = []
 
     @property
     def broadcaster_entries(self) -> list[BroadcasterEntry]:
@@ -482,6 +541,8 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
             )
             for count, stream in database.get_twitch_chatter_counts_by_user(user_id=user_id)
         ],
+        quotes=_quotes_of(database, viewer),
+        created_quotes=_quotes_created_by(database, viewer),
     )
 
 
@@ -553,6 +614,75 @@ def delete_broadcaster_entry(database: Database, user_id: str, entry: Broadcaste
     return True
 
 
+def _accounts(viewer: Viewer) -> list[tuple[str, str]]:
+    """The viewer's accounts as `(platform, user ID)`, as quotes store them."""
+    accounts: Final[list[tuple[str, str]]] = []
+    if viewer.twitch is not None:
+        accounts.append(("twitch", viewer.twitch.id))
+    if viewer.discord is not None:
+        accounts.append(("discord", viewer.discord.id))
+    return accounts
+
+
+def _quotes_of(database: Database, viewer: Viewer) -> list[QuoteData]:
+    quotes: Final = [
+        quote
+        for platform, user_id in _accounts(viewer)
+        for quote in database.get_quotes_of_user(platform=platform, user_id=user_id)
+    ]
+    return [
+        QuoteData(
+            id=quote.id,
+            status=quote.status,
+            text=quote.original_text,
+            edited_text=quote.edited_text,
+            created_at=_as_utc(quote.created_at),
+            platform=quote.quoted_platform,
+            login=quote.quoted_login,
+            display_name=quote.quoted_display_name,
+            message_id=quote.message_id,
+            hidden_while_banned=quote.is_hidden_while_banned,
+        )
+        for quote in sorted(quotes, key=lambda quote: quote.id or 0)
+        if quote.id is not None
+    ]
+
+
+def _quotes_created_by(database: Database, viewer: Viewer) -> list[CreatedQuoteData]:
+    quotes: Final = [
+        quote
+        for platform, user_id in _accounts(viewer)
+        for quote in database.get_quotes_created_by(platform=platform, user_id=user_id)
+    ]
+    return [
+        CreatedQuoteData(
+            id=quote.id,
+            status=quote.status,
+            created_at=_as_utc(quote.created_at),
+            platform=quote.creator_platform or "",
+            login=quote.creator_login,
+            display_name=quote.creator_display_name,
+        )
+        for quote in sorted(quotes, key=lambda quote: quote.id or 0)
+        if quote.id is not None
+    ]
+
+
+def delete_quote_of_user(database: Database, viewer: Viewer, quote_id: int) -> bool:
+    """Delete one quote of what the viewer said (its ID isn't used again). Returns whether there was one."""
+    quote: Final = database.get_quote(id_=quote_id)
+    if quote is None or (quote.quoted_platform, quote.quoted_user_id) not in _accounts(viewer):
+        return False
+    return database.delete_quote(id_=quote_id)
+
+
+def _delete_quote_data(database: Database, viewer: Viewer) -> None:
+    """Deletes the quotes of what the viewer said, and removes them from the quotes they created."""
+    for platform, user_id in _accounts(viewer):
+        database.delete_quotes_of_user(platform=platform, user_id=user_id)
+        database.remove_creator_from_quotes(platform=platform, user_id=user_id)
+
+
 def delete_personal_data(database: Database, viewer: Viewer) -> list[BroadcasterEntry]:
     """Delete everything stored about the viewer (both accounts, if linked) and unlink the accounts, except their
     logins: the caller ends them last, because the Twitch tokens are needed to find out who the broadcaster is.
@@ -560,6 +690,7 @@ def delete_personal_data(database: Database, viewer: Viewer) -> list[Broadcaster
     broadcaster can be told about them.
 
     The clip handlers have the uploader in memory, so the caller has to reload them afterwards."""
+    _delete_quote_data(database, viewer)
     if viewer.twitch is not None:
         database.delete_account_link(twitch_user_id=viewer.twitch.id)
     elif viewer.discord is not None:
@@ -598,6 +729,8 @@ def _collect_discord_only(database: Database, viewer: Viewer) -> PersonalData:
         live_notification=None,
         redemptions=[],
         twitch_events=[],
+        quotes=_quotes_of(database, viewer),
+        created_quotes=_quotes_created_by(database, viewer),
     )
 
 

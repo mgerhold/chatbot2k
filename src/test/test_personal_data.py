@@ -49,7 +49,7 @@ def _as_viewer(user: UserInfo) -> Viewer:
 # Column names that suggest data about a user.
 _USER_DATA_COLUMN: Final = re.compile(
     r"user_id|twitch_id|broadcaster_id|login|username|display_name|email|uploader|user_input$|review_text$"
-    + r"|user_message$|raw_payload$|note$"
+    + r"|user_message$|raw_payload$|note$|^quoted_|^creator_|^original_text$|^edited_text$|^decided_by$"
 )
 
 

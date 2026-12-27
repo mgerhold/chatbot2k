@@ -807,3 +807,49 @@ class StageAsset(SQLModel, table=True):
     size_bytes: int
     description: str = ""
     uploaded_at: datetime
+
+
+@final
+class Quote(SQLModel, table=True):
+    """A quote of something someone said in chat or on stream (#282, see `chatbot2k.quotes`). Personal data of the
+    quoted person (deleted with their data) and of its creator (who is removed from it when they delete their data).
+
+    IDs are never used again (`AUTOINCREMENT`), also not those of deleted quotes: `!quote 12` always means the same
+    quote."""
+
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    # A `QuoteStatus` value: "pending", "approved" or "rejected".
+    status: str = Field(index=True)
+    # The chat it was created in (a `QuotePlatform` value: "twitch" or "discord").
+    chat_platform: str
+    # The quoted person: their platform, user ID there (`None` if unknown, e.g. the broadcaster while the channel isn't
+    # connected) and names when the quote was created (names can change).
+    quoted_platform: str
+    quoted_user_id: Optional[str] = Field(default=None, index=True)
+    quoted_login: str
+    quoted_display_name: str
+    # Who created the quote. All `None` after they deleted their data (the quote stays).
+    creator_platform: Optional[str] = None
+    creator_user_id: Optional[str] = Field(default=None, index=True)
+    creator_login: Optional[str] = None
+    creator_display_name: Optional[str] = None
+    # What was said, as it was written (or typed in by the creator), and as a moderator corrected it (`None`: not
+    # corrected). The corrected text is the one that is shown.
+    original_text: str
+    edited_text: Optional[str] = None
+    # The ID of the quoted chat message, if it was quoted by replying to it.
+    message_id: Optional[str] = Field(default=None, index=True)
+    created_at: datetime
+    # The stream at that time (Twitch only, while live): seconds since it started, its title, game and tags (JSON
+    # list).
+    stream_offset_seconds: Optional[int] = None
+    stream_title: Optional[str] = None
+    stream_game: Optional[str] = None
+    stream_tags: Optional[str] = None
+    # The moderator (or broadcaster) who approved or rejected it (their name), and when.
+    decided_by: Optional[str] = None
+    decided_at: Optional[datetime] = None
+    # Hidden while the quoted person is banned from the Twitch channel; shown again after an unban.
+    is_hidden_while_banned: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})

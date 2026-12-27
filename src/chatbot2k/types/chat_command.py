@@ -18,6 +18,20 @@ def split_command_line(text: str) -> list[str]:
     return list(lexer)
 
 
+def command_text_of(message: ChatMessage) -> str:
+    """The message's text without surrounding whitespace, and without the mention that Twitch puts in front of a
+    reply (e.g. "@someone !quote add" when replying to someone's message), so commands also work in replies."""
+    text: Final = message.text.strip()
+    replied_to: Final = message.replied_to
+    if replied_to is None or not text.startswith("@"):
+        return text
+    mention, _, rest = text.partition(" ")
+    names: Final = {replied_to.author.login.lower(), replied_to.author.display_name.lower()}
+    if mention.removeprefix("@").lower() in names:
+        return rest.strip()
+    return text
+
+
 @final
 class ChatCommand(NamedTuple):
     name: str
@@ -27,7 +41,7 @@ class ChatCommand(NamedTuple):
 
     @classmethod
     def from_chat_message(cls, message: ChatMessage) -> Optional[Self]:
-        text: Final = message.text.strip()
+        text: Final = command_text_of(message)
         if not text.startswith("!"):
             return None
 
