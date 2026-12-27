@@ -210,6 +210,11 @@ async def run_main_loop(app_state: AppState) -> None:
     app_state.event_script_handler = event_script_handler
 
     async def _on_redemption(event: ChannelPointsCustomRewardRedemptionAddEvent) -> None:
+        # Every redemption goes into the event log (for the stream summary, #363), also those of unmanaged rewards.
+        try:
+            await event_log.record_redemption(event)
+        except Exception:
+            logger.exception("Recording the channel point redemption in the event log failed.")
         redemption, redeemed_at = redemption_of_event(event)
         redemption_handler.submit(redemption, redeemed_at)
 

@@ -20,8 +20,8 @@ from chatbot2k.chat_activity import ChatterCount
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import TwitchEventRecord
+from chatbot2k.event_log import EventLog
 from chatbot2k.event_log import record_of_event
-from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.stream_summary import TOP_CHATTERS_COUNT
 from chatbot2k.stream_summary import CheerEntry
 from chatbot2k.stream_summary import GiftEntry
@@ -36,6 +36,8 @@ from chatbot2k.twitch_events.models import StreamOnlineEvent
 from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.twitch_events.models import TwitchUser
 from chatbot2k.twitch_events.parsing import parse_notification
+from chatbot2k.utils.changes import ChangeSignal
+from test.fake_redemption_notifications import redemption_notification
 
 _START: Final = datetime(2026, 12, 26, 18, 0, tzinfo=UTC)
 _BROADCASTER: Final = TwitchUser(user_id="1", login="broadcaster", display_name="Broadcaster")
@@ -219,31 +221,23 @@ def events(database: Database) -> _Events:
     return _Events(database)
 
 
-def _redemption(
-    database: Database,
-    redemption_id: str,
+async def _redemption(
+    event_log: EventLog,
+    message_id: str,
     *,
     at: datetime,
     reward_id: str = "reward-hydrate",
     title: str = "Hydrate",
     user: TwitchUser = _ALICE,
-    status: RedemptionStatus = RedemptionStatus.FULFILLED,
 ) -> None:
-    assert database.add_reward_redemption(
-        RewardRedemption(
-            id=redemption_id,
-            twitch_reward_id=reward_id,
-            reward_script_id=None,
-            reward_title=title,
-            cost=100,
-            user_id=user.user_id,
-            user_login=user.login,
-            user_display_name=user.display_name,
-            user_input="",
-            redeemed_at=at,
-            status=status,
-        )
+    assert await event_log.record_redemption(
+        redemption_notification(message_id=message_id, at=at, user=user, reward_id=reward_id, title=title)
     )
+
+
+@pytest.fixture
+def event_log(database: Database) -> EventLog:
+    return EventLog(database=database, changes=ChangeSignal())
 
 
 async def _go_live(activity: ChatActivity, stream_id: str = "stream-1", *, at: datetime = _START) -> None:
@@ -370,7 +364,7 @@ async def test_only_the_events_of_the_live_stream_count(
 
 @pytest.mark.asyncio
 async def test_only_the_events_of_the_last_stream_count(
-    database: Database, activity: ChatActivity, clock: _Clock, events: _Events
+    database: Database, activity: ChatActivity, clock: _Clock, events: _Events, event_log: EventLog
 ) -> None:
     # An earlier stream.
     await _go_live(activity, "stream-0", at=_START - timedelta(days=1))
@@ -384,7 +378,7 @@ async def test_only_the_events_of_the_last_stream_count(
     # After it.
     events.follow(_CAROL, at=_START + timedelta(hours=2, seconds=1))
     events.cheer(_CAROL, 500, at=_START + timedelta(hours=3))
-    _redemption(database, "after", at=_START + timedelta(hours=3))
+    await _redemption(event_log, "after", at=_START + timedelta(hours=3))
     clock.advance(hours=4)
 
     summary: Final = _summary(database, activity, clock)
@@ -537,26 +531,55 @@ async def test_hype_trains_that_ended_during_the_stream(
 
 
 @pytest.mark.asyncio
-async def test_redemptions_are_counted_per_reward(database: Database, activity: ChatActivity, clock: _Clock) -> None:
+async def test_redemptions_of_all_rewards_are_counted_per_reward(
+    database: Database, activity: ChatActivity, clock: _Clock, event_log: EventLog
+) -> None:
     await _go_live(activity)
-    _redemption(database, "r0", at=_START - timedelta(minutes=1))
-    _redemption(database, "r1", at=_START + timedelta(minutes=1))
-    _redemption(database, "r2", at=_START + timedelta(minutes=2), reward_id="reward-song", title="Song", user=_BOB)
-    _redemption(database, "r3", at=_START + timedelta(minutes=3), user=_BOB, status=RedemptionStatus.RUNNING)
-    _redemption(database, "r4", at=_START + timedelta(minutes=4), status=RedemptionStatus.REFUNDED)
-    _redemption(database, "r5", at=_START + timedelta(minutes=5), status=RedemptionStatus.HELD)
+    await _redemption(event_log, "m0", at=_START - timedelta(minutes=1))
+    await _redemption(event_log, "m1", at=_START + timedelta(minutes=1))
+    await _redemption(
+        event_log, "m2", at=_START + timedelta(minutes=2), reward_id="reward-song", title="Song", user=_BOB
+    )
+    await _redemption(event_log, "m3", at=_START + timedelta(minutes=3), user=_BOB)
     # Renamed in the meantime.
-    _redemption(database, "r6", at=_START + timedelta(minutes=6), title="Drink water")
-    # Only refunded ones.
-    _redemption(
-        database, "r7", at=_START + timedelta(minutes=7), reward_id="reward-x", status=RedemptionStatus.REFUNDED
+    await _redemption(event_log, "m4", at=_START + timedelta(minutes=4), title="Drink water")
+    # Twitch delivers a notification again with the same message ID: it counts once.
+    assert not await event_log.record_redemption(
+        redemption_notification(message_id="m4", at=_START + timedelta(minutes=4), user=_ALICE, title="Drink water")
     )
     clock.advance(minutes=10)
 
     assert _summary(database, activity, clock).redemptions == (
-        RedemptionEntry(reward="Drink water", count=4),
+        RedemptionEntry(reward="Drink water", count=3),
         RedemptionEntry(reward="Song", count=1),
     )
+
+
+@pytest.mark.asyncio
+async def test_managed_rewards_redemptions_are_not_counted_twice(
+    database: Database, activity: ChatActivity, clock: _Clock, event_log: EventLog
+) -> None:
+    """The bot also records the redemptions of the rewards it manages (`RewardRedemption`): they don't count again."""
+    await _go_live(activity)
+    await _redemption(event_log, "m1", at=_START + timedelta(minutes=1))
+    assert database.add_reward_redemption(
+        RewardRedemption(
+            id="redemption-m1",
+            twitch_reward_id="reward-hydrate",
+            reward_script_id=None,
+            reward_title="Hydrate",
+            cost=100,
+            user_id=_ALICE.user_id,
+            user_login=_ALICE.login,
+            user_display_name=_ALICE.display_name,
+            user_input="",
+            redeemed_at=_START + timedelta(minutes=1),
+            status="fulfilled",
+        )
+    )
+    clock.advance(minutes=10)
+
+    assert _summary(database, activity, clock).redemptions == (RedemptionEntry(reward="Hydrate", count=1),)
 
 
 @pytest.mark.asyncio

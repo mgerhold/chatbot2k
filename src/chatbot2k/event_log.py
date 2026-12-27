@@ -1,6 +1,10 @@
 """The event log (#339): every Twitch event of the broadcaster's channel is recorded (`TwitchEventRecord`), for the
 admin page "Event Log" and later the event history widget (#354), the stream summary (#363) and replays (#343).
 
+Channel point redemptions of every reward (also those the bot doesn't manage) are recorded too, with the kind
+`REDEMPTION_KIND` (`EventLog.record_redemption`, for the stream summary). They aren't a `TwitchEventKind`: event scripts
+don't react to them (reward triggers do, see `chatbot2k.redemptions`), and they can't be replayed.
+
 Every event of the dispatcher (`AppState.twitch_events`) is recorded with `EventLog.record`: by the event scripts'
 handler (`chatbot2k.event_scripts`), which records an event before it runs the event's scripts, so that the scripts'
 outcome can be stored with it (or by `EventLog.subscribe` without event scripts). Events are personal data
@@ -13,12 +17,15 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable
+from collections.abc import Mapping
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from typing import Final
 from typing import Optional
 from typing import final
+
+from twitchAPI.object.eventsub import ChannelPointsCustomRewardRedemptionAddEvent
 
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import TwitchEventRecord
@@ -60,6 +67,26 @@ KIND_LABELS: Final = {
     TwitchEventKind.STREAM_ONLINE: "Stream went live",
     TwitchEventKind.STREAM_OFFLINE: "Stream went offline",
 }
+
+# The kind of the recorded channel point redemptions (not a `TwitchEventKind`, see above).
+REDEMPTION_KIND: Final = "redemption"
+
+# The kinds of the Event Log page's filter: the Twitch events and the redemptions.
+LOG_KIND_LABELS: Final[Mapping[str, str]] = {**KIND_LABELS, REDEMPTION_KIND: "Redemptions"}
+
+# The fields of a redemption's payload that are stored: who redeemed which reward, when. The viewer's text isn't.
+_REDEMPTION_KEYS: Final = (
+    "id",
+    "broadcaster_user_id",
+    "broadcaster_user_login",
+    "broadcaster_user_name",
+    "user_id",
+    "user_login",
+    "user_name",
+    "status",
+    "redeemed_at",
+)
+_REWARD_KEYS: Final = ("id", "title", "cost")
 
 # The keys of a hype train payload that name viewers (v1 and v2). They are left out of the stored payload: hype train
 # events have no user, so the privacy page couldn't find (and delete) them.
@@ -114,6 +141,47 @@ def record_of_event(event: TwitchEvent) -> TwitchEventRecord:
     return record
 
 
+def record_of_redemption(*, message_id: str, occurred_at: datetime, payload: Mapping[str, object]) -> TwitchEventRecord:
+    """The row of the event log for a channel point redemption (`payload`: the `event` object of the notification).
+    Only who redeemed which reward, and when, is stored: not the viewer's text."""
+    reward: Final[object] = payload.get("reward")
+    stored: Final[dict[str, object]] = {key: payload.get(key) for key in _REDEMPTION_KEYS if key in payload}
+    if isinstance(reward, Mapping):
+        stored["reward"] = {key: reward.get(key) for key in _REWARD_KEYS if key in reward}  # type: ignore[reportUnknownMemberType, reportUnknownVariableType]
+
+    def text(key: str) -> Optional[str]:
+        value: Final = payload.get(key)
+        return value if isinstance(value, str) else None
+
+    return TwitchEventRecord(
+        message_id=message_id,
+        kind=REDEMPTION_KIND,
+        occurred_at=(occurred_at if occurred_at.tzinfo is not None else occurred_at.replace(tzinfo=UTC)).astimezone(
+            UTC
+        ),
+        user_id=text("user_id"),
+        user_login=text("user_login"),
+        user_display_name=text("user_name"),
+        raw_payload=json.dumps(stored, ensure_ascii=False, default=str),
+    )
+
+
+def redemption_reward(record: TwitchEventRecord) -> Optional[tuple[str, str]]:
+    """The ID and title of the reward of a recorded redemption; `None` if the payload doesn't name them."""
+    try:
+        payload: Final[object] = json.loads(record.raw_payload)
+    except ValueError:
+        return None
+    reward: Final[object] = payload.get("reward") if isinstance(payload, dict) else None  # type: ignore[reportUnknownMemberType]
+    if not isinstance(reward, dict):
+        return None
+    reward_id: Final[object] = reward.get("id")  # type: ignore[reportUnknownMemberType]
+    title: Final[object] = reward.get("title")  # type: ignore[reportUnknownMemberType]
+    if not isinstance(reward_id, str) or not isinstance(title, str):
+        return None
+    return reward_id, title
+
+
 def describe(record: TwitchEventRecord) -> str:
     """What happened, as a sentence without the full stop, e.g. "alice cheered 100 bits"."""
     who: Final = record.user_display_name or "Anonymous"
@@ -146,15 +214,20 @@ def describe(record: TwitchEventRecord) -> str:
             return "The stream went live"
         case TwitchEventKind.STREAM_OFFLINE:
             return "The stream went offline"
+        case kind if kind == REDEMPTION_KIND:
+            reward = redemption_reward(record)
+            return f"{who} redeemed “{reward[1]}”" if reward is not None else f"{who} redeemed a reward"
         case _:
             return f"{record.kind} by {who}"
 
 
 def kind_label(kind: str) -> str:
-    try:
-        return KIND_LABELS[TwitchEventKind(kind)]
-    except ValueError:
-        return kind
+    return LOG_KIND_LABELS.get(kind, kind)
+
+
+def is_replayable(kind: str) -> bool:
+    """Whether the event scripts can run again for an event of the kind (#343): not for redemptions."""
+    return kind in KIND_LABELS
 
 
 def _is_gift(record: TwitchEventRecord) -> bool:
@@ -193,6 +266,19 @@ class EventLog:
         """Records the event (once per message ID; quick, as dispatcher handlers have to be). Returns `False` if it was
         recorded before."""
         if not self._database.add_twitch_event(record_of_event(event)):
+            return False
+        self._changes.notify()
+        return True
+
+    async def record_redemption(self, event: ChannelPointsCustomRewardRedemptionAddEvent) -> bool:
+        """Records a channel point redemption of any reward (once per message ID; quick). Returns `False` if it was
+        recorded before."""
+        record: Final = record_of_redemption(
+            message_id=event.metadata.message_id,
+            occurred_at=event.metadata.message_timestamp,
+            payload=event.event.to_dict(),  # type: ignore[reportUnknownMemberType]
+        )
+        if not self._database.add_twitch_event(record):
             return False
         self._changes.notify()
         return True

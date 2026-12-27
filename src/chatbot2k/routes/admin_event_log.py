@@ -29,8 +29,9 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.event_log import EVENT_RETENTION_DAYS
-from chatbot2k.event_log import KIND_LABELS
+from chatbot2k.event_log import LOG_KIND_LABELS
 from chatbot2k.event_log import describe
+from chatbot2k.event_log import is_replayable
 from chatbot2k.event_log import kind_label
 from chatbot2k.event_scripts import EventScriptHandler
 from chatbot2k.event_scripts import ReplayError
@@ -65,7 +66,7 @@ def get_event_script_handler(app_state: Annotated[AppState, Depends(get_app_stat
 
 def _kind_filter(kind: str) -> Optional[str]:
     """The kind to show: `None` (all) unless it is a known kind."""
-    return kind if kind in KIND_LABELS else None
+    return kind if kind in LOG_KIND_LABELS else None
 
 
 def event_cards(app_state: AppState, *, kind: Optional[str], limit: int = RECENT_EVENTS) -> list[TwitchEventCard]:
@@ -113,6 +114,7 @@ def event_cards(app_state: AppState, *, kind: Optional[str], limit: int = RECENT
                 outcome=record.outcome,
                 runs=runs.get(record.message_id, []),
                 replays=replay_cards,
+                is_replayable=is_replayable(record.kind),
             )
         )
     return cards
@@ -131,7 +133,7 @@ async def admin_event_log(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.EVENT_LOG,
         kind_filter=kind_filter,
-        kinds=[(value.value, label) for value, label in KIND_LABELS.items()],
+        kinds=[(str(value), label) for value, label in LOG_KIND_LABELS.items()],
         events=event_cards(app_state, kind=kind_filter),
         retention_days=EVENT_RETENTION_DAYS,
     )
@@ -177,6 +179,8 @@ async def admin_event_log_replay_dialog(
     record: Final = app_state.database.get_twitch_event(message_id)
     if record is None:
         raise HTTPException(status_code=404, detail="The event isn't in the Event Log anymore.")
+    if not is_replayable(record.kind):
+        raise HTTPException(status_code=409, detail="This kind of event can't be replayed.")
     return templates.TemplateResponse(
         request=request,
         name="admin/partials/event_replay_dialog.html",

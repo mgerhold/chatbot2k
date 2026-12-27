@@ -9,9 +9,9 @@ planned v3 built-in `stream.summary()`, the overlay at the end of the stream (#3
   events from the stream's start to its end (both included; to now while it is live), as Twitch timestamped the
   notifications. Events the event log deleted (after `EVENT_RETENTION_DAYS`, or a viewer's on the privacy page) are
   missing, as are the top chatters whose counts are deleted.
-- **Redemptions** aren't in the event log: they come from the recorded redemptions of the rewards the bot manages
-  (`RewardRedemption`, see `chatbot2k.redemptions`). Rewards set up on Twitch alone aren't recorded, so they're missing.
-  Refunded redemptions don't count (also the missed ones, which the bot refunds).
+- **Redemptions** come from the event log too (`REDEMPTION_KIND`): every channel point redemption of any reward, also
+  of rewards the bot doesn't manage. Refunded ones count as well: Twitch tells about refunds in another notification,
+  which the bot doesn't subscribe to. Redemptions the bot missed (e.g. while it was down) are missing.
 
 The lists are in event order (of each entry's first event) and aggregated per viewer as the records' comments say. The
 records mirror the v3 records `StreamSummary`, `SubEntry`, `GiftEntry`, `CheerEntry`, `RaidEntry`, `RedemptionEntry`
@@ -33,9 +33,9 @@ from typing import final
 from chatbot2k.chat_activity import ChatActivity
 from chatbot2k.chat_activity import ChatterCount
 from chatbot2k.database.engine import Database
-from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import TwitchEventRecord
-from chatbot2k.redemptions import RedemptionStatus
+from chatbot2k.event_log import REDEMPTION_KIND
+from chatbot2k.event_log import redemption_reward
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import FollowEvent
 from chatbot2k.twitch_events.models import GiftSubsEvent
@@ -63,6 +63,7 @@ _SUMMARY_KINDS: Final = (
     TwitchEventKind.CHEER,
     TwitchEventKind.RAID,
     TwitchEventKind.HYPE_TRAIN_END,
+    REDEMPTION_KIND,
 )
 
 
@@ -169,7 +170,8 @@ def stream_summary(
     started: Final = stream.started_at.astimezone(UTC)
     ended: Final = None if stream.ended_at is None else stream.ended_at.astimezone(UTC)
     until: Final = ended if ended is not None else max(now().astimezone(UTC), started)
-    events: Final = _events(database.get_twitch_events_between(since=started, until=until, kinds=_SUMMARY_KINDS))
+    records: Final = database.get_twitch_events_between(since=started, until=until, kinds=_SUMMARY_KINDS)
+    events: Final = _events(record for record in records if record.kind != REDEMPTION_KIND)
     cheers: Final = _cheers(event for event in events if isinstance(event, CheerEvent))
     return StreamSummary(
         started=started,
@@ -186,7 +188,7 @@ def stream_summary(
             for event in events
             if isinstance(event, RaidEvent) and event.user is not None
         ),
-        redemptions=_redemptions(database.get_reward_redemptions_between(since=started, until=until)),
+        redemptions=_redemptions(record for record in records if record.kind == REDEMPTION_KIND),
         hype_trains=_hype_trains(event for event in events if isinstance(event, HypeTrainEndEvent)),
         top_chatters=tuple(chat_activity.top_chatters(TOP_CHATTERS_COUNT)),
     )
@@ -263,18 +265,17 @@ def _cheers(events: Iterable[CheerEvent]) -> tuple[CheerEntry, ...]:
     return tuple(cheers.values())
 
 
-def _redemptions(redemptions: Iterable[RewardRedemption]) -> tuple[RedemptionEntry, ...]:
+def _redemptions(records: Iterable[TwitchEventRecord]) -> tuple[RedemptionEntry, ...]:
     # By the reward's Twitch ID.
     entries: Final[dict[str, RedemptionEntry]] = {}
-    for redemption in redemptions:
-        if redemption.status == RedemptionStatus.REFUNDED:
+    for record in records:
+        reward = redemption_reward(record)
+        if reward is None:
+            logger.warning(f"Leaving the redemption {record.message_id} out of the stream summary: no reward.")
             continue
-        entry = entries.get(redemption.twitch_reward_id)
-        entries[redemption.twitch_reward_id] = (
-            RedemptionEntry(reward=redemption.reward_title, count=1)
-            if entry is None
-            else RedemptionEntry(reward=redemption.reward_title, count=entry.count + 1)
-        )
+        reward_id, title = reward
+        entry = entries.get(reward_id)
+        entries[reward_id] = RedemptionEntry(reward=title, count=1 if entry is None else entry.count + 1)
     return tuple(entries.values())
 
 
