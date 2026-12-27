@@ -227,9 +227,10 @@ def _save_v3(app_state: AppState, script_name: str, form: EventScriptForm, event
 def delete(app_state: AppState, script_name: str) -> None:
     """Deletes the script's Twitch event triggers, and the script with its stores unless it has other triggers. Raises
     `KeyError`."""
+    script: Final = app_state.database.get_script(script_name)
     if not app_state.database.remove_triggers(script_name, TriggerKind.EVENT):
         raise KeyError(script_name)
-    forget_deleted_script(app_state, script_name)
+    forget_deleted_script(app_state, script)
 
 
 async def run_test(

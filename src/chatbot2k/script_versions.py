@@ -324,9 +324,13 @@ def save_v3_script(  # noqa: PLR0913
     return checked.compiled
 
 
-def forget_deleted_script(app_state: AppState, name: str) -> None:
-    """After a script may have been deleted (e.g. with its last trigger): if it's gone, its live stores and its
-    compiled form are forgotten too (its rows went with it)."""
+def forget_deleted_script(app_state: AppState, script: Optional[Script | RewardScript]) -> None:
+    """After a script may have been deleted (e.g. with its last trigger; `script` as it was before): if it was a
+    new-language script and is gone, its live stores and its compiled form are forgotten too (its rows went with
+    it)."""
+    if script is None or not is_new_language(script):
+        return
+    name: Final = script.script_name if isinstance(script, RewardScript) else script.name
     if app_state.database.get_script(name) is None:
         app_state.live_stores.forget_script(name)
         app_state.v3_scripts.forget(name)

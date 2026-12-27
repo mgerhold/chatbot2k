@@ -387,7 +387,7 @@ class RewardScriptService:
             except TwitchRewardsError as e:
                 raise SaveError({"twitch": str(e)}) from e
         self._database.delete_reward_script(reward_script_id)
-        forget_deleted_script(self._app_state, reward_script.script_name)
+        forget_deleted_script(self._app_state, reward_script)
 
     async def apply_bot_settings(self, reward_script_id: str) -> RewardScript:
         """Sends the bot's settings to Twitch again, or recreates the reward (hidden) if it's missing there. Raises

@@ -315,9 +315,13 @@ class CommandManagementCommand(CommandHandler):
                 app_state.translations_manager.get_translation(TranslationKey.SOUNDBOARD_MANAGED_VIA_WEB_UI),
             )
 
+        script: Final = (
+            app_state.database.get_script(existing_command.script_name)
+            if isinstance(existing_command, V3ScriptCommandHandler)
+            else None
+        )
         was_removed: Final = app_state.database.remove_command_case_insensitive(name=existing_command.name)
-        if was_removed and isinstance(existing_command, V3ScriptCommandHandler):
-            forget_deleted_script(app_state, existing_command.script_name)
+        forget_deleted_script(app_state, script)
         if was_removed:
             return (
                 True,

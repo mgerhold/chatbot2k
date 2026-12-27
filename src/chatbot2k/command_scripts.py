@@ -239,9 +239,10 @@ async def update(app_state: AppState, script_name: str, form: CommandScriptForm)
 def delete(app_state: AppState, script_name: str) -> None:
     """Deletes the script's chat command triggers, and the script with its stores unless it has other triggers.
     Raises `KeyError`."""
+    script: Final = app_state.database.get_script(script_name)
     if not app_state.database.remove_triggers(script_name, TriggerKind.COMMAND):
         raise KeyError(script_name)
-    forget_deleted_script(app_state, script_name)
+    forget_deleted_script(app_state, script)
     app_state.reload_command_handlers()
 
 
