@@ -9,7 +9,6 @@ from chatbot2k.scripting.checker.declarations import DeclarationCheck
 from chatbot2k.scripting.checker.declarations import LibraryInterface
 from chatbot2k.scripting.checker.scopes import SymbolKind
 from chatbot2k.scripting.checker.types import ASSET
-from chatbot2k.scripting.checker.types import BUILTIN_TYPES
 from chatbot2k.scripting.checker.types import INT
 from chatbot2k.scripting.checker.types import STRING
 from chatbot2k.scripting.checker.types import USER
@@ -420,15 +419,6 @@ def test_function_signature() -> None:
 
 # Every example of the spec passes the declaration and name checks (§11.1: "the spec is the test plan").
 
-# Stand-ins for the catalogue's built-in enums that the examples write as types (PR 6 provides the real ones).
-_CATALOGUE_STANDINS = CheckContext(
-    trigger=trigger_enum(),
-    builtin_types={
-        **BUILTIN_TYPES,
-        **{name: EnumType(name, builtin=True) for name in ("Decision", "Platform", "Level", "Language", "TtsResult")},
-    },
-)
-
 # Snippets that use names they don't declare themselves (the surrounding text declares them).
 _SNIPPET_GAPS: dict[int, list[tuple[DiagnosticCode, str]]] = {
     id(spec_examples.INTERPOLATIONS): [(DiagnosticCode.UNKNOWN_TYPE, "Entry")],
@@ -438,14 +428,20 @@ _SNIPPET_GAPS: dict[int, list[tuple[DiagnosticCode, str]]] = {
     id(spec_examples.DECISION): [(DiagnosticCode.RESERVED_NAME, "Decision")],
 }
 
-# §6.2 lists the definitions of built-in records and enums; they aren't code a script may contain.
-_BUILT_IN_LISTINGS: Final = (spec_examples.BUILT_IN_USER, spec_examples.BUILT_IN_ENUMS)
+# §5.3 and §6.2 list the definitions of built-in records and enums; they aren't code a script may contain (the
+# catalogue tests compare them with the catalogue).
+_BUILT_IN_LISTINGS: Final = (
+    spec_examples.TRIGGER_RECORDS,
+    spec_examples.EVENT_RECORDS,
+    spec_examples.BUILT_IN_USER,
+    spec_examples.BUILT_IN_ENUMS,
+)
 
 
 @pytest.mark.parametrize(
     "source", [example for example in spec_examples.ALL_EXAMPLES if example not in _BUILT_IN_LISTINGS]
 )
 def test_spec_examples_pass_the_declaration_checks(source: str) -> None:
-    found = diagnostics(source, _CATALOGUE_STANDINS)
+    found = diagnostics(source, SCRIPT)
     expected = _SNIPPET_GAPS.get(id(source), [])
     assert [(d.code, d.message.split("`")[1]) for d in found] == expected

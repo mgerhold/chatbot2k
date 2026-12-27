@@ -4,21 +4,23 @@ from typing import Final
 from typing import Optional
 
 from chatbot2k.scripting import ast
+from chatbot2k.scripting.catalogue.triggers import TriggerKind
+from chatbot2k.scripting.catalogue.triggers import trigger_enum as synthesize_trigger_enum
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.declarations import DeclarationCheck
 from chatbot2k.scripting.checker.declarations import check_declarations
 from chatbot2k.scripting.checker.scopes import Symbol
 from chatbot2k.scripting.checker.types import EnumType
-from chatbot2k.scripting.checker.types import Variant
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
 from chatbot2k.scripting.parser import parse
 
 
 def trigger_enum() -> EnumType:
-    """A `Trigger` enum for a script with a chat command trigger (the catalogue synthesizes the real one)."""
-    trigger: Final = EnumType("Trigger", builtin=True, constructible=False)
-    trigger.variants = (Variant("Command", None),)
+    """The `Trigger` enum of a script with a chat command trigger."""
+    trigger: Final = synthesize_trigger_enum([TriggerKind.COMMAND])
+    if trigger is None:
+        raise AssertionError("a script with a trigger has a `Trigger` enum")
     return trigger
 
 

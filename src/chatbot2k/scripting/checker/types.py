@@ -7,7 +7,8 @@ variants are filled in after creation, so declarations may refer to each other (
 `List`, `Map` or `Option`).
 
 The built-in records and enums of §6.2 (`ChatMessage`, `Decision`, …) and the per-script `Trigger` enum come from the
-catalogue; `User` is defined here because §4.2 lists it, and the catalogue fills in its fields.
+catalogue (`chatbot2k.scripting.catalogue`); `User` is defined here because §4.2 lists it, and the catalogue fills in
+its fields. `TypeParameter` and `FunctionType` only occur in the catalogue's signatures of built-ins.
 """
 
 from collections.abc import Mapping
@@ -115,7 +116,38 @@ class EnumType:
         return f"EnumType({describe(self)})"
 
 
-type Type = PrimitiveType | ListType | MapType | OptionType | StoreEntryType | RecordType | EnumType
+@final
+@dataclass(frozen=True, slots=True)
+class TypeParameter:
+    """A generic parameter of a built-in signature (`T` in `random.choice<T>`); only the catalogue uses it.
+
+    `bound` lists the types it may stand for (`T: Int | Float`); `None` means any type.
+    """
+
+    name: str
+    bound: Optional[tuple["Type", ...]] = None
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class FunctionType:
+    """The type of a lambda parameter of a built-in (`|T| ~> U`); there are no function-typed values (§4.7)."""
+
+    parameters: tuple["Type", ...]
+    result: "Type"
+
+
+type Type = (
+    PrimitiveType
+    | ListType
+    | MapType
+    | OptionType
+    | StoreEntryType
+    | RecordType
+    | EnumType
+    | TypeParameter
+    | FunctionType
+)
 
 
 INT: Final = PrimitiveType("Int")
@@ -200,3 +232,7 @@ def describe(type_: Type) -> str:
             return f"StoreEntry<{describe(value)}>"
         case RecordType() | EnumType():
             return type_.name if type_.library is None else f"{type_.library}.{type_.name}"
+        case TypeParameter(name=name):
+            return name
+        case FunctionType(parameters=parameters, result=result):
+            return f"|{', '.join(describe(parameter) for parameter in parameters)}| ~> {describe(result)}"
