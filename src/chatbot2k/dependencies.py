@@ -296,6 +296,7 @@ async def get_common_context(
         connectable_platform=connectable_platform,
         admin_needs_twitch_login=admin_needs_twitch_login,
         pending_clips_count=pending_clips_count,
+        pending_quotes_count=app_state.database.get_number_of_pending_quotes(),
         unread_notifications_count=unread_notifications_count,
         total_notifications_count=total_notifications_count,
         live_badge=live_badge(app_state.database, channel=app_state.config.twitch_channel),

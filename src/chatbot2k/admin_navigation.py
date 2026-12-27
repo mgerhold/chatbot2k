@@ -57,6 +57,8 @@ ADMIN_NAV_GROUPS: Final = (
         "chat",
         "Chat & Viewers",
         (
+            # Shared with the moderator area (#282).
+            AdminNavEntry("quotes", "Quotes", "admin_quotes", "chat"),
             AdminNavEntry("entrance_sounds", "Entrance Sounds", "admin_entrance_sounds", "play"),
             AdminNavEntry("automatic_shoutouts", "Automatic Shoutouts", "admin_automatic_shoutouts", "user"),
             AdminNavEntry("broadcasts", "Broadcasts", "admin_broadcasts", "clock"),

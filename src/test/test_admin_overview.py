@@ -115,6 +115,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "/admin/scripts",
         "/admin/event-actions",
         "/admin/text-moderation",
+        "/admin/quotes",
         "/admin/entrance-sounds",
         "/admin/automatic-shoutouts",
         "/admin/broadcasts",
@@ -139,6 +140,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "Event Actions 0 actions",
         "Text Moderation 0 terms",
         "Chat &amp; Viewers",
+        "Quotes 0 waiting",
         "Entrance Sounds 0 sounds",
         "Automatic Shoutouts 0 users",
         "Broadcasts 1 message",
@@ -147,7 +149,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "Live Notifications 0 rules",
         "Discord Channels 0 channels",
         "Setup",
-        "General Settings 10 settings",
+        "General Settings 12 settings",
         "Twitch Channel not set up",
     ]
     assert all_sections.startswith(" ".join(expected))

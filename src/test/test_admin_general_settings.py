@@ -38,6 +38,8 @@ _VALID: Final = {
     "script_max_steps": "250000",
     "dictionary_twitch_cooldown_seconds": "0",
     "dictionary_discord_cooldown_messages": "07",
+    "quote_submitters": "moderators",
+    "quote_cooldown_seconds": "15",
 }
 
 

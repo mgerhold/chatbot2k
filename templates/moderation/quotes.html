@@ -1,0 +1,134 @@
+{% extends layout | default("moderation/base.html") %}
+{% from "components/buttons.html" import button %}
+{% from "components/badges.html" import pill %}
+{% from "components/feedback.html" import alert, empty_state %}
+{% from "components/forms.html" import text_field, textarea_field, select_field %}
+{% from "components/overlays.html" import confirm_dialog, dialog %}
+{#- The Quotes page (#282), in the moderator area and in the broadcaster's workspace (`layout`). The forms post to the
+    moderator routes, which lead back here with a notice. Quotes are what viewers wrote: always autoescaped. -#}
+
+{% block title %}{{ bot_name }} — Quotes{% endblock %}
+
+{%- macro status_pill(quote) -%}
+{%- if quote.status == "pending" %}{{ pill("Waiting", tone="warning") }}
+{%- elif quote.status == "rejected" %}{{ pill("Rejected", tone="danger") }}
+{%- else %}{{ pill("Approved", tone="success") }}{% endif %}
+{%- if quote.is_hidden_while_banned %} {{ pill("Hidden: banned", tone="info") }}{% endif %}
+{%- endmacro %}
+
+{%- macro quote_body(quote) -%}
+<p class="break-words" data-testid="quote-text">
+    <span class="font-mono text-fg-secondary">#{{ quote.id }}</span> “{{ quote.text }}”
+</p>
+{%- if quote.original_text is not none %}
+<p class="break-words text-small text-fg-secondary">As written: “{{ quote.original_text }}”</p>
+{%- endif %}
+<p class="text-small text-fg-secondary">
+    {{- quote.quoted_name }} ({{ quote.quoted_platform }}) · {{ quote.created_at }}
+    {%- if quote.stream %} · {{ quote.stream }}{% endif %}
+</p>
+<p class="text-small text-fg-muted">
+    {%- if quote.creator_name %}Added by {{ quote.creator_name }} in the {{ quote.chat }} chat{% else %}Added in the {{ quote.chat }} chat{% endif %}
+    {%- if quote.decided_by and quote.status != "pending" %} · {{ "Approved" if quote.status == "approved" else "Rejected" }} by {{ quote.decided_by }}{% endif %}
+</p>
+{%- endmacro %}
+
+{%- macro decide_form(quote, approve) -%}
+{%- set route = "approve_quote" if approve else "reject_quote" %}
+<form method="post" action="{{ request.app.url_path_for(route, quote_id=quote.id) }}">
+    {{ button("Approve" if approve else "Reject", variant="primary" if approve else "secondary", type="submit",
+              attrs={"aria-label": ("Approve" if approve else "Reject") ~ " quote #" ~ quote.id}) }}
+</form>
+{%- endmacro %}
+
+{% block dashboard_content %}
+<div class="flex w-full max-w-[820px] flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">{{ eyebrow }}</p>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h1 class="text-h1 lg:text-display">Quotes</h1>
+            {%- if pending %}<span class="pill pill-accent">{{ pending | length }} waiting</span>{% endif %}
+        </div>
+        <p class="text-fg-secondary">
+            Viewers add quotes in chat with <code>!quote add</code> (as a reply to a message, or with the text). Quotes
+            of moderators are approved right away; the others wait here. Only approved quotes are shown with
+            <code>!quote</code>.
+        </p>
+    </header>
+
+    {%- if notice %}
+    <div data-testid="quotes-notice">{{ alert(notice.title, tone=notice.tone) }}</div>
+    {%- endif %}
+
+    <section class="flex flex-col gap-3" aria-labelledby="pending-quotes-heading" data-testid="pending-quotes">
+        <h2 class="text-h2" id="pending-quotes-heading">Waiting for approval</h2>
+        {%- if pending %}
+        <ul class="flex flex-col gap-3">
+            {%- for quote in pending %}
+            <li class="card flex flex-col gap-3" data-testid="pending-quote">
+                <div class="flex min-w-0 flex-col gap-1">{{ quote_body(quote) }}</div>
+                <div class="flex flex-wrap gap-2">
+                    {{ decide_form(quote, approve=False) }}
+                    {{ decide_form(quote, approve=True) }}
+                </div>
+            </li>
+            {%- endfor %}
+        </ul>
+        {%- else %}
+        {{ empty_state("No quotes waiting", "New quotes from viewers show up here.", icon_name="chat") }}
+        {%- endif %}
+    </section>
+
+    <section class="flex flex-col gap-3" aria-labelledby="all-quotes-heading" data-testid="all-quotes">
+        <h2 class="text-h2" id="all-quotes-heading">All quotes</h2>
+        <form method="get" class="grid gap-3 md:grid-cols-[1fr_auto_auto] md:items-end" role="search"
+              aria-label="Search quotes">
+            {{ text_field("q", "Search", value=search, type="search", id="quotes-search",
+                          placeholder="Text, name or #number") }}
+            {{ select_field("status", "Status", [("", "All"), ("pending", "Waiting"), ("approved", "Approved"),
+                                                 ("rejected", "Rejected")], selected=status, id="quotes-status") }}
+            {{ button("Search", type="submit", icon="search") }}
+        </form>
+        {%- if quotes %}
+        {%- if total > quotes | length %}
+        <p class="text-small text-fg-secondary">The newest {{ quotes | length }} of {{ total }} quotes. Search to find older ones.</p>
+        {%- endif %}
+        <ul class="flex flex-col gap-3">
+            {%- for quote in quotes %}
+            {%- set edit_id = "edit-quote-" ~ quote.id %}
+            {%- set delete_id = "delete-quote-" ~ quote.id %}
+            <li class="card flex flex-col gap-3" data-testid="quote">
+                <div class="flex flex-wrap items-center gap-2">{{ status_pill(quote) }}</div>
+                <div class="flex min-w-0 flex-col gap-1">{{ quote_body(quote) }}</div>
+                <div class="flex flex-wrap gap-2">
+                    {%- if quote.status != "approved" %}{{ decide_form(quote, approve=True) }}{% endif %}
+                    {%- if quote.status != "rejected" %}{{ decide_form(quote, approve=False) }}{% endif %}
+                    {{ button("Edit", icon="edit", attrs={"data-dialog-open": edit_id, "aria-haspopup": "dialog",
+                                                          "aria-label": "Edit quote #" ~ quote.id}) }}
+                    {{ button("Delete", variant="ghost", attrs={"data-dialog-open": delete_id, "aria-haspopup": "dialog",
+                                                                "aria-label": "Delete quote #" ~ quote.id}) }}
+                </div>
+                {% call dialog(edit_id, "Edit quote #" ~ quote.id, reset_on_close=True) %}
+                <form method="post" action="{{ request.app.url_path_for('edit_quote', quote_id=quote.id) }}" class="flex flex-col gap-4">
+                    {{ textarea_field("text", "Text", value=quote.text, id=edit_id ~ "-text", rows=4, max_length=500,
+                                      help="Fix typos here; the text as it was written is kept. Empty: show the text as it was written again.") }}
+                    <div class="dialog-actions">
+                        {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+                        {{ button("Save", variant="primary", type="submit") }}
+                    </div>
+                </form>
+                {% endcall %}
+                {{ confirm_dialog(delete_id, "Delete quote #" ~ quote.id ~ "?",
+                                  "The quote is deleted for good, and its number isn't used again. To hide it instead, reject it.",
+                                  request.app.url_path_for("delete_quote", quote_id=quote.id), "Delete", htmx=False) }}
+            </li>
+            {%- endfor %}
+        </ul>
+        {%- elif search or status %}
+        {{ empty_state("No quotes found", "No quote matches the search.", icon_name="search") }}
+        {%- else %}
+        {{ empty_state("No quotes yet", "Quotes added in chat show up here.", icon_name="chat") }}
+        {%- endif %}
+    </section>
+</div>
+{% endblock %}

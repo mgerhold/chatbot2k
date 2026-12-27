@@ -15,9 +15,11 @@ from typing import Optional
 from typing import final
 from uuid import uuid4
 
+from sqlalchemy import ColumnElement
 from sqlalchemy import delete
 from sqlalchemy import event
 from sqlalchemy import func
+from sqlalchemy import or_
 from sqlalchemy import text
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.pool.base import ConnectionPoolEntry
@@ -2247,6 +2249,48 @@ class Database:
             if quote is None:
                 return False
             s.delete(quote)
+            s.commit()
+            return True
+
+    def get_number_of_pending_quotes(self) -> int:
+        with self._session() as s:
+            return s.exec(select(func.count()).select_from(Quote).where(Quote.status == "pending")).one()
+
+    def find_quotes(self, *, status: Optional[str], search: str, limit: int) -> tuple[list[Quote], int]:
+        """The quotes with the status (all if `None`) whose text (original or corrected) or quoted person's name
+        contains `search` (case-insensitive; "#12" or "12" also finds quote 12), the newest first: at most `limit`, and
+        how many there are in total."""
+        conditions: Final[list[ColumnElement[bool]]] = [] if status is None else [col(Quote.status) == status]
+        term: Final = search.strip()
+        if term:
+            # `%` and `_` in the search are meant literally.
+            escaped = term.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+            matches: list[ColumnElement[bool]] = [
+                func.lower(col(Quote.original_text)).like(pattern, escape="\\"),
+                func.lower(col(Quote.edited_text)).like(pattern, escape="\\"),
+                func.lower(col(Quote.quoted_display_name)).like(pattern, escape="\\"),
+                func.lower(col(Quote.quoted_login)).like(pattern, escape="\\"),
+            ]
+            digits = term.removeprefix("#")
+            if digits.isascii() and digits.isdigit() and len(digits) < 10:
+                matches.append(col(Quote.id) == int(digits))
+            conditions.append(or_(*matches))
+        with self._session() as s:
+            total: Final = s.exec(select(func.count()).select_from(Quote).where(*conditions)).one()
+            quotes: Final = list(
+                s.exec(select(Quote).where(*conditions).order_by(desc(col(Quote.id))).limit(limit)).all()
+            )
+            return quotes, total
+
+    def update_quote_text(self, *, id_: int, edited_text: Optional[str]) -> bool:
+        """Sets the corrected text of a quote (`None`: the original is shown). Returns whether the quote exists."""
+        with self._session() as s:
+            quote: Final = s.get(Quote, id_)
+            if quote is None:
+                return False
+            quote.edited_text = edited_text
+            s.add(quote)
             s.commit()
             return True
 
