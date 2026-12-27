@@ -87,6 +87,7 @@ from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.changes import ChangeSignal
 from e2e.blocks_v3_page import include_blocks_editor_v3
+from e2e.overlay import Secret
 from test.fake_twitch_moderation import FakeTwitchModerationApi
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 
@@ -279,9 +280,10 @@ class E2EAppState:
             send_chat_message=send_chat_message,
         )
 
-    def overlay_url(self, *, preview: bool = False) -> str:
-        """The overlay's URL with the current key (as the Stage page shows it)."""
-        return f"/overlay?key={get_overlay_key(self.database)}" + ("&preview=1" if preview else "")
+    def overlay_url(self, *, preview: bool = False) -> Secret:
+        """The overlay's URL with the current key (as the Stage page shows it). Tests open it through `e2e.overlay`,
+        which keeps it out of failure output (#582)."""
+        return Secret(f"/overlay?key={get_overlay_key(self.database)}" + ("&preview=1" if preview else ""))
 
     def reset(self, database: Database) -> None:
         self.database = database

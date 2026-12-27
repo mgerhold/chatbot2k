@@ -14,6 +14,9 @@ from chatbot2k.stage.layers import load_stage_layers
 from chatbot2k.stage.overlay_key import get_overlay_key
 from e2e.helpers import assert_accessible
 from e2e.helpers import silent_wav
+from e2e.overlay import OverlayPage
+from e2e.overlay import Secret
+from e2e.overlay import fetch_overlay
 from e2e.server import E2EAppState
 
 # The overlay URL as the Stage page shows it until "Reveal" is pressed (#430).
@@ -27,26 +30,26 @@ def _wait_until(condition: Callable[[], bool], message: str) -> None:
         time.sleep(0.05)
 
 
-def _open_overlay(page: Page, state: E2EAppState) -> None:
+def _open_overlay(overlay: OverlayPage, state: E2EAppState) -> None:
     before: Final = set(state.overlay_event_queues)
-    page.goto(state.overlay_url())
+    overlay.goto(state)
     # Browsers only start the audio context after a user interaction. OBS doesn't have this restriction.
-    page.mouse.click(1, 1)
-    page.wait_for_function("window.overlayMixer.contextState() === 'running'")
+    overlay.page.mouse.click(1, 1)
+    overlay.wait_for_function("window.overlayMixer.contextState() === 'running'")
     _wait_until(lambda: bool(set(state.overlay_event_queues) - before), "The overlay didn't connect")
     # The renderer started (or reported why not).
-    page.wait_for_function("(() => { const s = window.overlayStage.status(); return s.renderer || s.error; })()")
+    overlay.wait_for_function("(() => { const s = window.overlayStage.status(); return s.renderer || s.error; })()")
 
 
-def _layer_names_in_overlay(page: Page) -> list[str]:
+def _layer_names_in_overlay(overlay: OverlayPage) -> list[str]:
     """The layers the overlay's renderer has, from the bottom up."""
-    return page.evaluate(
+    return overlay.evaluate(
         "window.overlayStage.layers().layers.slice().sort((a, b) => a.position - b.position).map((l) => l.name)"
     )
 
 
 def test_the_stage_page_manages_the_layers_and_the_overlay_follows(page: Page, e2e_state: E2EAppState) -> None:
-    overlay: Final = page.context.new_page()
+    overlay: Final = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     renderer: Final = overlay.evaluate("window.overlayStage.status().renderer")
     assert renderer in ("webgl", "webgpu", "canvas"), overlay.evaluate("window.overlayStage.status().error")
@@ -104,7 +107,7 @@ def test_the_stage_page_manages_the_layers_and_the_overlay_follows(page: Page, e
 def test_a_sound_on_a_layer_follows_the_layers_volume_mute_and_visibility(page: Page, e2e_state: E2EAppState) -> None:
     layer: Final = e2e_state.database.add_stage_layer("Alerts")
     assert layer.id is not None
-    overlay: Final = page.context.new_page()
+    overlay: Final = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
 
     page.goto("/admin/stage")
@@ -158,7 +161,7 @@ def test_a_layer_muted_while_nothing_plays_is_muted_for_the_next_sound(page: Pag
     layer: Final = e2e_state.database.add_stage_layer("Alerts")
     assert layer.id is not None
     e2e_state.database.set_stage_sound_route("tts", layer.id)
-    overlay: Final = page.context.new_page()
+    overlay: Final = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.goto("/admin/stage")
 
@@ -261,7 +264,7 @@ def test_the_setup_link_scrolls_to_the_overlay_card(page: Page, e2e_state: E2EAp
     link.click()
 
     expect(page.get_by_role("heading", name="Overlay in OBS")).to_be_in_viewport()
-    overlay: Final = page.context.new_page()
+    overlay: Final = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     expect(page.get_by_test_id("stage-status")).to_contain_text("1 overlay connected")
     expect(link).to_have_count(0)
@@ -276,8 +279,10 @@ def test_the_preview_renders_but_doesnt_count_as_an_overlay(page: Page, e2e_stat
         lambda: any(client.is_preview for client in e2e_state.stage.clients.values()), "The preview didn't connect"
     )
     expect(page.get_by_test_id("stage-status")).to_contain_text("No overlay connected")
+    # The frame's URL carries the key: its `repr` mustn't end up in the `assert`.
     frame: Final = next(frame for frame in page.frames if "preview=1" in frame.url)
-    assert frame.evaluate("window.overlayStage.isPreview") is True
+    is_preview: Final = frame.evaluate("window.overlayStage.isPreview")
+    assert is_preview is True
     frame.wait_for_function("window.overlayStage.status().renderer !== null")
 
 
@@ -286,26 +291,30 @@ def test_a_new_key_locks_out_the_old_url(
 ) -> None:
     # The preview's connection is cut when the key changes; until it's replaced, reconnecting with the old key fails.
     expected_console_errors.append("403")
-    old_url: Final = e2e_state.overlay_url()
+    old_key: Final = Secret(get_overlay_key(e2e_state.database))
     page.goto("/admin/stage")
 
     page.get_by_role("button", name="Generate new key").click()
     page.get_by_role("dialog").get_by_role("button", name="Generate new key").click()
 
-    new_key: Final = get_overlay_key(e2e_state.database)
+    new_url: Final = Secret(f"http://localhost/overlay?key={get_overlay_key(e2e_state.database)}")
     url_field: Final = page.get_by_test_id("overlay-url")
-    expect(url_field).to_have_attribute("data-secret-value", f"http://localhost/overlay?key={new_key}")
+    # (Compared in Python, not with `expect`, whose message would show both URLs.)
+    _wait_until(
+        lambda: url_field.get_attribute("data-secret-value") == new_url, "The Stage page doesn't show the new URL"
+    )
     # The new URL is masked, too (#430).
     expect(url_field).to_have_value(_MASKED_URL)
-    assert old_url != e2e_state.overlay_url()
-    assert page.request.get(old_url).status == 403
-    assert page.request.get(e2e_state.overlay_url()).status == 200
+    is_new_key: Final = get_overlay_key(e2e_state.database) != old_key
+    assert is_new_key, "The key didn't change"
+    assert fetch_overlay(page, e2e_state, key=old_key).status == 403
+    assert fetch_overlay(page, e2e_state).status == 200
 
 
 def test_a_template_shows_on_the_overlay_and_leaves_after_its_duration(page: Page, e2e_state: E2EAppState) -> None:
     """#347: an element made from a built-in template (with a GIF and text) renders on the overlay, enters, and leaves
     after its template's duration, timed by the server."""
-    overlay: Final = page.context.new_page()
+    overlay: Final = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.goto("/admin/stage")
 
@@ -337,7 +346,7 @@ def test_a_template_shows_on_the_overlay_and_leaves_after_its_duration(page: Pag
 
 def test_an_element_on_a_hidden_layer_is_hidden(page: Page, e2e_state: E2EAppState) -> None:
     e2e_state.database.add_stage_layer("Alerts")
-    overlay: Final = page.context.new_page()
+    overlay: Final = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.goto("/admin/stage")
     layer_id: Final = load_stage_layers(e2e_state.database).layers[0].id
@@ -361,8 +370,8 @@ def test_the_overlay_url_is_masked_until_revealed_and_copy_works_while_masked(
     page: Page, e2e_state: E2EAppState
 ) -> None:
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
-    key: Final = get_overlay_key(e2e_state.database)
-    full_url: Final = f"http://localhost/overlay?key={key}"
+    key: Final = Secret(get_overlay_key(e2e_state.database))
+    full_url: Final = Secret(f"http://localhost/overlay?key={key}")
     page.goto("/admin/stage")
     url_field: Final = page.get_by_test_id("overlay-url")
     toggle: Final = page.get_by_test_id("reveal-overlay-url")
@@ -372,19 +381,22 @@ def test_the_overlay_url_is_masked_until_revealed_and_copy_works_while_masked(
     # Masked by default: the key isn't in the page's visible text, nor in the field (its value isn't part of the text).
     expect(url_field).to_have_value(_MASKED_URL)
     expect(toggle).to_have_accessible_name("Reveal")
-    # Compared as booleans, so a failure doesn't print the key.
-    assert (key in page.locator("body").inner_text()) is False
+    # Compared into booleans first, so a failure doesn't print the key (pytest's explanation would show both sides).
+    is_key_in_text: Final = key in page.locator("body").inner_text()
+    assert not is_key_in_text, "The key is in the page's text"
     boxes_before: Final = [url_field.bounding_box(), toggle.bounding_box(), copy_button.bounding_box()]
 
     # Copy copies the full URL without revealing it.
     copy_button.click()
     expect(page.get_by_text("Copied.")).to_be_visible()
-    assert (page.evaluate("navigator.clipboard.readText()") == full_url) is True
+    is_url_copied: Final = page.evaluate("navigator.clipboard.readText()") == full_url
+    assert is_url_copied, "The clipboard doesn't have the overlay URL"
     expect(url_field).to_have_value(_MASKED_URL)
 
     # Reveal shows it, Hide masks it again; nothing moves.
     toggle.click()
-    assert (url_field.input_value() == full_url) is True
+    is_url_revealed: Final = url_field.input_value() == full_url
+    assert is_url_revealed, "The field doesn't show the overlay URL"
     expect(toggle).to_have_accessible_name("Hide")
     assert [url_field.bounding_box(), toggle.bounding_box(), copy_button.bounding_box()] == boxes_before
     toggle.click()

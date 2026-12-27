@@ -19,6 +19,7 @@ from chatbot2k.types.clip_placement import PlacementCrop
 from e2e.helpers import E2EData
 from e2e.helpers import Viewport
 from e2e.helpers import assert_accessible
+from e2e.overlay import OverlayPage
 from e2e.server import E2EAppState
 
 # The test video is one second long: slowed down, it plays long enough to look at it.
@@ -40,37 +41,37 @@ def _wait_until(condition: Callable[[], bool], message: str) -> None:
         time.sleep(0.05)
 
 
-def _open_overlay(page: Page, state: E2EAppState, *, preview: bool = False) -> None:
+def _open_overlay(overlay: OverlayPage, state: E2EAppState, *, preview: bool = False) -> None:
     before: Final = set(state.overlay_event_queues)
-    page.add_init_script(_SLOW_VIDEOS)
-    page.goto(state.overlay_url(preview=preview))
+    overlay.page.add_init_script(_SLOW_VIDEOS)
+    overlay.goto(state, preview=preview)
     if not preview:
         # Browsers only start the audio context after a user interaction. OBS doesn't have this restriction.
-        page.mouse.click(1, 1)
-        page.wait_for_function("window.overlayMixer.contextState() === 'running'")
+        overlay.page.mouse.click(1, 1)
+        overlay.wait_for_function("window.overlayMixer.contextState() === 'running'")
     _wait_until(lambda: bool(set(state.overlay_event_queues) - before), "The overlay didn't connect")
-    page.wait_for_function("(() => { const s = window.overlayStage.status(); return s.renderer || s.error; })()")
+    overlay.wait_for_function("(() => { const s = window.overlayStage.status(); return s.renderer || s.error; })()")
 
 
-def _clips(page: Page) -> list[dict[str, object]]:
-    return page.evaluate("window.overlayStage.elements().filter((e) => e.template.startsWith('clip'))")
+def _clips(overlay: OverlayPage) -> list[dict[str, object]]:
+    return overlay.evaluate("window.overlayStage.elements().filter((e) => e.template.startsWith('clip'))")
 
 
-def _wait_for_clip(page: Page, template: str = "clip") -> dict[str, object]:
-    page.wait_for_function(
+def _wait_for_clip(overlay: OverlayPage, template: str = "clip") -> dict[str, object]:
+    overlay.wait_for_function(
         "(template) => window.overlayStage.elements().some((e) => e.template === template && e.ready)",
         arg=template,
         polling=100,
         timeout=8000,
     )
-    return next(clip for clip in _clips(page) if clip["template"] == template)
+    return next(clip for clip in _clips(overlay) if clip["template"] == template)
 
 
 def test_a_routed_video_shows_in_its_layer_and_hides_with_it(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
     data.add_clip("wave", video=True)
     layer_id: Final = data.add_layer("Clips", kinds=("soundboard",))
     data.add_layer("Alerts")  # (on top)
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
 
     e2e_state.send_to_overlays(SoundboardEvent(clip_url=_CLIP_URL, volume=0.5))
@@ -101,7 +102,7 @@ def test_a_routed_video_shows_in_its_layer_and_hides_with_it(page: Page, e2e_sta
 def test_an_unrouted_video_shows_above_every_layer(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
     data.add_clip("wave", video=True)
     data.add_layer("Alerts")
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
 
     e2e_state.send_to_overlays(SoundboardEvent(clip_url=_CLIP_URL, volume=1.0))
@@ -117,7 +118,7 @@ def test_an_unrouted_video_shows_above_every_layer(page: Page, e2e_state: E2EApp
 def test_a_video_shows_in_its_placement(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
     data.add_entrance_sound("100", video=True)
     layer_id: Final = data.add_layer("Entrances", kinds=("entrance_sound",))
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
 
     # A square box: the 16:9 video fits into it, centered.
@@ -135,14 +136,14 @@ def test_a_video_shows_in_its_placement(page: Page, e2e_state: E2EAppState, data
     assert clip["bounds"] == [100, 288, 400, 225]
 
 
-def test_the_stage_preview_shows_videos_silently(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
+def test_the_stage_preview_shows_videos_silently(overlay: OverlayPage, e2e_state: E2EAppState, data: E2EData) -> None:
     data.add_clip("wave", video=True)
     data.add_layer("Clips", kinds=("soundboard",))
-    _open_overlay(page, e2e_state, preview=True)
+    _open_overlay(overlay, e2e_state, preview=True)
 
     e2e_state.send_to_overlays(SoundboardEvent(clip_url=_CLIP_URL, volume=1.0))
 
-    clip: Final = _wait_for_clip(page)
+    clip: Final = _wait_for_clip(overlay)
     assert clip["muted"] is True
 
 
@@ -151,7 +152,7 @@ def test_the_placement_editor_saves_and_previews_on_the_overlay(
 ) -> None:
     data.add_clip("wave", video=True)
     layer_id: Final = data.add_layer("Clips", kinds=("soundboard",))
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/soundboard")
@@ -237,7 +238,7 @@ def test_a_video_is_cropped_and_rotated_around_its_box_center(
     page: Page, e2e_state: E2EAppState, data: E2EData
 ) -> None:
     data.add_clip("wave", video=True)
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     video_size: Final = overlay.evaluate(
         """async (url) => {
@@ -392,7 +393,7 @@ def test_play_on_stream_from_the_soundboard_page(page: Page, e2e_state: E2EAppSt
     )
     # Even while the soundboard is switched off.
     e2e_state.is_soundboard_enabled = False
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/soundboard")
@@ -538,7 +539,7 @@ def test_the_editor_updates_while_typing_and_rotates_crops_and_sets_ranges_with_
 def test_a_box_can_reach_past_the_canvas_edges(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
     """#475: a clip can be only partly visible; the frame shows a margin, and the box's handles stay in view."""
     data.add_clip("wave", video=True)
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/soundboard")

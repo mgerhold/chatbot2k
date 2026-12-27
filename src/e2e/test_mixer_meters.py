@@ -5,7 +5,6 @@ import time
 from typing import Final
 
 import pytest
-from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
@@ -18,6 +17,7 @@ from chatbot2k.models.tts_event import TtsEvent
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.helpers import tone_wav
+from e2e.overlay import OverlayPage
 from e2e.server import E2EAppState
 
 _NO_LEVELS: Final = " ".join(
@@ -42,13 +42,13 @@ def _layers(data: E2EData) -> None:
     assert f"layer-{data.add_layer('TTS', kinds=('tts',))}" == _TTS
 
 
-def _open_overlay(page: Page, state: E2EAppState, *, click: bool = True) -> None:
+def _open_overlay(overlay: OverlayPage, state: E2EAppState, *, click: bool = True) -> None:
     connected_before: Final = set(state.overlay_event_queues)
-    page.goto(state.overlay_url())
+    overlay.goto(state)
     if click:
         # Browsers only start the audio context after a user interaction. OBS doesn't have this restriction.
-        page.mouse.click(1, 1)
-        page.wait_for_function("window.overlayMixer.meters().connected", polling=100)
+        overlay.page.mouse.click(1, 1)
+        overlay.wait_for_function("window.overlayMixer.meters().connected", polling=100)
     deadline: Final = time.monotonic() + 5
     while not set(state.overlay_event_queues) - connected_before:
         assert time.monotonic() < deadline, "The overlay didn't connect to /overlay/events"
@@ -67,7 +67,7 @@ def _wait_for_level(page: Page, channel: str, attribute: str, expected: float) -
 
 
 def test_the_meters_show_what_the_overlay_plays(page: Page, e2e_state: E2EAppState) -> None:
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/mixer")
@@ -100,7 +100,7 @@ def test_without_an_overlay_the_meters_say_so(page: Page) -> None:
 
 def test_an_overlay_that_sends_no_levels_is_reported(page: Page, e2e_state: E2EAppState) -> None:
     # Not clicked: the browser keeps the audio context suspended, so nothing is measured (as without a secure context).
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state, click=False)
     page.bring_to_front()
 
@@ -110,7 +110,7 @@ def test_an_overlay_that_sends_no_levels_is_reported(page: Page, e2e_state: E2EA
 
 
 def test_a_limiter_switched_on_keeps_a_loud_strip_below_its_ceiling(page: Page, e2e_state: E2EAppState) -> None:
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/mixer")
@@ -180,8 +180,8 @@ window.AudioWorkletNode = class extends OriginalNode {
 
 def test_a_limiter_the_overlay_doesnt_run_is_reported(page: Page, e2e_state: E2EAppState) -> None:
     e2e_state.database.store_mixer_effect_chain(_LIMITER_ON)
-    overlay = page.context.new_page()
-    overlay.add_init_script(_WITHOUT_LIMITERS)
+    overlay = OverlayPage(page.context.new_page())
+    overlay.page.add_init_script(_WITHOUT_LIMITERS)
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
 
@@ -196,7 +196,7 @@ def test_without_levels_the_limiters_arent_called_inactive(page: Page, e2e_state
     # The overlay may run the limiter without being able to send levels (e.g. a proxy that blocks WebSockets): the
     # status line says that the card can't know.
     e2e_state.database.store_mixer_effect_chain(_LIMITER_ON)
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state, click=False)
     page.bring_to_front()
 
@@ -209,37 +209,9 @@ def test_without_levels_the_limiters_arent_called_inactive(page: Page, e2e_state
     expect(limiter.get_by_test_id("limiter-inactive")).to_be_hidden()
 
 
-class _Overlay:
-    """An overlay page. Its URL carries the overlay's key, so it's kept out of failure output: pytest shows the
-    arguments of failing frames, and this `repr` doesn't show the URL."""
-
-    def __init__(self, page: Page) -> None:
-        self.page = page
-
-    def __repr__(self) -> str:
-        return "<overlay page>"
-
-    def open(self, state: E2EAppState) -> None:
-        """Opens the overlay (a Playwright error would name the URL) and waits until it sends levels."""
-        connected_before: Final = set(state.overlay_event_queues)
-        try:
-            self.page.goto(state.overlay_url())
-        except PlaywrightError:
-            raise AssertionError("The overlay page didn't load") from None
-        self.page.mouse.click(1, 1)
-        self.wait_for("window.overlayMixer.meters().connected")
-        deadline: Final = time.monotonic() + 5
-        while not set(state.overlay_event_queues) - connected_before:
-            assert time.monotonic() < deadline, "The overlay didn't connect to /overlay/events"
-            time.sleep(0.05)
-
-    def wait_for(self, expression: str, arg: object = None) -> None:
-        self.page.wait_for_function(expression, arg=arg, polling=100)
-
-
 def test_a_compressor_switched_on_reduces_a_loud_strip_and_shows_it(page: Page, e2e_state: E2EAppState) -> None:
-    overlay: Final = _Overlay(page.context.new_page())
-    overlay.open(e2e_state)
+    overlay: Final = OverlayPage(page.context.new_page())
+    _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/mixer")
     strip: Final = page.locator(f'[data-strip-channel="{_TTS}"]')
@@ -253,7 +225,9 @@ def test_a_compressor_switched_on_reduces_a_loud_strip_and_shows_it(page: Page, 
     # Threshold −24 dBFS, ratio 4, hard knee: a sine at −6 dBFS peak (18 dB over) comes out 13.5 dB lower.
     settings.get_by_role("slider", name="Threshold").fill("-24")
     settings.get_by_role("slider", name="Knee").fill("0")
-    overlay.wait_for("(key) => window.overlayMixer.activeLimiters().includes(key)", f"{_TTS}/2")
+    overlay.wait_for_function(
+        "(key) => window.overlayMixer.activeLimiters().includes(key)", arg=f"{_TTS}/2", polling=100
+    )
     assert_accessible(page)
 
     audio_id: Final = e2e_state.tts_audio_store.add(tone_wav(8.0, amplitude=0.5), keep_for_seconds=60)

@@ -16,7 +16,7 @@ from chatbot2k.stage.templates import GifNode
 from chatbot2k.stage.templates import GroupNode
 from chatbot2k.stage.templates import RectNode
 from e2e.helpers import E2EData
-from e2e.overlay_page import OverlayPage as _Overlay
+from e2e.overlay import OverlayPage as _Overlay
 from e2e.server import E2EAppState
 
 _DURATION_MS: Final = 1000

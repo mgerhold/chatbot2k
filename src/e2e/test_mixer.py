@@ -18,6 +18,7 @@ from chatbot2k.utils.volume_fader import fader_gain
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.helpers import silent_wav
+from e2e.overlay import OverlayPage
 from e2e.server import E2EAppState
 
 # Counts the test tones the overlay plays.
@@ -31,22 +32,22 @@ AudioContext.prototype.createOscillator = function () {
 """
 
 
-def _open_overlay(page: Page, state: E2EAppState, *, click: bool = True) -> None:
+def _open_overlay(overlay: OverlayPage, state: E2EAppState, *, click: bool = True) -> None:
     connected_before: Final = set(state.overlay_event_queues)
-    page.add_init_script(_RECORD_TONES)
-    page.goto(state.overlay_url())
+    overlay.page.add_init_script(_RECORD_TONES)
+    overlay.goto(state)
     if click:
         # Browsers only start the audio context after a user interaction. OBS doesn't have this restriction.
-        page.mouse.click(1, 1)
-        page.wait_for_function("window.overlayMixer.contextState() === 'running'")
+        overlay.page.mouse.click(1, 1)
+        overlay.wait_for_function("window.overlayMixer.contextState() === 'running'")
     deadline: Final = time.monotonic() + 5
     while not set(state.overlay_event_queues) - connected_before:
         assert time.monotonic() < deadline, "The overlay didn't connect to /overlay/events"
         time.sleep(0.05)
 
 
-def _wait_for_gain(page: Page, key: str, expected: float) -> None:
-    page.wait_for_function(
+def _wait_for_gain(overlay: OverlayPage, key: str, expected: float) -> None:
+    overlay.wait_for_function(
         "([key, expected]) => Math.abs(window.overlayMixer.gain(key) - expected) < 0.01",
         arg=[key, expected],
         # (The overlay may be a background tab, where animation frames are paused.)
@@ -175,9 +176,9 @@ def test_test_button_without_an_overlay_says_so(page: Page) -> None:
     expect(page.get_by_role("status").filter(has_text="No overlay connected")).to_be_visible()
 
 
-def _wait_for_media_volumes(page: Page, expected: list[tuple[str, float]]) -> None:
+def _wait_for_media_volumes(overlay: OverlayPage, expected: list[tuple[str, float]]) -> None:
     """Waits until the media playing on the overlay have these kinds and volumes (in the order they started)."""
-    page.wait_for_function(
+    overlay.wait_for_function(
         """(expected) => {
           const actual = window.overlayMixer.mediaVolumes();
           return actual.length === expected.length && actual.every(
@@ -194,10 +195,10 @@ def _play_long_tts(state: E2EAppState, volume: float) -> None:
     state.send_to_overlays(TtsEvent(tts_audio_url=f"/overlay/tts/{audio_id}.wav", volume=volume))
 
 
-def _wait_for_routed_media(page: Page, expected: list[tuple[str, float, str | None]]) -> None:
+def _wait_for_routed_media(overlay: OverlayPage, expected: list[tuple[str, float, str | None]]) -> None:
     """Waits until the media playing through the overlay's Web Audio graph have these kinds, clip gains and strips
     (`None`: no layer, straight into the master)."""
-    page.wait_for_function(
+    overlay.wait_for_function(
         """(expected) => {
           const actual = window.overlayMixer.routedMedia();
           return actual.length === expected.length && actual.every(
@@ -213,7 +214,7 @@ def _wait_for_routed_media(page: Page, expected: list[tuple[str, float, str | No
 def test_the_overlay_follows_the_mixer_live(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
     voices: Final = f"layer-{data.add_layer('Voices', kinds=('tts',), volume=0.5)}"
     clips: Final = f"layer-{data.add_layer('Clips', kinds=('soundboard',))}"
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     # The overlay starts with the saved settings.
     _wait_for_gain(overlay, voices, 0.5)
@@ -258,7 +259,7 @@ def test_the_overlay_follows_the_routing_and_the_groups(page: Page, e2e_state: E
     data.add_clip("hello", seconds=10.0)
     layer_id: Final = data.add_layer("Voices")
     voices: Final = f"layer-{layer_id}"
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     overlay.wait_for_function("(key) => window.overlayMixer.output(key) === 'master'", arg=voices, polling=100)
 
@@ -302,7 +303,7 @@ def test_the_overlay_follows_the_routing_and_the_groups(page: Page, e2e_state: E
 
 def test_a_layer_test_button_plays_the_tts_routed_to_it(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
     voices: Final = f"layer-{data.add_layer('Voices', kinds=('tts',))}"
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
 
     page.goto("/admin/mixer")
@@ -315,7 +316,7 @@ def test_a_layer_test_button_plays_the_tts_routed_to_it(page: Page, e2e_state: E
 
 def test_a_layer_without_sounds_plays_the_test_tone(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
     data.add_layer("Empty")
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
 
     page.goto("/admin/mixer")
@@ -329,7 +330,7 @@ def test_the_test_button_is_busy_while_the_tts_sentence_is_synthesized(
     page: Page, e2e_state: E2EAppState, data: E2EData
 ) -> None:
     voices: Final = f"layer-{data.add_layer('Voices', kinds=('tts',))}"
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.goto("/admin/mixer")
     button = page.get_by_role("button", name="Test Voices")
@@ -354,33 +355,33 @@ def test_the_test_button_is_busy_while_the_tts_sentence_is_synthesized(
     _wait_for_routed_media(overlay, [("tts", 1.0, voices)])
 
 
-def test_entrance_sounds_play_on_their_own_layer(page: Page, e2e_state: E2EAppState, data: E2EData) -> None:
+def test_entrance_sounds_play_on_their_own_layer(overlay: OverlayPage, e2e_state: E2EAppState, data: E2EData) -> None:
     data.add_clip("hello", seconds=10.0)
     entrances: Final = f"layer-{data.add_layer('Entrances', kinds=('entrance_sound',), volume=0.3)}"
     data.add_layer("Clips", kinds=("soundboard",), volume=0.6)
-    _open_overlay(page, e2e_state)
+    _open_overlay(overlay, e2e_state)
 
     e2e_state.send_to_overlays(
         SoundboardEvent(clip_url="/static/soundboard/hello.wav", volume=0.5, sound_kind=SoundKind.ENTRANCE_SOUND)
     )
 
     # Through the entrance sounds' layer (0.3), not the soundboard's (0.6).
-    _wait_for_routed_media(page, [("entrance_sound", 0.5, entrances)])
-    _wait_for_gain(page, entrances, 0.3)
+    _wait_for_routed_media(overlay, [("entrance_sound", 0.5, entrances)])
+    _wait_for_gain(overlay, entrances, 0.3)
 
 
 def test_without_a_running_audio_context_the_media_still_follow_the_mixer(
-    page: Page, e2e_state: E2EAppState, data: E2EData
+    page: Page, overlay: OverlayPage, e2e_state: E2EAppState, data: E2EData
 ) -> None:
     """In a browser that wasn't clicked, the audio context stays suspended; that mustn't matter for media."""
     e2e_state.database.store_mixer_channel_setting(channel="master", volume=0.5, is_muted=False)
     voices: Final = f"layer-{data.add_layer('Voices', kinds=('tts',), volume=0.5)}"
-    _open_overlay(page, e2e_state, click=False)
-    if page.evaluate("window.overlayMixer.contextState()") == "running":
+    _open_overlay(overlay, e2e_state, click=False)
+    if overlay.evaluate("window.overlayMixer.contextState()") == "running":
         pytest.skip("This browser starts the audio context without a click.")
     _play_long_tts(e2e_state, volume=0.8)
 
-    _wait_for_media_volumes(page, [("tts", 0.2)])
+    _wait_for_media_volumes(overlay, [("tts", 0.2)])
     # Changes apply to it as well.
     page.request.post(f"/admin/mixer/{voices}", data={"volume": 1.0})
-    _wait_for_media_volumes(page, [("tts", 0.4)])
+    _wait_for_media_volumes(overlay, [("tts", 0.4)])

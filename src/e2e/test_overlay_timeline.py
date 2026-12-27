@@ -19,7 +19,7 @@ from chatbot2k.stage.templates import NodeMotion
 from chatbot2k.stage.templates import RectNode
 from chatbot2k.stage.templates import SoundCue
 from chatbot2k.stage.templates import TweenClip
-from e2e.overlay_page import OverlayPage
+from e2e.overlay import OverlayPage
 from e2e.server import E2EAppState
 
 # A group that fades in and moves right; inside it, a square that goes down and back up again (yoyo).
