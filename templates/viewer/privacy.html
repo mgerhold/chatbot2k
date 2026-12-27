@@ -242,7 +242,7 @@
     <section class="card flex flex-col gap-3" aria-labelledby="pending-clips-heading" data-testid="privacy-pending-clips">
         <h2 class="text-h2" id="pending-clips-heading">Clip suggestions</h2>
         {%- if data.pending_clips %}
-        <p class="text-fg-secondary">Clips you uploaded that haven't been reviewed yet, with your Twitch name.</p>
+        <p class="text-fg-secondary">Clips you uploaded that haven't been reviewed yet, with your Twitch name and your note.</p>
         {% call list(label="Clip suggestions") %}
             {%- for clip in data.pending_clips %}
             {% call list_row() %}
@@ -252,6 +252,9 @@
                     <span class="text-small text-fg-secondary">
                         {%- if clip.id in dates.pending_clips %}Uploaded {{ dates.pending_clips[clip.id] }} · {% endif %}Waiting for review
                     </span>
+                    {%- if clip.note %}
+                    <p class="whitespace-pre-line break-words text-small text-fg-secondary" data-testid="privacy-pending-clip-note">Note: {{ clip.note }}</p>
+                    {%- endif %}
                 </div>
                 {{ delete_entry("delete-clip-" ~ clip.id, "Delete " ~ clip.command ~ "?",
                                 "The suggestion and its file are deleted. This can't be undone.",

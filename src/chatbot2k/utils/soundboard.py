@@ -17,6 +17,15 @@ from chatbot2k.database.tables import PendingSoundboardClip
 from chatbot2k.types.template_contexts import PendingClip
 from chatbot2k.types.template_contexts import SortOrder
 
+# The longest note an uploader can add to a clip suggestion (#125), like the rejection reason.
+MAX_CLIP_NOTE_LENGTH: Final = 500
+
+
+def normalize_clip_note(note: str) -> Optional[str]:
+    """The note as stored: without surrounding whitespace and with Windows line breaks unified (`None` if empty)."""
+    stripped: Final = note.replace("\r\n", "\n").strip()
+    return stripped or None
+
 
 def get_soundboard_clip_uploaded_at(filename: str) -> Optional[datetime]:
     """Returns the clip file's last-modified time as a proxy for its upload date."""
@@ -84,6 +93,7 @@ def to_pending_clip(clip: PendingSoundboardClip) -> PendingClip:
         command=clip.name,
         clip_url=f"/{RELATIVE_SOUNDBOARD_FILES_DIRECTORY.as_posix()}/{clip.filename}",
         may_persist_uploader_info=clip.may_persist_uploader_info,
+        note=clip.note,
         uploader_twitch_login=clip.uploader_twitch_login,
         uploader_twitch_display_name=clip.uploader_twitch_display_name,
         media=clip_media.media,

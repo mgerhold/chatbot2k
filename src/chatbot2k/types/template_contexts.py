@@ -1112,6 +1112,8 @@ class PendingClip(BaseModel):
     command: str
     clip_url: str
     may_persist_uploader_info: bool
+    # The uploader's note for the reviewer (#125).
+    note: Optional[str] = None
     uploader_twitch_login: str
     uploader_twitch_display_name: str
     # "audio" or "video", e.g. "MP3", and whether browsers can play the file (see `get_clip_media()`).

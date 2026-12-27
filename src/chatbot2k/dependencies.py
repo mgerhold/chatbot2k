@@ -36,6 +36,7 @@ from chatbot2k.utils.auth import is_user_broadcaster
 from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPT_ATTRIBUTE
 from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPTED_FORMATS
 from chatbot2k.utils.mime_types import MAX_CLIP_UPLOAD_SIZE_MEGABYTES
+from chatbot2k.utils.soundboard import MAX_CLIP_NOTE_LENGTH
 from chatbot2k.utils.twitch import get_twitch_user_by_login
 from chatbot2k.utils.twitch import get_twitch_user_info_by_ids
 from chatbot2k.utils.volume_fader import volume_fader
@@ -60,6 +61,7 @@ def get_templates() -> Jinja2Templates:
     templates.env.globals["clip_upload_accept_attribute"] = CLIP_UPLOAD_ACCEPT_ATTRIBUTE  # type: ignore[reportArgumentType]
     templates.env.globals["clip_upload_accepted_formats"] = CLIP_UPLOAD_ACCEPTED_FORMATS  # type: ignore[reportArgumentType]
     templates.env.globals["max_clip_upload_size_megabytes"] = MAX_CLIP_UPLOAD_SIZE_MEGABYTES  # type: ignore[reportArgumentType]
+    templates.env.globals["max_clip_note_length"] = MAX_CLIP_NOTE_LENGTH  # type: ignore[reportArgumentType]
     # Used by base.html to load the stylesheet and the script bundle.
     templates.env.globals["asset_url"] = asset_url  # type: ignore[reportArgumentType]
     # Used by the volume controls (`volume_control` in components/media.html).

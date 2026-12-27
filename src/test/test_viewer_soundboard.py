@@ -28,6 +28,7 @@ from chatbot2k.types.commands import Command
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.soundboard import MAX_CLIP_NOTE_LENGTH
 from test.html_helpers import find_all_by_test_id
 from test.html_helpers import find_by_test_id
 
@@ -111,8 +112,11 @@ def _upload(
     agree_terms: bool = True,
     contents: Optional[bytes] = b"fake audio",
     htmx: bool = True,
+    note: Optional[str] = None,
 ) -> httpx2.Response:
     data = {"command_name": name}
+    if note is not None:
+        data["note"] = note
     if agree_terms:
         data["agree_terms"] = "on"
     return client.post(
@@ -203,6 +207,71 @@ def test_upload_keeps_the_entered_values_after_an_error(client: TestClient) -> N
 
     assert 'value="kept"' in html
     assert 'name="agree_terms" value="on" required checked' in html
+
+
+def test_upload_stores_the_note_trimmed(client: TestClient, database: Database) -> None:
+    response = _upload(client, note="  It's from the <b>last</b> stream.\r\nRe-upload, louder now.  ")
+
+    assert response.status_code == 200
+    [clip] = database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id="7")
+    assert clip.note == "It's from the <b>last</b> stream.\nRe-upload, louder now."
+    # The viewer's card shows it, escaped.
+    assert "&lt;b&gt;last&lt;/b&gt;" in response.text
+    assert "<b>last</b>" not in response.text
+
+
+def test_upload_without_a_note_stores_none(client: TestClient, database: Database) -> None:
+    _upload(client, note="   ")
+
+    [clip] = database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id="7")
+    assert clip.note is None
+
+
+def test_upload_rejects_a_note_that_is_too_long(client: TestClient, database: Database) -> None:
+    response = _upload(client, note="x" * (MAX_CLIP_NOTE_LENGTH + 1))
+
+    assert response.status_code == 422
+    assert f"Keep the note to {MAX_CLIP_NOTE_LENGTH} characters." in response.text
+    # The note is kept in the form.
+    assert "x" * (MAX_CLIP_NOTE_LENGTH + 1) in response.text
+    assert _names(database) == []
+
+
+def test_upload_accepts_a_note_at_the_limit(client: TestClient, database: Database) -> None:
+    assert _upload(client, note="x" * MAX_CLIP_NOTE_LENGTH).status_code == 200
+    assert _names(database) == ["boom"]
+
+
+def test_update_changes_and_removes_the_note(client: TestClient, database: Database) -> None:
+    clip_id = _add_clip(database, "boom")
+
+    response = client.post(
+        f"/viewer/soundboard/update/{clip_id}", data={"command_name": "boom", "note": "New note"}, headers=_HTMX
+    )
+    assert response.status_code == 200
+    assert "Note saved." in response.headers["HX-Trigger"]
+    [clip] = database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id="7")
+    assert clip.note == "New note"
+
+    response = client.post(f"/viewer/soundboard/update/{clip_id}", data={"command_name": "boom"}, headers=_HTMX)
+    assert "Note removed." in response.headers["HX-Trigger"]
+    [clip] = database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id="7")
+    assert clip.note is None
+
+
+def test_update_rejects_a_note_that_is_too_long(client: TestClient, database: Database) -> None:
+    clip_id = _add_clip(database, "boom")
+
+    response = client.post(
+        f"/viewer/soundboard/update/{clip_id}",
+        data={"command_name": "renamed", "note": "x" * (MAX_CLIP_NOTE_LENGTH + 1)},
+        headers=_HTMX,
+    )
+
+    assert response.status_code == 422
+    assert f"Keep the note to {MAX_CLIP_NOTE_LENGTH} characters." in response.text
+    # Nothing is saved, not even the valid name.
+    assert _names(database) == ["boom"]
 
 
 def test_upload_rejects_a_name_that_is_already_pending(client: TestClient, database: Database) -> None:
