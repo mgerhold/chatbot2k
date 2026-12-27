@@ -462,16 +462,17 @@
       // ---- Effects (#386, #398) and level meters (#385) ----
       // Every strip has an effect chain (`effects` of its state, in signal order). Each effect is built from its type
       // (`EFFECT_BUILDERS`) as `{ key, input, output, processes(), configure(settings), dispose() }`: it gets its settings
-      // at once and again on every change (live, without rebuilding it). Most are native Web Audio nodes; the limiter
-      // is an AudioWorklet (static/overlay/mixer-worklet.js), and so is the level meter after each fader. A bypassed
-      // effect isn't wired into the strip (it costs nothing); a bypassed limiter stays wired and passes the sound
-      // unchanged (and without its lookahead delay). Effects are keyed "<strip>/<id>".
+      // at once and again on every change (live, without rebuilding it). Most are native Web Audio nodes; the limiter,
+      // the compressor and the bitcrusher are AudioWorklets (static/overlay/mixer-worklet.js), and so is the level
+      // meter after each fader. A bypassed effect isn't wired into the strip (it costs nothing); a bypassed limiter or
+      // compressor stays wired and passes the sound unchanged (and without the limiter's lookahead delay). Effects are
+      // keyed "<strip>/<id>".
       // The meters measure post-fader, so a muted channel shows nothing. About 20 times a second the overlay sends the
-      // levels (dBFS) of all of them, and the meters of the limiters that aren't bypassed, over a WebSocket to
+      // levels (dBFS) of all of them, and the meters of the limiters and compressors that aren't bypassed, over a WebSocket to
       // `/overlay/meters`; the mixer shows them. The master meter's reports set the pace (timers are slowed down in
       // background tabs; the audio isn't).
       // AudioWorklet needs a secure context (https or localhost): elsewhere (e.g. an OBS "Local file" page) there are
-      // no limiters and no meters, and the console says why; the other effects still work.
+      // no limiters, compressors, bitcrushers and meters, and the console says why; the other effects still work.
       const METER_WORKLET_URL = {{ asset_url("overlay/mixer-worklet.js") | tojson }};
       // The impulse responses of the reverb (made by tools/generate_reverb_impulses.py).
       const REVERB_URLS = {
@@ -485,7 +486,7 @@
       let metersOffReason = null;
       const meterReadings = new Map(); // strip key -> { peak, rms, at, peakSinceSend }
       // effect key -> { input, output, gainReduction, gainReductionMax, at } (linear; peaks and the most gain
-      // reduction since the last frame); no entry while the limiter is bypassed.
+      // reduction since the last frame) of the limiters and compressors; no entry while one is bypassed.
       const limiterReadings = new Map();
       let meterSocket = null;
 
@@ -526,7 +527,7 @@
       }
 
       // Builds the strip's effects that are new, configures those that stay, and drops those that are gone (by ID; an
-      // effect whose type changed is built again). Without the worklet, there is no limiter.
+      // effect whose type changed is built again). Without the worklet, the worklet effects are left out.
       function syncEffects(strip) {
         const wanted = stripState(strip.name).effects || [];
         const existing = new Map(strip.effects.map((effect) => [effect.id, effect]));
@@ -663,39 +664,95 @@
         megaphone: { low: 600, high: 3200, peakHz: 1500, peakDb: 8, peakQ: 2.0, drive: 10, noise: 0.6, level: 1.0 },
       };
 
-      const EFFECT_BUILDERS = {
-        limiter(key, settings) {
-          if (!metersReady) return null;
-          const node = new AudioWorkletNode(audioContext, "limiter", {
-            processorOptions: { settings: limiterSettings(settings) },
+      // A limiter or compressor: an AudioWorklet that bypasses itself (so it stays wired) and reports its meters while
+      // it's on (in `limiterReadings`). `toWorklet`: its settings as the worklet takes them.
+      function dynamicsEffect(key, processor, settings, toWorklet) {
+        if (!metersReady) return null;
+        const node = new AudioWorkletNode(audioContext, processor, {
+          processorOptions: { settings: toWorklet(settings) },
+        });
+        node.port.onmessage = (event) => {
+          const report = event.data;
+          if (!report) {
+            limiterReadings.delete(key);
+            return;
+          }
+          const previous = limiterReadings.get(key);
+          limiterReadings.set(key, {
+            input: { peak: Math.max(report.input.peak, previous ? previous.input.peak : 0), rms: report.input.rms },
+            output: { peak: Math.max(report.output.peak, previous ? previous.output.peak : 0), rms: report.output.rms },
+            gainReduction: report.gainReduction,
+            gainReductionMax: Math.min(report.gainReductionMax, previous ? previous.gainReductionMax : 1),
+            at: performance.now(),
           });
-          node.port.onmessage = (event) => {
-            const report = event.data;
-            if (!report) {
-              limiterReadings.delete(key);
-              return;
-            }
-            const previous = limiterReadings.get(key);
-            limiterReadings.set(key, {
-              input: { peak: Math.max(report.input.peak, previous ? previous.input.peak : 0), rms: report.input.rms },
-              output: { peak: Math.max(report.output.peak, previous ? previous.output.peak : 0), rms: report.output.rms },
-              gainReduction: report.gainReduction,
-              gainReductionMax: Math.min(report.gainReductionMax, previous ? previous.gainReductionMax : 1),
-              at: performance.now(),
-            });
-          };
+        };
+        return {
+          key,
+          input: node,
+          output: node,
+          processes: () => true,
+          configure: (next) => node.port.postMessage(toWorklet(next)),
+          dispose() {
+            node.port.onmessage = null;
+            node.port.postMessage({ dispose: true });
+            try { node.disconnect(); } catch {}
+            limiterReadings.delete(key);
+          },
+        };
+      }
+
+      const EFFECT_BUILDERS = {
+        limiter: (key, settings) => dynamicsEffect(key, "limiter", settings, limiterSettings),
+
+        compressor: (key, settings) => dynamicsEffect(key, "compressor", settings, compressorSettings),
+
+        // An AudioWorklet that is wired only while it isn't bypassed (it passes the sound unchanged meanwhile).
+        bitcrusher(key, settings) {
+          if (!metersReady) return null;
+          const node = new AudioWorkletNode(audioContext, "bitcrusher", {
+            processorOptions: { settings: bitcrusherSettings(settings) },
+          });
+          let bypassed = true;
           return {
             key,
             input: node,
             output: node,
-            processes: () => true,
-            configure: (next) => node.port.postMessage(limiterSettings(next)),
+            processes: () => !bypassed,
+            configure(next) {
+              bypassed = next.is_bypassed !== false;
+              node.port.postMessage(bitcrusherSettings(next));
+            },
             dispose() {
-              node.port.onmessage = null;
+              node.port.postMessage({ dispose: true });
               try { node.disconnect(); } catch {}
-              limiterReadings.delete(key);
             },
           };
+        },
+
+        // Ring modulation: the sound times a sine (a gain at 0 whose gain the oscillator drives), mixed with the dry
+        // sound.
+        robot(key) {
+          const dry = audioContext.createGain();
+          const modulator = audioContext.createGain();
+          modulator.gain.value = 0;
+          const carrier = audioContext.createOscillator();
+          const wet = audioContext.createGain();
+          return nativeEffect(key, {
+            nodes: [dry, modulator, carrier, wet],
+            sources: [carrier],
+            connect(input, output) {
+              chainNodes([input, modulator, wet, output]);
+              carrier.connect(modulator.gain);
+              input.connect(dry);
+              dry.connect(output);
+            },
+            configure(s) {
+              setParam(carrier.frequency, s.frequency_hz);
+              const mix = s.mix_percent / 100;
+              setParam(wet.gain, mix);
+              setParam(dry.gain, 1 - mix);
+            },
+          });
         },
 
         // High-pass, low shelf, three peaking bands, high shelf, low-pass; the passes only while they're on.
@@ -919,6 +976,27 @@
         };
       }
 
+      function compressorSettings(settings) {
+        return {
+          enabled: settings.is_bypassed === false,
+          thresholdDb: settings.threshold_db,
+          ratio: settings.ratio,
+          kneeDb: settings.knee_db,
+          attackMs: settings.attack_ms,
+          releaseMs: settings.release_ms,
+          makeupGainDb: settings.makeup_gain_db,
+        };
+      }
+
+      function bitcrusherSettings(settings) {
+        return {
+          enabled: settings.is_bypassed === false,
+          bits: settings.bits,
+          sampleRateHz: settings.sample_rate_hz,
+          mix: settings.mix_percent / 100,
+        };
+      }
+
       // A gain reduction in dB (0 or less), rounded to 0.1 dB.
       function reductionDecibels(gain) {
         return Math.max(-200, Math.min(0, Math.round(200 * Math.log10(Math.max(gain, 1e-10))) / 10));
@@ -1025,7 +1103,7 @@
           offReason: metersOffReason,
           connected: !!meterSocket && meterSocket.readyState === WebSocket.OPEN,
         }),
-        // The limiters that aren't bypassed and run (effect keys, "<strip>/<id>").
+        // The limiters and compressors that aren't bypassed and run (effect keys, "<strip>/<id>").
         activeLimiters: () => [...limiterReadings.keys()],
         // A strip's effects in the graph, in order, as `{ id, type, processes }` (null: no such strip).
         effects: (key) => {

@@ -59,11 +59,11 @@
 </div>
 {%- endmacro %}
 
-{#- The settings of an effect by its type (#386, #398), in the popover of its slot. `label`: the strip's name. -#}
-{% macro effect_settings(effect, label, is_master, id) -%}
-{%- if effect.type == "limiter" -%}
+{#- The meters of a limiter or compressor (input, gain reduction, output; frontend/components/mixer-meters.js), and the
+    note when the overlay doesn't run it. `name`: the effect's name. -#}
+{% macro dynamics_meters(name) -%}
 <p class="text-small text-warning" data-limiter-inactive data-testid="limiter-inactive" role="status" hidden>
-    Limiter inactive: the overlay doesn't run it. Reload the overlay page (e.g. in OBS).</p>
+    {{ name }} inactive: the overlay doesn't run it. Reload the overlay page (e.g. in OBS).</p>
 <div class="limiter-meters effect-meters" aria-hidden="true">
     <span>In</span>
     {{ level_meter({"data-limiter-meter": "input", "data-testid": "limiter-input"}) }}
@@ -75,6 +75,12 @@
     <span>Out</span>
     {{ level_meter({"data-limiter-meter": "output", "data-testid": "limiter-output"}) }}
 </div>
+{%- endmacro %}
+
+{#- The settings of an effect by its type (#386, #398), in the popover of its slot. `label`: the strip's name. -#}
+{% macro effect_settings(effect, label, is_master, id) -%}
+{%- if effect.type == "limiter" -%}
+{{ dynamics_meters("Limiter") }}
 {{ setting_slider("ceiling_db", "Ceiling", effect.ceiling_db, -30, 0, 0.5, "dBFS", id ~ "-ceiling") }}
 {{ setting_slider("output_gain_db", "Output gain", effect.output_gain_db, 0, 12, 0.5, "dB", id ~ "-output-gain") }}
 {{ setting_slider("release_ms", "Release", effect.release_ms, 10, 1000, 10, "ms", id ~ "-release", digits=0) }}
@@ -137,6 +143,27 @@
 {{ setting_select("space", "Space", effect.space, [("room", "Room"), ("hall", "Hall"), ("cave", "Cave")], id ~ "-space") }}
 {{ setting_slider("mix_percent", "Mix", effect.mix_percent, 0, 100, 1, "%", id ~ "-mix", digits=0) }}
 {{ setting_slider("pre_delay_ms", "Pre-delay", effect.pre_delay_ms, 0, 200, 1, "ms", id ~ "-pre-delay", digits=0) }}
+{%- elif effect.type == "compressor" -%}
+{{ dynamics_meters("Compressor") }}
+{{ setting_slider("threshold_db", "Threshold", effect.threshold_db, -60, 0, 0.5, "dBFS", id ~ "-threshold") }}
+{{ setting_slider("ratio", "Ratio", effect.ratio, 1, 20, 0.1, ": 1", id ~ "-ratio", scale="log") }}
+{{ setting_slider("knee_db", "Knee", effect.knee_db, 0, 24, 0.5, "dB", id ~ "-knee") }}
+{{ setting_slider("attack_ms", "Attack", effect.attack_ms, 0.1, 200, 0.1, "ms", id ~ "-attack", scale="log") }}
+{{ setting_slider("release_ms", "Release", effect.release_ms, 10, 2000, 1, "ms", id ~ "-release", digits=0, scale="log") }}
+{{ setting_slider("makeup_gain_db", "Makeup gain", effect.makeup_gain_db, 0, 24, 0.5, "dB", id ~ "-makeup") }}
+<p class="text-small text-fg-secondary">Above the threshold, the level rises only 1/ratio as fast, so loud and quiet
+    parts come closer together; the makeup gain makes it louder afterwards. The knee makes the bend gradual.</p>
+{%- elif effect.type == "bitcrusher" -%}
+{{ setting_slider("bits", "Bit depth", effect.bits, 1, 16, 1, "bits", id ~ "-bits", digits=0) }}
+{{ setting_slider("sample_rate_hz", "Sample rate", effect.sample_rate_hz, 500, 48000, 1, "Hz", id ~ "-rate", digits=0, scale="log") }}
+{{ setting_slider("mix_percent", "Mix", effect.mix_percent, 0, 100, 1, "%", id ~ "-mix", digits=0) }}
+<p class="text-small text-fg-secondary">Fewer bits make it grainy, a lower sample rate makes it buzzy and dull. Combine
+    it with the distortion for more grit.</p>
+{%- elif effect.type == "robot" -%}
+{{ setting_slider("frequency_hz", "Frequency", effect.frequency_hz, 10, 2000, 1, "Hz", id ~ "-frequency", digits=0, scale="log") }}
+{{ setting_slider("mix_percent", "Mix", effect.mix_percent, 0, 100, 1, "%", id ~ "-mix", digits=0) }}
+<p class="text-small text-fg-secondary">Ring modulation: low frequencies sound like a robot, higher ones metallic and
+    bell-like.</p>
 {%- endif %}
 {%- endmacro %}
 
@@ -148,7 +175,8 @@
 {%- set key = ch ~ "/" ~ effect.id -%}
 {%- set id = "strip-" ~ ch ~ "-effect-" ~ effect.id -%}
 {%- set name = effect_labels[effect.type] -%}
-{%- set is_limiter = effect.type == "limiter" -%}
+{#- (A limiter or compressor: its gain reduction shows in the slot, too.) -#}
+{%- set is_limiter = effect.type in ("limiter", "compressor") -%}
 <li class="effect-slot" data-effect data-effect-key="{{ key }}" data-effect-id="{{ effect.id }}"
     data-effect-type="{{ effect.type }}" data-testid="effect"
     data-url="{{ request.app.url_path_for('set_mixer_effect', channel=ch, effect_id=effect.id) }}"

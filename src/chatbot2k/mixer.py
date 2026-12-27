@@ -227,6 +227,9 @@ class EffectType(StrEnum):
     TELEPHONE = "telephone"
     DISTORTION = "distortion"
     REVERB = "reverb"
+    COMPRESSOR = "compressor"
+    BITCRUSHER = "bitcrusher"
+    ROBOT = "robot"
     LIMITER = "limiter"
 
 
@@ -372,30 +375,82 @@ class ReverbSettings(_Effect):
     pre_delay_ms: float = Field(default=0.0, ge=0.0, le=200.0)
 
 
+@final
+class CompressorSettings(_Effect):
+    """A compressor (#398): above the threshold, the level rises only 1/ratio as fast (over a soft knee); attack and
+    release set how fast it reacts. The makeup gain makes it louder afterwards. Stereo-linked, without a delay."""
+
+    type: Literal[EffectType.COMPRESSOR] = EffectType.COMPRESSOR
+    threshold_db: float = Field(default=-18.0, ge=-60.0, le=0.0)
+    ratio: float = Field(default=4.0, ge=1.0, le=20.0)
+    # How wide the bend around the threshold is (0: a hard knee).
+    knee_db: float = Field(default=6.0, ge=0.0, le=24.0)
+    attack_ms: float = Field(default=10.0, ge=0.1, le=200.0)
+    release_ms: float = Field(default=150.0, ge=10.0, le=2_000.0)
+    makeup_gain_db: float = Field(default=0.0, ge=0.0, le=24.0)
+
+
+@final
+class BitcrusherSettings(_Effect):
+    """A bitcrusher (#398): the sound with fewer bits and a lower sample rate (grainy, lo-fi), mixed with the dry
+    sound."""
+
+    type: Literal[EffectType.BITCRUSHER] = EffectType.BITCRUSHER
+    bits: int = Field(default=8, ge=1, le=16)
+    sample_rate_hz: float = Field(default=8_000.0, ge=500.0, le=48_000.0)
+    # How much of the crushed sound is heard (the rest is the dry sound).
+    mix_percent: Percent = 100.0
+
+
+@final
+class RobotSettings(_Effect):
+    """Robot voice (#398): a ring modulator, the sound times a sine of `frequency_hz`, mixed with the dry sound."""
+
+    type: Literal[EffectType.ROBOT] = EffectType.ROBOT
+    frequency_hz: float = Field(default=50.0, ge=10.0, le=2_000.0)
+    # How much of the modulated sound is heard (the rest is the dry sound).
+    mix_percent: Percent = 100.0
+
+
 # The settings of any effect, told apart by `type`.
 type EffectSettings = Annotated[
-    LimiterSettings | EqSettings | EchoSettings | PanSettings | TelephoneSettings | DistortionSettings | ReverbSettings,
+    LimiterSettings
+    | EqSettings
+    | EchoSettings
+    | PanSettings
+    | TelephoneSettings
+    | DistortionSettings
+    | ReverbSettings
+    | CompressorSettings
+    | BitcrusherSettings
+    | RobotSettings,
     Field(discriminator="type"),
 ]
 
 # The names in the "Add effect" menu and on the effect slots, in the menu's order.
 EFFECT_LABELS: Final[dict[EffectType, str]] = {
     EffectType.EQ: "EQ",
+    EffectType.COMPRESSOR: "Compressor",
     EffectType.ECHO: "Echo",
+    EffectType.REVERB: "Reverb",
     EffectType.PAN: "Pan",
     EffectType.TELEPHONE: "Telephone",
+    EffectType.ROBOT: "Robot voice",
     EffectType.DISTORTION: "Distortion",
-    EffectType.REVERB: "Reverb",
+    EffectType.BITCRUSHER: "Bitcrusher",
     EffectType.LIMITER: "Limiter",
 }
 
 EFFECT_DESCRIPTIONS: Final[dict[EffectType, str]] = {
     EffectType.EQ: "Filters, shelves and three bands",
+    EffectType.COMPRESSOR: "Evens out loud and quiet parts",
     EffectType.ECHO: "Repeats the sound",
+    EffectType.REVERB: "Room, hall or cave",
     EffectType.PAN: "Left or right, or moving",
     EffectType.TELEPHONE: "Telephone, radio or megaphone",
+    EffectType.ROBOT: "Ring modulator",
     EffectType.DISTORTION: "Drive and tone",
-    EffectType.REVERB: "Room, hall or cave",
+    EffectType.BITCRUSHER: "Fewer bits, lower sample rate",
     EffectType.LIMITER: "A ceiling for the level",
 }
 

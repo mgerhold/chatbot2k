@@ -1,8 +1,8 @@
 // Level meters of the audio mixer (#385; admin overview and mixer page). The overlay measures the levels; the server relays them as
 // server-sent events (`MeterSnapshot`, see src/chatbot2k/meters.py) to the card's `data-url`.
 //
-// Also the meters of the limiters (#386): input, gain reduction and output, and a note when a limiter that is on
-// doesn't run on the overlay.
+// Also the meters of the limiters (#386) and compressors (#398): input, gain reduction and output, and a note when one
+// that is on doesn't run on the overlay.
 //
 // Connected only while the card is visible. The bar is the RMS level, the line the peak: it holds for 1.5 s, then
 // falls at 20 dB/s (with reduced motion: it jumps to the current peak instead). Scale: −60 to 0 dBFS, like the faders.

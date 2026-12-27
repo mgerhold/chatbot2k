@@ -32,6 +32,8 @@ from chatbot2k.mixer import MAX_EFFECTS
 from chatbot2k.mixer import MAX_GROUPS
 from chatbot2k.mixer import MAX_VOLUME
 from chatbot2k.mixer import STRIP_ICONS
+from chatbot2k.mixer import BitcrusherSettings
+from chatbot2k.mixer import CompressorSettings
 from chatbot2k.mixer import EchoSettings
 from chatbot2k.mixer import EffectType
 from chatbot2k.mixer import EqSettings
@@ -43,6 +45,7 @@ from chatbot2k.mixer import MixerEvent
 from chatbot2k.mixer import MixerState
 from chatbot2k.mixer import MixerTestEvent
 from chatbot2k.mixer import ReverbSettings
+from chatbot2k.mixer import RobotSettings
 from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import effects_to_json
 from chatbot2k.mixer import kind_icon
@@ -917,7 +920,7 @@ def test_a_chain_is_limited(app_state: _AppState) -> None:
     assert len(load_mixer_state(app_state.database).master.effects) == MAX_EFFECTS
 
 
-@pytest.mark.parametrize("effect_type", ["", "compressor", "LIMITER"])
+@pytest.mark.parametrize("effect_type", ["", "chorus", "LIMITER"])
 def test_unknown_effect_types_are_refused(app_state: _AppState, effect_type: str) -> None:
     response: Final = _make_client(app_state).post(
         "/admin/mixer/master/effects", data={"type": effect_type}, headers=_HTMX
@@ -953,6 +956,35 @@ def test_changing_an_effect_validates_it_by_its_type(app_state: _AppState) -> No
     effects: Final = load_mixer_state(app_state.database).master.effects
     assert effects[0] == EqSettings(id=2, band_2_gain_db=4.5, is_high_pass_on=True)
     assert effects[1] == ReverbSettings(id=3, space="hall", mix_percent=40.0)  # pyright: ignore[reportArgumentType]
+
+
+def test_the_compressor_bitcrusher_and_robot_voice_validate_their_settings(app_state: _AppState) -> None:
+    client: Final = _make_client(app_state)
+    for effect_type in ("compressor", "bitcrusher", "robot"):
+        assert client.post("/admin/mixer/master/effects", data={"type": effect_type}).status_code == 303
+
+    assert (
+        client.post(
+            "/admin/mixer/master/effects/2",
+            json={"is_bypassed": False, "threshold_db": -30.0, "ratio": 8.0, "knee_db": 0.0, "makeup_gain_db": 6.0},
+        ).status_code
+        == 200
+    )
+    assert client.post("/admin/mixer/master/effects/2", json={"ratio": 0.5}).status_code == 422
+    assert client.post("/admin/mixer/master/effects/2", json={"attack_ms": 0.0}).status_code == 422
+    assert client.post("/admin/mixer/master/effects/3", json={"bits": 4, "sample_rate_hz": 4000}).status_code == 200
+    assert client.post("/admin/mixer/master/effects/3", json={"bits": 0}).status_code == 422
+    assert client.post("/admin/mixer/master/effects/3", json={"bits": 4.5}).status_code == 422
+    assert client.post("/admin/mixer/master/effects/4", json={"frequency_hz": 30, "mix_percent": 60}).status_code == 200
+    assert client.post("/admin/mixer/master/effects/4", json={"frequency_hz": 5}).status_code == 422
+
+    effects: Final = load_mixer_state(app_state.database).master.effects
+    assert effects == (
+        CompressorSettings(id=2, is_bypassed=False, threshold_db=-30.0, ratio=8.0, knee_db=0.0, makeup_gain_db=6.0),
+        BitcrusherSettings(id=3, bits=4, sample_rate_hz=4000.0),
+        RobotSettings(id=4, frequency_hz=30.0, mix_percent=60.0),
+        LimiterSettings(id=1),
+    )
 
 
 def test_removing_and_reordering_effects(app_state: _AppState) -> None:

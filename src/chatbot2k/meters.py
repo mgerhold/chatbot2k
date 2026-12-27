@@ -1,9 +1,9 @@
 """Level meters of the mixer (#385), measured in the overlay and shown in the web interface.
 
 The overlay measures peak and RMS after each kind gain and after the master gain (an AudioWorklet,
-`static/overlay/mixer-worklet.js`; the limiters of #386 report their own meters) and sends them about 20 times a second
-over a WebSocket (`/overlay/meters`). This module relays them to the admin pages (server-sent events,
-`/admin/mixer/meters`). It keeps only the newest frame and stores nothing.
+`static/overlay/mixer-worklet.js`; the limiters of #386 and the compressors of #398 report their own meters) and
+sends them about 20 times a second over a WebSocket (`/overlay/meters`). This module relays them to the admin pages
+(server-sent events, `/admin/mixer/meters`). It keeps only the newest frame and stores nothing.
 
 Several overlays can be connected (e.g. OBS and a browser tab). The meters show one of them: the one that connected
 to `/overlay/meters` first, and the next one when it disconnects.
@@ -56,14 +56,14 @@ class MeterReading(BaseModel):
     rms: Level = None
 
 
-# Gain reduction of a limiter in dB: 0 (none) or less.
+# Gain reduction of a limiter or compressor in dB: 0 (none) or less.
 type GainReduction = Annotated[float, Field(ge=-200.0, le=0.0)]
 
 
 @final
 class LimiterReading(BaseModel):
-    """The meters of a limiter (#386), while it's on: the level going in (after its input gain) and coming
-    out, and the gain reduction now and the most since the last frame."""
+    """The meters of a limiter (#386) or compressor (#398), while it's on: the level going in and coming out, and the
+    gain reduction now and the most since the last frame."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -76,7 +76,8 @@ class LimiterReading(BaseModel):
 @final
 class MeterFrame(BaseModel):
     """What the overlay sends: the levels of each strip (by key, "master" too), after its fader; and the meters of the
-    limiters that are on, by effect key (#398; a limiter that is on but missing here can't run on the overlay)."""
+    limiters and compressors that are on, by effect key (#398; one that is on but missing here can't run on the
+    overlay)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
