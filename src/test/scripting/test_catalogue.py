@@ -360,9 +360,28 @@ def test_waits_and_effect_flags() -> None:
     assert {function.qualified_name for function in _ALL_FUNCTIONS if function.effect} == _EFFECTS
 
 
+# §5.6 (#553): the store-writing helpers and `signal.send` write state; reading helpers (`store.top`) don't.
+_WRITES: Final = {"store.add", "store.push", "store.update", "store.reset", "signal.send"}
+
+
+def test_writes_state_flag() -> None:
+    assert {function.qualified_name for function in _ALL_FUNCTIONS if function.writes} == _WRITES
+    for name in _WRITES:
+        namespace, short = name.split(".")
+        function = namespace_function(namespace, short)
+        assert function is not None
+        assert not function.pure
+        assert not function.effect  # Not an effect: the trigger table (§6.5) doesn't change.
+        assert function.triggers == frozenset(TriggerClass)
+    top = namespace_function("store", "top")
+    assert top is not None
+    assert top.pure
+    assert not top.writes
+
+
 def test_purity() -> None:
     impure = {function.qualified_name for function in _ALL_FUNCTIONS if not function.pure}
-    assert impure == _WAITS | _EFFECTS | {"scripts.call"}
+    assert impure == _WAITS | _EFFECTS | _WRITES | {"scripts.call"}
     # §6.3.8 and §6.3.13: `time.*` and `random.*` (except `time.wait`) and `log` count as pure for atomicity.
     for name in ("time.now", "time.since", "random.int", "random.choice", "log"):
         assert name not in impure

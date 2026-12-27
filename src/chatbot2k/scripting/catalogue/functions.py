@@ -4,9 +4,12 @@ Every entry is the spec's signature text plus its flags:
 
 - **waits**: suspends the run (its time counts as waiting, not against the timeout or the step budget);
 - **effect**: has an effect on the outside world;
-- **pure** (derived): neither waits nor has an effect, and isn't `scripts.*` (§5.6). `time.*` and `random.*` (except
-  `time.wait`) and `log` are pure in this sense; no namespace function may be used in a constant initializer (§5.1
-  allows only pure built-in *methods* there);
+- **writes**: writes state the run shares with other runs (the store-writing `store.*` helpers and `signal.send`); not
+  an effect for the trigger rules (§6.5), but not pure either (§5.6, #553);
+- **pure** (derived): doesn't wait, has no effect, doesn't write state, and isn't `scripts.*` (§5.6). Only pure calls
+  are allowed in lambdas and atomic store right-hand sides. `time.*` and `random.*` (except `time.wait`) and `log` are
+  pure in this sense; no namespace function may be used in a constant initializer (§5.1 allows only pure built-in
+  *methods* there);
 - **triggers**: the trigger classes that may call it (§6.5: a script may call it only if every one of its trigger
   kinds allows it);
 - `own_functions_only` (`text.review`: only in the script's own functions, not in libraries), `needs_obs_permission`
@@ -51,6 +54,7 @@ class BuiltinFunction:
     text: str  # The signature as written in the catalogue.
     waits: bool = False
     effect: bool = False
+    writes: bool = False
     triggers: frozenset[TriggerClass] = ALL_TRIGGERS
     own_functions_only: bool = False
     needs_obs_permission: bool = False
@@ -67,7 +71,7 @@ class BuiltinFunction:
 
     @property
     def pure(self) -> bool:
-        return not (self.waits or self.effect or self.namespace == "scripts")
+        return not (self.waits or self.effect or self.writes or self.namespace == "scripts")
 
     @property
     def available(self) -> bool:
@@ -87,6 +91,7 @@ def _function(
     *,
     waits: bool = False,
     effect: bool = False,
+    writes: bool = False,
     triggers: frozenset[TriggerClass] = ALL_TRIGGERS,
     own_functions_only: bool = False,
     needs_obs_permission: bool = False,
@@ -109,6 +114,7 @@ def _function(
         text=text,
         waits=waits,
         effect=effect,
+        writes=writes,
         triggers=triggers,
         own_functions_only=own_functions_only,
         needs_obs_permission=needs_obs_permission,
@@ -160,13 +166,13 @@ _FUNCTIONS: Final = (
     _function("sound.play(asset: Asset)", effect=True),
     _function("sound.clip(clip: Clip)", effect=True),
     # §6.3.6 `store`.
-    _function("store.add<T: Int | Float>(place: T, amount: T) ~> T"),
-    _function("store.push<T>(place: List<T>, value: T, max_length: Int)"),
-    _function("store.update<T>(place: T, change: |T| ~> T) ~> T"),
-    _function("store.reset<T>(place: T)"),
+    _function("store.add<T: Int | Float>(place: T, amount: T) ~> T", writes=True),
+    _function("store.push<T>(place: List<T>, value: T, max_length: Int)", writes=True),
+    _function("store.update<T>(place: T, change: |T| ~> T) ~> T", writes=True),
+    _function("store.reset<T>(place: T)", writes=True),
     _function("store.top<T: Int | Float>(store: per User T, count: Int) ~> List<StoreEntry<T>>"),
     # §6.3.7 `signal` and `scripts`.
-    _function("signal.send(s: Signal)"),
+    _function("signal.send(s: Signal)", writes=True),
     _function("signal.wait(s: Signal, timeout: Duration) ~> Bool", waits=True),
     _function("scripts.call(name: String) ~> RunResult", waits=True),
     # §6.3.8 `time` and `random`.
