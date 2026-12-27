@@ -10,6 +10,7 @@ from playwright.sync_api import Locator
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.mixer import LimiterSettings
 from chatbot2k.mixer import MixerChannelState
 from chatbot2k.mixer import load_mixer_state
 from e2e.helpers import E2EData
@@ -51,6 +52,10 @@ def _strip_state(state: E2EAppState, key: str) -> MixerChannelState:
     strip: Final = load_mixer_state(state.database).strip(key)
     assert strip is not None, f"There is no strip {key}"
     return strip
+
+
+def _limiter(strip: MixerChannelState) -> LimiterSettings:
+    return next(effect for effect in strip.effects if isinstance(effect, LimiterSettings))
 
 
 def _wait_until(state: E2EAppState, key: str, condition: Callable[[MixerChannelState], bool]) -> None:
@@ -185,24 +190,24 @@ def test_mute_and_solo_dont_shift_the_layout(page: Page, e2e_state: E2EAppState)
 
 def test_the_limiter_slot_switches_the_bypass_and_opens_the_settings(page: Page, e2e_state: E2EAppState) -> None:
     page.goto("/admin/mixer")
-    slot = page.get_by_test_id("limiter").and_(page.locator(f'[data-limiter-channel="{_TTS}"]'))
+    slot = page.locator(f'[data-effect-key="{_TTS}/1"]')
     power = slot.get_by_role("button", name="Limiter of TTS on")
 
     expect(power).to_have_attribute("aria-pressed", "false")
-    expect(slot.locator("[data-limiter-state]")).to_have_text("Bypassed")
+    expect(slot.locator("[data-effect-state]")).to_have_text("Bypassed")
     power.click()
     expect(power).to_have_attribute("aria-pressed", "true")
     expect(slot).to_have_attribute("data-enabled", "true")
-    _wait_until(e2e_state, _TTS, lambda state: not state.limiter.is_bypassed)
+    _wait_until(e2e_state, _TTS, lambda state: not _limiter(state).is_bypassed)
 
     slot.get_by_role("button", name="Limiter settings, TTS").click()
     settings = page.get_by_role("dialog", name="Limiter · TTS")
     expect(settings).to_be_visible()
     # The settings' switch follows the power light.
-    expect(settings.get_by_role("switch", name="Bypass the limiter of TTS")).not_to_be_checked()
+    expect(settings.get_by_role("switch", name="Bypass Limiter of TTS")).not_to_be_checked()
     settings.get_by_role("slider", name="Output gain").fill("3")
     expect(settings.locator("[data-setting-value]").nth(1)).to_have_text("3.0 dB")
-    _wait_until(e2e_state, _TTS, lambda state: state.limiter.output_gain_db == 3.0)
+    _wait_until(e2e_state, _TTS, lambda state: _limiter(state).output_gain_db == 3.0)
     assert_accessible(page)
 
     page.keyboard.press("Escape")
@@ -330,7 +335,7 @@ def test_the_input_gain_can_be_typed(page: Page, e2e_state: E2EAppState) -> None
 
 def test_the_limiter_settings_can_be_typed(page: Page, e2e_state: E2EAppState) -> None:
     page.goto("/admin/mixer")
-    slot = page.get_by_test_id("limiter").and_(page.locator(f'[data-limiter-channel="{_TTS}"]'))
+    slot = page.locator(f'[data-effect-key="{_TTS}/1"]')
     slot.get_by_role("button", name="Limiter settings, TTS").click()
     settings = page.get_by_role("dialog", name="Limiter · TTS")
     ceiling = settings.get_by_role("slider", name="Ceiling")
@@ -342,20 +347,20 @@ def test_the_limiter_settings_can_be_typed(page: Page, e2e_state: E2EAppState) -
     field.press("Enter")
     expect(ceiling).to_have_attribute("aria-valuetext", "−6.5 dBFS")
     expect(settings.get_by_role("button", name="Edit ceiling")).to_have_text("−6.5 dBFS")
-    _wait_until(e2e_state, _TTS, lambda state: state.limiter.ceiling_db == -6.5)
+    _wait_until(e2e_state, _TTS, lambda state: _limiter(state).ceiling_db == -6.5)
 
     # Clamped to the slider's range, rounded to its step.
     settings.get_by_role("button", name="Edit ceiling").click()
     field.fill("-40")
     field.press("Enter")
     expect(ceiling).to_have_attribute("aria-valuetext", "−30.0 dBFS")
-    _wait_until(e2e_state, _TTS, lambda state: state.limiter.ceiling_db == -30.0)
+    _wait_until(e2e_state, _TTS, lambda state: _limiter(state).ceiling_db == -30.0)
     settings.get_by_role("button", name="Edit release").click()
     release = settings.get_by_role("textbox", name="Release in ms")
     release.fill("123 ms")
     release.press("Enter")
     expect(settings.get_by_role("slider", name="Release")).to_have_attribute("aria-valuetext", "120 ms")
-    _wait_until(e2e_state, _TTS, lambda state: state.limiter.release_ms == 120.0)
+    _wait_until(e2e_state, _TTS, lambda state: _limiter(state).release_ms == 120.0)
 
     # Invalid text is rejected; Escape ends the typing without closing the settings.
     settings.get_by_role("button", name="Edit output gain").click()
@@ -367,7 +372,7 @@ def test_the_limiter_settings_can_be_typed(page: Page, e2e_state: E2EAppState) -
     expect(output_gain).to_have_count(0)
     expect(settings).to_be_visible()
     expect(settings.get_by_role("slider", name="Output gain")).to_have_attribute("aria-valuetext", "0.0 dB")
-    assert _strip_state(e2e_state, _TTS).limiter.output_gain_db == 0.0
+    assert _limiter(_strip_state(e2e_state, _TTS)).output_gain_db == 0.0
 
 
 def test_the_fader_level_can_be_typed(page: Page, e2e_state: E2EAppState) -> None:

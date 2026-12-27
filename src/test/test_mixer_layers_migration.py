@@ -17,6 +17,8 @@ from alembic.config import Config
 from chatbot2k.config import DATABASE_FILE_ENV_VARIABLE
 from chatbot2k.database.engine import Database
 from chatbot2k.mixer import MASTER
+from chatbot2k.mixer import LimiterSettings
+from chatbot2k.mixer import MixerChannelState
 from chatbot2k.mixer import MixerState
 from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import load_mixer_state
@@ -79,12 +81,16 @@ def _old_sound(connection: sqlite3.Connection, kind: SoundKind) -> _Sound:
     return _Sound(pre_db=pre_db, limiter=_limiter(limiter), post=post)
 
 
+def _limiter_of(strip: MixerChannelState) -> LimiterSettings:
+    return next(effect for effect in strip.effects if isinstance(effect, LimiterSettings))
+
+
 def _new_sound(state: MixerState, kind: SoundKind) -> _Sound:
     """After #435: clip → layer strip (input gain → limiter → fader, mute and hiding), or straight to the master."""
     layer: Final = state.route(kind)
     if layer is None:
         return _Sound(pre_db=0.0, limiter=None, post=1.0)
-    limiter: Final = layer.strip.limiter
+    limiter: Final = _limiter_of(layer.strip)
     return _Sound(
         pre_db=layer.strip.input_gain_db,
         limiter=None
@@ -171,6 +177,14 @@ def _upgrade_and_compare(connection: sqlite3.Connection, config: Config, databas
 
     command.upgrade(config, _REVISION)
 
+    # No kind strips are left.
+    assert [row["channel"] for row in connection.execute("SELECT channel FROM mixerchannelsetting")] == [MASTER]
+    assert all(
+        row["channel"] == MASTER or row["channel"].startswith("layer-")
+        for row in connection.execute("SELECT channel FROM limitersetting")
+    )
+    # (Read with the newest models, so through the later migrations, e.g. the effect chains of #398.)
+    command.upgrade(config, "head")
     state: Final = load_mixer_state(Database(database_file))
     for kind in SoundKind:
         _new_sound(state, kind).assert_same_as(before[kind])
@@ -178,14 +192,8 @@ def _upgrade_and_compare(connection: sqlite3.Connection, config: Config, databas
     master_row, master_limiter = master_before
     assert state.master.volume == pytest.approx(master_row["volume"])  # pyright: ignore[reportUnknownMemberType]
     assert state.master.is_muted == bool(master_row["is_muted"])
-    assert not state.master.limiter.is_bypassed
-    assert state.master.limiter.ceiling_db == master_limiter["ceiling_db"]
-    # No kind strips are left.
-    assert [row["channel"] for row in connection.execute("SELECT channel FROM mixerchannelsetting")] == [MASTER]
-    assert all(
-        row["channel"] == MASTER or row["channel"].startswith("layer-")
-        for row in connection.execute("SELECT channel FROM limitersetting")
-    )
+    assert not _limiter_of(state.master).is_bypassed
+    assert _limiter_of(state.master).ceiling_db == master_limiter["ceiling_db"]
     return state
 
 
@@ -205,7 +213,7 @@ def test_production_like_settings_become_layers_and_sound_the_same(
     soundboard: Final = state.route(SoundKind.SOUNDBOARD)
     assert soundboard is not None
     assert soundboard.strip.input_gain_db == 3.5
-    assert soundboard.strip.limiter.ceiling_db == -11.0
+    assert _limiter_of(soundboard.strip).ceiling_db == -11.0
     entrance: Final = state.route(SoundKind.ENTRANCE_SOUND)
     assert entrance is not None
     assert entrance.strip.volume == pytest.approx(_gain(-6.0))  # pyright: ignore[reportUnknownMemberType]
@@ -271,6 +279,7 @@ def test_a_fresh_install_has_only_the_master(
 ) -> None:
     connection.commit()
     command.upgrade(config, _REVISION)
+    command.upgrade(config, "head")
 
     state: Final = load_mixer_state(Database(database_file))
 

@@ -1,8 +1,12 @@
 // The strips of the mixer page (#392, #435: layers, groups and the master): input gain knob, fader, mute and solo, where
 // a layer goes (its group), and the icon picker. Every change is saved at once
 // (`POST` to the strip's `data-url`) and reaches the overlay live; while a control moves, the newest value is saved
-// one request after the other (save-queue.js). The limiter in the effect slot is limiter.js, the meters
+// one request after the other (save-queue.js). The settings of the effects are effects.js, the meters
 // mixer-meters.js, the test buttons post with htmx.
+//
+// The effect chain of a strip (#398): its slots are dragged by their grip to reorder them (or moved with the arrow
+// keys while the grip has the focus); the new order is saved at once. Adding and removing an effect swaps the desk
+// (htmx), which then opens the new effect's settings and keeps the desk's sideways scrolling.
 //
 // The fader has a taper like a mixing desk (position 0–100 → dB; see `chatbot2k.utils.desk_fader`, which does the
 // same conversion: keep the two in step). Double-clicking or Ctrl+clicking (⌘ on a Mac) the fader or the gain knob
@@ -305,7 +309,96 @@ function initStrip(strip) {
         renderSolo(strip);
     });
     initIconPicker(strip);
+    initEffectChain(strip);
     renderSolo(strip);
+}
+
+// The order of a strip's effects (their IDs, top to bottom).
+function effectOrder(chain) {
+    return [...chain.querySelectorAll(":scope > [data-effect]")].map((slot) => Number(slot.dataset.effectId));
+}
+
+function saveEffectOrder(chain, before) {
+    const order = effectOrder(chain);
+    if (order.join() === before.join()) {
+        return;
+    }
+    saveMerged(chain, chain.dataset.url, { ids: order }, (ok) => {
+        if (!ok) {
+            showToast({
+                kind: "error",
+                title: "Effects not reordered",
+                message: "Reload the page and try again.",
+            });
+        }
+    });
+}
+
+// Dragging a slot by its grip (mouse, pen or touch): it moves between the others while the pointer moves; the order
+// is saved when it's dropped. The arrow keys move it by one while its grip has the focus.
+function initEffectChain(strip) {
+    const chain = strip.querySelector("[data-effect-chain]");
+    if (!chain) {
+        return;
+    }
+    let drag = null;
+    chain.addEventListener("pointerdown", (event) => {
+        const grip = event.target.closest("[data-effect-grip]");
+        if (!grip || event.button !== 0 || drag !== null) {
+            return;
+        }
+        event.preventDefault();
+        grip.focus({ preventScroll: true });
+        grip.setPointerCapture(event.pointerId);
+        const slot = grip.closest("[data-effect]");
+        slot.dataset.dragging = "";
+        drag = { pointerId: event.pointerId, grip, slot, before: effectOrder(chain) };
+    });
+    chain.addEventListener("pointermove", (event) => {
+        if (drag === null || event.pointerId !== drag.pointerId) {
+            return;
+        }
+        // The slot goes before the first other slot whose middle is below the pointer.
+        const others = [...chain.querySelectorAll(":scope > [data-effect]")].filter((slot) => slot !== drag.slot);
+        const next = others.find((slot) => {
+            const rect = slot.getBoundingClientRect();
+            return event.clientY < rect.top + rect.height / 2;
+        });
+        if (next === undefined) {
+            if (chain.lastElementChild !== drag.slot) {
+                chain.append(drag.slot);
+            }
+        } else if (drag.slot.nextElementSibling !== next) {
+            chain.insertBefore(drag.slot, next);
+        }
+    });
+    const endDrag = (event) => {
+        if (drag === null || event.pointerId !== drag.pointerId) {
+            return;
+        }
+        delete drag.slot.dataset.dragging;
+        saveEffectOrder(chain, drag.before);
+        drag = null;
+    };
+    chain.addEventListener("pointerup", endDrag);
+    chain.addEventListener("pointercancel", endDrag);
+    chain.addEventListener("lostpointercapture", endDrag);
+    chain.addEventListener("keydown", (event) => {
+        const grip = event.target.closest("[data-effect-grip]");
+        if (!grip || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) {
+            return;
+        }
+        event.preventDefault();
+        const slot = grip.closest("[data-effect]");
+        const before = effectOrder(chain);
+        if (event.key === "ArrowUp" && slot.previousElementSibling) {
+            chain.insertBefore(slot, slot.previousElementSibling);
+        } else if (event.key === "ArrowDown" && slot.nextElementSibling) {
+            chain.insertBefore(slot.nextElementSibling, slot);
+        }
+        grip.focus({ preventScroll: true });
+        saveEffectOrder(chain, before);
+    });
 }
 
 // The icon picker of a layer or group (#435): choosing an icon saves it and shows it on the nameplate at once.
@@ -352,7 +445,7 @@ function initIconPicker(strip) {
 const phone = window.matchMedia("(max-width: 47.99rem)");
 
 function anchorOf(popover) {
-    return popover.closest(".effect-slot") ?? popover.closest(".strip-nameplate");
+    return popover.closest(".effect-slot") ?? popover.closest(".strip-nameplate") ?? popover.closest(".strip-section");
 }
 
 function placePopover(popover, opening = false) {
@@ -447,10 +540,31 @@ export function initMixerDeskContent(root) {
 // instead of getting lost. An element in a closed dialog gives the focus to the button that opens the dialog.
 function initDeskSwaps() {
     let focused = null;
+    // The desk's sideways scrolling (an effect was added or removed on a strip far to the right).
+    let scrollLeft = null;
     document.body.addEventListener("htmx:beforeSwap", (event) => {
         if (event.detail.target?.id === "mixer-desk-area") {
             const active = document.activeElement;
             focused = active ? { id: active.id || null, dialogOpen: active.dataset?.dialogOpen ?? null } : null;
+            scrollLeft = document.querySelector("#mixer-desk-area .desk-strips")?.scrollLeft ?? null;
+        }
+    });
+    document.body.addEventListener("htmx:afterSwap", (event) => {
+        if (event.detail.target?.id === "mixer-desk-area" || event.detail.elt?.id === "mixer-desk-area") {
+            const channels = document.querySelector("#mixer-desk-area .desk-strips");
+            if (channels && scrollLeft !== null) {
+                channels.scrollLeft = scrollLeft;
+            }
+            scrollLeft = null;
+        }
+    });
+    // An effect was added (#398): its settings open, so it can be set up and switched on.
+    document.body.addEventListener("mixer-effect-added", (event) => {
+        const popover = document.querySelector(`[data-effect-popover="${CSS.escape(event.detail.key)}"]`);
+        if (popover) {
+            focused = null;
+            popover.showPopover();
+            popover.querySelector("[data-effect-bypass]")?.focus({ preventScroll: true });
         }
     });
     document.body.addEventListener("htmx:afterSettle", (event) => {

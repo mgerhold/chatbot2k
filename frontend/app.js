@@ -16,10 +16,10 @@ import { initCommandNameChecks, initCommandNameContent } from "./components/comm
 import { initConfirmTexts } from "./components/confirm-text.js";
 import { initCopyButtons } from "./components/copy-text.js";
 import { initDialogContent, initDialogs } from "./components/dialog.js";
+import { initEffectsContent } from "./components/effects.js";
 import { initFileInputs } from "./components/file-input.js";
 import { initKeepSelection } from "./components/keep-selection.js";
 import { initLibraryContent } from "./components/library.js";
-import { initLimiterContent } from "./components/limiter.js";
 import { initLiveBadgeContent, initLiveBadges } from "./components/live-badge.js";
 import { initLiveReloads } from "./components/live-reload.js";
 import { initMixerDeskContent } from "./components/mixer-desk.js";
@@ -121,7 +121,7 @@ htmx.onLoad((root) => {
     initSoundboardSwitchContent(root);
     initMixerDeskContent(root);
     initMixerMetersContent(root);
-    initLimiterContent(root);
+    initEffectsContent(root);
     initLiveBadgeContent(root);
     initSoundboardLiveStatusContent(root);
     initNotificationsContent(root);

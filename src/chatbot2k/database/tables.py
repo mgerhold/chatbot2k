@@ -571,17 +571,15 @@ class MixerChannelSetting(SQLModel, table=True):
 
 
 @final
-class LimiterSetting(SQLModel, table=True):
-    """The limiter of a strip of the audio mixer (#386, see `chatbot2k.mixer.LimiterSettings` for the ranges). A strip
-    without a row has the default settings (bypassed)."""
+class MixerEffectChain(SQLModel, table=True):
+    """The effects of a strip of the audio mixer (#398), in signal order. A strip without a row has the default chain
+    (one limiter, bypassed: `chatbot2k.mixer.default_effects`); an empty list means the broadcaster removed them all.
+    (Until #398, each strip had one limiter, in the table `limitersetting`.)"""
 
     # The strip's key (`chatbot2k.mixer`): "master", "layer-<id>" or "group-<id>".
     channel: str = Field(primary_key=True)
-    is_bypassed: bool
-    ceiling_db: float
-    output_gain_db: float
-    release_ms: float
-    lookahead_ms: float
+    # The JSON of the list of `chatbot2k.mixer.EffectSettings`.
+    effects_json: str
 
 
 @final

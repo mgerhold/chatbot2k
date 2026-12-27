@@ -22,15 +22,19 @@ from sqlmodel import SQLModel
 
 from chatbot2k.channel_connection import ChannelConnectionManager
 from chatbot2k.database.engine import Database
-from chatbot2k.database.tables import LimiterSetting
+from chatbot2k.database.tables import MixerEffectChain
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.entrance_sounds import EntranceSoundHandler
 from chatbot2k.mixer import MASTER_ICON
+from chatbot2k.mixer import MAX_EFFECTS
 from chatbot2k.mixer import MAX_GROUPS
 from chatbot2k.mixer import MAX_VOLUME
 from chatbot2k.mixer import STRIP_ICONS
+from chatbot2k.mixer import EchoSettings
+from chatbot2k.mixer import EffectType
+from chatbot2k.mixer import EqSettings
 from chatbot2k.mixer import GroupStrip
 from chatbot2k.mixer import LayerStrip
 from chatbot2k.mixer import LimiterSettings
@@ -38,7 +42,9 @@ from chatbot2k.mixer import MixerChannelState
 from chatbot2k.mixer import MixerEvent
 from chatbot2k.mixer import MixerState
 from chatbot2k.mixer import MixerTestEvent
+from chatbot2k.mixer import ReverbSettings
 from chatbot2k.mixer import SoundKind
+from chatbot2k.mixer import effects_to_json
 from chatbot2k.mixer import kind_icon
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.mixer import parse_strip_key
@@ -176,7 +182,7 @@ def test_a_fresh_install_has_only_the_master(app_state: _AppState) -> None:
     state: Final = load_mixer_state(app_state.database)
 
     assert state.master == MixerChannelState()
-    assert state.master.limiter.is_bypassed
+    assert state.master.effects == (LimiterSettings(id=1, is_bypassed=True),)
     assert (state.layers, state.groups, state.sound_routes) == ((), (), {})
 
 
@@ -212,9 +218,22 @@ def test_the_fader_goes_up_to_6_db() -> None:
         MixerChannelState(volume=MAX_VOLUME + 0.01)
 
 
-def test_the_effects_must_fill_the_slots() -> None:
-    with pytest.raises(ValidationError, match="slots"):
-        MixerChannelState(effects=())
+def test_a_chain_can_have_any_effects_but_each_id_once() -> None:
+    assert MixerChannelState(effects=()).effects == ()
+    chain: Final = MixerChannelState(effects=(EchoSettings(id=3), EchoSettings(id=1), LimiterSettings(id=2)))
+    assert [effect.type for effect in chain.effects] == [EffectType.ECHO, EffectType.ECHO, EffectType.LIMITER]
+    assert chain.effect(1) == EchoSettings(id=1)
+    assert chain.effect(4) is None
+    with pytest.raises(ValidationError, match="different IDs"):
+        MixerChannelState(effects=(EchoSettings(id=1), LimiterSettings(id=1)))
+    with pytest.raises(ValidationError):
+        MixerChannelState(effects=tuple(EchoSettings(id=i) for i in range(1, MAX_EFFECTS + 2)))
+
+
+def test_every_effect_is_bypassed_by_default() -> None:
+    for effect_type in EffectType:
+        effect = MixerChannelState.model_validate({"effects": [{"type": effect_type, "id": 1}]}).effects[0]
+        assert effect.is_bypassed, effect_type
 
 
 def test_a_hidden_layer_is_silent_unless_it_plays_while_hidden() -> None:
@@ -304,6 +323,7 @@ def test_the_mixer_event_is_what_the_overlay_reads() -> None:
     data: Final = json.loads(MixerEvent(mixer=state).model_dump_json())
 
     limiter: Final = {
+        "id": 1,
         "type": "limiter",
         "is_bypassed": True,
         "ceiling_db": -1.0,
@@ -625,14 +645,15 @@ def test_icons_can_be_chosen_from_the_set(app_state: _AppState) -> None:
     assert load_mixer_state(app_state.database).layers[0].icon == "mic"
 
 
-def test_deleting_a_layer_deletes_its_limiter(app_state: _AppState) -> None:
+def test_deleting_a_layer_deletes_its_effects(app_state: _AppState) -> None:
     layer_id: Final = _add_layer(app_state, "Voices")
     client: Final = _make_client(app_state)
-    client.post(f"/admin/mixer/layer-{layer_id}/limiter", json={"is_bypassed": False})
+    client.post(f"/admin/mixer/layer-{layer_id}/effects/1", json={"is_bypassed": False})
+    assert len(app_state.database.get_mixer_effect_chains()) == 1
 
     client.post(f"/admin/stage/layers/{layer_id}/delete", headers=_HTMX)
 
-    assert app_state.database.get_limiter_settings() == []
+    assert app_state.database.get_mixer_effect_chains() == []
 
 
 def _add_clip(app_state: _AppState, name: str) -> None:
@@ -791,7 +812,7 @@ def test_the_overview_says_whats_muted_or_soloed_and_links_to_the_mixer(
     assert find_all_by_test_id(response.text, "mixer-strip") == []
 
 
-# --- Limiters (#386) ------------------------------------------------------------------------------------------------
+# --- Effects (#386, #398) -------------------------------------------------------------------------------------------
 
 
 def test_changing_a_limiter_saves_it_and_tells_the_overlays(app_state: _AppState) -> None:
@@ -800,20 +821,20 @@ def test_changing_a_limiter_saves_it_and_tells_the_overlays(app_state: _AppState
     client: Final = _make_client(app_state)
 
     response: Final = client.post(
-        f"/admin/mixer/layer-{layer_id}/limiter", json={"is_bypassed": False, "ceiling_db": -6.0}
+        f"/admin/mixer/layer-{layer_id}/effects/1", json={"is_bypassed": False, "ceiling_db": -6.0}
     )
     assert response.status_code == 200
     # Only the changed settings change.
-    client.post(f"/admin/mixer/layer-{layer_id}/limiter", json={"release_ms": 250.0, "output_gain_db": 3.0})
+    client.post(f"/admin/mixer/layer-{layer_id}/effects/1", json={"release_ms": 250.0, "output_gain_db": 3.0})
 
     expected: Final = LimiterSettings(is_bypassed=False, ceiling_db=-6.0, release_ms=250.0, output_gain_db=3.0)
     state: Final = load_mixer_state(app_state.database)
-    assert state.layers[0].strip.limiter == expected
-    assert state.master.limiter == LimiterSettings()
+    assert state.layers[0].strip.effects == (expected,)
+    assert state.master.effects == (LimiterSettings(),)
     events: Final = _drain(queue)
     assert len(events) == 2
     assert isinstance(events[-1], MixerEvent)
-    assert events[-1].mixer.layers[0].strip.limiter == expected
+    assert events[-1].mixer.layers[0].strip.effects == (expected,)
 
 
 @pytest.mark.parametrize(
@@ -831,16 +852,137 @@ def test_changing_a_limiter_saves_it_and_tells_the_overlays(app_state: _AppState
         {"knee_db": 3.0},
         {"is_enabled": True},
         {"is_bypassed": "maybe"},
+        {"id": 2},
+        {"type": "echo"},
     ],
 )
 def test_invalid_limiter_settings_are_refused(app_state: _AppState, body: dict[str, object]) -> None:
     queue: Final = app_state.connect_overlay()
 
-    response: Final = _make_client(app_state).post("/admin/mixer/master/limiter", json=body)
+    response: Final = _make_client(app_state).post("/admin/mixer/master/effects/1", json=body)
 
     assert response.status_code == 422
-    assert load_mixer_state(app_state.database).master.limiter == LimiterSettings()
+    assert load_mixer_state(app_state.database).master.effects == (LimiterSettings(),)
     assert _drain(queue) == []
+
+
+def test_adding_effects_puts_them_before_the_limiter_bypassed(app_state: _AppState) -> None:
+    layer_id: Final = _add_layer(app_state, "Voices")
+    queue: Final = app_state.connect_overlay()
+    client: Final = _make_client(app_state)
+
+    response: Final = client.post(f"/admin/mixer/layer-{layer_id}/effects", data={"type": "reverb"}, headers=_HTMX)
+    assert response.status_code == 200
+    assert json.loads(response.headers["HX-Trigger-After-Settle"]) == {
+        "mixer-effect-added": {"key": f"layer-{layer_id}/2"}
+    }
+    # The same type again, and another limiter (which goes last).
+    client.post(f"/admin/mixer/layer-{layer_id}/effects", data={"type": "reverb"}, headers=_HTMX)
+    client.post(f"/admin/mixer/layer-{layer_id}/effects", data={"type": "limiter"}, headers=_HTMX)
+    client.post(f"/admin/mixer/layer-{layer_id}/effects", data={"type": "eq"}, headers=_HTMX)
+
+    effects: Final = load_mixer_state(app_state.database).layers[0].strip.effects
+    assert [(effect.id, effect.type) for effect in effects] == [
+        (2, EffectType.REVERB),
+        (3, EffectType.REVERB),
+        (5, EffectType.EQ),
+        (1, EffectType.LIMITER),
+        (4, EffectType.LIMITER),
+    ]
+    assert all(effect.is_bypassed for effect in effects)
+    assert effects[0] == ReverbSettings(id=2)
+    events: Final = _drain(queue)
+    assert len(events) == 4
+    assert isinstance(events[-1], MixerEvent)
+    assert events[-1].mixer.layers[0].strip.effects == effects
+
+
+def test_every_type_of_effect_can_go_on_the_master(app_state: _AppState) -> None:
+    client: Final = _make_client(app_state)
+    for effect_type in EffectType:
+        assert client.post("/admin/mixer/master/effects", data={"type": effect_type.value}).status_code == 303
+
+    types: Final = [effect.type for effect in load_mixer_state(app_state.database).master.effects]
+    assert sorted(types) == sorted([*EffectType, EffectType.LIMITER])
+
+
+def test_a_chain_is_limited(app_state: _AppState) -> None:
+    client: Final = _make_client(app_state)
+    for _ in range(MAX_EFFECTS - 1):
+        client.post("/admin/mixer/master/effects", data={"type": "echo"}, headers=_HTMX)
+
+    response: Final = client.post("/admin/mixer/master/effects", data={"type": "echo"}, headers=_HTMX)
+
+    assert response.status_code == 422
+    assert len(load_mixer_state(app_state.database).master.effects) == MAX_EFFECTS
+
+
+@pytest.mark.parametrize("effect_type", ["", "compressor", "LIMITER"])
+def test_unknown_effect_types_are_refused(app_state: _AppState, effect_type: str) -> None:
+    response: Final = _make_client(app_state).post(
+        "/admin/mixer/master/effects", data={"type": effect_type}, headers=_HTMX
+    )
+
+    assert response.status_code == 422
+    assert load_mixer_state(app_state.database).master.effects == (LimiterSettings(),)
+
+
+def test_effects_of_unknown_strips_or_ids_are_not_found(app_state: _AppState) -> None:
+    client: Final = _make_client(app_state)
+
+    assert client.post("/admin/mixer/layer-9/effects", data={"type": "echo"}).status_code == 404
+    assert client.post("/admin/mixer/master/effects/2", json={"is_bypassed": False}).status_code == 404
+    assert client.post("/admin/mixer/layer-9/effects/1", json={"is_bypassed": False}).status_code == 404
+
+
+def test_changing_an_effect_validates_it_by_its_type(app_state: _AppState) -> None:
+    client: Final = _make_client(app_state)
+    client.post("/admin/mixer/master/effects", data={"type": "eq"})
+
+    assert (
+        client.post("/admin/mixer/master/effects/2", json={"band_2_gain_db": 4.5, "is_high_pass_on": True}).status_code
+        == 200
+    )
+    # A limiter's setting isn't one of the EQ's.
+    assert client.post("/admin/mixer/master/effects/2", json={"ceiling_db": -3.0}).status_code == 422
+    assert client.post("/admin/mixer/master/effects/2", json={"band_1_gain_db": 19.0}).status_code == 422
+    assert client.post("/admin/mixer/master/effects", data={"type": "reverb"}).status_code == 303
+    assert client.post("/admin/mixer/master/effects/3", json={"space": "hall", "mix_percent": 40}).status_code == 200
+    assert client.post("/admin/mixer/master/effects/3", json={"space": "stadium"}).status_code == 422
+
+    effects: Final = load_mixer_state(app_state.database).master.effects
+    assert effects[0] == EqSettings(id=2, band_2_gain_db=4.5, is_high_pass_on=True)
+    assert effects[1] == ReverbSettings(id=3, space="hall", mix_percent=40.0)  # pyright: ignore[reportArgumentType]
+
+
+def test_removing_and_reordering_effects(app_state: _AppState) -> None:
+    client: Final = _make_client(app_state)
+    for effect_type in ("echo", "pan", "distortion"):
+        client.post("/admin/mixer/master/effects", data={"type": effect_type})
+    queue: Final = app_state.connect_overlay()
+
+    assert client.post("/admin/mixer/master/effects/order", json={"ids": [1, 4, 2, 3]}).status_code == 200
+    assert [effect.id for effect in load_mixer_state(app_state.database).master.effects] == [1, 4, 2, 3]
+    # Not every effect, or one twice: the page is out of date.
+    assert client.post("/admin/mixer/master/effects/order", json={"ids": [1, 4, 2]}).status_code == 409
+    assert client.post("/admin/mixer/master/effects/order", json={"ids": [1, 4, 2, 2]}).status_code == 409
+
+    response: Final = client.post("/admin/mixer/master/effects/1/delete", headers=_HTMX)
+    assert response.status_code == 200
+    assert "Removed Limiter." in response.headers["HX-Trigger"]
+    assert [effect.id for effect in load_mixer_state(app_state.database).master.effects] == [4, 2, 3]
+    assert client.post("/admin/mixer/master/effects/1/delete", headers=_HTMX).status_code == 422
+    # Every effect removed: the chain stays empty (no limiter comes back).
+    for effect_id in (4, 2, 3):
+        client.post(f"/admin/mixer/master/effects/{effect_id}/delete")
+    assert load_mixer_state(app_state.database).master.effects == ()
+    assert len(_drain(queue)) == 5
+
+
+def test_an_invalid_saved_chain_falls_back_to_the_default(app_state: _AppState) -> None:
+    app_state.database.store_mixer_effect_chain(MixerEffectChain(channel="master", effects_json='[{"type": "nope"}]'))
+
+    assert load_mixer_state(app_state.database).master.effects == (LimiterSettings(),)
 
 
 # --- Mixer page (#392, #435) ----------------------------------------------------------------------------------------
@@ -866,9 +1008,17 @@ def test_the_mixer_page_shows_the_layers_top_first_then_the_groups_then_the_mast
         top, volume=0.5, is_muted=True, input_gain_db=6.0, is_soloed=True, icon="bell", group_id=group.id
     )
     app_state.database.set_stage_sound_route("tts", top)
-    app_state.database.store_limiter_setting(
-        LimiterSetting(
-            channel="master", is_bypassed=False, ceiling_db=-3.0, output_gain_db=2.0, release_ms=200.0, lookahead_ms=4.0
+    app_state.database.store_mixer_effect_chain(
+        MixerEffectChain(
+            channel="master",
+            effects_json=effects_to_json(
+                [
+                    EqSettings(id=2),
+                    LimiterSettings(
+                        id=1, is_bypassed=False, ceiling_db=-3.0, output_gain_db=2.0, release_ms=200.0, lookahead_ms=4.0
+                    ),
+                ]
+            ),
         )
     )
 
@@ -907,11 +1057,20 @@ def test_the_mixer_page_shows_the_layers_top_first_then_the_groups_then_the_mast
     ] * 2
     assert ">TTS</span>" in response.text
     assert len(find_all_by_test_id(response.text, "strip-output")) == 2
-    # The limiters.
-    limiters: Final = find_all_by_test_id(response.text, "limiter")
-    assert [limiter["data-enabled"] for limiter in limiters] == ["false", "false", "false", "true"]
-    assert 'data-url="/admin/mixer/master/limiter"' in response.text
+    # The effects: every strip has its limiter, the master an EQ before it.
+    effects: Final = find_all_by_test_id(response.text, "effect")
+    assert [(effect["data-effect-key"], effect["data-effect-type"], effect["data-enabled"]) for effect in effects] == [
+        (f"layer-{top}/1", "limiter", "false"),
+        (f"layer-{bottom}/1", "limiter", "false"),
+        (f"group-{group.id}/1", "limiter", "false"),
+        ("master/2", "eq", "false"),
+        ("master/1", "limiter", "true"),
+    ]
+    assert effects[-1]["data-url"] == "/admin/mixer/master/effects/1"
     assert "−3.0 dBFS" in response.text
+    # Every strip can add any type of effect.
+    assert len(find_all_by_test_id(response.text, "effect-add")) == 4
+    assert len(find_all_by_test_id(response.text, "effect-menu-item")) == 4 * len(EffectType)
     assert 'hx-post="/admin/mixer/master/test"' in response.text
     assert len(find_all_by_test_id(response.text, "strip-edit")) == 1
     # Each layer's strip links to the layer on the Stage page (#463).

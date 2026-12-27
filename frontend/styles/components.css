@@ -2278,13 +2278,143 @@
         outline-offset: 3px;
     }
 
-    /* An effect slot: the power light (on = not bypassed) and the name, which opens the settings. */
+    /* The effect chain of a strip (#398): its slots, top to bottom in signal order, and "Add effect". */
+    .effect-chain {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+    }
+
+    /* An effect slot: the grip (drag to reorder), the power light (on = not bypassed) and the name, which opens the
+       settings. */
     .effect-slot {
         display: grid;
-        grid-template-columns: 36px 1fr;
+        grid-template-columns: 16px 30px 1fr;
         border: 1px solid var(--cb-divider);
         border-radius: var(--radius-sm);
         background: var(--cb-surface);
+    }
+
+    .effect-slot[data-dragging] {
+        border-color: var(--cb-focus);
+        box-shadow: var(--shadow-overlay);
+        opacity: 0.9;
+    }
+
+    .effect-slot-grip {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        padding: 0;
+        border: 0;
+        border-right: 1px solid var(--cb-divider);
+        border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+        background: transparent;
+        color: var(--cb-fg-muted);
+        cursor: grab;
+        /* (A drag on a phone moves the slot instead of scrolling.) */
+        touch-action: none;
+    }
+
+    .effect-slot[data-dragging] .effect-slot-grip {
+        cursor: grabbing;
+    }
+
+    .effect-slot-grip:hover {
+        background: var(--cb-raised);
+        color: var(--cb-fg);
+    }
+
+    .effect-slot-grip:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: -2px;
+    }
+
+    .effect-add {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        min-height: 44px;
+        border: 1px dashed var(--cb-border);
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--cb-fg-secondary);
+        font: inherit;
+        font-size: var(--text-small);
+        cursor: pointer;
+    }
+
+    .effect-add:hover {
+        background: var(--cb-raised);
+        color: var(--cb-fg);
+    }
+
+    .effect-add:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 2px;
+    }
+
+    /* The "Add effect" menu: one button per type of effect. */
+    .effect-menu-list {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 4px 8px 12px;
+    }
+
+    .effect-menu-item {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+        min-height: 44px;
+        padding: 6px 8px;
+        border: 0;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--cb-fg);
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+    }
+
+    .effect-menu-item:hover {
+        background: var(--cb-raised);
+    }
+
+    .effect-menu-item:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: -2px;
+    }
+
+    /* A group of settings of an effect, e.g. one band of the EQ. */
+    .effect-group {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin: 0;
+        padding: 8px 0 0;
+        border: 0;
+        border-top: 1px solid var(--cb-divider);
+    }
+
+    .effect-group legend {
+        float: left;
+        width: 100%;
+        font-size: var(--text-small);
+        font-weight: 600;
+    }
+
+    .effect-popover-footer {
+        display: flex;
+        justify-content: flex-end;
+        padding-top: 8px;
+        border-top: 1px solid var(--cb-divider);
     }
 
     .effect-slot[data-enabled="true"] {
@@ -2310,7 +2440,6 @@
         align-items: center;
         justify-content: center;
         border-right: 1px solid var(--cb-divider);
-        border-radius: var(--radius-sm) 0 0 var(--radius-sm);
     }
 
     .effect-slot-open {
@@ -2344,7 +2473,24 @@
         font-weight: 600;
     }
 
+    .effect-slot-open {
+        min-width: 0;
+        padding-right: 2px;
+        padding-left: 6px;
+    }
+
+    .effect-slot-title {
+        gap: 2px;
+    }
+
+    .effect-slot-title > span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
     .effect-slot-title .icon {
+        flex: none;
         color: var(--cb-fg-muted);
         transform: rotate(-90deg);
     }

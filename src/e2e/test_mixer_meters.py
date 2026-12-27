@@ -8,7 +8,9 @@ import pytest
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
-from chatbot2k.database.tables import LimiterSetting
+from chatbot2k.database.tables import MixerEffectChain
+from chatbot2k.mixer import LimiterSettings
+from chatbot2k.mixer import effects_to_json
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.models.tts_event import TtsEvent
 from e2e.helpers import E2EData
@@ -110,15 +112,17 @@ def test_a_limiter_switched_on_keeps_a_loud_strip_below_its_ceiling(page: Page, 
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/mixer")
-    limiter = page.get_by_test_id("limiter").and_(page.locator(f'[data-limiter-channel="{_TTS}"]'))
+    limiter = page.locator(f'[data-effect-key="{_TTS}/1"]')
 
     limiter.get_by_role("button", name="Limiter settings, TTS").click()
-    limiter.get_by_role("switch", name="Bypass the limiter of TTS").uncheck()
-    expect(limiter.locator("[data-limiter-state]")).to_have_text("On")
+    limiter.get_by_role("switch", name="Bypass Limiter of TTS").uncheck()
+    expect(limiter.locator("[data-effect-state]")).to_have_text("On")
     ceiling = limiter.get_by_role("slider", name="Ceiling")
     ceiling.fill("-12")
     expect(limiter.locator("[data-setting-value]").first).to_have_text("−12.0 dBFS")
-    overlay.wait_for_function("(key) => window.overlayMixer.activeLimiters().includes(key)", arg=_TTS, polling=100)
+    overlay.wait_for_function(
+        "(key) => window.overlayMixer.activeLimiters().includes(key)", arg=f"{_TTS}/1", polling=100
+    )
     assert_accessible(page)
 
     # A sine at −6 dBFS peak: 6 dB above the ceiling.
@@ -132,7 +136,7 @@ def test_a_limiter_switched_on_keeps_a_loud_strip_below_its_ceiling(page: Page, 
             const meter = document.querySelector(`[data-limiter-channel="${key}"] [data-limiter-meter="input"]`);
             return Math.abs(Number(meter.dataset.peakDb || 99) + 6) <= 1.5;
         }""",
-        arg=_TTS,
+        arg=f"{_TTS}/1",
         polling=100,
     )
     page.wait_for_function(
@@ -140,7 +144,7 @@ def test_a_limiter_switched_on_keeps_a_loud_strip_below_its_ceiling(page: Page, 
             const meter = document.querySelector(`[data-limiter-channel="${key}"] [data-limiter-meter="reduction"]`);
             return Math.abs(Number(meter.dataset.reductionDb || 99) + 6) <= 1.5;
         }""",
-        arg=_TTS,
+        arg=f"{_TTS}/1",
         polling=100,
     )
     expect(limiter.get_by_test_id("limiter-inactive")).to_be_hidden()
@@ -148,13 +152,11 @@ def test_a_limiter_switched_on_keeps_a_loud_strip_below_its_ceiling(page: Page, 
     # Saved, for the next overlay.
     tts_strip = load_mixer_state(e2e_state.database).strip(_TTS)
     assert tts_strip is not None
-    tts_limiter = tts_strip.limiter
-    assert not tts_limiter.is_bypassed
-    assert tts_limiter.ceiling_db == -12.0
+    assert tts_strip.effects == (LimiterSettings(id=1, is_bypassed=False, ceiling_db=-12.0),)
 
 
-_LIMITER_ON: Final = LimiterSetting(
-    channel="master", is_bypassed=False, ceiling_db=-1.0, output_gain_db=0.0, release_ms=100.0, lookahead_ms=5.0
+_LIMITER_ON: Final = MixerEffectChain(
+    channel="master", effects_json=effects_to_json([LimiterSettings(id=1, is_bypassed=False)])
 )
 
 # Makes the overlay page an old one, without limiters: the worklet's "limiter" processor does nothing and reports
@@ -175,14 +177,14 @@ window.AudioWorkletNode = class extends OriginalNode {
 
 
 def test_a_limiter_the_overlay_doesnt_run_is_reported(page: Page, e2e_state: E2EAppState) -> None:
-    e2e_state.database.store_limiter_setting(_LIMITER_ON)
+    e2e_state.database.store_mixer_effect_chain(_LIMITER_ON)
     overlay = page.context.new_page()
     overlay.add_init_script(_WITHOUT_LIMITERS)
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
 
     page.goto("/admin/mixer")
-    limiter = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="master"]'))
+    limiter = page.locator('[data-effect-key="master/1"]')
     limiter.get_by_role("button", name="Limiter settings, Master").click()
 
     expect(limiter.get_by_test_id("limiter-inactive")).to_be_visible()
@@ -191,13 +193,13 @@ def test_a_limiter_the_overlay_doesnt_run_is_reported(page: Page, e2e_state: E2E
 def test_without_levels_the_limiters_arent_called_inactive(page: Page, e2e_state: E2EAppState) -> None:
     # The overlay may run the limiter without being able to send levels (e.g. a proxy that blocks WebSockets): the
     # status line says that the card can't know.
-    e2e_state.database.store_limiter_setting(_LIMITER_ON)
+    e2e_state.database.store_mixer_effect_chain(_LIMITER_ON)
     overlay = page.context.new_page()
     _open_overlay(overlay, e2e_state, click=False)
     page.bring_to_front()
 
     page.goto("/admin/mixer")
-    limiter = page.get_by_test_id("limiter").and_(page.locator('[data-limiter-channel="master"]'))
+    limiter = page.locator('[data-effect-key="master/1"]')
     limiter.get_by_role("button", name="Limiter settings, Master").click()
 
     expect(page.get_by_test_id("meter-status")).to_contain_text("whether the limiters run")

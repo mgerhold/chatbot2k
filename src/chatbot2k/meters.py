@@ -25,6 +25,8 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
 
+from chatbot2k.mixer import EFFECT_KEY_PATTERN
+from chatbot2k.mixer import MAX_EFFECTS
 from chatbot2k.mixer import MAX_GROUPS
 from chatbot2k.mixer import STRIP_KEY_PATTERN
 from chatbot2k.stage.layers import MAX_LAYERS
@@ -35,6 +37,8 @@ METERING_TIMEOUT_SECONDS: Final = 1.0
 
 # A strip of the mixer (#435): "master", "layer-<id>" or "group-<id>".
 type StripKey = Annotated[str, Field(pattern=STRIP_KEY_PATTERN)]
+# An effect of a strip (#398): "<strip key>/<effect ID>".
+type EffectKey = Annotated[str, Field(pattern=EFFECT_KEY_PATTERN)]
 # At most one reading per strip.
 _MAX_STRIPS: Final = 1 + MAX_LAYERS + MAX_GROUPS
 
@@ -58,7 +62,7 @@ type GainReduction = Annotated[float, Field(ge=-200.0, le=0.0)]
 
 @final
 class LimiterReading(BaseModel):
-    """The meters of a channel's limiter (#386), while it's on: the level going in (after its input gain) and coming
+    """The meters of a limiter (#386), while it's on: the level going in (after its input gain) and coming
     out, and the gain reduction now and the most since the last frame."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -71,14 +75,14 @@ class LimiterReading(BaseModel):
 
 @final
 class MeterFrame(BaseModel):
-    """What the overlay sends: the levels of each strip (by key, "master" too), after its gain and limiter; and the
-    meters of the limiters that are on (a limiter that is on but missing here can't run on the overlay)."""
+    """What the overlay sends: the levels of each strip (by key, "master" too), after its fader; and the meters of the
+    limiters that are on, by effect key (#398; a limiter that is on but missing here can't run on the overlay)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     channels: dict[StripKey, MeterReading] = Field(max_length=_MAX_STRIPS)
-    limiters: dict[StripKey, LimiterReading] = Field(
-        default_factory=dict[StripKey, LimiterReading], max_length=_MAX_STRIPS
+    limiters: dict[EffectKey, LimiterReading] = Field(
+        default_factory=dict[EffectKey, LimiterReading], max_length=_MAX_STRIPS * MAX_EFFECTS
     )
 
 
@@ -94,7 +98,7 @@ class MeterSnapshot(BaseModel):
     # (AudioWorklet needs https or localhost), or the WebSocket doesn't get through a proxy.
     is_metering: bool
     channels: Optional[dict[StripKey, MeterReading]] = None
-    limiters: Optional[dict[StripKey, LimiterReading]] = None
+    limiters: Optional[dict[EffectKey, LimiterReading]] = None
 
 
 @final
