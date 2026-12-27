@@ -354,14 +354,18 @@ def _function(function: ast.FunctionDeclaration) -> _Doc:
     ]
 
 
+def print_type(type_: ast.ParameterType) -> str:
+    """A written type as source text, including bounded parameter types (for the block editor's palette)."""
+    match type_:
+        case ast.BoundedType(base=base, low=low, high=high, inclusive=inclusive):
+            return f"{base.text}({_bound(low)}{'..=' if inclusive else '..<'}{_bound(high)})"
+        case _:
+            return _type(type_)
+
+
 def _parameter(parameter: ast.Parameter) -> str:
     mutable: Final = "mutable " if parameter.mutable else ""
-    match parameter.type:
-        case ast.BoundedType(base=base, low=low, high=high, inclusive=inclusive):
-            type_ = f"{base.text}({_bound(low)}{'..=' if inclusive else '..<'}{_bound(high)})"
-        case _:
-            type_ = _type(parameter.type)
-    return f"{mutable}{parameter.name.text}: {type_}"
+    return f"{mutable}{parameter.name.text}: {print_type(parameter.type)}"
 
 
 def _bound(bound: ast.BoundValue) -> str:

@@ -333,3 +333,21 @@ def _let(pattern: ast.VariantPattern, type_: Optional[Type], diagnostics: list[D
                 pattern.span,
             )
         )
+
+
+def missing_constructors(match: ast.MatchExpression, type_: Optional[Type]) -> list[tuple[str, int]]:
+    """The variants (or `Bool` values) of the matched type that the arms don't cover completely, with their number of
+    fields, in declaration order (the block editor's "add missing arms", §8.2). Empty for open types and for arms that
+    don't fit the type."""
+    signature: Final = _signature(type_)
+    if signature is None:
+        return []
+    try:
+        rows: Final[list[_Row]] = [(_normalize(arm.pattern, type_),) for arm in match.arms]
+    except _Mismatch:
+        return []
+    return [
+        (name, len(fields))
+        for name, _, fields in signature.constructors
+        if _useful(rows, (_Constructor(name, (_WILD,) * len(fields)),), [type_])
+    ]

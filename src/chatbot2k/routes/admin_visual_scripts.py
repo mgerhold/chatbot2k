@@ -10,6 +10,7 @@ Included in the admin router, so only the broadcaster can use it.
 from typing import Annotated
 from typing import Final
 from typing import Optional
+from typing import cast
 
 from fastapi import APIRouter
 from fastapi import Depends
@@ -21,13 +22,23 @@ from starlette.responses import Response
 from chatbot2k.app_state import AppState
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.scripting.blocks.arms import missing_arm_blocks
+from chatbot2k.scripting.blocks.arms import regenerate_when_triggered
+from chatbot2k.scripting.blocks.from_blocks import blocks_to_code as v3_blocks_to_code_
+from chatbot2k.scripting.blocks.palette import palette
+from chatbot2k.scripting.blocks.to_blocks import script_to_blocks
+from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
+from chatbot2k.scripting.checker.declarations import CheckContext
+from chatbot2k.scripting.checker.main import trigger_kinds
+from chatbot2k.scripting.diagnostics import Diagnostic
+from chatbot2k.scripting.parser import parse as parse_v3
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.visual_scripts.blocks_to_code import blocks_to_code
 from chatbot2k.visual_scripts.code_to_blocks import NotConvertibleError
 from chatbot2k.visual_scripts.code_to_blocks import code_to_blocks
 from chatbot2k.visual_scripts.layout import apply_layout
-from chatbot2k.visual_scripts.palette import palette
+from chatbot2k.visual_scripts.palette import palette as old_palette
 
 router: Final = APIRouter()
 
@@ -46,7 +57,7 @@ def script_editor_view(app_state: AppState, user: Optional[UserInfo]) -> str:
 @router.get("/scripts/blocks/palette", name="visual_script_palette")
 async def visual_script_palette(trigger: Optional[TriggerKind] = None) -> JSONResponse:
     """The block definitions and the toolbox, which only offers the functions that scripts with `trigger` may call."""
-    return JSONResponse(palette(trigger), headers={"Cache-Control": "private, max-age=300"})
+    return JSONResponse(old_palette(trigger), headers={"Cache-Control": "private, max-age=300"})
 
 
 @router.post("/scripts/blocks/view", name="visual_script_view")
@@ -84,3 +95,117 @@ async def visual_script_to_code(request: Request) -> JSONResponse:
         return JSONResponse({"error": "The blocks couldn't be read."}, status_code=400)
     generated: Final = blocks_to_code(workspace)
     return JSONResponse({"code": generated.code, "problems": generated.problems})
+
+
+# The block editor of the new scripting language (#491, spec §8; PR 21). `v3_router` is deliberately not included in
+# any app yet: the new language is dark until the switch-over, and the developer flag that makes it reachable
+# (`CHATBOT2K_SCRIPTING_V3`) comes with PR 16, which includes this router in the admin router behind the flag. The
+# frontend (PR 22) uses these endpoints. All of them take and return JSON; the code stays the truth, as above.
+
+v3_router: Final = APIRouter()
+TRIGGER_KIND_VALUES: Final = frozenset(kind.value for kind in V3TriggerKind)
+
+
+async def _json_body(request: Request) -> Optional[dict[str, object]]:
+    try:
+        body: Final[object] = await request.json()
+    except ValueError:
+        return None
+    return cast(dict[str, object], body) if isinstance(body, dict) else None
+
+
+def _v3_context(body: dict[str, object]) -> Optional[CheckContext]:
+    """The check context from the body's `triggers` (trigger kind values) and `mayControlObs`; `None` if invalid."""
+    triggers: Final = body.get("triggers", [])
+    if not isinstance(triggers, list) or not all(t in TRIGGER_KIND_VALUES for t in cast(list[object], triggers)):
+        return None
+    kinds: Final = [V3TriggerKind(t) for t in cast(list[str], triggers)]
+    return CheckContext.for_triggers(kinds, may_control_obs=body.get("mayControlObs") is True)
+
+
+def _bad_request(message: str) -> JSONResponse:
+    return JSONResponse({"error": message}, status_code=400)
+
+
+def _source(body: dict[str, object]) -> str:
+    source: Final = body.get("source", "")
+    return source.replace("\r\n", "\n") if isinstance(source, str) else ""
+
+
+@v3_router.post("/scripts/v3/blocks/palette", name="v3_blocks_palette")
+async def v3_blocks_palette(request: Request) -> JSONResponse:
+    """The palette and toolbox for a script (`source`, may be empty) with its `triggers`. If the source doesn't parse,
+    the palette has no declarations of the script."""
+    body: Final = await _json_body(request)
+    context: Final = None if body is None else _v3_context(body)
+    if body is None or context is None:
+        return _bad_request("The request couldn't be read.")
+    parsed: Final = parse_v3(_source(body))
+    return JSONResponse(palette(None if parsed.diagnostics else parsed.script, context))
+
+
+def _diagnostic_json(diagnostic: Diagnostic) -> dict[str, object]:
+    return {
+        "code": diagnostic.code.value,
+        "message": diagnostic.message,
+        "line": diagnostic.line,
+        "column": diagnostic.column,
+        "endLine": diagnostic.end.line,
+        "endColumn": diagnostic.end.column,
+    }
+
+
+@v3_router.post("/scripts/v3/blocks/from-code", name="v3_blocks_from_code")
+async def v3_blocks_from_code(request: Request) -> JSONResponse:
+    """The code (`source`) as blocks; or (422) the syntax errors that keep it from being opened as blocks."""
+    body: Final = await _json_body(request)
+    if body is None:
+        return _bad_request("The request couldn't be read.")
+    parsed: Final = parse_v3(_source(body))
+    if parsed.diagnostics:
+        return JSONResponse({"diagnostics": [_diagnostic_json(d) for d in parsed.diagnostics]}, status_code=422)
+    return JSONResponse({"workspace": script_to_blocks(parsed.script)})
+
+
+@v3_router.post("/scripts/v3/blocks/to-code", name="v3_blocks_to_code")
+async def v3_blocks_to_code(request: Request) -> JSONResponse:
+    """The blocks (`workspace`) as canonical code, with the blocks that keep it from being code."""
+    body: Final = await _json_body(request)
+    if body is None:
+        return _bad_request("The request couldn't be read.")
+    generated: Final = v3_blocks_to_code_(body.get("workspace"))
+    problems: Final = [{"blockId": p.block_id, "message": p.message} for p in generated.problems]
+    return JSONResponse({"code": generated.code, "problems": problems})
+
+
+@v3_router.post("/scripts/v3/blocks/missing-arms", name="v3_blocks_missing_arms")
+async def v3_blocks_missing_arms(request: Request) -> JSONResponse:
+    """The arms to add to the `match` block `blockId` of `workspace` ("add missing arms"); 422 if the blocks don't
+    make code yet, so the type of the matched value isn't known."""
+    body: Final = await _json_body(request)
+    context: Final = None if body is None else _v3_context(body)
+    block_id: Final = None if body is None else body.get("blockId")
+    if body is None or context is None or not isinstance(block_id, str):
+        return _bad_request("The request couldn't be read.")
+    arms: Final = missing_arm_blocks(body.get("workspace"), block_id, context)
+    if arms is None:
+        return JSONResponse({"error": "Fix the blocks marked as problems first."}, status_code=422)
+    return JSONResponse({"arms": cast(list[object], arms)})
+
+
+@v3_router.post("/scripts/v3/blocks/when-triggered", name="v3_blocks_when_triggered")
+async def v3_blocks_when_triggered(request: Request) -> JSONResponse:
+    """`workspace` with its "when triggered" arms regenerated for `triggers`, and the arms that are removed (the editor
+    asks before removing arms that hold blocks: `needsConfirmation`)."""
+    body: Final = await _json_body(request)
+    context: Final = None if body is None else _v3_context(body)
+    if body is None or context is None:
+        return _bad_request("The request couldn't be read.")
+    result: Final = regenerate_when_triggered(body.get("workspace"), trigger_kinds(context))
+    return JSONResponse(
+        {
+            "workspace": result.workspace,
+            "dropped": [{"variant": arm.variant, "empty": arm.empty} for arm in result.dropped],
+            "needsConfirmation": result.needs_confirmation,
+        }
+    )
