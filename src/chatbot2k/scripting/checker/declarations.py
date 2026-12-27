@@ -70,6 +70,9 @@ class CheckContext:
     builtin_types: Mapping[str, Type] = field(default_factory=lambda: CATALOGUE_TYPES)
     # Free built-in functions (§6.1; `as` and `parse` are syntax).
     builtin_functions: frozenset[str] = frozenset(FREE_FUNCTIONS)
+    # The names that exist for each name type (`"Asset"`, `"Clip"`, `"Template"`, `"Layer"`), to check name literals
+    # when saving (§4.2); `None`: not checked (e.g. in tests that don't care).
+    managed_names: Optional[Mapping[str, frozenset[str]]] = None
 
     @staticmethod
     def for_triggers(
@@ -88,6 +91,7 @@ class DeclarationCheck:
     scope: Scope  # The top-level value scope (its parent holds the built-ins).
     references: Mapping[ast.Name, Symbol]  # What each resolved name in an expression or place refers to.
     annotations: Mapping[ast.TypeExpression, Type]  # Every written type that could be resolved.
+    bindings: Mapping[ast.Name, Symbol]  # The symbol each local name declares (parameters, `let`, patterns, …).
     diagnostics: tuple[Diagnostic, ...]  # Ordered by position.
 
 
@@ -128,6 +132,7 @@ class _DeclarationChecker:
         self._symbols: Final[dict[int, Symbol]] = {}  # By `id()` of the declaration.
         self._references: Final[dict[ast.Name, Symbol]] = {}
         self._annotations: Final[dict[ast.TypeExpression, Type]] = {}
+        self._bindings: Final[dict[ast.Name, Symbol]] = {}
         self._map_keys: Final[list[tuple[Type, ast.TypeExpression]]] = []  # Checked once all enums are complete.
         if context.trigger is not None:
             self._types[TRIGGER_TYPE_NAME] = context.trigger
@@ -144,6 +149,7 @@ class _DeclarationChecker:
             references=self._references,
             annotations=self._annotations,
             diagnostics=self._diagnostics,
+            bindings=self._bindings,
         )
         initializers: Final[list[tuple[Symbol, list[Symbol]]]] = []
         for item in self._script.items:
@@ -163,6 +169,7 @@ class _DeclarationChecker:
             scope=self._scope,
             references=self._references,
             annotations=self._annotations,
+            bindings=self._bindings,
             diagnostics=tuple(sorted(self._diagnostics, key=lambda d: (d.line, d.column))),
         )
 
@@ -199,7 +206,8 @@ class _DeclarationChecker:
                 kind, name_kind, what = _VALUE_DECLARATIONS[type(item)]
                 self._report(check_name(item.name, name_kind, what))
                 mutable = isinstance(item, ast.StoreDeclaration)
-                symbol = Symbol(kind, item.name.text, declaration=item.name, mutable=mutable)
+                per_user = isinstance(item, ast.StoreDeclaration) and item.per_user
+                symbol = Symbol(kind, item.name.text, declaration=item.name, mutable=mutable, per_user=per_user)
                 self._declare_value(item, item.name, symbol, what)
 
     def _declare_type(self, name: ast.Name, type_: Type) -> bool:
