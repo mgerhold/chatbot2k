@@ -44,6 +44,11 @@ class SymbolKind(StrEnum):
     NAMESPACE = "namespace"
     BUILTIN_FUNCTION = "built-in function"
 
+    @property
+    def with_article(self) -> str:
+        """ "a function", "an import alias"."""
+        return ("an " if self.value[0] in "aeiou" else "a ") + self.value
+
 
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)

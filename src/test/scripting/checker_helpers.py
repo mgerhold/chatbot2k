@@ -10,6 +10,7 @@ from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.declarations import DeclarationCheck
 from chatbot2k.scripting.checker.declarations import check_declarations
 from chatbot2k.scripting.checker.scopes import Symbol
+from chatbot2k.scripting.checker.script import check_script
 from chatbot2k.scripting.checker.types import EnumType
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
@@ -68,3 +69,24 @@ def references(result: DeclarationCheck, text: str) -> list[Symbol]:
         (name, symbol) for name, symbol in result.references.items() if name.text == text
     ]
     return [symbol for _, symbol in sorted(found, key=lambda pair: pair[0].span.start_offset)]
+
+
+def script_errors(
+    source: str, kinds: Optional[list[TriggerKind]] = None, context: Optional[CheckContext] = None
+) -> list[tuple[DiagnosticCode, str]]:
+    """All checker diagnostics of `source` (which must parse) as (code, message), by default as a command script."""
+    parsed: Final = parse(source)
+    if parsed.diagnostics:
+        raise AssertionError(parsed.diagnostics)
+    if context is None:
+        context = CheckContext.for_triggers([TriggerKind.COMMAND] if kinds is None else kinds)
+    return [(d.code, d.message) for d in check_script(parsed.script, context).diagnostics]
+
+
+def script_error(
+    source: str, kinds: Optional[list[TriggerKind]] = None, context: Optional[CheckContext] = None
+) -> tuple[DiagnosticCode, str]:
+    found: Final = script_errors(source, kinds, context)
+    if len(found) != 1:
+        raise AssertionError(found)
+    return found[0]

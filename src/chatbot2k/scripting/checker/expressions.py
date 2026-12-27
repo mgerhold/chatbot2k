@@ -662,13 +662,19 @@ class _ExpressionChecker:
             first = self._parameter_types(function)[0]
             if first is None or accepts(receiver, first):
                 return self._user_call(function, arguments, call, receiver=receiver)
-        if (isinstance(receiver, RecordType | EnumType) and receiver.library is not None) or function is not None:
-            self._skip(arguments)
+        if isinstance(receiver, RecordType | EnumType) and receiver.library is not None:
+            self._skip(arguments)  # UFCS through the library's exported functions (PR 17).
             return None
         candidates: Final = METHODS.get(receiver_name(receiver) or "", {})
-        suggestion: Final = closest(name, candidates)
-        message: Final = f"`{describe(receiver)}` has no method `{name}`" + (
-            "" if suggestion is None else f": did you mean `{suggestion}`?"
+        suggestion: Final = None if function is not None else closest(name, candidates)
+        message: Final = (
+            f"`{describe(receiver)}` has no method `{name}`"
+            + (
+                f", and the script's function `{name}` doesn't take a `{describe(receiver)}` as its first parameter"
+                if function is not None
+                else ""
+            )
+            + ("" if suggestion is None else f": did you mean `{suggestion}`?")
         )
         self._report(C.UNKNOWN_METHOD, message, callee.field.span, suggestion)
         self._skip(arguments)
