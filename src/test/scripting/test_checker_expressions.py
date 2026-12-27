@@ -1012,13 +1012,13 @@ def test_parse_targets(target: str, expected: str) -> None:
         ("User", "`User` can't be parsed: use `users.known(…)` or `users.twitch(…)`"),
         (
             "Mood",
-            "`parse` can't produce `Mood`: it parses `Int`, `Float`, `Bool`, `Duration`, the name types and the "
-            + "script's own enums without data",
+            "`parse` can't produce `Mood`: it parses `Int`, `Float`, `Bool`, `Duration`, the name types and "
+            + "enums without data",
         ),
         (
             "List<Int>",
-            "`parse` can't produce `List<Int>`: it parses `Int`, `Float`, `Bool`, `Duration`, the name types and the "
-            + "script's own enums without data",
+            "`parse` can't produce `List<Int>`: it parses `Int`, `Float`, `Bool`, `Duration`, the name types and "
+            + "enums without data",
         ),
     ],
 )
@@ -1115,3 +1115,85 @@ def test_library_variants_and_records() -> None:
     assert found("let _ = histroy.Kind::Follow;") == [
         (C.UNKNOWN_LIBRARY, "unknown library `histroy`: import it first (`import histroy;`)"),
     ]
+
+
+# Decisions on PR 7 (#491, 2026-12-27).
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [("Platform", "Platform?"), ("Language", "Language?"), ("Level", "Level?"), ("TtsResult", "TtsResult?")],
+)
+def test_parse_accepts_built_in_enums_without_data(target: str, expected: str) -> None:
+    assert type_of(f"parse<{target}>(s)") == expected
+
+
+@pytest.mark.parametrize("target", ["Trigger", "RunResult", "Animation"])
+def test_parse_refuses_trigger_and_enums_with_data(target: str) -> None:
+    assert let_error(f"parse<{target}>(s)") == (
+        C.INVALID_PARSE_TARGET,
+        f"`parse` can't produce `{target}`: it parses `Int`, `Float`, `Bool`, `Duration`, the name types and "
+        + "enums without data",
+    )
+
+
+def test_parse_accepts_library_enums_without_data() -> None:
+    kind = EnumType("Kind", library="history")
+    kind.variants = (Variant("Follow", None), Variant("Raid", None))
+    mood = EnumType("Mood", library="history")
+    mood.variants = (Variant("Sad", (Field("reason", INT),)),)
+    context = CheckContext(
+        trigger=SCRIPT.trigger, libraries={"event_history": LibraryInterface(types={"Kind": kind, "Mood": mood})}
+    )
+    source = "import event_history as history;\nfunction main(s: String) {\n{body}\n}\n"
+
+    def found(body: str) -> list[tuple[DiagnosticCode, str]]:
+        return [(d.code, d.message) for d in _run(source.replace("{body}", body), context)[2]]
+
+    assert found("let _: history.Kind? = parse<history.Kind>(s);") == []
+    assert [code for code, _ in found("let _ = parse<history.Mood>(s);")] == [C.INVALID_PARSE_TARGET]
+
+
+def test_arms_of_statements_may_differ_in_type() -> None:
+    ok('match mood { Mood::Happy => log("a"), _ => overlay.wait(el) }')
+    ok('match mood { Mood::Happy => log("a"), _ => overlay.wait(el) };')
+    ok('if b { log("a"); } else if c { n } else { s }')
+    ok('if b { twice(1) } else { overlay.wait(el) }\nlog("after");')
+
+
+def test_arms_of_a_body_without_return_type_may_differ() -> None:
+    _, _, found = _run('function f(b: Bool) {\n    if b { 1 } else { "one" }\n}')
+    assert found == []
+
+
+def test_arms_must_agree_where_the_value_is_used() -> None:
+    message = "the arms of this `match` have different types, `nothing` and `Bool`; they must have the same type"
+    assert let_error('match mood { Mood::Happy => log("a"), _ => overlay.wait(el) }') == (C.ARM_TYPES, message)
+    assert error('log("{match mood { Mood::Happy => 1, _ => 1.0 }}");') == (
+        C.ARM_TYPES,
+        "the arms of this `match` have different types, `Int` and `Float`; they must have the same type",
+    )
+    _, _, found = _run('function f(b: Bool) ~> Int {\n    if b { 1 } else { "one" }\n}')
+    assert [(d.code, d.message) for d in found] == [(C.TYPE_MISMATCH, "expected `Int`, found `String`")]
+    # The trailing value of a block whose value is used.
+    assert let_error('{ if b { 1 } else { "one" } }') == (
+        C.ARM_TYPES,
+        "the branches of this `if` have different types, `Int` and `String`; they must have the same type",
+    )
+
+
+def test_discarded_arm_values_are_recorded_for_the_unused_result_rules() -> None:
+    # PR 9 checks that a dropped outcome enum or `Decision` in a statement's arm is an error.
+    _, result, found = _run(
+        _snippet('match mood { Mood::Happy => Decision::Fulfill, _ => { log("x"); tts.say("hi") } }')
+    )
+    assert found == []
+    assert [describe(result.types[expression]) for expression in result.discarded] == [
+        "Decision",
+        "nothing",
+        "TtsResult",
+    ]
+
+
+def test_diverging_statement_arms_end_the_flow() -> None:
+    ok("let v = if b { 1 } else { if c { return; } else { return; } };\nlet _: Int = v;")

@@ -159,8 +159,9 @@ def cast_allowed(source: Type, target: Type) -> bool:
     return (source, target) in ((INT, FLOAT), (FLOAT, INT), (BOOL, INT)) or (target == STRING and is_text_like(source))
 
 
-def parse_allowed(target: Type, own_enums: frozenset[int]) -> bool:
-    """The targets of `parse<T>(s)` (§4.13); `own_enums` are the `id()`s of the script's own enums."""
+def parse_allowed(target: Type) -> bool:
+    """The targets of `parse<T>(s)` (§4.13): every enum without data (the script's own, libraries' and built-in ones),
+    but not `Trigger`, which can't be built in code."""
     if isinstance(target, PrimitiveType):
         return target.name_type or target in (INT, FLOAT, BOOL, DURATION)
-    return isinstance(target, EnumType) and id(target) in own_enums and not target.has_data
+    return isinstance(target, EnumType) and target.constructible and not target.has_data

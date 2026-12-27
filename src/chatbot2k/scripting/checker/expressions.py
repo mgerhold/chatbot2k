@@ -56,7 +56,6 @@ from chatbot2k.scripting.checker.types import INT
 from chatbot2k.scripting.checker.types import RANGE
 from chatbot2k.scripting.checker.types import SIGNAL
 from chatbot2k.scripting.checker.types import STRING
-from chatbot2k.scripting.checker.types import TRIGGER_TYPE_NAME
 from chatbot2k.scripting.checker.types import USER
 from chatbot2k.scripting.checker.types import EnumType
 from chatbot2k.scripting.checker.types import FunctionType
@@ -99,6 +98,9 @@ class ExpressionCheck:
 
     types: dict[ast.Expression, Type]  # The type of each typed expression (before implicit wrapping).
     wrapped: list[ast.Expression]  # The expressions whose value is wrapped into `Some`, in checking order.
+    # The expressions whose value is discarded in statement position (not `if`/`match`/blocks themselves, but their
+    # arm values), for the unused-result rules (PR 9).
+    discarded: list[ast.Expression]
     diagnostics: tuple[Diagnostic, ...]  # Ordered by position.
 
 
@@ -164,11 +166,9 @@ class _ExpressionChecker:
         self._wrapped: Final[list[ast.Expression]] = []
         self._returns: Final[list[Optional[Type]]] = []  # The expected `return` value of each enclosing function.
         self._functions: Final = {item.name: item for item in script.items if isinstance(item, ast.FunctionDeclaration)}
-        self._own_enums: Final = frozenset(
-            id(type_)
-            for name, type_ in declarations.types.items()
-            if isinstance(type_, EnumType) and name != TRIGGER_TYPE_NAME
-        )
+        # Expressions whose value is discarded in statement position (arm values of `if`/`match` statements, call
+        # statements, …), for the unused-result rules of PR 9 (outcome enums, a dropped `Decision`).
+        self._discarded: Final[list[ast.Expression]] = []
 
     def check(self) -> ExpressionCheck:
         for item in self._script.items:
@@ -178,10 +178,13 @@ class _ExpressionChecker:
                         self._bind(parameter.name, type_)
                     result = self._return_type(item)
                     self._returns.append(result)
-                    actual = self._infer(body, result)
-                    # A body without a value is the statement checker's ("every path returns", PR 8).
-                    if result is not None and actual is not None and actual != NOTHING:
-                        self._accept(actual, result, body)
+                    if result is None:
+                        self._statement_value(body)  # The body's value is discarded.
+                    else:
+                        actual = self._infer(body, result)
+                        # A body without a value is the statement checker's ("every path returns", PR 8).
+                        if actual is not None and actual != NOTHING:
+                            self._accept(actual, result, body)
                     self._returns.pop()
                 case (
                     ast.ConstDeclaration(type=type_, value=value)
@@ -193,6 +196,7 @@ class _ExpressionChecker:
         return ExpressionCheck(
             types=self._types,
             wrapped=self._wrapped,
+            discarded=self._discarded,
             diagnostics=tuple(sorted(self._diagnostics, key=lambda d: (d.line, d.column))),
         )
 
@@ -1040,22 +1044,57 @@ class _ExpressionChecker:
 
     # Blocks, `if`, `match`.
 
-    def _block(self, block: ast.Block, expected: Optional[Type]) -> Optional[Type]:
+    def _statements(self, block: ast.Block) -> bool:
+        """Types the block's statements; whether one of them ends the normal flow."""
         diverges = False
         for statement in block.statements:
             diverges = self._statement(statement) or diverges
+        return diverges
+
+    def _block(self, block: ast.Block, expected: Optional[Type]) -> Optional[Type]:
+        diverges: Final = self._statements(block)
         if block.value is not None:
             if expected is not None:
                 return self.check_against(block.value, expected)
             return self._infer(block.value, None)
         return NEVER if diverges else NOTHING
 
-    def _if(self, expression: ast.IfExpression, expected: Optional[Type]) -> Optional[Type]:
+    def _statement_value(self, expression: ast.Expression) -> Optional[Type]:
+        """An expression whose value is discarded (a statement, a body without a return type): the arms of an
+        `if`/`match` statement may have different types (#491); `NEVER` if every way through it ends the flow."""
+        match expression:
+            case ast.IfExpression(then_block=then_block, else_branch=else_branch):
+                self._if_condition(expression)
+                types: list[Optional[Type]] = [self._statement_value(then_block)]
+                if else_branch is not None:
+                    types.append(self._statement_value(else_branch))
+                result = NEVER if else_branch is not None and all(t == NEVER for t in types) else NOTHING
+            case ast.MatchExpression(scrutinee=scrutinee, arms=arms):
+                scrutinee_type = self._value(scrutinee)
+                types: list[Optional[Type]] = []
+                for arm in arms:
+                    self._pattern(arm.pattern, scrutinee_type)
+                    types.append(self._statement_value(arm.body))
+                result = NEVER if all(t == NEVER for t in types) else NOTHING
+            case ast.Block(value=value):
+                diverges = self._statements(expression)
+                value_type = None if value is None else self._statement_value(value)
+                result = NEVER if diverges or value_type == NEVER else NOTHING
+            case _:
+                self._discarded.append(expression)
+                return NEVER if self._infer(expression, None) == NEVER else NOTHING
+        self._types[expression] = result
+        return result
+
+    def _if_condition(self, expression: ast.IfExpression) -> None:
         condition: Final = expression.condition
         if isinstance(condition, ast.LetCondition):
             self._let_condition(condition)
         else:
             self._condition(condition)
+
+    def _if(self, expression: ast.IfExpression, expected: Optional[Type]) -> Optional[Type]:
+        self._if_condition(expression)
         else_branch: Final = expression.else_branch
         if else_branch is None:
             self._infer(expression.then_block, None)
@@ -1269,7 +1308,7 @@ class _ExpressionChecker:
             self.check_against(cast.argument, STRING)
             if target is None:
                 return None
-            if not parse_allowed(target, self._own_enums):
+            if not parse_allowed(target):
                 if target == STRING:
                     message = "`parse<String>` isn't needed: the text already is a `String`"
                 elif target == USER:
@@ -1277,7 +1316,7 @@ class _ExpressionChecker:
                 else:
                     message = (
                         f"`parse` can't produce `{describe(target)}`: it parses `Int`, `Float`, `Bool`, `Duration`, "
-                        + "the name types and the script's own enums without data"
+                        + "the name types and enums without data"
                     )
                 self._report(C.INVALID_PARSE_TARGET, message, cast.type.span)
             return OptionType(target)
@@ -1296,7 +1335,7 @@ class _ExpressionChecker:
             name = describe(target)
             if source == DURATION and target in (INT, FLOAT):
                 message = "`as` can't convert a `Duration`: use `d.total_ms()` or `d.total_seconds()`"
-            elif source == STRING and parse_allowed(target, self._own_enums):
+            elif source == STRING and parse_allowed(target):
                 message = f"`as` can't convert `String` to `{name}`: use `parse<{name}>(…)`, which gives `{name}?`"
             elif target == STRING:
                 message = f"`{describe(source)}` has no plain text form: use the debug form `{{x:?}}` in a string"
@@ -1402,7 +1441,7 @@ class _ExpressionChecker:
             case ast.AssignStatement(place=place, operator=operator, value=value):
                 self._assignment(place, operator, value)
             case ast.ExpressionStatement(expression=expression):
-                return self._infer(expression, None) == NEVER
+                return self._statement_value(expression) == NEVER
             case ast.ForStatement():
                 self._for(statement)
             case ast.WhileStatement(condition=condition, body=body):
