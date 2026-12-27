@@ -57,6 +57,7 @@ def app_state(tmp_path: Path) -> Iterator[_AppState]:
             uploader_twitch_login=f"viewer{index}",
             uploader_twitch_display_name=f"Viewer{index}",
             may_persist_uploader_info=index == 0,
+            note="From <i>yesterday's</i> stream.\nPlease approve!" if index == 0 else None,
         )
     yield _AppState(database)
 
@@ -108,6 +109,17 @@ def test_page_lists_the_clips_oldest_first_with_players(app_state: _AppState) ->
     assert "Name visible after approval" in response.text
     assert "Name deleted after approval" in response.text
     assert '<script type="application/json" id="existing-commands">["hello"]</script>' in response.text
+
+
+def test_the_uploaders_note_is_shown_escaped(app_state: _AppState) -> None:
+    response = _make_client(app_state).get("/admin/pending-clips")
+
+    # Only the clip with a note shows one.
+    assert len(find_all_by_test_id(response.text, "pending-clip-note")) == 1
+    airhorn_card = response.text.split(f'id="pending-clip-{_clip_id(app_state, "airhorn")}"')[1].split("</article>")[0]
+    assert 'data-testid="pending-clip-note"' in airhorn_card
+    assert "From &lt;i&gt;yesterday&#39;s&lt;/i&gt; stream.\nPlease approve!" in airhorn_card
+    assert "<i>yesterday" not in response.text
 
 
 def test_name_that_is_already_a_command_shows_the_warning(app_state: _AppState) -> None:

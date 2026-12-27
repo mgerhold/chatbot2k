@@ -50,6 +50,13 @@
             {{ privacy_badge(clip.may_persist_uploader_info) }}
         </div>
 
+        {%- if clip.note %}
+        <figure class="flex flex-col gap-1 rounded-sm border border-divider p-3" data-testid="pending-clip-note">
+            <figcaption class="text-small font-semibold">Note from the uploader</figcaption>
+            <blockquote class="whitespace-pre-line break-words text-small text-fg-secondary">{{ clip.note }}</blockquote>
+        </figure>
+        {%- endif %}
+
         <div class="grid grid-cols-2 gap-2">
             {{ button("Reject", attrs={"data-dialog-open": card_id ~ "-reject", "aria-haspopup": "dialog"}) }}
             {{ button("Approve", variant="primary", type="submit", attrs={"data-approve-button": "", "data-name-submit": ""}) }}

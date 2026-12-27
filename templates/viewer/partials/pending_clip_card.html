@@ -1,6 +1,6 @@
 {% from "components/icons.html" import icon %}
 {% from "components/buttons.html" import button %}
-{% from "components/forms.html" import checkbox %}
+{% from "components/forms.html" import checkbox, textarea_field %}
 {% from "components/media.html" import clip_player %}
 {% from "components/overlays.html" import confirm_dialog %}
 {#- One of the viewer's pending clips. Saving replaces the card via htmx (with an inline error and status 422 if the
@@ -9,10 +9,13 @@
     clip:              PendingClip
     clip_error:        why the name can't be used
     name_value:        the name in the field (default: the clip's)
+    note_error:        why the note can't be used
+    note_value:        the note in the field (default: the clip's)
     keep_name_visible: the checkbox's state (default: the clip's) -#}
 {%- set card_id = "viewer-clip-%d" % clip.id -%}
 {%- set error = clip_error if clip_error is defined else None -%}
 {%- set name = name_value if name_value is defined and name_value is not none else clip.command -%}
+{%- set note = note_value if note_value is defined and note_value is not none else clip.note -%}
 {%- set visible = keep_name_visible if keep_name_visible is defined and keep_name_visible is not none else clip.may_persist_uploader_info -%}
 {%- set update_url = request.app.url_path_for("update_pending_soundboard_clip", clip_id=clip.id) -%}
 <article id="{{ card_id }}" class="card flex flex-col gap-4" data-testid="viewer-pending-clip"
@@ -31,6 +34,9 @@
 
         {{ clip_player(clip.clip_url, label="!" ~ clip.command, media=clip.media, format=clip.format,
                        unsupported=not clip.playable) }}
+
+        {{ textarea_field("note", "Note for the broadcaster", value=note, id=card_id ~ "-note", rows=2, optional=True,
+                          max_length=max_clip_note_length, error=note_error if note_error is defined else None) }}
 
         {{ checkbox("may_persist_uploader_info", "Keep my name visible after approval", checked=visible,
                     id=card_id ~ "-visible") }}

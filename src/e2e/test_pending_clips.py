@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.helpers import expect_first_frame
+from e2e.helpers import silent_wav
 
 
 def _command_names(data: E2EData) -> list[str]:
@@ -88,3 +89,35 @@ def test_video_clip_shows_its_first_frame(page: Page, data: E2EData) -> None:
     page.goto("/admin/pending-clips")
     expect_first_frame(page.locator("[data-clip-player]"))
     assert_accessible(page)
+
+
+def test_the_uploaders_note_is_shown_to_the_reviewer_and_dropped_on_approval(page: Page, data: E2EData) -> None:
+    note = "From <b>last</b> week's stream.\nRe-upload: it's louder now."
+    page.goto("/viewer/soundboard")
+    form = page.get_by_test_id("viewer-upload-section")
+    form.get_by_label("Command name").fill("airhorn")
+    form.locator("input[type=file]").set_input_files(
+        files=[{"name": "airhorn.wav", "mimeType": "audio/wav", "buffer": silent_wav()}]
+    )
+    form.get_by_label("Note for the broadcaster").fill(note)
+    form.get_by_label("I accept these terms").check()
+    form.get_by_role("button", name="Suggest clip").click()
+    expect(page.get_by_role("status").filter(has_text="!airhorn suggested")).to_be_visible()
+    # The uploader can still change it on their card.
+    expect(page.get_by_test_id("viewer-pending-clip").get_by_label("Note for the broadcaster")).to_have_value(note)
+
+    page.goto("/admin/pending-clips")
+    card = page.get_by_test_id("pending-clip")
+    # Shown as text (escaped), with its line break.
+    expect(card.get_by_test_id("pending-clip-note").locator("figcaption")).to_have_text("Note from the uploader")
+    expect(card.get_by_test_id("pending-clip-note").locator("blockquote")).to_have_text(note, use_inner_text=True)
+    expect(card.get_by_test_id("pending-clip-note").locator("b")).to_have_count(0)
+    assert_accessible(page)
+
+    card.get_by_role("button", name="Approve").click()
+
+    expect(page.get_by_test_id("pending-clips-empty")).to_be_visible()
+    assert _command_names(data) == ["airhorn"]
+    assert data.database.get_all_pending_soundboard_clips() == []
+    page.goto("/")
+    expect(page.get_by_text("Re-upload: it's louder now.")).to_have_count(0)

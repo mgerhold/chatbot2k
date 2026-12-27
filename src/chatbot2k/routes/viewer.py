@@ -65,6 +65,8 @@ from chatbot2k.utils.mime_types import CLIP_UPLOAD_ACCEPTED_FORMATS
 from chatbot2k.utils.mime_types import get_file_extension_by_mime_type
 from chatbot2k.utils.mime_types import read_uploaded_clip
 from chatbot2k.utils.notifications import notify_user
+from chatbot2k.utils.soundboard import MAX_CLIP_NOTE_LENGTH
+from chatbot2k.utils.soundboard import normalize_clip_note
 from chatbot2k.utils.soundboard import to_pending_clip
 
 router: Final = APIRouter(prefix="/viewer")
@@ -621,6 +623,7 @@ async def upload_pending_soundboard_clip(
     file: Annotated[Optional[UploadFile], File()] = None,
     agree_terms: Annotated[str, Form()] = "off",
     may_persist_uploader_info: Annotated[str, Form()] = "off",
+    note: Annotated[str, Form()] = "",
 ) -> Response:
     """Upload a pending soundboard clip. Problems are shown in the form (422): with htmx, the answer is the upload
     section; without, the whole page."""
@@ -628,6 +631,7 @@ async def upload_pending_soundboard_clip(
     htmx: Final = is_htmx_request(request)
     name: Final = command_name.strip().lstrip("!").strip()
     keep_name_visible: Final = may_persist_uploader_info == "on"
+    clip_note: Final = normalize_clip_note(note)
     errors: dict[str, str] = {}
 
     def _form_with_errors() -> Response:
@@ -637,6 +641,7 @@ async def upload_pending_soundboard_clip(
                 "command_name": command_name,
                 "agree_terms": agree_terms == "on",
                 "may_persist_uploader_info": keep_name_visible,
+                "note": note,
             },
         }
         if htmx:
@@ -652,6 +657,8 @@ async def upload_pending_soundboard_clip(
         errors["command_name"] = "Enter a command name."
     elif _is_name_pending(app_state, name):
         errors["command_name"] = f"!{name} is already waiting for review. Choose another name."
+    if clip_note is not None and len(clip_note) > MAX_CLIP_NOTE_LENGTH:
+        errors["note"] = f"Keep the note to {MAX_CLIP_NOTE_LENGTH} characters."
     if agree_terms != "on":
         errors["agree_terms"] = "Accept the terms to suggest a clip."
 
@@ -690,6 +697,7 @@ async def upload_pending_soundboard_clip(
             uploader_twitch_login=current_user.login,
             uploader_twitch_display_name=current_user.display_name,
             may_persist_uploader_info=keep_name_visible,
+            note=clip_note,
         )
     except ValueError as e:
         # If database insertion fails, clean up the file.
@@ -765,32 +773,39 @@ async def update_pending_soundboard_clip(
     clip_id: int,
     command_name: Annotated[str, Form()] = "",
     may_persist_uploader_info: Annotated[str, Form()] = "off",
+    note: Annotated[str, Form()] = "",
 ) -> Response:
-    """Update a pending soundboard clip's name and visibility preference. With htmx, the answer is the clip's card
-    (with an inline error and status 422 if the name can't be used)."""
+    """Update a pending soundboard clip's name, note and visibility preference. With htmx, the answer is the clip's
+    card (with an inline error and status 422 if the name or the note can't be used)."""
     clip: Final = _get_own_pending_clip(app_state, current_user, clip_id)
     name: Final = command_name.strip().lstrip("!").strip()
     keep_name_visible: Final = may_persist_uploader_info == "on"
+    clip_note: Final = normalize_clip_note(note)
 
     error: Optional[str] = None
+    note_error: Optional[str] = None
     if not name:
         error = "Enter a command name."
     elif _is_name_pending(app_state, name, except_clip_id=clip_id):
         error = f"!{name} is already waiting for review. Choose another name."
+    if clip_note is not None and len(clip_note) > MAX_CLIP_NOTE_LENGTH:
+        note_error = f"Keep the note to {MAX_CLIP_NOTE_LENGTH} characters."
 
-    if error is None:
+    if error is None and note_error is None:
         try:
             app_state.database.update_pending_soundboard_clip(
                 id_=clip_id,
                 name=name,
                 may_persist_uploader_info=keep_name_visible,
+                note=clip_note,
             )
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
 
+    failed: Final = error is not None or note_error is not None
     context: Final = _viewer_soundboard_context(app_state, common_context, current_user)
     if not is_htmx_request(request):
-        if error is None:
+        if not failed:
             return RedirectResponse(request.url_for("viewer_soundboard"), status_code=303)
         return _render(
             request,
@@ -799,7 +814,9 @@ async def update_pending_soundboard_clip(
             context,
             status_code=422,
             clip_errors={clip_id: error},
+            clip_note_errors={clip_id: note_error},
             clip_values={clip_id: name},
+            clip_note_values={clip_id: note},
         )
 
     updated_clip: Final = next(pending for pending in context.pending_clips if pending.id == clip_id)
@@ -808,16 +825,20 @@ async def update_pending_soundboard_clip(
         templates,
         "viewer/partials/pending_clip_card.html",
         context,
-        status_code=422 if error is not None else 200,
+        status_code=422 if failed else 200,
         clip=updated_clip.model_dump(),
         clip_error=error,
-        name_value=command_name if error is not None else updated_clip.command,
-        keep_name_visible=keep_name_visible if error is not None else updated_clip.may_persist_uploader_info,
+        note_error=note_error,
+        name_value=command_name if failed else updated_clip.command,
+        note_value=note if failed else updated_clip.note,
+        keep_name_visible=keep_name_visible if failed else updated_clip.may_persist_uploader_info,
     )
-    if error is None:
+    if not failed:
         changes: Final[list[str]] = []
         if name != clip.name:
             changes.append(f"Renamed to !{name}.")
+        if clip_note != clip.note:
+            changes.append("Note saved." if clip_note is not None else "Note removed.")
         if keep_name_visible != clip.may_persist_uploader_info:
             changes.append("Your name stays visible." if keep_name_visible else "Your name will be removed.")
         trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=" ".join(changes) or "Saved."))

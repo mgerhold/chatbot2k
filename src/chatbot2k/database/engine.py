@@ -1010,6 +1010,7 @@ class Database:
         uploader_twitch_login: str,
         uploader_twitch_display_name: str,
         may_persist_uploader_info: bool,
+        note: Optional[str] = None,
     ) -> None:
         """Add a pending soundboard clip."""
         with self._session() as s:
@@ -1025,6 +1026,7 @@ class Database:
                 uploader_twitch_login=uploader_twitch_login,
                 uploader_twitch_display_name=uploader_twitch_display_name,
                 may_persist_uploader_info=may_persist_uploader_info,
+                note=note,
             )
             s.add(clip)
             s.commit()
@@ -1035,6 +1037,7 @@ class Database:
         id_: int,
         name: str,
         may_persist_uploader_info: bool,
+        note: Optional[str],
     ) -> None:
         """Update a pending soundboard clip."""
         with self._session() as s:
@@ -1043,6 +1046,7 @@ class Database:
                 raise KeyError(f"PendingSoundboardClip with ID {id_} not found")
             clip.name = name
             clip.may_persist_uploader_info = may_persist_uploader_info
+            clip.note = note
             s.add(clip)
             s.commit()
 

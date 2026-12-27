@@ -49,7 +49,7 @@ def _as_viewer(user: UserInfo) -> Viewer:
 # Column names that suggest data about a user.
 _USER_DATA_COLUMN: Final = re.compile(
     r"user_id|twitch_id|broadcaster_id|login|username|display_name|email|uploader|user_input$|review_text$"
-    + r"|user_message$|raw_payload$"
+    + r"|user_message$|raw_payload$|note$"
 )
 
 
@@ -86,6 +86,7 @@ def _add_everything(database: Database, clips: Path, user: UserInfo) -> None:
         uploader_twitch_login=user.login,
         uploader_twitch_display_name=user.display_name,
         may_persist_uploader_info=True,
+        note=f"A note from {user.login}",
     )
     database.add_soundboard_command(
         name=f"approved{user.id}",
@@ -221,6 +222,7 @@ def test_collects_everything_and_only_the_users_data(database: Database, clips: 
     )
     assert [notification.message for notification in data.notifications] == ["Hello"]
     assert [clip.command for clip in data.pending_clips] == ["!pending7"]
+    assert data.pending_clips[0].note == f"A note from {_VIEWER.login}"
     assert data.pending_clips[0].uploaded_at is not None
     assert data.credited_clips[0].uploaded_at is None  # Its file doesn't exist.
     assert data.entrance_sound is not None and data.entrance_sound.uploaded_at is not None

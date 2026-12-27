@@ -161,6 +161,7 @@ def _add_pending_clip(database: Database, clips: Path) -> int:
         uploader_twitch_login=_VIEWER.login,
         uploader_twitch_display_name=_VIEWER.display_name,
         may_persist_uploader_info=False,
+        note="A <b>re-upload</b>",
     )
     [clip] = database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id=_VIEWER.id)
     assert clip.id is not None
@@ -211,6 +212,9 @@ def test_page_lists_the_data(client: TestClient, database: Database, clips: Path
     assert "me@example.com" in _section(html, "privacy-email")
     assert "1 notification," in _section(html, "privacy-notifications")
     assert "!boing" in _section(html, "privacy-pending-clips")
+    # Escaped in the page (`_section` unescapes it).
+    assert "Note: A &lt;b&gt;re-upload&lt;/b&gt;" in html
+    assert "Note: A <b>re-upload</b>" in _section(html, "privacy-pending-clips")
     credited_clips = _section(html, "privacy-credited-clips")
     assert "/viewer/privacy/credited-clips/remove-name?command=%21yeet" in credited_clips
     assert "Automatic shoutout" in _section(html, "privacy-broadcaster-entries")

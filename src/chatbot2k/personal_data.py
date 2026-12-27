@@ -41,6 +41,7 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
         "pendingsoundboardclip.uploader_twitch_login",
         "pendingsoundboardclip.uploader_twitch_display_name",
         "pendingsoundboardclip.may_persist_uploader_info",
+        "pendingsoundboardclip.note",
         "soundboardcommand.uploader_twitch_id",
         "soundboardcommand.uploader_twitch_login",
         "soundboardcommand.uploader_twitch_display_name",
@@ -193,6 +194,8 @@ class PendingClipData(BaseModel):
     command: str
     filename: str
     name_visible: bool
+    # The uploader's note for the reviewer (#125).
+    note: Optional[str] = None
     # The clip file's last change, as the upload time (`None` if the file is missing).
     uploaded_at: Optional[datetime]
 
@@ -395,6 +398,7 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
                 command=f"!{clip.name}",
                 filename=clip.filename,
                 name_visible=clip.may_persist_uploader_info,
+                note=clip.note,
                 uploaded_at=_uploaded_at(clip.filename),
             )
             for clip in database.get_pending_soundboard_clips_by_twitch_user_id(twitch_user_id=user_id)

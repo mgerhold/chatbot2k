@@ -4,13 +4,15 @@
          {%- if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
     <div class="flex flex-col gap-1">
         <h2 class="text-h2" id="viewer-pending-clips-heading">Your pending clips</h2>
-        <p class="text-fg-secondary">Until the broadcaster reviews them, you can rename or delete your suggestions.</p>
+        <p class="text-fg-secondary">Until the broadcaster reviews them, you can rename them, change their notes or delete them.</p>
     </div>
     {%- if pending_clips %}
     <div class="flex flex-col gap-3">
         {%- for clip in pending_clips %}
         {%- with clip_error = clip_errors.get(clip.id) if clip_errors is defined else None,
-                 name_value = clip_values.get(clip.id) if clip_values is defined else None %}
+                 name_value = clip_values.get(clip.id) if clip_values is defined else None,
+                 note_error = clip_note_errors.get(clip.id) if clip_note_errors is defined else None,
+                 note_value = clip_note_values.get(clip.id) if clip_note_values is defined else None %}
         {% include "viewer/partials/pending_clip_card.html" %}
         {%- endwith %}
         {%- endfor %}

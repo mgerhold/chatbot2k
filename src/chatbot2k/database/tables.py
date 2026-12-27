@@ -346,6 +346,8 @@ class PendingSoundboardClip(SQLModel, table=True):
     uploader_twitch_login: str
     uploader_twitch_display_name: str
     may_persist_uploader_info: bool
+    # The uploader's note for whoever reviews the clip (#125; `None`: none). Not taken over when the clip is approved.
+    note: Optional[str] = Field(default=None)
 
 
 @final
