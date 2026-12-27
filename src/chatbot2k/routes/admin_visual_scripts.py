@@ -14,6 +14,7 @@ from typing import cast
 
 from fastapi import APIRouter
 from fastapi import Depends
+from fastapi import FastAPI
 from fastapi import Form
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -97,12 +98,19 @@ async def visual_script_to_code(request: Request) -> JSONResponse:
     return JSONResponse({"code": generated.code, "problems": generated.problems})
 
 
-# The block editor of the new scripting language (#491, spec §8; PR 21). `v3_router` is deliberately not included in
-# any app yet: the new language is dark until the switch-over, and the developer flag that makes it reachable
-# (`CHATBOT2K_SCRIPTING_V3`) comes with PR 16, which includes this router in the admin router behind the flag. The
-# frontend (PR 22) uses these endpoints. All of them take and return JSON; the code stays the truth, as above.
+# The block editor of the new scripting language (#491, spec §8; PR 21). The new language is dark until the
+# switch-over: `v3_router` is only included with the developer flag `CHATBOT2K_SCRIPTING_V3` (`main.py`) and in the e2e
+# server, both through `include_scripting_v3_routes()`. The frontend (PR 22) uses these endpoints. All of them take and
+# return JSON; the code stays the truth, as above.
 
 v3_router: Final = APIRouter()
+
+
+def include_scripting_v3_routes(app: FastAPI) -> None:
+    """Makes the endpoints of the new language reachable in `app`, under `/admin`, for the broadcaster only."""
+    app.include_router(v3_router, prefix="/admin", dependencies=[Depends(get_broadcaster_user)])
+
+
 TRIGGER_KIND_VALUES: Final = frozenset(kind.value for kind in V3TriggerKind)
 
 

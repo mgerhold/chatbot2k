@@ -31,6 +31,7 @@ from chatbot2k.quote_bans import run_ban_sync
 from chatbot2k.redemptions import create_redemption_handler
 from chatbot2k.redemptions import redemption_of_event
 from chatbot2k.script_versions import recompile_outdated_scripts
+from chatbot2k.script_versions import recompile_v3_scripts
 from chatbot2k.scripting.builtins.chat import chat_message_value
 from chatbot2k.types.broadcast_message import BroadcastMessage
 from chatbot2k.types.chat_command import ChatCommand
@@ -167,6 +168,14 @@ async def _recompile_outdated_scripts(app_state: AppState) -> None:
         logger.exception("Compiling outdated scripts again failed.")
         return
     if summary.recompiled or summary.disabled:
+        app_state.reload_command_handlers()
+    # New-language scripts, with the developer flag only.
+    try:
+        v3_summary: Final = await recompile_v3_scripts(app_state)
+    except Exception:
+        logger.exception("Compiling the new-language scripts failed.")
+        return
+    if v3_summary.recompiled or v3_summary.disabled:
         app_state.reload_command_handlers()
 
 

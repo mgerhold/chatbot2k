@@ -7,9 +7,12 @@ from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.parameterized_response_command import ParameterizedResponseCommand
 from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
 from chatbot2k.command_handlers.static_response_command import StaticResponseCommand
+from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
+from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_switch import switched_off_message
 from chatbot2k.script_versions import disabled_message
+from chatbot2k.script_versions import is_new_language
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.parser import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
@@ -74,6 +77,23 @@ def load_commands(app_state: AppState) -> list[CommandHandler]:
             # Switched off by the broadcaster (#431): the command answers like an unknown one.
             logging.info(f"Not loading the script command !{command_script.command}: it is switched off.")
             continue
+        if is_new_language(command_script.script):
+            if not is_scripting_v3_enabled():
+                logging.info(
+                    f"Not loading the script command !{command_script.command}: it's written in the new scripting "
+                    + "language, which needs the developer flag."
+                )
+                continue
+            logging.info(f"Loaded new-language script command: !{command_script.command}")
+            result.append(
+                V3ScriptCommandHandler(
+                    app_state=app_state,
+                    name=command_script.command,
+                    script_name=command_script.script.name,
+                    permission=command_script.script.permission,
+                )
+            )
+            continue
         logging.info(f"Loaded script command: !{command_script.command}")
         result.append(
             ScriptCommandHandler(
@@ -102,6 +122,9 @@ def make_script_caller(app_state: AppState) -> ScriptCaller:
             raise ExecutionError(disabled_message(script_name, database_script.compile_error))
         if database_script.is_switched_off:
             raise ExecutionError(switched_off_message(script_name))
+        if is_new_language(database_script):
+            # Until the switch-over, the two languages don't call each other (new-language calls come with PR 18).
+            raise ExecutionError(f"The script '{script_name}' is written in the new scripting language.")
         script: Final = Script.model_validate_json(database_script.script_json)
         # Note: `Script.execute()` performs an arity check.
         script_output: Final = await script.execute(

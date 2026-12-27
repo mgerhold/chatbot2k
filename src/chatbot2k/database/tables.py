@@ -150,6 +150,15 @@ class Script(SQLModel, table=True):
     # "drop_if_busy" (don't run while its lane is busy). `lane` is the lane's name; `None` for "parallel".
     run_mode: str = Field(default="parallel", sa_column_kwargs={"server_default": text("'parallel'")})
     lane: Optional[str] = None
+    # The scripting language of `source_code` (see `chatbot2k.script_versions`): 2 for the current language (whose
+    # compiled form is `script_json`, an AST with its own version), 3 for the new one (#491; `script_json` is empty,
+    # the compiled form is rebuilt from the source and cached in memory). Version 3 scripts only run with the
+    # developer flag `CHATBOT2K_SCRIPTING_V3`.
+    language_version: int = Field(default=2, sa_column_kwargs={"server_default": text("2")})
+    # Settings of new-language scripts (spec §5.1); old-language scripts ignore them. `permission`: who may run the
+    # script from chat and call it ("viewer", "moderator" or "broadcaster"; a string, so that a role fits later, #505).
+    permission: str = Field(default="viewer", sa_column_kwargs={"server_default": text("'viewer'")})
+    may_control_obs: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
 
     stores: list["ScriptStore"] = Relationship(
         back_populates="script",
@@ -333,6 +342,8 @@ class RewardScript:
     # `Database.set_script_run_settings()`).
     run_mode: str = "parallel"
     lane: Optional[str] = None
+    # The script's language (`Script.language_version`). Not saved from here (see `chatbot2k.script_versions`).
+    language_version: int = 2
 
     def __post_init__(self) -> None:
         if not self.script_name:

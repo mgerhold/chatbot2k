@@ -473,11 +473,13 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     timeout_seconds: Optional[float] = None,
     max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
     max_steps: Optional[int] = None,
+    approved_texts: Sequence[str] = (),
 ) -> V3RunResult:
     """Runs the script for `start` (see the module's description). `effects`: the run's effects (`None`: the live
     ones, with `targets`); `lane`: the script's lane (`None`: it starts at once, e.g. test runs); `stores`: the run's
-    stores (`None`: the live ones, or for test runs a private copy of them, whose changes the result lists). Errors are
-    returned, not raised."""
+    stores (`None`: the live ones, or for test runs a private copy of them, whose changes the result lists);
+    `approved_texts`: texts a moderator already allowed, which text moderation lets through. Errors are returned, not
+    raised."""
     trigger_enum: Final = script.trigger
     if trigger_enum is None:
         raise ValueError("a library can't run")
@@ -503,6 +505,7 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
         may_control_obs=script.may_control_obs,
         known_users=users,
         twitch_lookup=twitch_lookup,
+        approved_texts=approved_texts,
     )
 
     # 2. Command arguments (§5.4), before the run.

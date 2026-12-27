@@ -27,6 +27,12 @@ from chatbot2k.lanes import RunMode
 from chatbot2k.lanes import RunSettings
 from chatbot2k.lanes import validate_run_settings
 from chatbot2k.script_runs.effects import Effects
+from chatbot2k.script_versions import V3SaveError
+from chatbot2k.script_versions import forget_deleted_script
+from chatbot2k.script_versions import is_new_language
+from chatbot2k.script_versions import save_v3_script
+from chatbot2k.script_versions import v3_trigger_kinds
+from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import carry_over_store_values
 from chatbot2k.scripting_engine.compiler import compile_script
@@ -173,6 +179,15 @@ async def update(app_state: AppState, script_name: str, form: EventScriptForm) -
         **(kinds if isinstance(kinds, dict) else {}),
         **(run_settings if isinstance(run_settings, dict) else {}),
     }
+    if is_new_language(script):
+        if not isinstance(kinds, list) or not isinstance(run_settings, RunSettings):
+            raise EventScriptError(errors)
+        _save_v3(app_state, script_name, form, kinds)
+        app_state.database.set_event_triggers(script_name, kinds)
+        app_state.database.set_script_run_settings(
+            script_name, run_mode=run_settings.mode.value, lane=run_settings.lane
+        )
+        return
     compiled: Final = await compile_script(
         script_name, form.source_code, _trigger_kinds(app_state, script_name), app_state
     )
@@ -196,11 +211,25 @@ async def update(app_state: AppState, script_name: str, form: EventScriptForm) -
     app_state.database.set_script_run_settings(script_name, run_mode=run_settings.mode.value, lane=run_settings.lane)
 
 
+def _save_v3(app_state: AppState, script_name: str, form: EventScriptForm, event_kinds: list[str]) -> None:
+    """Saves a new-language script (#491, only with the developer flag) with the chosen events and its other
+    triggers. Raises `EventScriptError`."""
+    others: Final = [
+        trigger for trigger in app_state.database.get_script_triggers(script_name) if trigger.kind != TriggerKind.EVENT
+    ]
+    kinds: Final = (*(V3TriggerKind(kind) for kind in event_kinds), *v3_trigger_kinds(others))
+    try:
+        save_v3_script(app_state, script_name, form.source_code, kinds)
+    except V3SaveError as e:
+        raise EventScriptError({"source": str(e)}) from e
+
+
 def delete(app_state: AppState, script_name: str) -> None:
     """Deletes the script's Twitch event triggers, and the script with its stores unless it has other triggers. Raises
     `KeyError`."""
     if not app_state.database.remove_triggers(script_name, TriggerKind.EVENT):
         raise KeyError(script_name)
+    forget_deleted_script(app_state, script_name)
 
 
 async def run_test(

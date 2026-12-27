@@ -16,6 +16,10 @@ time of the replay (#418).
 
 Scripts the broadcaster switched off (#431, `Script.is_switched_off`) don't run, also not for a replay: the event log
 shows the event without a run of them.
+
+New-language scripts (#491, see `chatbot2k.script_versions`) run with `run_v3_script()`, and only with the developer
+flag `CHATBOT2K_SCRIPTING_V3`; without it, they don't run (like switched-off ones). Their `log` lines are the run's
+output in the event log.
 """
 
 import asyncio
@@ -35,17 +39,22 @@ from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.loader import make_script_caller
 from chatbot2k.command_handlers.script_command_handler import script_max_steps
 from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
+from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import EventScript
+from chatbot2k.database.tables import Script as ScriptRow
 from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.discord_messages import discord_sender
 from chatbot2k.event_log import EventLog
+from chatbot2k.lanes import LaneTicket
 from chatbot2k.lanes import lane_ticket
 from chatbot2k.script_runs.budget import DEFAULT_MAX_STEPS
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.live_effects import LiveEffects
 from chatbot2k.script_runs.runs import EventScriptResult
+from chatbot2k.script_versions import compiled_v3_script
 from chatbot2k.script_versions import disabled_message
+from chatbot2k.script_versions import is_new_language
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.runner import run_event_script
 from chatbot2k.scripting_engine.types.ast import Script
@@ -90,9 +99,15 @@ class ReplayError(Exception):
 
 
 def active_event_scripts(database: Database, event_kind: str) -> list[EventScript]:
-    """The scripts that run for an event of the kind: those with a trigger for it, unless they are switched off (#431).
-    Scripts that don't compile anymore run (and fail, so that the event log shows why)."""
-    return [script for script in database.get_event_scripts(event_kind) if not script.script.is_switched_off]
+    """The scripts that run for an event of the kind: those with a trigger for it, unless they are switched off (#431)
+    or written in the new language without the developer flag. Scripts that don't compile anymore run (and fail, so
+    that the event log shows why)."""
+    v3_enabled: Final = is_scripting_v3_enabled()
+    return [
+        script
+        for script in database.get_event_scripts(event_kind)
+        if not script.script.is_switched_off and (v3_enabled or not is_new_language(script.script))
+    ]
 
 
 @final
@@ -259,10 +274,22 @@ class EventScriptHandler:
         self._changes.notify()
         compile_error: Final = event_script.script.compile_error
         effects: Final = self._make_effects(_tts_info(event, name))
+
+        def lane() -> LaneTicket:
+            return lane_ticket(
+                self._app_state.lanes,
+                self._database,
+                name,
+                trigger=f"Event: {event.kind.value}",
+                user=None if event.user is None else event.user.display_name,
+            )
+
         try:
             if compile_error is not None:
                 # Disabled after a change of the language (see `chatbot2k.script_versions`).
                 result = EventScriptResult(output=None, error=disabled_message(name, compile_error))
+            elif is_new_language(event_script.script):
+                result = await self._run_v3_script(event_script.script, event, effects, cheermote_prefixes, lane())
             else:
                 result = await run_event_script(
                     Script.model_validate_json(event_script.script.script_json),
@@ -274,13 +301,7 @@ class EventScriptHandler:
                     timeout_seconds=self._timeout_seconds(),
                     max_steps=self._max_steps(),
                     cheermote_prefixes=cheermote_prefixes,
-                    lane=lane_ticket(
-                        self._app_state.lanes,
-                        self._database,
-                        name,
-                        trigger=f"Event: {event.kind.value}",
-                        user=None if event.user is None else event.user.display_name,
-                    ),
+                    lane=lane(),
                 )
         except Exception as e:
             logger.exception(f"Running the event script “{name}” failed.")
@@ -298,6 +319,39 @@ class EventScriptHandler:
             )
         self._changes.notify()
         return result.error is None
+
+    async def _run_v3_script(
+        self,
+        script: ScriptRow,
+        event: TwitchEvent,
+        effects: Effects,
+        cheermote_prefixes: frozenset[str],
+        lane: LaneTicket,
+    ) -> EventScriptResult:
+        # Imported here: the new engine imports much of the bot, which imports this module.
+        from chatbot2k.scripting.runtime.runs import ChatTargets  # noqa: PLC0415
+        from chatbot2k.scripting.runtime.runs import EventStart  # noqa: PLC0415
+        from chatbot2k.scripting.runtime.runs import run_v3_script  # noqa: PLC0415
+
+        compiled: Final = compiled_v3_script(self._app_state, script)
+        if isinstance(compiled, str):
+            return EventScriptResult(output=None, error=disabled_message(script.name, compiled))
+        result: Final = await run_v3_script(
+            self._app_state,
+            compiled,
+            EventStart(event=event, cheermote_prefixes=cheermote_prefixes),
+            targets=ChatTargets(send=effects.send_chat_message),
+            effects=effects,
+            lane=lane,
+            timeout_seconds=self._timeout_seconds(),
+            max_steps=self._max_steps(),
+        )
+        return EventScriptResult(
+            output="\n".join(result.log) or None,
+            error=result.error,
+            error_line=result.error_line,
+            dropped=result.dropped,
+        )
 
     def _set_outcome(self, event: TwitchEvent, outcome: EventScriptsOutcome) -> None:
         if self._database.set_twitch_event_outcome(event.message_id, outcome):
