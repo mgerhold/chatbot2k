@@ -218,7 +218,8 @@ class SettingField(BaseModel):
     name: str  # The form field's name.
     label: str
     help: str
-    input: Literal["text", "number", "timezone", "locale"]
+    # "switch": on/off, with the value "true" or "false".
+    input: Literal["text", "number", "timezone", "locale", "switch"]
     value: str
     error: Optional[str] = None
     minimum: Optional[int] = None
@@ -1322,6 +1323,8 @@ class ViewerSoundboardContext(ViewerContext):
     user_pending_clips_count: int
     user_can_upload: bool
     pending_clips: list[PendingClip]
+    # Whether the user's uploads are added right away, without review (#134: moderators, if the broadcaster allows it).
+    skips_review: bool = False
 
 
 @final

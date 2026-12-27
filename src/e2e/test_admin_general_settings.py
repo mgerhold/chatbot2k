@@ -39,3 +39,25 @@ def test_unsaved_changes_errors_and_saving(page: Page, data: E2EData) -> None:
     expect(status).to_have_text("No unsaved changes")
     assert data.database.retrieve_configuration_setting(ConfigurationSettingKind.BOT_NAME) == "NewBot"
     assert data.database.retrieve_configuration_setting(ConfigurationSettingKind.TIMEZONE) == "America/Chicago"
+
+
+def test_moderators_skip_review_switch(page: Page, data: E2EData) -> None:
+    data.database.store_configuration_setting(ConfigurationSettingKind.BOT_NAME, "Bot")
+    data.database.store_configuration_setting(ConfigurationSettingKind.AUTHOR_NAME, "Me")
+    data.database.store_configuration_setting(ConfigurationSettingKind.TIMEZONE, "Europe/Berlin")
+    data.database.store_configuration_setting(ConfigurationSettingKind.LOCALE, "en_US.UTF-8")
+    page.goto("/admin/general-settings")
+    switch = page.get_by_role("switch", name="Moderators skip review")
+    status = page.get_by_test_id("settings-actions").locator("[data-settings-status]")
+    expect(switch).not_to_be_checked()
+
+    switch.check()
+    expect(status).to_have_text("Unsaved changes")
+    assert_accessible(page)
+    page.get_by_role("button", name="Save settings").click()
+
+    expect(page.get_by_role("status").filter(has_text="Settings saved.")).to_be_visible()
+    expect(page.get_by_role("switch", name="Moderators skip review")).to_be_checked()
+    assert (
+        data.database.retrieve_configuration_setting(ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL) == "true"
+    )

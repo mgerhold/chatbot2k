@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -36,6 +37,8 @@ from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_authenticated_viewer
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.moderator_activity import Moderator
+from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.routes import accounts
 from chatbot2k.routes import privacy
 from chatbot2k.translation_key import TranslationKey
@@ -55,6 +58,7 @@ from chatbot2k.types.template_contexts import ViewerSoundboardContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.auth import resolve_broadcaster_id
+from chatbot2k.utils.command_names import command_name_pattern_error
 from chatbot2k.utils.email import send_email
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
@@ -511,12 +515,26 @@ class _ClipsConfigurationLimits(NamedTuple):
         )
 
 
+def _skips_review(app_state: AppState, common_context: CommonContext) -> bool:
+    """Whether the signed-in user's clip uploads are added to the soundboard right away (#134): the channel's
+    moderators', if the broadcaster turned it on. The broadcaster's own uploads wait for review, as before."""
+    return (
+        app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL)
+        == "true"
+        and common_context.is_moderator
+        and not common_context.is_broadcaster
+        # The broadcaster, logged in with Discord.
+        and not common_context.admin_needs_twitch_login
+    )
+
+
 def _viewer_soundboard_context(
     app_state: AppState,
     common_context: CommonContext,
     current_user: UserInfo,
 ) -> ViewerSoundboardContext:
     limits: Final = _ClipsConfigurationLimits.get(app_state)
+    skips_review: Final = _skips_review(app_state, common_context)
     total_pending_count: Final = app_state.database.get_number_of_pending_soundboard_clips()
     user_pending_clips: Final = app_state.database.get_pending_soundboard_clips_by_twitch_user_id(
         twitch_user_id=current_user.id
@@ -528,9 +546,12 @@ def _viewer_soundboard_context(
         max_pending_clips_per_user=limits.max_clips_per_user,
         total_pending_clips=total_pending_count,
         user_pending_clips_count=len(user_pending_clips),
+        # The limits of the review queue don't apply to uploads that skip it.
         user_can_upload=(
-            total_pending_count < limits.max_clips and len(user_pending_clips) < limits.max_clips_per_user
+            skips_review
+            or (total_pending_count < limits.max_clips and len(user_pending_clips) < limits.max_clips_per_user)
         ),
+        skips_review=skips_review,
         pending_clips=sorted(
             (to_pending_clip(clip) for clip in user_pending_clips if clip.id is not None),
             key=lambda c: c.command,
@@ -657,6 +678,12 @@ async def upload_pending_soundboard_clip(
         errors["command_name"] = "Enter a command name."
     elif _is_name_pending(app_state, name):
         errors["command_name"] = f"!{name} is already waiting for review. Choose another name."
+    elif context.skips_review:
+        # Added right away: the same checks as when a clip is approved.
+        if (pattern_error := command_name_pattern_error(name)) is not None:
+            errors["command_name"] = pattern_error
+        elif name.lower() in {command.name.lower() for command in app_state.command_handlers}:
+            errors["command_name"] = f"!{name} already exists. Choose another name."
     if clip_note is not None and len(clip_note) > MAX_CLIP_NOTE_LENGTH:
         errors["note"] = f"Keep the note to {MAX_CLIP_NOTE_LENGTH} characters."
     if agree_terms != "on":
@@ -688,6 +715,20 @@ async def upload_pending_soundboard_clip(
             f.write(contents)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save file: {e}") from e
+
+    if context.skips_review:
+        return await _add_clip_without_review(
+            request,
+            app_state,
+            templates,
+            common_context,
+            current_user,
+            name=name,
+            filename=unique_filename,
+            keep_name_visible=keep_name_visible,
+            form_with_errors=_form_with_errors,
+            errors=errors,
+        )
 
     try:
         app_state.database.add_pending_soundboard_clip(
@@ -760,6 +801,53 @@ async def upload_pending_soundboard_clip(
     return trigger_toast(
         response,
         Toast(kind=ToastKind.SUCCESS, title=f"!{name} suggested", message="The broadcaster will review it soon."),
+    )
+
+
+async def _add_clip_without_review(
+    request: Request,
+    app_state: AppState,
+    templates: Jinja2Templates,
+    common_context: CommonContext,
+    current_user: UserInfo,
+    *,
+    name: str,
+    filename: str,
+    keep_name_visible: bool,
+    form_with_errors: Callable[[], Response],
+    errors: dict[str, str],
+) -> Response:
+    """A moderator's upload, added to the soundboard right away (#134), like an approved clip: with the uploader only
+    if they want their name to stay visible, and without the note (it's for the reviewer)."""
+    try:
+        app_state.database.add_soundboard_command(
+            name=name,
+            filename=filename,
+            uploader_twitch_id=current_user.id if keep_name_visible else None,
+            uploader_twitch_login=current_user.login if keep_name_visible else None,
+            uploader_twitch_display_name=current_user.display_name if keep_name_visible else None,
+        )
+    except ValueError as e:
+        (SOUNDBOARD_FILES_DIRECTORY / filename).unlink(missing_ok=True)
+        errors["command_name"] = str(e)
+        return form_with_errors()
+
+    app_state.reload_command_handlers()
+    record_moderator_activity(
+        app_state.database, Moderator.on_the_web(current_user), f"added the clip !{name} (without review)"
+    )
+
+    if not is_htmx_request(request):
+        return RedirectResponse(request.url_for("viewer_soundboard"), status_code=303)
+    response: Final = _render(
+        request,
+        templates,
+        "viewer/partials/upload_section.html",
+        _viewer_soundboard_context(app_state, common_context, current_user),
+        oob_updates=True,
+    )
+    return trigger_toast(
+        response, Toast(kind=ToastKind.SUCCESS, title=f"!{name} added", message="It's on the soundboard now.")
     )
 
 

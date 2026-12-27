@@ -10,6 +10,9 @@ class ConfigurationSettingKind(Enum):
     LOCALE = "locale"
     MAX_PENDING_SOUNDBOARD_CLIPS = "max_pending_soundboard_clips"
     MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER = "max_pending_soundboard_clips_per_user"
+    # "true" or "false": whether clips uploaded by the channel's moderators are approved right away instead of waiting
+    # for review (#134). Off if not set.
+    MODERATORS_SKIP_CLIP_APPROVAL = "moderators_skip_clip_approval"
     SCRIPT_EXECUTION_TIMEOUT = "script_execution_timeout"
     # How many steps a script run may take (see `chatbot2k.script_runs.budget.ExecutionBudget`). The
     # engine's default if not set.

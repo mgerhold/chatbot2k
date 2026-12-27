@@ -14,6 +14,10 @@
 <section id="viewer-upload-section" class="card flex flex-col gap-4" aria-labelledby="viewer-upload-heading"
          data-testid="viewer-upload-section"{% if oob is defined and oob %} hx-swap-oob="true"{% endif %}>
     <h2 class="text-h2" id="viewer-upload-heading">Suggest a clip</h2>
+    {%- if skips_review %}
+    {{ alert("Your clips skip the review",
+             "As a moderator, your clips are added to the soundboard right away.", tone="info") }}
+    {%- endif %}
     {%- if errors.get("form") %}
     {{ alert("Can't suggest a clip right now", errors.get("form"), tone="danger", urgent=True) }}
     {%- elif not user_can_upload %}
@@ -40,9 +44,11 @@
                            max_bytes=max_clip_upload_size_megabytes * 1024 * 1024, id="viewer-upload-file", required=True,
                            help="%d MB max. %s." % (max_clip_upload_size_megabytes, clip_upload_accepted_formats),
                            error=errors.get("file")) }}
+            {%- if not skips_review %}
             {{ textarea_field("note", "Note for the broadcaster", value=values.get("note", ""), id="viewer-upload-note",
                               rows=3, optional=True, max_length=max_clip_note_length, error=errors.get("note"),
                               help="E.g. where the clip is from, or what you changed since it was rejected. Only whoever reviews the clip sees it. It's deleted once the clip is reviewed.") }}
+            {%- endif %}
 
             <div class="flex flex-col gap-2 rounded-sm border border-divider p-3" data-testid="upload-terms">
                 <p class="text-small font-semibold">By suggesting a clip, you agree that:</p>
@@ -77,7 +83,7 @@
 
             <div class="flex flex-wrap justify-end gap-2">
                 {{ button("Cancel upload", attrs={"data-upload-cancel": ""}, class="upload-cancel") }}
-                {{ button("Suggest clip", variant="primary", type="submit", icon="upload") }}
+                {{ button("Add clip" if skips_review else "Suggest clip", variant="primary", type="submit", icon="upload") }}
             </div>
         </fieldset>
     </form>
