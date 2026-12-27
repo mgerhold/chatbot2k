@@ -62,6 +62,37 @@ class DiagnosticCode(StrEnum):
     UNBUILDABLE_TYPE = "check.unbuildable-type"
     INITIALIZER_CYCLE = "check.initializer-cycle"
 
+    # Checker: expressions.
+    TYPE_MISMATCH = "check.type-mismatch"
+    NEEDS_EXPECTED_TYPE = "check.needs-expected-type"
+    NEEDLESS_SOME = "check.needless-some"
+    NEEDLESS_CAST = "check.needless-cast"
+    INVALID_CAST = "check.invalid-cast"
+    INVALID_PARSE_TARGET = "check.invalid-parse-target"
+    INVALID_OPERANDS = "check.invalid-operands"
+    ARM_TYPES = "check.arm-types"
+    NOT_TEXT_LIKE = "check.not-text-like"
+    NO_VALUE = "check.no-value"
+    NOT_A_VALUE = "check.not-a-value"
+    NOT_CALLABLE = "check.not-callable"
+    NOT_OPTIONAL = "check.not-optional"
+    OPTIONAL_ACCESS = "check.optional-access"
+    UNKNOWN_FIELD = "check.unknown-field"
+    MISSING_FIELD = "check.missing-field"
+    DUPLICATE_FIELD = "check.duplicate-field"
+    UNKNOWN_VARIANT = "check.unknown-variant"
+    UNKNOWN_METHOD = "check.unknown-method"
+    NOT_CONSTRUCTIBLE = "check.not-constructible"
+    VARIANT_DATA = "check.variant-data"
+    WRONG_ARGUMENT_COUNT = "check.wrong-argument-count"
+    TYPE_BOUND = "check.type-bound"
+    MISPLACED_LAMBDA = "check.misplaced-lambda"
+    LAMBDA_PARAMETERS = "check.lambda-parameters"
+    NOT_INDEXABLE = "check.not-indexable"
+    NOT_ITERABLE = "check.not-iterable"
+    PATTERN_TYPE = "check.pattern-type"
+    UNKNOWN_MANAGED_NAME = "check.unknown-managed-name"
+
 
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -62,7 +62,7 @@ class Symbol:
     in inferred types.
     """
 
-    __slots__ = ("declaration", "kind", "library", "mutable", "name", "signature", "type")
+    __slots__ = ("declaration", "kind", "library", "mutable", "name", "per_user", "signature", "type")
 
     def __init__(
         self,
@@ -72,12 +72,14 @@ class Symbol:
         declaration: Optional[ast.Name] = None,
         mutable: bool = False,
         library: Optional[str] = None,
+        per_user: bool = False,
     ) -> None:
         self.kind: Final = kind
         self.name: Final = name
         self.declaration: Final = declaration  # `None` for built-ins.
         self.mutable: Final = mutable  # `let mutable`, `mutable` parameters.
         self.library: Final = library  # For import aliases: the imported library's name.
+        self.per_user: Final = per_user  # A `per User` store: one value per user (§5.6).
         self.type: Optional[Type] = None
         self.signature: Optional[FunctionSignature] = None  # For functions.
 
@@ -149,9 +151,11 @@ class BodyResolver:
         references: MutableMapping[ast.Name, Symbol],
         annotations: MutableMapping[ast.TypeExpression, Type],
         diagnostics: list[Diagnostic],
+        bindings: Optional[MutableMapping[ast.Name, Symbol]] = None,
     ) -> None:
         self._resolve_type: Final = resolve_type
         self._references: Final = references
+        self._bindings: Final[MutableMapping[ast.Name, Symbol]] = {} if bindings is None else bindings
         self._annotations: Final = annotations
         self._diagnostics: Final = diagnostics
         self._collected: Optional[list[Symbol]] = None
@@ -244,7 +248,9 @@ class BodyResolver:
                 )
                 continue
             seen[name.text] = name
-            scope.declare(Symbol(kind, name.text, declaration=name, mutable=mutable))
+            symbol = Symbol(kind, name.text, declaration=name, mutable=mutable)
+            self._bindings[name] = symbol
+            scope.declare(symbol)
 
     # Expressions.
 
@@ -302,8 +308,10 @@ class BodyResolver:
                 for entry in entries:
                     self.expression(entry.key, scope)
                     self.expression(entry.value, scope)
-            case ast.RecordLiteral(fields=fields, base=base):
-                # The record's type name and its field names need types: checked with expressions (PR 7).
+            case ast.RecordLiteral(library=library, fields=fields, base=base):
+                # The record's type name and its field names need types: checked with expressions.
+                if library is not None:
+                    self._library(library, scope)
                 for initializer in fields:
                     self.expression(initializer.value, scope)
                 if base is not None:
@@ -315,20 +323,32 @@ class BodyResolver:
                 for part in parts:
                     if isinstance(part, ast.Interpolation):
                         self.expression(part.expression, scope)
-            case (
-                ast.VariantReference()  # Type and variant names: checked with expressions (PR 7).
-                | ast.IntLiteral()
-                | ast.FloatLiteral()
-                | ast.DurationLiteral()
-                | ast.BoolLiteral()
-                | ast.NoneLiteral()
-            ):
+            case ast.VariantReference(library=library):  # Type and variant names: checked with expressions.
+                if library is not None:
+                    self._library(library, scope)
+            case ast.IntLiteral() | ast.FloatLiteral() | ast.DurationLiteral() | ast.BoolLiteral() | ast.NoneLiteral():
                 pass
 
     def _bind_pattern(self, pattern: ast.Pattern, scope: Scope, *, mutable: bool) -> None:
         bindings: Final[list[tuple[ast.Name, bool]]] = []
         _collect_bindings(pattern, bindings, mutable=mutable)
         self._declare_bindings(bindings, scope, SymbolKind.VARIABLE, "variable", "pattern")
+        for library in _pattern_libraries(pattern):
+            self._library(library, scope)
+
+    def _library(self, name: ast.Name, scope: Scope) -> None:
+        """The library of `lib.Type { … }` or `lib.Enum::Variant`; whether it's an import alias is checked later."""
+        symbol: Final = scope.lookup(name.text)
+        if symbol is None:
+            self._diagnostics.append(
+                Diagnostic.at(
+                    DiagnosticCode.UNKNOWN_LIBRARY,
+                    f"unknown library `{name.text}`: import it first (`import {name.text};`)",
+                    name.span,
+                )
+            )
+            return
+        self._references[name] = symbol
 
     def _reference(self, name: ast.Name, scope: Scope) -> None:
         if name.text == WILDCARD:
@@ -352,6 +372,17 @@ class BodyResolver:
         resolved: Final = self._resolve_type(type_, scope)
         if resolved is not None:
             self._annotations[type_] = resolved
+
+
+def _pattern_libraries(pattern: ast.Pattern) -> list[ast.Name]:
+    match pattern:
+        case ast.VariantPattern(library=library, arguments=arguments):
+            nested = [name for argument in arguments or () for name in _pattern_libraries(argument)]
+            return nested if library is None else [library, *nested]
+        case ast.AlternativePattern(alternatives=alternatives):
+            return [name for alternative in alternatives for name in _pattern_libraries(alternative)]
+        case _:
+            return []
 
 
 def _collect_bindings(pattern: ast.Pattern, into: list[tuple[ast.Name, bool]], *, mutable: bool) -> None:
