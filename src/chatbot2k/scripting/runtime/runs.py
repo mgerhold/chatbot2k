@@ -81,6 +81,7 @@ from chatbot2k.scripting.runtime.run import Stores
 from chatbot2k.scripting.runtime.values import EnumValue
 from chatbot2k.scripting.runtime.values import RecordValue
 from chatbot2k.scripting.runtime.values import UserValue
+from chatbot2k.scripting.stores import StoreValueChange
 from chatbot2k.scripting.triggers import command_call_value
 from chatbot2k.scripting.triggers import event_value
 from chatbot2k.scripting.triggers import redemption_value
@@ -334,6 +335,7 @@ class V3RunResult:
     decision: Optional[RedemptionDecision] = None  # Reward runs: the decision `main` returned.
     log: tuple[str, ...] = ()  # The run's `log` lines.
     warnings: tuple[str, ...] = field(default=())  # Waits a preview run skipped.
+    store_changes: tuple[StoreValueChange, ...] = ()  # Test runs: what they changed in their copy of the stores.
 
     def reward_result(self) -> RewardScriptResult:
         """For `RedemptionHandler`: no decision means the redemption is refunded (the error is on the redemption)."""
@@ -473,8 +475,9 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     max_steps: Optional[int] = None,
 ) -> V3RunResult:
     """Runs the script for `start` (see the module's description). `effects`: the run's effects (`None`: the live
-    ones, with `targets`); `lane`: the script's lane (`None`: it starts at once, e.g. test runs); `stores`: until PR 15,
-    the stores live in memory (`None`: new ones with the initial values). Errors are returned, not raised."""
+    ones, with `targets`); `lane`: the script's lane (`None`: it starts at once, e.g. test runs); `stores`: the run's
+    stores (`None`: the live ones, or for test runs a private copy of them, whose changes the result lists). Errors are
+    returned, not raised."""
     trigger_enum: Final = script.trigger
     if trigger_enum is None:
         raise ValueError("a library can't run")
@@ -524,7 +527,12 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
 
     # 3. The run.
     budget: Final = ExecutionBudget(max_steps=max_steps or script_max_steps(app_state.database))
-    run_stores: Final = stores or MemoryStores(dict(script.compiled.store_initial_values))
+    preview_stores: Final = (
+        app_state.live_stores.preview(script.compiled)
+        if stores is None and origin in (Origin.TEST_PREVIEW, Origin.TEST_ON_STREAM)
+        else None
+    )
+    run_stores: Final = stores or preview_stores or app_state.live_stores.for_script(script.compiled)
     run: Final = Run(budget=budget, stores=run_stores, context=host)
     returned: list[object] = []
 
@@ -577,6 +585,7 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
         decision=decision,
         log=tuple(host.logged),
         warnings=tuple(host.notes),
+        store_changes=() if preview_stores is None else tuple(preview_stores.changes()),
     )
 
 
@@ -600,18 +609,3 @@ def _user_lookup(
             return None  # Twitch can't be asked: the usage error, like a name that doesn't exist.
 
     return find
-
-
-@final
-class MemoryStores:
-    """The stores of a run in memory, from their initial values (until PR 15 brings the stored ones)."""
-
-    def __init__(self, initial: dict[str, object]) -> None:
-        self._initial: Final = initial
-        self._values: Final[dict[tuple[str, Optional[object]], object]] = {}
-
-    def get(self, name: str, user: Optional[object]) -> object:
-        return self._values.get((name, user), self._initial[name])
-
-    def set(self, name: str, user: Optional[object], value: object) -> None:
-        self._values[(name, user)] = value

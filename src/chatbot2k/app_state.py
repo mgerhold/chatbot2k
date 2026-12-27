@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
     from chatbot2k.moderation.reviews import ReviewBoard
     from chatbot2k.scripting.runtime.chat_waits import ChatWaits
+    from chatbot2k.scripting.stores import LiveStores
     from chatbot2k.tts.audio_store import TtsAudioStore
     from chatbot2k.tts.player import TtsPlayer
     from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
@@ -170,6 +171,11 @@ class AppState(ABC):
     @abstractmethod
     def chat_waits(self) -> ChatWaits:
         """The runs of new-language scripts that wait for chat messages (`chat.wait`, `chat.collect`)."""
+
+    @property
+    @abstractmethod
+    def live_stores(self) -> LiveStores:
+        """The stores of new-language scripts: one live copy of each, shared by all runs, saved on every write."""
 
     @property
     @abstractmethod

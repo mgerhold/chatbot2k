@@ -9,12 +9,14 @@ import sys
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
+from dataclasses import field
 from typing import Final
 from typing import Optional
 from typing import final
 
 from chatbot2k.scripting import ast
 from chatbot2k.scripting.checker.script import ScriptCheck
+from chatbot2k.scripting.checker.types import Type
 from chatbot2k.scripting.compiler.shared import CompileError
 from chatbot2k.scripting.compiler.shared import FunctionCell
 from chatbot2k.scripting.compiler.shared import Shared
@@ -24,6 +26,7 @@ from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Natives
 from chatbot2k.scripting.runtime.run import Run
 from chatbot2k.scripting.runtime.values import NONE
+from chatbot2k.scripting.runtime.values import SignalValue
 from chatbot2k.scripting.source import Span
 
 # Each level of script function calls takes a few Python frames; the call depth limit (§7.3) must be reached first.
@@ -37,6 +40,9 @@ class CompiledScript:
     functions: Mapping[str, FunctionCell]  # Every function of the script, by name.
     constants: Mapping[str, object]  # The computed constants, by name.
     store_initial_values: Mapping[str, object]  # Each store's initial value, by name.
+    store_types: Mapping[str, Type] = field(default_factory=dict[str, Type])  # Each store's type (of a user's value).
+    per_user_stores: frozenset[str] = frozenset()  # The names of the `per User` stores.
+    signals: Mapping[str, SignalValue] = field(default_factory=dict[str, SignalValue])  # For stored signals.
 
     async def run(self, run: Run, arguments: Sequence[object] = (), function: str = "main") -> object:
         """Runs `function` (by default `main`) with `arguments` (omitted trailing optional ones are `none`) and returns
@@ -79,6 +85,9 @@ def compile_script(name: str, script: ast.Script, check: ScriptCheck, natives: N
     diagnostics: Final[list[Diagnostic]] = []
     constants: Final[dict[str, object]] = {}
     initial_values: Final[dict[str, object]] = {}
+    store_types: Final[dict[str, Type]] = {}
+    per_user_stores: Final[set[str]] = set()
+    signals: Final[dict[str, SignalValue]] = {}
     reported: Final[set[int]] = set()  # A constant that uses a failing one fails with the same error: report it once.
     for item in script.items:
         match item:
@@ -93,10 +102,20 @@ def compile_script(name: str, script: ast.Script, check: ScriptCheck, natives: N
                 elif failure is None and not diagnostics:
                     constants[item_name.text] = shared.constant(symbol)
             case ast.StoreDeclaration(name=item_name, initial_value=value):
+                store = check.declarations.scope.lookup_here(item_name.text)
+                if not (store is not None and store.type is not None):
+                    raise AssertionError
+                store_types[item_name.text] = store.type
+                if store.per_user:
+                    per_user_stores.add(item_name.text)
                 try:
                     initial_values[item_name.text] = shared.evaluate(value, item_name.text)
                 except ScriptFailure as failure:
                     diagnostics.append(_failed(f"the initial value of `{item_name.text}`", failure, value.span))
+            case ast.SignalDeclaration(name=item_name):
+                signal = check.declarations.scope.lookup_here(item_name.text)
+                if signal is not None:
+                    signals[item_name.text] = shared.signal(signal)
             case _:
                 pass
     functions: Final[dict[str, FunctionCell]] = {}
@@ -109,7 +128,13 @@ def compile_script(name: str, script: ast.Script, check: ScriptCheck, natives: N
     if diagnostics:
         return CompileResult(script=None, diagnostics=tuple(sorted(diagnostics, key=lambda d: (d.line, d.column))))
     compiled: Final = CompiledScript(
-        name=name, functions=functions, constants=constants, store_initial_values=initial_values
+        name=name,
+        functions=functions,
+        constants=constants,
+        store_initial_values=initial_values,
+        store_types=store_types,
+        per_user_stores=frozenset(per_user_stores),
+        signals=signals,
     )
     return CompileResult(script=compiled, diagnostics=())
 

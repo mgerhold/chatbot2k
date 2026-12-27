@@ -619,16 +619,35 @@ class FunctionCompiler:
         return arguments
 
     def _builtin_call(self, builtin: BuiltinFunction, call: ast.Call) -> Code:
-        if any(parameter.mode is not ParameterMode.VALUE for parameter in builtin.signature.parameters):
-            raise CompileError(f"`{builtin.qualified_name}` (store places) isn't supported yet", call.span)
         native: Final = self.shared.natives.functions.get(builtin.qualified_name)
         if native is None:
             raise CompileError(f"`{builtin.qualified_name}` isn't available yet", call.span)
+        parameters: Final = builtin.signature.parameters
+        if parameters and parameters[0].mode is not ParameterMode.VALUE:
+            return self._store_helper_call(native, call)
         suspends: Final = waits(builtin, self.shared.natives)
         if suspends and self.sync:
             raise AssertionError(f"`{builtin.qualified_name}` waits, but the code is synchronous")
         arguments: Final = self._defaults(builtin.signature, self._arguments(call))
         return self._native(native, arguments, call.span, suspends=suspends)
+
+    def _store_helper_call(self, native: Callable[..., Value], call: ast.Call) -> Code:
+        """A `store.*` helper (§6.3.6): its first argument is a store place, resolved here, so the implementation is
+        called as `native(run, store_name, user, *rest)` (`user`: `None` unless the place is a per-user entry), or
+        `native(run, store_name, *rest)` for a whole per-user store (`store.top`)."""
+        place: Final = call.arguments[0]
+        rest: Final = [self.expression(argument) for argument in call.arguments[1:]]
+        match place:
+            case ast.NameReference(name=name):
+                symbol = self.shared.references.get(name)
+                if not (symbol is not None and symbol.kind is SymbolKind.STORE):
+                    raise AssertionError
+                arguments = [constant(symbol.name)] if symbol.per_user else [constant(symbol.name), constant(None)]
+            case ast.Index(target=target, index=index) if (store := self._per_user_store(target)) is not None:
+                arguments = [constant(store), self.expression(index)]
+            case _:
+                raise CompileError("library stores aren't supported yet", place.span)
+        return self._native(native, [*arguments, *rest], call.span, suspends=False)
 
     def _native(self, native: Callable[..., Value], arguments: list[Code], span: Span, *, suspends: bool) -> Code:
         """A call of a built-in's implementation: `native(run, *arguments)` (see `runtime.run`)."""

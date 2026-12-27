@@ -14,6 +14,7 @@ from typing import Optional
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 from sqlmodel import SQLModel
 
 from chatbot2k import personal_data
@@ -21,6 +22,7 @@ from chatbot2k.chat_activity import ChatActivity
 from chatbot2k.chat_activity import Chatter
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
+from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import TwitchEventRecord
 from chatbot2k.dependencies import NotAuthenticatedException
 from chatbot2k.dependencies import get_app_state
@@ -30,6 +32,10 @@ from chatbot2k.dependencies import get_common_context
 from chatbot2k.routes import commands
 from chatbot2k.routes import privacy
 from chatbot2k.routes import viewer
+from chatbot2k.scripting.builtins.host import Platform
+from chatbot2k.scripting.builtins.users import user_value
+from chatbot2k.scripting.compiler.program import CompiledScript
+from chatbot2k.scripting.stores import LiveStores
 from chatbot2k.twitch_events.models import StreamOnlineEvent
 from chatbot2k.twitch_events.models import TwitchUser
 from chatbot2k.types.template_contexts import CommonContext
@@ -39,6 +45,7 @@ from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils import auth as auth_utils
 from chatbot2k.utils.changes import ChangeSignal
+from test.scripting.fake_host import compiled_script
 
 _VIEWER: Final = UserInfo(id="7", login="viewer", display_name="Viewer")
 _BROADCASTER_ID: Final = "1"
@@ -50,6 +57,7 @@ class _AppState(SimpleNamespace):
     redemption_changes: ChangeSignal = ChangeSignal()
     twitch_event_changes: ChangeSignal = ChangeSignal()
     chat_activity: ChatActivity
+    live_stores: LiveStores
 
     def reload_command_handlers(self) -> None:
         self.reloads += 1
@@ -103,6 +111,7 @@ def app_state(database: Database) -> _AppState:
     return _AppState(
         database=database,
         chat_activity=ChatActivity(database=database),
+        live_stores=LiveStores(database),
         config=SimpleNamespace(
             twitch_channel="the_broadcaster",
             smtp_settings=object(),
@@ -630,3 +639,51 @@ def test_a_discord_only_viewer_sees_and_deletes_their_quotes(
     client.post(f"/viewer/privacy/quotes/{quote_id}/delete")
 
     assert database.get_quote(id_=quote_id) is None
+
+
+# --- Values of per-user stores of scripts (#521) ---
+
+
+def _add_points(app_state: _AppState) -> CompiledScript:
+    """A script `test` with a per-user store, in which the viewer and someone else have points (not saved yet)."""
+    with Session(app_state.database._engine) as session:  # type: ignore[reportPrivateUsage]
+        session.add(Script(name="test", source_code="", script_json="{}"))
+        session.commit()
+    compiled: Final = compiled_script("store points: per User Int = 0;\nfunction main() {}")
+    stores: Final = app_state.live_stores.for_script(compiled)
+    stores.set("points", user_value(Platform.TWITCH, _VIEWER.id, _VIEWER.login, "<b>Viewer</b>"), 42)
+    stores.set("points", user_value(Platform.TWITCH, "8", "other", "Other"), 7)
+    return compiled
+
+
+def test_store_values_are_listed_and_deletable(client: TestClient, app_state: _AppState) -> None:
+    compiled: Final = _add_points(app_state)
+
+    page: Final = client.get("/viewer/privacy").text
+    values: Final = _section(page, "privacy-store-values")
+
+    assert "&lt;b&gt;Viewer&lt;/b&gt;" in page
+    assert "test.points</span>: 42" in values and "<b>Viewer</b> on Twitch" in values
+    assert ": 7" not in values
+    url: Final = "/viewer/privacy/store-values/delete?script=test&store=points&platform=twitch"
+    response: Final = client.post(url)
+    assert response.status_code == 303 and "store_value_deleted" in response.headers["location"]
+    stores: Final = app_state.live_stores.for_script(compiled)
+    assert stores.get("points", user_value(Platform.TWITCH, _VIEWER.id, "", "")) == 0  # Also forgotten in memory.
+    assert stores.get("points", user_value(Platform.TWITCH, "8", "", "")) == 7
+    assert "already_gone" in client.post(url).headers["location"]
+    assert "No script values of you are stored." in client.get("/viewer/privacy").text
+
+
+def test_delete_everything_deletes_the_store_values(
+    client: TestClient, app_state: _AppState, revoked: list[str]
+) -> None:
+    compiled: Final = _add_points(app_state)
+
+    client.post("/viewer/privacy/delete-everything", data={"confirm_login": _VIEWER.login})
+
+    app_state.live_stores.flush()
+    rows: Final = app_state.database.get_user_store_values(script_name="test", store_name="points")
+    assert [row.user_id for row in rows] == ["8"]
+    stores: Final = app_state.live_stores.for_script(compiled)
+    assert stores.get("points", user_value(Platform.TWITCH, _VIEWER.id, "", "")) == 0

@@ -12,10 +12,13 @@ transitively, also through recursion). Methods of built-in types are pure; so ar
   built-in function (`time.now()`, `random.*`, `log`, …).
 - **Store assignments**: an assignment to a store place whose right-hand side (or index) isn't pure and reads the
   target store (directly, through the script's functions, or as a compound assignment `+=`) can't be atomic: it's an
-  error that points to the `store.*` helpers.
+  error that points to the `store.*` helpers. Store assignments whose right-hand side and indices are pure are
+  listed in `PurityCheck.pure_store_assignments`: the compiler evaluates them again without yielding if the store was
+  written while they yielded (§5.6 rule 1).
 """
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Final
 from typing import Optional
 from typing import final
@@ -43,8 +46,18 @@ _INITIALIZER_RULE: Final = (
 )
 
 
-def check_purity(script: ast.Script, declarations: DeclarationCheck, calls: Calls) -> list[Diagnostic]:
-    return _Purity(script, declarations, calls).check()
+@final
+@dataclass(frozen=True, slots=True)
+class PurityCheck:
+    diagnostics: list[Diagnostic]
+    # The spans of the store assignments whose right-hand side and indices are pure.
+    pure_store_assignments: frozenset[Span]
+
+
+def check_purity(script: ast.Script, declarations: DeclarationCheck, calls: Calls) -> PurityCheck:
+    purity: Final = _Purity(script, declarations, calls)
+    diagnostics: Final = purity.check()
+    return PurityCheck(diagnostics, frozenset(purity.pure_store_assignments))
 
 
 @final
@@ -54,6 +67,7 @@ class _Purity:
         self._references: Final = declarations.references
         self._calls: Final = calls
         self._diagnostics: Final[list[Diagnostic]] = []
+        self.pure_store_assignments: Final[set[Span]] = set()
         functions: Final = [item for item in script.items if isinstance(item, ast.FunctionDeclaration)]
         # Why each impure function isn't pure; the stores each function reads (both transitively).
         self._impure: Final[dict[ast.FunctionDeclaration, str]] = {}
@@ -218,7 +232,10 @@ class _Purity:
                 reads = store in self._stores_read(part) or any(
                     store in self._reads.get(function, set()) for function in self._callees(part)
                 )
-        if impurity is None or not reads:
+        if impurity is None:
+            self.pure_store_assignments.add(statement.span)
+            return
+        if not reads:
             return
         name: Final = _store_name(store)
         self._report(

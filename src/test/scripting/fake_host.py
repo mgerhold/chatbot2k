@@ -68,6 +68,18 @@ class FakeStores:
         else:
             self.per_user[(name, user)] = value
 
+    def reset(self, name: str, user: Optional[object]) -> None:
+        if user is None:
+            self.values[name] = self.initial[name]
+        else:
+            self.per_user.pop((name, user), None)
+
+    def entries(self, name: str) -> list[tuple[object, object]]:
+        return [(user, value) for (store, user), value in self.per_user.items() if store == name]
+
+    def version(self, name: str) -> int:
+        return 0
+
 
 class FakeEffects(Effects):
     """The preview effects (they record everything), which also write the chat messages to the host's output."""

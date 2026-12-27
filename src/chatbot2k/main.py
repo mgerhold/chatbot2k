@@ -96,6 +96,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         main_task.cancel()
         with suppress(asyncio.CancelledError):
             await main_task
+        app_state.live_stores.flush()  # Store values written right before the end.
 
 
 if not STATIC_FILES_DIRECTORY.exists():

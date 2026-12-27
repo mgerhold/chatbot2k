@@ -81,6 +81,9 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
         "quote.creator_user_id",
         "quote.creator_login",
         "quote.creator_display_name",
+        "userstorevalue.user_id",
+        "userstorevalue.login",
+        "userstorevalue.display_name",
     }
 )
 
@@ -360,6 +363,22 @@ class CreatedQuoteData(BaseModel):
 
 
 @final
+class StoreValueData(BaseModel):
+    """A value a script keeps for the user (a per-user store of a script, e.g. points)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    script: str
+    store: str
+    # The user's account it belongs to ("twitch" or "discord"), and their names when it was last changed.
+    platform: str
+    login: str
+    display_name: str
+    # The value as JSON.
+    value: str
+
+
+@final
 class PersonalData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -383,6 +402,8 @@ class PersonalData(BaseModel):
     # Of both accounts (Twitch and Discord), the oldest first.
     quotes: list[QuoteData] = []
     created_quotes: list[CreatedQuoteData] = []
+    # Values scripts keep per user, of both accounts, by script and store.
+    store_values: list[StoreValueData] = []
 
     @property
     def broadcaster_entries(self) -> list[BroadcasterEntry]:
@@ -543,6 +564,7 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
         ],
         quotes=_quotes_of(database, viewer),
         created_quotes=_quotes_created_by(database, viewer),
+        store_values=_store_values_of(database, viewer),
     )
 
 
@@ -624,6 +646,11 @@ def _accounts(viewer: Viewer) -> list[tuple[str, str]]:
     return accounts
 
 
+def account_id(viewer: Viewer, platform: str) -> Optional[str]:
+    """The viewer's user ID on `platform` ("twitch" or "discord"), if they have an account there."""
+    return dict(_accounts(viewer)).get(platform)
+
+
 def _quotes_of(database: Database, viewer: Viewer) -> list[QuoteData]:
     quotes: Final = [
         quote
@@ -668,6 +695,30 @@ def _quotes_created_by(database: Database, viewer: Viewer) -> list[CreatedQuoteD
     ]
 
 
+def _store_values_of(database: Database, viewer: Viewer) -> list[StoreValueData]:
+    return [
+        StoreValueData(
+            script=row.script_name,
+            store=row.store_name,
+            platform=row.platform,
+            login=row.login,
+            display_name=row.display_name,
+            value=row.value_json,
+        )
+        for platform, user_id in _accounts(viewer)
+        for row in database.get_user_store_values_by_user(platform=platform, user_id=user_id)
+    ]
+
+
+def delete_store_value_of_user(database: Database, viewer: Viewer, *, script: str, store: str, platform: str) -> bool:
+    """Delete one value a script keeps for the viewer (of their Twitch or Discord account). Returns whether there was
+    one. The caller also forgets it in memory (`LiveStores.forget_user_value`)."""
+    user_id: Final = account_id(viewer, platform)
+    if user_id is None:
+        return False
+    return database.delete_user_store_value(script_name=script, store_name=store, platform=platform, user_id=user_id)
+
+
 def delete_quote_of_user(database: Database, viewer: Viewer, quote_id: int) -> bool:
     """Delete one quote of what the viewer said (its ID isn't used again). Returns whether there was one."""
     quote: Final = database.get_quote(id_=quote_id)
@@ -691,6 +742,9 @@ def delete_personal_data(database: Database, viewer: Viewer) -> list[Broadcaster
 
     The clip handlers have the uploader in memory, so the caller has to reload them afterwards."""
     _delete_quote_data(database, viewer)
+    # The caller also forgets them in memory (`LiveStores.forget_user`).
+    for platform, account_id in _accounts(viewer):
+        database.delete_user_store_values_by_user(platform=platform, user_id=account_id)
     if viewer.twitch is not None:
         database.delete_account_link(twitch_user_id=viewer.twitch.id)
     elif viewer.discord is not None:
@@ -731,6 +785,7 @@ def _collect_discord_only(database: Database, viewer: Viewer) -> PersonalData:
         twitch_events=[],
         quotes=_quotes_of(database, viewer),
         created_quotes=_quotes_created_by(database, viewer),
+        store_values=_store_values_of(database, viewer),
     )
 
 
