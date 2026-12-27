@@ -110,6 +110,19 @@ class DiagnosticCode(StrEnum):
     INVALID_BOUND = "check.invalid-bound"
     CONFLICTING_TRIGGERS = "check.conflicting-triggers"
 
+    # Checker: patterns, unused names and results, purity and trigger rules.
+    NON_EXHAUSTIVE_MATCH = "check.non-exhaustive-match"
+    UNREACHABLE_PATTERN = "check.unreachable-pattern"
+    REFUTABLE_LET = "check.refutable-let"
+    UNUSED_NAME = "check.unused-name"
+    NEVER_CHANGED = "check.never-changed"
+    UNUSED_RESULT = "check.unused-result"
+    IMPURE_LAMBDA = "check.impure-lambda"
+    CONSTANT_INITIALIZER = "check.constant-initializer"
+    NON_ATOMIC_STORE_ASSIGNMENT = "check.non-atomic-store-assignment"
+    TRIGGER_NOT_ALLOWED = "check.trigger-not-allowed"
+    OBS_NOT_ALLOWED = "check.obs-not-allowed"
+
 
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)

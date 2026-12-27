@@ -340,11 +340,14 @@ enum StreamType { Live, Playlist, WatchParty, Premiere, Rerun }
 """
 
 COMMAND_ARGUMENTS: Final = """\
-function main(target: User, length: Duration, reason: String?) {}
+function main(target: User, length: Duration, reason: String?) { chat.reply("{target}: {length}, {reason ?? "-"}"); }
 """
 
 MUTABLE_COMMAND_ARGUMENTS: Final = """\
-function main(mutable amount: Int(1..=100), words: List<String>) {}   // mutable is allowed on main, too
+function main(mutable amount: Int(1..=100), words: List<String>) {   // mutable is allowed on main, too
+    amount += words.length();
+    chat.reply("{amount}");
+}
 """
 
 ALERTS_LIBRARY: Final = """\
@@ -353,13 +356,18 @@ export record Card { title: String, text: String }
 export const DEFAULT_TEMPLATE: Template = "alert";
 export store shown_today: Int = 0;
 export signal card_left;
-export function show(card: Card) {}
-function helper() {}          // private
+export function show(card: Card) { helper(card.title); }
+function helper(title: String) { log(title); }          // private
 """
 
 IMPORTS: Final = """\
 import alerts;
 import timers as t;
+
+function main() {
+    t.last_any = time.now();
+    signal.send(alerts.card_left);
+}
 """
 
 STORES: Final = """\
@@ -375,6 +383,7 @@ signal banner_landed;                 // declared; exportable from libraries
 function main() {
     signal.send(banner_landed);           // wakes every run waiting for it right now
     let landed = signal.wait(banner_landed, 5s);   // Bool: false on timeout; counts as waiting
+    if not landed { log("Nobody sent it in time."); }
 }
 """
 

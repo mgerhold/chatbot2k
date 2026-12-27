@@ -3,9 +3,11 @@
 1. `check_declarations()`: symbol tables, names, written types, records and enums (PR 5);
 2. `check_expressions()`: types of every expression (PR 7);
 3. `check_statements()`: statement rules, places, control flow and call rules (PR 8);
-4. `check_main()`: the rules of `main` per trigger kinds (PR 8).
-
-Later phases (patterns, unused names, purity, trigger rules: PR 9) are added here.
+4. `check_main()`: the rules of `main` per trigger kinds (PR 8);
+5. `check_patterns()`: exhaustiveness, unreachable arms and irrefutable `let` (PR 9);
+6. `check_unused()`: unused names and unused results (PR 9);
+7. `check_purity()`: pure lambdas, constant initializers and atomic store assignments (PR 9);
+8. `check_triggers()`: which trigger kinds may call which built-ins (PR 9).
 """
 
 from dataclasses import dataclass
@@ -20,8 +22,13 @@ from chatbot2k.scripting.checker.declarations import check_declarations
 from chatbot2k.scripting.checker.expressions import ExpressionCheck
 from chatbot2k.scripting.checker.expressions import check_expressions
 from chatbot2k.scripting.checker.main import check_main
+from chatbot2k.scripting.checker.patterns import check_patterns
+from chatbot2k.scripting.checker.purity import check_purity
 from chatbot2k.scripting.checker.statements import StatementCheck
 from chatbot2k.scripting.checker.statements import check_statements
+from chatbot2k.scripting.checker.triggers import check_triggers
+from chatbot2k.scripting.checker.unused import check_unused
+from chatbot2k.scripting.checker.walk import Calls
 from chatbot2k.scripting.diagnostics import Diagnostic
 
 
@@ -42,7 +49,17 @@ def check_script(script: ast.Script, context: Optional[CheckContext] = None) -> 
     expressions: Final = check_expressions(script, declarations, context_)
     statements: Final = check_statements(script, declarations, expressions)
     main: Final = check_main(script, declarations, context_)
-    found: Final = [*declarations.diagnostics, *expressions.diagnostics, *statements.diagnostics, *main]
+    calls: Final = Calls(script, declarations, expressions)
+    found: Final = [
+        *declarations.diagnostics,
+        *expressions.diagnostics,
+        *statements.diagnostics,
+        *main,
+        *check_patterns(script, declarations, expressions),
+        *check_unused(script, declarations, expressions, calls, context_),
+        *check_purity(script, declarations, calls),
+        *check_triggers(script, calls, context_),
+    ]
     return ScriptCheck(
         declarations=declarations,
         expressions=expressions,

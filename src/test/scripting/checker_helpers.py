@@ -71,22 +71,40 @@ def references(result: DeclarationCheck, text: str) -> list[Symbol]:
     return [symbol for _, symbol in sorted(found, key=lambda pair: pair[0].span.start_offset)]
 
 
+# The unused-name diagnostics (§4.12): the snippets of most tests declare more than they use, so `script_errors()`
+# leaves these out unless asked for them.
+UNUSED_NAME_CODES: Final = frozenset({DiagnosticCode.UNUSED_NAME, DiagnosticCode.NEVER_CHANGED})
+
+
 def script_errors(
-    source: str, kinds: Optional[list[TriggerKind]] = None, context: Optional[CheckContext] = None
+    source: str,
+    kinds: Optional[list[TriggerKind]] = None,
+    context: Optional[CheckContext] = None,
+    *,
+    unused: bool = False,
 ) -> list[tuple[DiagnosticCode, str]]:
-    """All checker diagnostics of `source` (which must parse) as (code, message), by default as a command script."""
+    """All checker diagnostics of `source` (which must parse) as (code, message), by default as a command script;
+    the unused-name diagnostics only with `unused`."""
     parsed: Final = parse(source)
     if parsed.diagnostics:
         raise AssertionError(parsed.diagnostics)
     if context is None:
         context = CheckContext.for_triggers([TriggerKind.COMMAND] if kinds is None else kinds)
-    return [(d.code, d.message) for d in check_script(parsed.script, context).diagnostics]
+    return [
+        (d.code, d.message)
+        for d in check_script(parsed.script, context).diagnostics
+        if unused or d.code not in UNUSED_NAME_CODES
+    ]
 
 
 def script_error(
-    source: str, kinds: Optional[list[TriggerKind]] = None, context: Optional[CheckContext] = None
+    source: str,
+    kinds: Optional[list[TriggerKind]] = None,
+    context: Optional[CheckContext] = None,
+    *,
+    unused: bool = False,
 ) -> tuple[DiagnosticCode, str]:
-    found: Final = script_errors(source, kinds, context)
+    found: Final = script_errors(source, kinds, context, unused=unused)
     if len(found) != 1:
         raise AssertionError(found)
     return found[0]
