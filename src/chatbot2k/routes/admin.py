@@ -405,7 +405,7 @@ class _SettingSpec:
     name: str
     label: str
     help: str
-    input: Literal["text", "number", "timezone", "locale"] = "text"
+    input: Literal["text", "number", "timezone", "locale", "switch"] = "text"
     minimum: Optional[int] = None
     unit: Optional[str] = None
     default: str = ""
@@ -470,6 +470,21 @@ _SETTINGS_GROUPS: Final[tuple[tuple[str, str, tuple[_SettingSpec, ...]], ...]] =
                 minimum=1,
                 unit="clips",
                 default="2",
+            ),
+        ),
+    ),
+    (
+        "Clip review",
+        "Whose clip uploads skip your review.",
+        (
+            _SettingSpec(
+                ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL,
+                "moderators_skip_clip_approval",
+                "Moderators skip review",
+                "Clips your moderators upload on the soundboard page are added right away, without waiting in the "
+                + "pending clips. Your own uploads still wait for review.",
+                input="switch",
+                default="false",
             ),
         ),
     ),
@@ -539,6 +554,8 @@ def _validate_setting(spec: _SettingSpec, value: str) -> Optional[str]:
             return None if value in get_common_timezones() else "Choose a time zone from the list, e.g. Europe/Berlin."
         case "locale":
             return None if value in dict(get_common_locales()) else "Choose a locale from the list."
+        case "switch":
+            return None
         case "number":
             minimum: Final = spec.minimum or 0
             if not value.isdigit() or int(value) < minimum:
@@ -615,7 +632,11 @@ async def update_general_settings(
     """Update the general settings. Nothing is stored unless every value is valid; problems are shown next to
     their fields (422)."""
     form: Final = await request.form()
-    values: Final = {spec.name: str(form.get(spec.name, "")).strip() for spec in _SETTING_SPECS}
+    values: Final = {
+        # An unchecked switch isn't sent.
+        spec.name: (str(spec.name in form).lower() if spec.input == "switch" else str(form.get(spec.name, "")).strip())
+        for spec in _SETTING_SPECS
+    }
     errors: Final = {
         spec.name: error for spec in _SETTING_SPECS if (error := _validate_setting(spec, values[spec.name])) is not None
     }

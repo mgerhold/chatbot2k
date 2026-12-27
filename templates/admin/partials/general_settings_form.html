@@ -1,6 +1,7 @@
 {% from "components/icons.html" import icon %}
 {% from "components/buttons.html" import button %}
 {% from "components/feedback.html" import alert %}
+{% from "components/forms.html" import switch %}
 {#- The General Settings form, grouped. htmx replaces it: with inline errors (422) or with the saved values.
     frontend/components/settings-form.js shows "Unsaved changes" while it differs from what was loaded. -#}
 {%- set action = request.app.url_path_for("update_general_settings") -%}
@@ -21,6 +22,11 @@
         <div class="grid gap-4 md:grid-cols-2">
             {%- for field in group.fields %}
             {%- set id = "setting-" ~ field.name %}
+            {%- if field.input == "switch" %}
+            <div class="field md:col-span-2">
+                {{ switch(field.name, field.label, checked=field.value == "true", id=id, help=field.help) }}
+            </div>
+            {%- else %}
             <div class="field">
                 <label class="field-label" for="{{ id }}">{{ field.label }}</label>
                 {%- set described = id ~ "-help" ~ (" " ~ id ~ "-message" if field.error else "") %}
@@ -53,6 +59,7 @@
                 <p class="field-message field-message-error" id="{{ id }}-message">{{ icon("alert", size="sm") }}<span>{{ field.error }}</span></p>
                 {%- endif %}
             </div>
+            {%- endif %}
             {%- endfor %}
         </div>
     </section>
