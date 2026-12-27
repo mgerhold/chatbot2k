@@ -256,6 +256,20 @@ def _fixed_categories(kinds: frozenset[TriggerKind], has_main: bool) -> list[tup
         _tool("v3_store", {"NAME": "count", "EXPORTED": False, "PER_USER": False}, {"TYPE": _type_block("Int")}),
         _tool("v3_signal", {"NAME": "done", "EXPORTED": False}),
         _tool("v3_import", {"LIBRARY": "", "ALIAS": ""}),
+        # The rows of the declarations' lists, and the type picker (§8.2).
+        _tool("v3_parameter", {"NAME": "value", "MUTABLE": False}, {"TYPE": _type_block("Int")}),
+        _tool("v3_field_declaration", {"NAME": "name"}, {"TYPE": _type_block("String")}),
+        _tool("v3_variant_declaration", {"NAME": "Variant"}),
+        _tool("v3_type", {"LIBRARY": "", "NAME": "Int"}),
+        _tool("v3_type", {"LIBRARY": "", "NAME": "List"}, {"ARG0": _type_block("String")}, {"argCount": 1}),
+        _tool(
+            "v3_type",
+            {"LIBRARY": "", "NAME": "Map"},
+            {"ARG0": _type_block("String"), "ARG1": _type_block("Int")},
+            {"argCount": 2},
+        ),
+        _tool("v3_type_optional"),
+        *([_tool("v3_type_bounded", {"BASE": "Int", "LOW": "1", "HIGH": "10", "INCLUSIVE": True})] if kinds else []),
     ]
     return [
         ("Declarations", declarations),
@@ -265,10 +279,24 @@ def _fixed_categories(kinds: frozenset[TriggerKind], has_main: bool) -> list[tup
                 _tool("v3_if", extra={"elseIfCount": 0, "hasElse": False, "statement": True}),
                 _tool("v3_if", extra={"elseIfCount": 0, "hasElse": True, "statement": True}),
                 _tool("v3_match", extra={"statement": True}),
+                _tool("v3_arm", extra={"block": True}),
+                _tool("v3_let_condition", inputs={"PATTERN": block("v3_pattern_binding", {"NAME": "value"})}),
+                # The patterns (§8.2 "pattern family").
+                _tool("v3_pattern_wildcard"),
+                _tool("v3_pattern_binding", {"NAME": "value"}),
+                _tool(
+                    "v3_pattern_variant", {"LIBRARY": "", "ENUM": "Option", "VARIANT": "Some"}, extra={"argCount": 1}
+                ),
+                _tool("v3_pattern_int", {"VALUE": "0"}),
+                _tool("v3_pattern_range", {"LOW": "1", "HIGH": "10", "INCLUSIVE": True}),
+                _tool("v3_pattern_text", {"TEXT": "", "RAW": False}),
+                _tool("v3_pattern_bool", {"BOOL": True}),
+                _tool("v3_pattern_alternative", extra={"itemCount": 2}),
                 _tool("v3_compare", {"OP": "=="}),
                 _tool("v3_logic", {"OP": "and"}),
                 _tool("v3_not"),
                 _tool("v3_bool", {"BOOL": True}),
+                _tool("v3_block", extra={"statement": True}),
             ],
         ),
         (
@@ -297,6 +325,7 @@ def _fixed_categories(kinds: frozenset[TriggerKind], has_main: bool) -> list[tup
                 _tool("v3_arithmetic", {"OP": "+"}),
                 _tool("v3_negate"),
                 _tool("v3_range", {"OP": "..<"}),
+                _tool("v3_as", inputs={"TYPE": _type_block("Float")}),
             ],
         ),
         (
@@ -305,6 +334,7 @@ def _fixed_categories(kinds: frozenset[TriggerKind], has_main: bool) -> list[tup
                 _tool("v3_text", {"TEXT": "", "RAW": False}),
                 _tool("v3_text_values", {"PART0": "", "DEBUG1": False}, extra={"parts": ["text", "value"]}),
                 _tool("v3_method", {"NAME": "length", "OPTIONAL": False}, extra={"argCount": 0}),
+                _tool("v3_parse", inputs={"TYPE": _type_block("Int")}),
             ],
         ),
         (
@@ -316,7 +346,14 @@ def _fixed_categories(kinds: frozenset[TriggerKind], has_main: bool) -> list[tup
             ],
         ),
         ("Maps", [_tool("v3_map", extra={"itemCount": 0})]),
-        ("Records & enums", [_tool("v3_field", {"FIELD": "name", "OPTIONAL": False})]),
+        (
+            "Records & enums",
+            [
+                _tool("v3_field", {"FIELD": "name", "OPTIONAL": False}),
+                # Its dropdowns offer every enum and variant (§8.2 "variant").
+                _tool("v3_variant", {"LIBRARY": "", "ENUM": "Platform", "VARIANT": "Twitch"}),
+            ],
+        ),
         (
             "Options",
             [

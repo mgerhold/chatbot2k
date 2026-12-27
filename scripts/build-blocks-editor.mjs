@@ -1,4 +1,5 @@
-// Builds the block editor bundle (#436): frontend/blocks_editor.js → static/js/blocks_editor.bundle.js.
+// Builds the block editor bundles: frontend/blocks_editor.js → static/js/blocks_editor.bundle.js (#436), and the one
+// of the new scripting language, frontend/blocks_editor_v3.js → static/js/blocks_editor_v3.bundle.js (#491).
 // `--watch` rebuilds on changes (with a source map, unminified), as `npm run dev` does for the other bundles.
 //
 // Two aliases keep the bundle smaller:
@@ -13,8 +14,11 @@ const watch = process.argv.includes("--watch");
 const stub = "./frontend/blockly-generators-stub.js";
 
 const options = {
-    entryPoints: ["frontend/blocks_editor.js"],
-    outfile: "static/js/blocks_editor.bundle.js",
+    entryPoints: {
+        "blocks_editor.bundle": "frontend/blocks_editor.js",
+        "blocks_editor_v3.bundle": "frontend/blocks_editor_v3.js",
+    },
+    outdir: "static/js",
     bundle: true,
     format: "esm",
     minify: !watch,

@@ -5,6 +5,9 @@
 // The code is the truth. Opening the tab asks the server for the blocks of the code (it uses the real parser); every
 // change of the blocks asks the server for their code and puts it into the code field, which is what is saved and
 // tested. The block types and the toolbox come from the server too (generated from the typed built-in functions).
+//
+// The block editor of the new language (frontend/blocks_editor_v3.js, #491) reuses the exported parts (theme,
+// adaptive blocks, flyout); they move to it when this editor is removed (PR 25 of #491).
 import * as Blockly from "blockly/core";
 // The plain messages file (an alias of scripts/build-blocks-editor.mjs), not the larger ESM wrapper.
 import English from "blockly-messages-en";
@@ -36,7 +39,7 @@ const BLOCK_CATEGORIES = [
     "raw",
 ];
 
-function token(name) {
+export function token(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
@@ -62,11 +65,17 @@ function mix(colour, base, weight) {
 }
 
 function theme() {
+    return defineTheme(BLOCK_CATEGORIES);
+}
+
+// The theme with a block style (`<name>_blocks`) and a category style (`<name>_category`) per name of `categories`
+// (also used by the block editor of the new language, frontend/blocks_editor_v3.js).
+export function defineTheme(categories) {
     const blockStyles = {};
     const categoryStyles = {};
     const surface = token("--cb-surface");
     const tint = parseFloat(token("--cb-block-tint")) / 100 || 0.2;
-    for (const name of BLOCK_CATEGORIES) {
+    for (const name of categories) {
         const colour = token(`--cb-block-${name}`);
         blockStyles[`${name}_blocks`] = {
             colourPrimary: mix(colour, surface, tint),
@@ -231,10 +240,10 @@ let itemSpecs = {};
 const ITEM_BUTTONS_INPUT = "ITEM_BUTTONS";
 const ADD_ITEM_FIELD = "ADD_ITEM";
 const REMOVE_ITEM_FIELD = "REMOVE_ITEM";
-const BUTTON_SIZE = 16;
+export const BUTTON_SIZE = 16;
 
 // A round button with a plus or a minus as an SVG data URL (Blockly draws images, not text, as clickable fields).
-function buttonImage(withPlus) {
+export function buttonImage(withPlus) {
     const colour = token("--cb-fg") || "#888888";
     const vertical = withPlus ? '<path d="M8 4.5v7"/>' : "";
     const svg =
@@ -521,7 +530,7 @@ function itemsAdaptiveInit() {
 
 // The place a dragged block would go is shown by a copy of it there (an insertion marker). An adaptive block's copy has
 // the form the block gets at that place (#474), and the dragged block's `;` shows it too.
-class AdaptivePreviewer extends Blockly.InsertionMarkerPreviewer {
+export class AdaptivePreviewer extends Blockly.InsertionMarkerPreviewer {
     // Whether the dragged adaptive block would become a statement (null: it isn't adaptive, or stays what it is).
     static formAt(draggedConn) {
         if (!draggedConn.getSourceBlock().adapting_) {
@@ -595,7 +604,7 @@ class AdaptivePreviewer extends Blockly.InsertionMarkerPreviewer {
 // While an adaptive block is dragged, it has the connections of a value and of a statement: Blockly offers the nearest
 // place that fits either, and the block becomes what that place needs when it is dropped there. Dropped anywhere else,
 // it stays what it was. A statement with blocks below it can't become a value.
-class AdaptiveDragStrategy extends Blockly.dragging.BlockDragStrategy {
+export class AdaptiveDragStrategy extends Blockly.dragging.BlockDragStrategy {
     startDrag(event) {
         const dragged = super.startDrag(event);
         // From the toolbox: the new block on the workspace is dragged, with its own strategy.
@@ -743,7 +752,7 @@ function renderTooltip(div, element) {
 
 // The toolbox's flyout lies over the workspace, also when it doesn't close by itself (`keepFlyoutOpen`): Blockly would
 // put the workspace beside it, which moves all blocks when a category opens.
-class OverlayFlyoutMetrics extends Blockly.MetricsManager {
+export class OverlayFlyoutMetrics extends Blockly.MetricsManager {
     getFlyoutMetrics(own) {
         const metrics = super.getFlyoutMetrics(own);
         return own ? metrics : { ...metrics, width: 0, height: 0 };
@@ -752,7 +761,7 @@ class OverlayFlyoutMetrics extends Blockly.MetricsManager {
 
 // While a block is dragged, the flyout fades out and lets the block through to the workspace below it (it's no place
 // to drop blocks; the toolbox still deletes them).
-class OverlayFlyout extends Blockly.VerticalFlyout {
+export class OverlayFlyout extends Blockly.VerticalFlyout {
     getClientRect() {
         return null;
     }
@@ -760,7 +769,7 @@ class OverlayFlyout extends Blockly.VerticalFlyout {
 
 // An opened toolbox category stays open while blocks are taken from it (#466); it closes with its close button, a click
 // on the category, or Esc. Returns the close button (with `dispose()`).
-function keepFlyoutOpen(workspace) {
+export function keepFlyoutOpen(workspace) {
     const toolbox = workspace.getToolbox();
     const flyout = toolbox?.getFlyout();
     if (!toolbox || !flyout) {
@@ -880,7 +889,7 @@ async function postJson(url, value) {
 }
 
 // The block types in a workspace (as Blockly saves it) that the editor has no definition for.
-function unknownBlockTypes(value, found = new Set()) {
+export function unknownBlockTypes(value, found = new Set()) {
     if (Array.isArray(value)) {
         for (const item of value) {
             unknownBlockTypes(item, found);
