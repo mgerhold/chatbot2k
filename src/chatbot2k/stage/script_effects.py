@@ -82,7 +82,7 @@ def element_request(
     """The element a script asks for (`enter`, `layer_name`: `None` for the template's animation and the default
     layer), with the warnings about its template (e.g. a missing asset). Raises `TemplateError` for an unknown template
     and `ElementError` for an unknown layer."""
-    template: Final = require_template(template_name)
+    template: Final = require_template(template_name, app_state.database)
     filled: Final = fill_template(template, text, asset_resolver(app_state.database))
     request: Final = ElementRequest(
         template=template,

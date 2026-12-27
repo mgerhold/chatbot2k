@@ -844,6 +844,21 @@ class StageAsset(SQLModel, table=True):
 
 
 @final
+class StoredTemplate(SQLModel, table=True):
+    """A template the broadcaster made (#578, for the alert editor #349), next to the built-in ones in code. See
+    `chatbot2k.stage.stored_templates`. Its name never shadows a built-in template's."""
+
+    __tablename__ = "stage_template"  # pyright: ignore[reportAssignmentType]
+
+    # The template's name (`StageTemplate.name`: lowercase letters, digits, '-' and '_').
+    name: str = Field(primary_key=True)
+    # The JSON of the `chatbot2k.stage.templates.StageTemplate`, its timeline (#577) included.
+    data: str
+    created_at: datetime
+    updated_at: datetime
+
+
+@final
 class Quote(SQLModel, table=True):
     """A quote of something someone said in chat or on stream (#282, see `chatbot2k.quotes`). Personal data of the
     quoted person (deleted with their data) and of its creator (who is removed from it when they delete their data).

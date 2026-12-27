@@ -59,6 +59,7 @@ from chatbot2k.stage.templates import MAX_TEXT_LENGTH
 from chatbot2k.stage.templates import TemplateError
 from chatbot2k.stage.templates import fill_template
 from chatbot2k.stage.templates import require_template
+from chatbot2k.stage.templates import stored_templates
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminStageContext
 from chatbot2k.types.template_contexts import CommonContext
@@ -141,12 +142,13 @@ def overlay_status_view(status: OverlayStatus) -> StageOverlayStatusView:
     )
 
 
-def template_rows() -> list[StageTemplateRow]:
+def template_rows(app_state: AppState) -> list[StageTemplateRow]:
+    """The built-in templates, then the stored ones (#578)."""
     return [
         StageTemplateRow(
             name=template.name, description=template.description, duration_seconds=template.duration_ms / 1000.0
         )
-        for template in BUILTIN_TEMPLATES
+        for template in [*BUILTIN_TEMPLATES, *stored_templates(app_state.database)]
     ]
 
 
@@ -190,7 +192,7 @@ async def admin_stage(
         layers=layer_rows(state),
         sound_routes=sound_route_rows(state),
         max_layer_name_length=MAX_LAYER_NAME_LENGTH,
-        templates=template_rows(),
+        templates=template_rows(app_state),
         enter_animations=animation_names(AnimationPhase.ENTER),
         max_text_length=MAX_TEXT_LENGTH,
         elements=elements_view(app_state),
@@ -468,7 +470,7 @@ async def test_stage_template(
 ) -> Response:
     """Shows an element on the overlay like a script would, and lets it leave after its template's duration."""
     try:
-        chosen: Final = require_template(template)
+        chosen: Final = require_template(template, app_state.database)
         enter: Final = parse_animation(animation or chosen.enter, AnimationPhase.ENTER)
         layer: Final = _layer_choice(app_state, layer_id)
         filled: Final = fill_template(chosen, text, asset_resolver(app_state.database))

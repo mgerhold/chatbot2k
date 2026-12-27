@@ -130,7 +130,7 @@ class BotHost:
             case "Clip":
                 return self.find_clip(name) is not None
             case "Template":
-                return find_template(name) is not None
+                return find_template(name, self._app_state.database) is not None
             case "Layer":
                 try:
                     resolve_layer(self._app_state, name)
