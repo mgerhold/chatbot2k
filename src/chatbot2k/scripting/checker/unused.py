@@ -91,7 +91,7 @@ def _locals(script: ast.Script, declarations: DeclarationCheck, diagnostics: lis
             diagnostics.append(Diagnostic.at(C.NEVER_CHANGED, message, name.span))
 
 
-_PRIVATE_KINDS: Final = {
+_PRIVATE_KINDS: Final[dict[type, str]] = {
     ast.FunctionDeclaration: "function",
     ast.ConstDeclaration: "constant",
     ast.RecordDeclaration: "record",
