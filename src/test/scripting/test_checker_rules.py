@@ -64,30 +64,17 @@ def ok(body: str) -> None:
         (spec_examples.ENUMS, [K.COMMAND]),
         (spec_examples.OPTIONS, [K.COMMAND]),
         (spec_examples.SHADOWING, [K.COMMAND]),
+        (spec_examples.COMMAND_ARGUMENTS, [K.COMMAND]),
+        (spec_examples.MUTABLE_COMMAND_ARGUMENTS, [K.COMMAND]),
+        (spec_examples.ALERTS_LIBRARY, []),
+        (spec_examples.IMPORTS, [K.COMMAND]),
+        (spec_examples.SIGNALS, [K.COMMAND]),
         (spec_examples.SCRIPT_CALLS, [K.COMMAND]),
         (spec_examples.REWARD_WITH_SPAWN, [K.REWARD]),
     ],
 )
 def test_spec_examples_check_cleanly(example: str, kinds: list[TriggerKind]) -> None:
     assert script_errors(example, kinds, unused=True) == []
-
-
-@pytest.mark.parametrize(
-    ("example", "kinds"),
-    [
-        (spec_examples.COMMAND_ARGUMENTS, [K.COMMAND]),
-        (spec_examples.MUTABLE_COMMAND_ARGUMENTS, [K.COMMAND]),
-        (spec_examples.ALERTS_LIBRARY, []),
-        (spec_examples.IMPORTS, []),
-        (spec_examples.SIGNALS, [K.COMMAND]),
-    ],
-)
-def test_spec_fragments_only_have_unused_names(example: str, kinds: list[TriggerKind]) -> None:
-    # Signature and declaration sketches: they declare names to show the syntax, not to use them.
-    found: Final = script_errors(example, kinds, unused=True)
-    assert found
-    assert {code for code, _ in found} == {C.UNUSED_NAME}
-    assert script_errors(example, kinds) == []
 
 
 # Lambdas must be pure (§4.7 rule 8).

@@ -161,7 +161,53 @@ def test_a_shadowed_top_level_item_counts_as_used_if_used_elsewhere() -> None:
         "function count() ~> Int { 1 }\n"
         + 'function main() {\n    let count = 2;\n    log("{count}");\n}\nfunction g() ~> Int { count() }\n'
     )
-    assert [message for _, message in errors(source)] == ["unused function `g`: remove it"]
+    # `count` is only used by `g`, which nothing reachable uses: both are unused.
+    assert [message for _, message in errors(source)] == [
+        "unused function `count`: remove it",
+        "unused function `g`: remove it",
+    ]
+    assert errors(source.replace("let count = 2;", "let count = g();")) == []
+
+
+# Reachability (Rust-like, #491 2026-12-27): roots are `main`, stores and exported items.
+
+
+def test_a_dead_chain_is_reported_at_once() -> None:
+    source: Final = "function main() {}\nfunction a() { b(); }\nfunction b() {}\n"
+    assert [message for _, message in errors(source)] == [
+        "unused function `a`: remove it",
+        "unused function `b`: remove it",
+    ]
+
+
+def test_mutual_recursion_without_a_root_is_unused() -> None:
+    source: Final = "function main() {}\nfunction a() { b(); }\nfunction b() { a(); }\n"
+    assert len(errors(source)) == 2
+
+
+def test_types_are_reachable_through_reachable_items() -> None:
+    source: Final = (
+        "record Inner { n: Int }\nrecord Outer { inner: Inner }\nrecord Lone { outer: Outer }\n"
+        + 'function main() {\n    let o = make();\n    log("{o.inner.n}");\n}\n'
+        + "function make() ~> Outer { Outer { inner: Inner { n: 1 } } }\n"
+    )
+    assert [message for _, message in errors(source)] == ["unused record `Lone`: remove it"]
+
+
+def test_stores_and_their_initializers_are_roots() -> None:
+    assert errors("const START: Int = 5;\nstore count: Int = START;\nfunction main() {}\n") == []
+
+
+def test_exported_items_are_roots_in_libraries() -> None:
+    library: Final = (
+        "const MAX: Int = 3;\nfunction clamp(n: Int) ~> Int { n.min(MAX) }\n"
+        + "export function f(n: Int) ~> Int { clamp(n) }\nfunction dead() {}\n"
+    )
+    assert errors(library, []) == [(C.UNUSED_NAME, "unused function `dead`: remove it, or export it")]
+
+
+def test_items_named_with_an_underscore_are_exempt_and_count_as_roots() -> None:
+    assert errors("function main() {}\nfunction _later() { helper(); }\nfunction helper() {}\n") == []
 
 
 def test_the_initializer_of_a_constant_uses_other_constants() -> None:
