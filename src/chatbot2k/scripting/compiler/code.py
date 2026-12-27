@@ -8,7 +8,7 @@ position (`let x = if c { 1 } else { return 0; };`) raises `Jump` instead, which
 turns back into a signal.
 
 Steps (§7.3) are counted inline: one per statement, loop iteration and function or lambda call. In async code, loop
-back-edges and calls of suspending functions are yield points.
+back-edges, calls of suspending functions and higher-order methods (`map`, `filter`, …) are yield points.
 """
 
 import operator
@@ -51,6 +51,10 @@ from chatbot2k.scripting.compiler.shared import FunctionCell
 from chatbot2k.scripting.compiler.shared import Layout
 from chatbot2k.scripting.compiler.shared import Shared
 from chatbot2k.scripting.runtime.errors import ScriptFailure
+from chatbot2k.scripting.runtime.run import PerType
+from chatbot2k.scripting.runtime.run import pauses
+from chatbot2k.scripting.runtime.run import run_to_end
+from chatbot2k.scripting.runtime.run import run_with_pauses
 from chatbot2k.scripting.runtime.text import formatter
 from chatbot2k.scripting.runtime.values import INT_LIMIT
 from chatbot2k.scripting.runtime.values import NONE
@@ -211,7 +215,9 @@ def indexer(type_: Type, span: Span) -> Callable[[Value, Value], Value]:
         try:
             return items[key]
         except KeyError:
-            raise ScriptFailure(f"the map has no key {key_text(key)}", span) from None
+            raise ScriptFailure(
+                f"the map has no key {key_text(key)} (`m.get(key)` gives `none` for a missing key)", span
+            ) from None
 
     return get_value
 
@@ -589,10 +595,17 @@ class FunctionCompiler:
         method: Final = find_method(receiver_type, callee.field.text)
         if method is not None:
             name = (receiver_name(receiver_type) or "", method.name)
-            native = self.shared.natives.methods.get(name)
-            if native is None:
+            found = self.shared.natives.methods.get(name)
+            if found is None:
                 raise CompileError(f"the method `{name[0]}.{name[1]}` isn't available yet", callee.field.span)
-            return self._native(native, self._defaults(method.signature, arguments, 1), call.span, suspends=False)
+            native = found.select(receiver_type) if isinstance(found, PerType) else found
+            suspends = False
+            if pauses(native):  # A higher-order method: it pauses every so many elements in async code.
+                if self.sync:
+                    native = run_to_end(native)
+                else:
+                    native, suspends = run_with_pauses(native), True
+            return self._native(native, self._defaults(method.signature, arguments, 1), call.span, suspends=suspends)
         target: Final = self.shared.calls.target(call)
         if target.kind is CallKind.FUNCTION and target.function is not None:
             return self._function_call(target.function, arguments, call.span)

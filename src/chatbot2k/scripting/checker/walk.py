@@ -21,6 +21,7 @@ from chatbot2k.scripting import ast
 from chatbot2k.scripting.catalogue.functions import FREE_FUNCTIONS
 from chatbot2k.scripting.catalogue.functions import BuiltinFunction
 from chatbot2k.scripting.catalogue.functions import namespace_function
+from chatbot2k.scripting.catalogue.methods import Method
 from chatbot2k.scripting.catalogue.methods import method as find_method
 from chatbot2k.scripting.checker.declarations import DeclarationCheck
 from chatbot2k.scripting.checker.expressions import ExpressionCheck
@@ -68,6 +69,7 @@ class CallTarget:
     kind: CallKind
     builtin: Optional[BuiltinFunction] = None
     function: Optional[ast.FunctionDeclaration] = None
+    method: Optional[Method] = None
 
 
 _UNKNOWN: Final = CallTarget(kind=CallKind.UNKNOWN)
@@ -124,8 +126,9 @@ class Calls:
                     return _UNKNOWN
                 if callee.optional and isinstance(receiver, OptionType):
                     receiver = receiver.inner
-                if find_method(receiver, field.text) is not None:
-                    return CallTarget(kind=CallKind.METHOD)
+                found = find_method(receiver, field.text)
+                if found is not None:
+                    return CallTarget(kind=CallKind.METHOD, method=found)
                 symbol = self._scope.lookup_here(field.text)  # UFCS (§4.11).
                 function = None if symbol is None else self._function(symbol)
                 if function is not None:

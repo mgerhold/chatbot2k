@@ -519,7 +519,7 @@ function main(target: User) {
     stores: Final = FakeStores(dict(script.store_initial_values))
     import asyncio  # noqa: PLC0415
 
-    asyncio.run(script.run(Run(stores=stores), ["someone"]))
+    asyncio.run(script.run(host.run(stores=stores), ["someone"]))
     assert host.output == ['5 ["y"] 15']
     assert stores.values["count"] == 5
     assert stores.per_user == {("points", "someone"): 15}
@@ -584,7 +584,11 @@ function main() {
 
 def test_errors_in_main_and_missing_map_keys() -> None:
     error: Final = failure('function main() {\n    let m = ["a": 1];\n    log("{m["b"]}");\n}\n')
-    assert str(error) == 'the map has no key "b" (script `test`, line 3, column 11, in `main`)'
+    assert (
+        str(error)
+        == 'the map has no key "b" (`m.get(key)` gives `none` for a missing key) '
+        + "(script `test`, line 3, column 11, in `main`)"
+    )
 
 
 def test_errors_of_built_ins_get_the_position_of_the_call() -> None:
@@ -638,12 +642,12 @@ function main() {
         "calls_loops": True,
         "recursive": True,
         "waits": True,
-        "lambda_calls_loops": False,
+        "lambda_calls_loops": True,  # `map` pauses every so many elements (#518).
         "main": True,
     }
     import asyncio  # noqa: PLC0415
 
-    asyncio.run(script.run(Run()))
+    asyncio.run(script.run(host.run()))
     assert host.output == ["4 3 0 [0]"]
     assert host.waited == [1000]
 

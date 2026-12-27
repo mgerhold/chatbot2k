@@ -8,8 +8,8 @@ target is a **p99 below 20 ms with 200 concurrent scripts**.
 
 Every scenario exists twice: in the current language (engine `old`, `chatbot2k.scripting_engine`) and in the new
 language of #491 (engine `v3`, the closure compiler in `chatbot2k.scripting`). Both versions compute the same output
-(a unit test checks this). Until the new language's built-ins exist (#518), the benchmark brings the few it needs
-(`log`, `Range.to_list`, `List.map`, `List.fold`, `List.sort_by`), written like the real ones.
+(a unit test checks this). The new engine runs with its real built-ins (#518) and a small host that collects the
+output of `log`.
 
 ## Run
 
@@ -73,11 +73,12 @@ Under load, the lag of the ticker with K = 200 (2,000 runs):
 
 With K = 10 and 50 the picture is the same (`heavy`: p99 19.0 ms and 28.4 ms; all others below 2.1 ms).
 
-`heavy` misses the target in the new engine: its `main` has no loop, so it is synchronous code without a yield point,
-and one run computes for about 6 ms in one piece (inside `sort_by`). With 3 runs per turn of the event loop, the
-ticker waits about 18 ms; with `--max-running 1`, p99 is 14.7 ms. Higher-order built-ins that yield every N elements
-(#518) fix this only where they are called from asynchronous code; calls from synchronous code (like this `main`)
-can't yield.
+`heavy` missed the target in this first measurement, with stand-ins for the built-ins: its `main` has no loop, so it
+was synchronous code without a yield point, and one run computed for about 6 ms in one piece (inside `sort_by`).
+With the real built-ins of #518, a call of a higher-order built-in outside a lambda is a yield point (decided
+2026-12-27, #491) and the built-in pauses every 100 elements or comparisons. Measured again on 2026-12-27 (K = 200):
+`heavy` takes 4.9 ms per run (10.9x as fast as the old engine), with a p99 lag of **2.9 ms** (max 17.9 ms) instead of
+28.8 ms; with K = 10 and 50 the p99 is 1.3 ms and 3.0 ms.
 
 ### The yield interval
 

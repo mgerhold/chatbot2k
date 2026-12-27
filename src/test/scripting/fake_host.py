@@ -1,18 +1,19 @@
-"""A fake host for running compiled scripts in tests: a few stub built-ins (the real ones come with PR 12/13), stores in
-a dict, and helpers that parse, check, compile and run a source."""
+"""A fake host for running compiled scripts in tests: the real pure built-ins (PR 12) with a fake clock, seeded random
+numbers and recorded output, stub effects (until PR 13), stores in a dict, and helpers that parse, check, compile and
+run a source."""
 
 import asyncio
-from collections.abc import Callable
 from collections.abc import Sequence
+from random import Random
 from typing import Any
 from typing import Final
 from typing import Optional
 
+from chatbot2k.moderation.checks import Verdict
+from chatbot2k.scripting.builtins import pure_natives
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.script import check_script
-from chatbot2k.scripting.checker.types import INT
-from chatbot2k.scripting.checker.types import Type
 from chatbot2k.scripting.compiler.program import CompiledScript
 from chatbot2k.scripting.compiler.program import CompileResult
 from chatbot2k.scripting.compiler.program import compile_script
@@ -21,9 +22,8 @@ from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Native
 from chatbot2k.scripting.runtime.run import Natives
 from chatbot2k.scripting.runtime.run import Run
-from chatbot2k.scripting.runtime.values import NONE
 from chatbot2k.scripting.runtime.values import Timestamp
-from chatbot2k.scripting.runtime.values import optional_value
+from chatbot2k.tts.types import TtsLanguage
 
 NOW: Final = Timestamp(1_766_671_387_000)  # 2025-12-25 14:03:07 UTC
 
@@ -47,95 +47,47 @@ class FakeStores:
 
 
 class FakeHost:
-    """Records what the stub built-ins did."""
+    """The host of test runs (see `chatbot2k.scripting.builtins.host`): records what the built-ins did."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, seed: int = 0) -> None:
         self.output: Final[list[str]] = []  # `log`, `chat.send` and `chat.reply`, in order.
         self.waited: Final[list[int]] = []  # The milliseconds of each `time.wait`.
+        self.now = NOW.ms
+        self.random: Final = Random(seed)  # noqa: S311 (not for security)
+        self.verdicts: Final[dict[str, Verdict]] = {}  # `text.check`: allowed unless listed.
+        self.languages: Final[dict[str, TtsLanguage]] = {}  # `text.language`: English unless listed.
+        self.names: Final[dict[str, set[str]]] = {}  # The managed names by name type (`"Asset"`, …).
+
+    def now_ms(self) -> int:
+        return self.now
+
+    def log(self, text: str) -> None:
+        self.output.append(text)
+
+    def check_text(self, text: str) -> Verdict:
+        return self.verdicts.get(text, Verdict.ALLOWED)
+
+    def detect_language(self, text: str) -> TtsLanguage:
+        return self.languages.get(text, TtsLanguage.ENGLISH)
+
+    def name_exists(self, kind: str, name: str) -> bool:
+        return name in self.names.get(kind, set())
+
+    async def wait(self, ms: int) -> None:
+        self.waited.append(ms)
+        await asyncio.sleep(0)
 
     def natives(self, extra: Optional[dict[str, Native]] = None) -> Natives:
+        """The real built-ins of PR 12, plus stubs of `chat.send` and `chat.reply` (until PR 13)."""
+
         def say(_run: Run, text: str) -> None:
             self.output.append(text)
 
-        async def wait(_run: Run, duration: Any) -> None:  # noqa: ANN401
-            self.waited.append(duration.ms)
-            await asyncio.sleep(0)
+        return pure_natives({"chat.send": say, "chat.reply": say, **(extra or {})})
 
-        def parse_value(_run: Run, type_: Type, text: str) -> object:
-            if type_ != INT:
-                raise NotImplementedError
-            try:
-                return int(text.strip())
-            except ValueError:
-                return NONE
-
-        def now(_run: Run) -> Timestamp:
-            return NOW
-
-        functions: Final[dict[str, Native]] = {
-            "log": say,
-            "chat.send": say,
-            "chat.reply": say,
-            "time.now": now,
-            "time.wait": wait,
-            "parse": parse_value,
-            **(extra or {}),
-        }
-        return Natives(functions=functions, methods=METHODS)
-
-
-def _map(run: Run, items: tuple[object, ...], function: Callable[[object], object]) -> tuple[object, ...]:
-    run.count(len(items))
-    return tuple(function(item) for item in items)
-
-
-def _fold(run: Run, items: tuple[object, ...], initial: object, function: Callable[[object, object], object]) -> object:
-    run.count(len(items))
-    result = initial
-    for item in items:
-        result = function(result, item)
-    return result
-
-
-def _sum(_run: Run, items: tuple[int, ...]) -> int:
-    return sum(items)
-
-
-def _is_empty(_run: Run, items: tuple[object, ...]) -> bool:
-    return not items
-
-
-def _length(_run: Run, items: tuple[object, ...]) -> int:
-    return len(items)
-
-
-def _first(_run: Run, items: tuple[object, ...]) -> object:
-    return optional_value(items[0]) if items else NONE
-
-
-def _clamp(_run: Run, n: int, low: int, high: int) -> int:
-    return max(low, min(high, n))
-
-
-def _upper(_run: Run, text: str) -> str:
-    return text.upper()
-
-
-def _split(_run: Run, text: str, separator: str) -> tuple[str, ...]:
-    return tuple(text.split(separator))
-
-
-METHODS: Final[dict[tuple[str, str], Native]] = {
-    ("List", "map"): _map,
-    ("List", "fold"): _fold,
-    ("List", "sum"): _sum,
-    ("List", "is_empty"): _is_empty,
-    ("List", "length"): _length,
-    ("List", "first"): _first,
-    ("Int", "clamp"): _clamp,
-    ("String", "upper"): _upper,
-    ("String", "split"): _split,
-}
+    def run(self, **kwargs: Any) -> Run:  # noqa: ANN401
+        """A `Run` with this host."""
+        return Run(context=self, **kwargs)
 
 
 def compiled(
@@ -173,8 +125,9 @@ def run(  # noqa: PLR0913
     extra: Optional[dict[str, Native]] = None,
 ) -> object:
     """Runs `function` of `source` and returns its value."""
-    script: Final = compiled_script(source, host, extra=extra)
-    state: Final = run_state or Run(stores=stores or FakeStores(dict(script.store_initial_values)))
+    host_: Final = host or FakeHost()
+    script: Final = compiled_script(source, host_, extra=extra)
+    state: Final = run_state or host_.run(stores=stores or FakeStores(dict(script.store_initial_values)))
     return asyncio.run(script.run(state, arguments, function))
 
 

@@ -7,7 +7,8 @@
 5. `check_patterns()`: exhaustiveness, unreachable arms and irrefutable `let` (PR 9);
 6. `check_unused()`: unused names and unused results (PR 9);
 7. `check_purity()`: pure lambdas, constant initializers and atomic store assignments (PR 9);
-8. `check_triggers()`: which trigger kinds may call which built-ins (PR 9).
+8. `check_triggers()`: which trigger kinds may call which built-ins (PR 9);
+9. `check_literals()`: regular expressions written as literals (PR 12).
 """
 
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from chatbot2k.scripting.checker.declarations import DeclarationCheck
 from chatbot2k.scripting.checker.declarations import check_declarations
 from chatbot2k.scripting.checker.expressions import ExpressionCheck
 from chatbot2k.scripting.checker.expressions import check_expressions
+from chatbot2k.scripting.checker.literals import check_literals
 from chatbot2k.scripting.checker.main import check_main
 from chatbot2k.scripting.checker.patterns import check_patterns
 from chatbot2k.scripting.checker.purity import check_purity
@@ -59,6 +61,7 @@ def check_script(script: ast.Script, context: Optional[CheckContext] = None) -> 
         *check_unused(script, declarations, expressions, calls, context_),
         *check_purity(script, declarations, calls),
         *check_triggers(script, calls, context_),
+        *check_literals(script, calls),
     ]
     return ScriptCheck(
         declarations=declarations,
