@@ -468,9 +468,9 @@
       // compressor stays wired and passes the sound unchanged (and without the limiter's lookahead delay). Effects are
       // keyed "<strip>/<id>".
       // The meters measure post-fader, so a muted channel shows nothing. About 20 times a second the overlay sends the
-      // levels (dBFS) of all of them, and the meters of the limiters and compressors that aren't bypassed, over a WebSocket to
-      // `/overlay/meters`; the mixer shows them. The master meter's reports set the pace (timers are slowed down in
-      // background tabs; the audio isn't).
+      // levels (dBFS) of all of them, and the meters of the limiters and compressors that aren't bypassed, over a
+      // WebSocket to `/overlay/meters`; the mixer shows them. The master meter's reports set the pace (timers are
+      // slowed down in background tabs; the audio isn't).
       // AudioWorklet needs a secure context (https or localhost): elsewhere (e.g. an OBS "Local file" page) there are
       // no limiters, compressors, bitcrushers and meters, and the console says why; the other effects still work.
       const METER_WORKLET_URL = {{ asset_url("overlay/mixer-worklet.js") | tojson }};
