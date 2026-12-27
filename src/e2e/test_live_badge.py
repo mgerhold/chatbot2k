@@ -90,10 +90,10 @@ def test_the_badge_is_on_every_page_while_live(page: Page, e2e_state: E2EAppStat
 def test_the_badge_pulses_only_without_reduced_motion(page: Page, e2e_state: E2EAppState) -> None:
     e2e_state.database.start_twitch_stream(twitch_stream_id="stream-1", started_at=datetime.now(UTC))
     page.goto("/")
+    # `to_have_css` retries: the badge is swapped once when the server-sent events connect.
     dot = page.get_by_test_id("live-badge").locator(".live-badge-dot")
-    animation = "element => getComputedStyle(element).animationName"
-    assert dot.evaluate(animation) == "cb-live-pulse"
+    expect(dot).to_have_css("animation-name", "cb-live-pulse")
 
     page.emulate_media(reduced_motion="reduce")
 
-    assert dot.evaluate(animation) == "none"
+    expect(dot).to_have_css("animation-name", "none")
