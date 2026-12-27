@@ -9,6 +9,11 @@
             <img src="/static/avatar.png" alt="" class="size-8 flex-none rounded-full" width="32" height="32">
             <span class="truncate font-mono text-small">{{ bot_name }}</span>
         </a>
+        {#- The LIVE badge (#96), for everyone: follows the stream's start and end (frontend/components/live-reload.js). -#}
+        <div class="mr-auto flex flex-none items-center" data-testid="live-badge-region" data-live-reload
+             data-events-url="/stream/events" hx-get="/stream/badge" hx-trigger="live-reload" hx-swap="innerHTML">
+            {%- include "partials/live_badge.html" %}
+        </div>
         <div class="flex flex-none items-center gap-2">
             {#- `viewer` is whoever is logged in (with Twitch or Discord); `current_user` their Twitch account, which
                 the notifications are keyed by. -#}

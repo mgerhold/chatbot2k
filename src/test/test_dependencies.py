@@ -47,6 +47,7 @@ def _make_database(
 
     database.get_twitch_token_set.side_effect = _mock_get_twitch_token_set
     database.get_number_of_pending_soundboard_clips.return_value = 0
+    database.get_open_twitch_streams.return_value = []
 
     def _mock_retrieve_configuration_setting_or_default[T](kind: ConfigurationSettingKind, default: T) -> str | T:
         return default

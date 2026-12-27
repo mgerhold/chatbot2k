@@ -421,14 +421,53 @@ async def test_the_live_check_ends_the_open_stream_if_twitch_reports_a_newer_one
 
 
 @pytest.mark.asyncio
-async def test_the_live_check_changes_nothing_while_twitch_reports_the_channel_offline(
-    activity: ChatActivity, database: Database
+async def test_the_live_check_keeps_a_stream_that_just_started_while_twitch_reports_the_channel_offline(
+    activity: ChatActivity, database: Database, clock: _Clock
 ) -> None:
     await activity.stream_started(_online())
+    clock.advance(minutes=5)
 
     await activity.check_live_stream(_twitch_reports(None))
 
     assert len(database.get_open_twitch_streams()) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_live_check_ends_an_older_open_stream_while_twitch_reports_the_channel_offline(
+    database: Database, clock: _Clock
+) -> None:
+    before: Final = ChatActivity(database=database, now=clock)
+    await before.stream_started(_online())
+    clock.advance(minutes=30)
+    _count(before, _ALICE)
+    last_message_at: Final = clock.now
+    before.persist()
+
+    # The bot was down when the stream ended (it missed `stream.offline`).
+    clock.advance(hours=2)
+    after: Final = ChatActivity(database=database, now=clock)
+    version: Final = after.stream_changes.version
+    await after.check_live_stream(_twitch_reports(None))
+
+    assert database.get_open_twitch_streams() == []
+    stream: Final = _all_streams(database)[0]
+    assert stream.ended_at is not None and stream.ended_at.replace(tzinfo=UTC) == last_message_at
+    assert after.stream_changes.version != version
+
+
+@pytest.mark.asyncio
+async def test_starting_and_ending_a_stream_notify_the_stream_changes(activity: ChatActivity, clock: _Clock) -> None:
+    versions: Final = [activity.stream_changes.version]
+    await activity.stream_started(_online())
+    versions.append(activity.stream_changes.version)
+    # The same stream again changes nothing.
+    await activity.stream_started(_online())
+    versions.append(activity.stream_changes.version)
+    clock.advance(hours=1)
+    await activity.stream_ended(_offline(clock.now))
+    versions.append(activity.stream_changes.version)
+
+    assert versions == [0, 1, 1, 2]
 
 
 @pytest.mark.asyncio

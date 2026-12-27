@@ -1,0 +1,10 @@
+{#- The LIVE badge (#96; nothing while the stream is offline). frontend/components/live-badge.js keeps the uptime in
+    its tooltip and name current. -#}
+{%- set badge = live_badge if live_badge is defined else none -%}
+{%- if badge %}
+<a class="live-badge" href="{{ badge.channel_url }}" target="_blank" rel="noopener noreferrer" data-testid="live-badge"
+   data-live-badge data-started-at="{{ badge.started_at_iso }}" title="Live for {{ badge.uptime }}"
+   aria-label="Live on Twitch for {{ badge.uptime }}">
+    <span class="live-badge-pill"><span class="live-badge-dot" aria-hidden="true"></span>LIVE</span>
+</a>
+{%- endif %}

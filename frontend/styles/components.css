@@ -3648,4 +3648,55 @@
             grid-template-columns: minmax(0, 1fr);
         }
     }
+
+    /* The LIVE badge in the app bar (#96): links to the Twitch channel while the stream is live. The link is a full
+       touch target; the red pill inside it is the badge. Its dot pulses, but not with reduced motion. */
+    .live-badge {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        min-height: var(--cb-target);
+        border-radius: var(--radius-xs);
+        text-decoration: none;
+    }
+
+    .live-badge-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 8px;
+        border-radius: var(--radius-xs);
+        /* White text on this red: 5.2:1. */
+        background: #d1242f;
+        color: #ffffff;
+        font-size: var(--text-caption);
+        line-height: var(--text-caption--line-height);
+        font-weight: 700;
+        letter-spacing: 0.06em;
+    }
+
+    .live-badge-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: currentColor;
+        animation: cb-live-pulse 2s ease-in-out infinite;
+    }
+
+    @keyframes cb-live-pulse {
+        0%,
+        100% {
+            opacity: 1;
+        }
+
+        50% {
+            opacity: 0.35;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .live-badge-dot {
+            animation: none;
+        }
+    }
 }

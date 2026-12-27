@@ -3,6 +3,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Final
 from typing import Optional
 from typing import Self
@@ -34,6 +35,9 @@ from chatbot2k.types.feature_flags import FormattingSupport
 from chatbot2k.types.live_notification import LiveNotification
 from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.shoutout_command import ShoutoutCommand
+
+# Twitch's Get Streams takes at most 100 user IDs.
+_MAX_IDS_PER_REQUEST: Final = 100
 
 
 @final
@@ -238,6 +242,16 @@ class TwitchChat(Chat):
         login: Final = self._channel.lower()
         stream: Final = await first(self._twitch_chat_client.twitch.get_streams(user_login=[login]))
         return None if stream is None else LiveStream(stream_id=stream.id, started_at=stream.started_at)
+
+    async def get_live_streams(self, user_ids: list[str]) -> dict[str, datetime]:
+        """When the streams of those channels (Twitch user IDs) that are live started, by user ID (for the live status
+        of the monitored channels, #97). One request per 100 channels."""
+        started_at_by_user_id: Final[dict[str, datetime]] = {}
+        for start in range(0, len(user_ids), _MAX_IDS_PER_REQUEST):
+            batch = user_ids[start : start + _MAX_IDS_PER_REQUEST]
+            async for stream in self._twitch_chat_client.twitch.get_streams(user_id=batch, first=_MAX_IDS_PER_REQUEST):
+                started_at_by_user_id[stream.user_id] = stream.started_at
+        return started_at_by_user_id
 
     async def _is_channel_live(self) -> bool:
         return await self.get_live_stream() is not None

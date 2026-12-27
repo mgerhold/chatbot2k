@@ -49,6 +49,7 @@ from chatbot2k.event_scripts import EventScriptHandler
 from chatbot2k.event_scripts import create_event_script_handler
 from chatbot2k.lanes import LaneManager
 from chatbot2k.lanes import lane_limits_of
+from chatbot2k.live_badge import live_badge as live_badge_of
 from chatbot2k.meters import MeterRelay
 from chatbot2k.mixer import SoundKind
 from chatbot2k.models.overlay_event import OverlayEvent
@@ -64,6 +65,7 @@ from chatbot2k.routes import admin_text_moderation
 from chatbot2k.routes import auth
 from chatbot2k.routes import commands
 from chatbot2k.routes import legal_notice
+from chatbot2k.routes import live_badge
 from chatbot2k.routes import login
 from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
@@ -401,6 +403,7 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.include_router(auth.router)
     app.include_router(login.router)
     app.include_router(legal_notice.router)
+    app.include_router(live_badge.router)
     app.include_router(overlay.router)
     app.include_router(moderation.router)
     app.mount("/static/soundboard", StaticFiles(directory=clips_directory), name="clips")
@@ -485,6 +488,7 @@ def common_context(app_state: E2EAppState) -> CommonContext:
         pending_clips_count=app_state.database.get_number_of_pending_soundboard_clips(),
         unread_notifications_count=0,
         total_notifications_count=0,
+        live_badge=live_badge_of(app_state.database, channel=BROADCASTER.login),
     )
 
 

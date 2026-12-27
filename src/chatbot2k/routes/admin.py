@@ -49,6 +49,7 @@ from chatbot2k.models.soundboard_event import ClipPreview
 from chatbot2k.models.soundboard_event import ClipPreviewEvent
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
+from chatbot2k.monitored_channel_status import channel_live_status
 from chatbot2k.routes import admin_assets
 from chatbot2k.routes import admin_components
 from chatbot2k.routes import admin_discord_channels
@@ -1102,11 +1103,14 @@ async def _live_notification_channels(app_state: AppState) -> list[LiveNotificat
     users: Final = await get_twitch_user_info_by_ids(
         user_ids=[entry.broadcaster_id for entry in entries], app_state=app_state
     )
+    timezone, locale = get_timezone_and_locale(app_state)
+    now: Final = datetime.now(UTC)
     channels: Final[list[LiveNotificationChannel]] = []
     for entry in entries:
         if entry.id is None:
             continue
         user = users.get(entry.broadcaster_id)
+        status = channel_live_status(entry, now=now, timezone=timezone, locale=locale)
         channels.append(
             LiveNotificationChannel(
                 notification_channel_id=entry.id,
@@ -1117,6 +1121,11 @@ async def _live_notification_channels(app_state: AppState) -> list[LiveNotificat
                 broadcaster_twitch_url=f"https://twitch.tv/{user.login}" if user is not None else "",
                 text_template=entry.text_template,
                 target_channel=entry.target_channel,
+                is_live=status.is_live,
+                live_status=status.text,
+                live_status_tooltip=status.tooltip,
+                live_status_iso=status.iso,
+                live_sort_key=status.sort_key,
             )
         )
     return sorted(channels, key=lambda channel: channel.broadcaster_name.lower())

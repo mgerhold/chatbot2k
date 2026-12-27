@@ -6,7 +6,9 @@
     {% call record(request.app.url_path_for("live_notification_editor", channel_id=channel.notification_channel_id),
                    "Edit the live notifications for " ~ channel.broadcaster_name,
                    search=channel.broadcaster_name ~ " " ~ channel.target_channel ~ " " ~ channel.text_template,
-                   testid="live-notification") %}
+                   testid="live-notification",
+                   attrs={"data-sort-name": channel.broadcaster_name | lower,
+                          "data-sort-last-live": channel.live_sort_key}) %}
     <div class="flex min-w-0 items-center gap-3">
         {{ avatar(channel.broadcaster_profile_image_url or None, size=32) }}
         <div class="min-w-0">
@@ -14,6 +16,18 @@
             <p class="truncate text-small text-fg-secondary">to #{{ channel.target_channel }}</p>
         </div>
     </div>
+    {#- When the channel was live (#97): the exact time as a tooltip. -#}
+    <p class="mt-2 text-small" data-testid="live-status">
+        {%- if channel.is_live %}
+        <span class="pill pill-danger"{% if channel.live_status_tooltip %} title="{{ channel.live_status_tooltip }}"{% endif %}>
+            {{- channel.live_status }}</span>
+        {%- elif channel.live_status_iso %}
+        <time class="text-fg-secondary" datetime="{{ channel.live_status_iso }}" title="{{ channel.live_status_tooltip }}">
+            {{- channel.live_status }}</time>
+        {%- else %}
+        <span class="text-fg-muted">{{ channel.live_status }}</span>
+        {%- endif %}
+    </p>
     <p class="mt-2 line-clamp-2 break-words text-small text-fg-secondary">{{ channel.text_template }}</p>
     {% endcall %}
     {%- endfor %}

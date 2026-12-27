@@ -3,6 +3,9 @@ and deleting in the edit sheet, with inline errors and without Discord."""
 
 import asyncio
 from collections.abc import Iterator
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
 from pathlib import Path
 from typing import Final
 from typing import Optional
@@ -25,6 +28,7 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.twitch import TwitchUserInfo
 from test.html_helpers import find_all_by_test_id
+from test.html_helpers import find_by_test_id
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _HTMX: Final = {"HX-Request": "true"}
@@ -110,6 +114,34 @@ def test_page_lists_the_channels(client: TestClient) -> None:
     [card] = find_all_by_test_id(html, "live-notification")
     assert card["data-search"] == "friend general {broadcaster} is live!"
     assert "to #general" in html
+
+
+def test_page_shows_when_each_channel_was_last_live(client: TestClient, app_state: _AppState) -> None:
+    app_state.database.add_live_notification_channel(broadcaster_id="200", text_template="x", target_channel="general")
+    never_html: Final = client.get("/admin/live-notifications").text
+    assert "Not seen live yet" in never_html
+    assert "data-library-sort" in find_by_test_id(never_html, "live-notification-sort")
+
+    now: Final = datetime.now(UTC)
+    grace: Final = timedelta(minutes=3)
+    three_days_ago: Final = now - timedelta(days=3)
+    app_state.database.update_live_notification_channels_live_status(
+        live_since_by_broadcaster_id={"200": three_days_ago - timedelta(hours=1)},
+        now=three_days_ago,
+        offline_grace=grace,
+    )
+    app_state.database.update_live_notification_channels_live_status(
+        live_since_by_broadcaster_id={"100": now - timedelta(hours=1)}, now=now, offline_grace=grace
+    )
+
+    html: Final = client.get("/admin/live-notifications").text
+
+    buddy_card, friend_card = find_all_by_test_id(html, "live-notification")
+    assert friend_card["data-sort-name"] == "friend"
+    assert buddy_card["data-sort-name"] == "buddy"
+    assert float(friend_card["data-sort-last-live"] or 0) > float(buddy_card["data-sort-last-live"] or 0)
+    assert "Live now" in html
+    assert "Last live 3 days ago" in html
 
 
 def test_unknown_twitch_users_are_shown_by_id(client: TestClient, app_state: _AppState) -> None:

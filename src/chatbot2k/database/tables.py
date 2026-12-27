@@ -333,6 +333,12 @@ class LiveNotificationChannel(SQLModel, table=True):
     broadcaster_id: str
     text_template: str
     target_channel: str  # Name of the channel (usually on Discord) to send the notification to.
+    # When the channel's current stream started (#97; `None` while it is offline, as far as the bot knows). Set by its
+    # `stream.online` and by the regular live check (`chatbot2k.monitored_channel_status`).
+    live_since: Optional[datetime] = None
+    # The last time the bot saw the channel live (`None`: never). While it is live, updated by every live check, so
+    # after the stream it is the end of the stream (to within the check's interval).
+    last_live_at: Optional[datetime] = None
 
 
 @final
