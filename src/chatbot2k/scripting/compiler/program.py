@@ -47,6 +47,10 @@ class CompiledScript:
         if sys.getrecursionlimit() < _RECURSION_LIMIT:
             sys.setrecursionlimit(_RECURSION_LIMIT)
         try:
+            # Synchronous code (without loops) has no yield point. A run that holds a slot of the concurrency cap
+            # (`supervise_run`) lets the event loop run once before it starts, so other runs queue for the slots:
+            # otherwise all runs started at the same moment would run back to back without a break.
+            await run.pause()
             result = cell.body(frame)
             return (await result) if cell.suspends else result  # pyright: ignore[reportGeneralTypeIssues]
         except ScriptFailure as failure:
