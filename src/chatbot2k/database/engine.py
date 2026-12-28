@@ -67,6 +67,7 @@ from chatbot2k.database.tables import StageElement
 from chatbot2k.database.tables import StageLayer
 from chatbot2k.database.tables import StageSoundRoute
 from chatbot2k.database.tables import StaticCommand
+from chatbot2k.database.tables import StoredTemplate
 from chatbot2k.database.tables import Translation
 from chatbot2k.database.tables import TwitchChannelConnection
 from chatbot2k.database.tables import TwitchChatterCount
@@ -2940,3 +2941,49 @@ class Database:
             s.delete(asset)
             s.commit()
             return removed
+
+    def get_stored_templates(self) -> list[StoredTemplate]:
+        """The templates the broadcaster made (#578), by name."""
+        with self._session() as s:
+            return list(s.exec(select(StoredTemplate).order_by(col(StoredTemplate.name))).all())
+
+    def get_stored_template(self, name: str) -> Optional[StoredTemplate]:
+        with self._session() as s:
+            return s.get(StoredTemplate, name)
+
+    def add_stored_template(self, *, name: str, data: str, now: datetime) -> None:
+        """Raises `ValueError` if there is a template with this name."""
+        with self._session() as s:
+            if s.get(StoredTemplate, name) is not None:
+                raise ValueError(f"Template '{name}' already exists")
+            s.add(StoredTemplate(name=name, data=data, created_at=now, updated_at=now))
+            s.commit()
+
+    def update_stored_template(self, *, old_name: str, name: str, data: str, now: datetime) -> None:
+        """Replaces a template's data and renames it (`created_at` stays). Raises `KeyError` if it doesn't exist,
+        `ValueError` if the new name is taken."""
+        with self._session() as s:
+            template = s.get(StoredTemplate, old_name)
+            if template is None:
+                raise KeyError(f"Template '{old_name}' not found")
+            if name != old_name:
+                if s.get(StoredTemplate, name) is not None:
+                    raise ValueError(f"Template '{name}' already exists")
+                created_at: Final = template.created_at
+                s.delete(template)
+                s.flush()
+                template = StoredTemplate(name=name, data=data, created_at=created_at, updated_at=now)
+                s.add(template)
+            else:
+                template.data = data
+                template.updated_at = now
+            s.commit()
+
+    def remove_stored_template(self, name: str) -> None:
+        """Raises `KeyError` if it doesn't exist."""
+        with self._session() as s:
+            template: Final = s.get(StoredTemplate, name)
+            if template is None:
+                raise KeyError(f"Template '{name}' not found")
+            s.delete(template)
+            s.commit()

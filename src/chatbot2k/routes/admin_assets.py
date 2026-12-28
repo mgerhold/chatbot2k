@@ -53,8 +53,10 @@ from chatbot2k.stage.templates import GifNode
 from chatbot2k.stage.templates import GroupNode
 from chatbot2k.stage.templates import ImageNode
 from chatbot2k.stage.templates import Node
+from chatbot2k.stage.templates import StageTemplate
 from chatbot2k.stage.templates import TextNode
 from chatbot2k.stage.templates import VideoNode
+from chatbot2k.stage.templates import stored_templates
 from chatbot2k.types.template_contexts import AdminAssetsContext
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AssetEntry
@@ -107,10 +109,10 @@ def _find(app_state: AppState, name: str) -> StageAsset:
     return row
 
 
-def _template_uses(node: Node, name: str) -> bool:
+def _node_uses(node: Node, name: str) -> bool:
     match node:
         case GroupNode():
-            return any(_template_uses(child, name) for child in node.children)
+            return any(_node_uses(child, name) for child in node.children)
         case ImageNode() | GifNode() | VideoNode():
             return node.asset == name
         case TextNode():
@@ -119,9 +121,14 @@ def _template_uses(node: Node, name: str) -> bool:
             return False
 
 
+def _template_uses(template: StageTemplate, name: str) -> bool:
+    return _node_uses(template.root, name) or any(cue.asset == name for cue in template.sounds)
+
+
 def asset_users(app_state: AppState, name: str) -> list[str]:
     """What refers to the asset by name: scripts that contain it as a text literal ('chime' or "chime"; a guess, since
-    the name could also be put together at run time) and the built-in templates that show it."""
+    the name could also be put together at run time) and the templates (built-in and stored, #578) that show or play
+    it."""
     pattern: Final = re.compile(rf"(['\"]){re.escape(name)}\1", re.IGNORECASE)
     scripts: Final = [
         f"the script '{script.name}'"
@@ -129,7 +136,9 @@ def asset_users(app_state: AppState, name: str) -> list[str]:
         if pattern.search(script.source_code) is not None
     ]
     templates: Final = [
-        f"the template '{template.name}'" for template in BUILTIN_TEMPLATES if _template_uses(template.root, name)
+        f"the template '{template.name}'"
+        for template in [*BUILTIN_TEMPLATES, *stored_templates(app_state.database)]
+        if _template_uses(template, name)
     ]
     return scripts + templates
 

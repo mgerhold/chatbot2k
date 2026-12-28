@@ -5,9 +5,11 @@ the animations it enters and leaves with by default and how long it is meant to 
 `'overlay_wait'` waits for). It's plain JSON (the pydantic models below), so the template editor (#349) and elements
 created directly by scripts (#350) can use the same model.
 
-v1 ships the built-in templates in `BUILTIN_TEMPLATES`. Images, GIFs, videos and fonts are assets, referred to by name
-(`chatbot2k.stage.assets`). An asset that doesn't exist (any more) isn't an error (#348): that node shows nothing (a
-text without its font uses the default font), the rest of the element shows, and the script run gets a warning.
+The built-in templates are in `BUILTIN_TEMPLATES`; the broadcaster's own ones are stored in the database (#578,
+`chatbot2k.stage.stored_templates`), and `find_template` finds both. A stored template's name never shadows a built-in
+one's. Images, GIFs, videos and fonts are assets, referred to by name (`chatbot2k.stage.assets`). An asset that doesn't
+exist (any more) isn't an error (#348): that node shows nothing (a text without its font uses the default font), the
+rest of the element shows, and the script run gets a warning.
 
 Coordinates are pixels of the 1920x1080 canvas. A node's `x`/`y` are relative to its parent; the root's position is
 the element's anchor point: the pop and shake animations scale and shake around it. Text nodes may contain the
@@ -33,7 +35,9 @@ built-in templates use only those.
 """
 
 import builtins
+import logging
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from typing import Annotated
 from typing import Final
 from typing import Literal
@@ -43,6 +47,7 @@ from typing import final
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import ValidationError
 from pydantic import model_validator
 
 from chatbot2k.stage.animations import MAX_ANIMATION_MS
@@ -50,6 +55,12 @@ from chatbot2k.stage.animations import AnimationPreset
 from chatbot2k.stage.animations import EasingName
 from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import AssetResolver
+
+if TYPE_CHECKING:
+    from chatbot2k.database.engine import Database
+    from chatbot2k.database.tables import StoredTemplate
+
+logger: Final = logging.getLogger(__name__)
 
 TEXT_PLACEHOLDER: Final = "{text}"
 # The fonts a text can have without a font asset.
@@ -453,17 +464,48 @@ BUILTIN_TEMPLATES: Final[tuple[StageTemplate, ...]] = (
 _BY_NAME: Final = {template.name: template for template in BUILTIN_TEMPLATES}
 
 
-def find_template(name: str) -> Optional[StageTemplate]:
-    """The template with this name (case and surrounding spaces don't matter)."""
-    return _BY_NAME.get(name.strip().lower())
+def is_builtin_template(name: str) -> bool:
+    """Whether a built-in template has this name (case and surrounding spaces don't matter): stored templates may not
+    shadow one."""
+    return name.strip().lower() in _BY_NAME
 
 
-def template_names() -> list[str]:
-    return sorted(_BY_NAME)
+def stored_template(row: "StoredTemplate") -> Optional[StageTemplate]:
+    """The template of a row of stored templates (#578); `None` if its data isn't a valid template (any more)."""
+    try:
+        template: Final = StageTemplate.model_validate_json(row.data)
+    except ValidationError:
+        logger.warning("The stored template '%s' isn't a valid template; it's skipped.", row.name)
+        return None
+    return template if template.name == row.name else template.model_copy(update={"name": row.name})
 
 
-def require_template(name: str) -> StageTemplate:
-    template: Final = find_template(name)
+def stored_templates(database: "Database") -> list[StageTemplate]:
+    """The stored templates (#578) that are valid, by name. One that shadows a built-in (only possible if a later
+    version adds a built-in of the same name) is left out: the built-in wins."""
+    templates: Final = (stored_template(row) for row in database.get_stored_templates() if row.name not in _BY_NAME)
+    return [template for template in templates if template is not None]
+
+
+def find_template(name: str, database: Optional["Database"] = None) -> Optional[StageTemplate]:
+    """The template with this name (case and surrounding spaces don't matter): a built-in one, or one stored in the
+    database (#578; `None`: only the built-in ones)."""
+    key: Final = name.strip().lower()
+    builtin: Final = _BY_NAME.get(key)
+    if builtin is not None or database is None or not key:
+        return builtin
+    row: Final = database.get_stored_template(key)
+    return None if row is None else stored_template(row)
+
+
+def template_names(database: Optional["Database"] = None) -> list[str]:
+    """The names of the built-in templates and of the stored ones (#578; `database` `None`: only the built-in ones)."""
+    stored: Final = [] if database is None else [template.name for template in stored_templates(database)]
+    return sorted([*_BY_NAME, *stored])
+
+
+def require_template(name: str, database: Optional["Database"] = None) -> StageTemplate:
+    template: Final = find_template(name, database)
     if template is None:
-        raise TemplateError(f"There is no template '{name}'. Use one of: {', '.join(template_names())}.")
+        raise TemplateError(f"There is no template '{name}'. Use one of: {', '.join(template_names(database))}.")
     return template
