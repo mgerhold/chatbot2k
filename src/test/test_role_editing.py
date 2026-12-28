@@ -6,12 +6,15 @@ from collections.abc import Iterator
 from datetime import UTC
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Final
+from typing import cast
 
 import pytest
 from sqlmodel import Session
 from sqlmodel import SQLModel
 
+from chatbot2k.app_state import AppState
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import Script
 from chatbot2k.personal_data import collect_personal_data
@@ -25,6 +28,8 @@ from chatbot2k.roles.editing import load_roles
 from chatbot2k.roles.editing import role_usages
 from chatbot2k.roles.evaluator import RuleOutcome
 from chatbot2k.roles.user_check import check_user
+from chatbot2k.script_versions import scripts_using_role
+from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.builtins.users import user_value
 from chatbot2k.types.chat_platform import ChatPlatform
@@ -102,6 +107,27 @@ def test_where_roles_are_used(database: Database) -> None:
     assert usages[_VIPS_ID] == ["the rule of the role Helpers"]
     assert usages[SUBSCRIBERS_ID] == ["the quote submitters setting (subscribers)"]
     assert _EVERYONE_ID not in usages
+
+
+def test_a_role_a_script_mentions_is_in_use(database: Database) -> None:
+    with Session(database._engine) as session:  # type: ignore[reportPrivateUsage]
+        session.add(
+            Script(
+                name="vip_greeting",
+                source_code="const R: Role = Role::VIPs;",
+                script_json="",
+                language_version=LANGUAGE_VERSION,
+            )
+        )
+        session.commit()
+    app_state: Final = cast(AppState, SimpleNamespace(database=database))
+    table: Final = load_roles(database)
+    usages: Final = role_usages(database, table, scripts_using_role=lambda key: scripts_using_role(app_state, key))
+
+    assert usages[_VIPS_ID] == ["the script vip_greeting (Role::VIPs)"]
+    form: Final = _form("Vips", "users.is_vip(user)")
+    errors: Final = check_role_form(database, table, usages, form, role_id=_VIPS_ID).errors
+    assert dict(errors)["key"].endswith("the script vip_greeting (Role::VIPs).")
 
 
 def test_keys_names_and_descriptions_are_checked(database: Database) -> None:

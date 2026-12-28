@@ -52,6 +52,7 @@ from chatbot2k.roles.editing import in_use_message
 from chatbot2k.roles.editing import load_roles
 from chatbot2k.roles.editing import role_usages
 from chatbot2k.roles.user_check import check_user
+from chatbot2k.script_versions import scripts_using_role
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.builtins.users import user_value
 from chatbot2k.types.chat_platform import ChatPlatform
@@ -105,6 +106,11 @@ def _scope_warnings(app_state: AppState) -> list[str]:
     ]
 
 
+def _usages(app_state: AppState, table: RoleTable) -> dict[int, list[str]]:
+    """Where each role is used, the saved scripts that mention it (`Role::<key>`) included (N6)."""
+    return role_usages(app_state.database, table, scripts_using_role=lambda key: scripts_using_role(app_state, key))
+
+
 def _redirect(request: Request, route: str, done: str, **params: int) -> Response:
     url: Final = request.url_for(route, **params).include_query_params(done=done)
     return RedirectResponse(str(url), status_code=303)
@@ -126,7 +132,7 @@ async def admin_roles(
             **common_context.model_dump(),
             "active_page": AdminDashboardActivePage.ROLES,
             "roles": table.entries,
-            "usages": role_usages(app_state.database, table),
+            "usages": _usages(app_state, table),
             "scope_warnings": _scope_warnings(app_state),
             "toasts": _toasts(done),
         },
@@ -161,7 +167,7 @@ async def _editor_response(  # noqa: PLR0913
             rule_source=NEW_ROLE_RULE if entry is None else entry.rule_source,
             revision=None if entry is None else entry.revision,
         )
-    usages: Final = role_usages(app_state.database, table)
+    usages: Final = _usages(app_state, table)
     members: Final = (
         []
         if role_id is None
@@ -246,9 +252,7 @@ async def add_role(  # noqa: PLR0913
     """Add a role. Problems come back in the editor (422)."""
     table: Final = load_roles(app_state.database)
     form: Final = _form(key, name, description, rule_source)
-    checked: Final = check_role_form(
-        app_state.database, table, role_usages(app_state.database, table), form, role_id=None
-    )
+    checked: Final = check_role_form(app_state.database, table, _usages(app_state, table), form, role_id=None)
     if not checked.is_valid:
         return await _editor_response(
             request,
@@ -290,9 +294,7 @@ async def update_role(  # noqa: PLR0913
     if table.entry(role_id) is None:
         raise HTTPException(status_code=404, detail="This role doesn't exist anymore.")
     form: Final = _form(key, name, description, rule_source, revision)
-    checked: Final = check_role_form(
-        app_state.database, table, role_usages(app_state.database, table), form, role_id=role_id
-    )
+    checked: Final = check_role_form(app_state.database, table, _usages(app_state, table), form, role_id=role_id)
     if not checked.is_valid:
         return await _editor_response(
             request,
@@ -332,7 +334,7 @@ async def delete_role(
     entry: Final = table.entry(role_id)
     if entry is None:
         raise HTTPException(status_code=404, detail="This role doesn't exist anymore.")
-    usages: Final = role_usages(app_state.database, table).get(role_id)
+    usages: Final = _usages(app_state, table).get(role_id)
     if usages:
         return await _editor_response(
             request,

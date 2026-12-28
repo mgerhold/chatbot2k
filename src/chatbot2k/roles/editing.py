@@ -5,8 +5,8 @@ checks before saving or deleting one.
   roles it uses (N3), why it isn't trusted on its own, and whether it is trusted (decision 16, transitively).
 - **Where a role is used** (`role_usages`): command audiences, permission grants, the rules of other roles, and the
   uses that find a built-in role by its key (the Moderators role for `PERMISSION moderator;` and the new language's
-  "moderator" permission setting, the Subscribers role for the quote submitters setting "subscribers"). Scripts that
-  mention `Role::X` come with R8.
+  "moderator" permission setting, the Subscribers role for the quote submitters setting "subscribers"), and the saved
+  new-language scripts that mention `Role::X` (found by the caller, `script_versions.scripts_using_role`).
 - **Saving** (`check_role_form`): the key is an UpperCamelCase name other than `Broadcaster`, unique, and can't change
   while the role is in use (N6); the rule checks cleanly, makes no cycle (N3), and doesn't make a role that holds a
   permission untrusted (draft 3.2). The display name can always change.
@@ -16,8 +16,10 @@ After a change the caller reloads the roles (`RoleService.reload`), which drops 
 """
 
 import re
+from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 from typing import Final
@@ -160,8 +162,14 @@ def _depends_on(check: Optional[RuleCheck], enum: Roles) -> frozenset[int]:
 # Where roles are used.
 
 
-def role_usages(database: Database, table: RoleTable) -> dict[int, list[str]]:
-    """What uses each role (role ID → descriptions, e.g. "the command !tts"); roles in no list aren't used."""
+def role_usages(
+    database: Database,
+    table: RoleTable,
+    *,
+    scripts_using_role: Callable[[str], Sequence[str]] = lambda _key: (),
+) -> dict[int, list[str]]:
+    """What uses each role (role ID → descriptions, e.g. "the command !tts"); roles in no list aren't used.
+    `scripts_using_role` names the saved scripts whose code mentions the role with a key (`Role::<key>`)."""
     usages: Final[dict[int, list[str]]] = {}
 
     def use(role_id: Optional[int], what: str) -> None:
@@ -183,6 +191,9 @@ def role_usages(database: Database, table: RoleTable) -> dict[int, list[str]]:
             use(moderators, f"the permission of the script {script.name} (moderators)")
     if quote_submitters(database) is QuoteSubmitters.SUBSCRIBERS:
         use(table.enum.ids.get(BuiltinRole.SUBSCRIBERS.value), "the quote submitters setting (subscribers)")
+    for entry in table.entries:
+        for name in scripts_using_role(entry.key):
+            use(entry.id, f"the script {name} (Role::{entry.key})")
     return usages
 
 
