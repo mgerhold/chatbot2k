@@ -216,6 +216,18 @@ class StageAlertConflict(Exception):
         self.current_revision: Final = current_revision
 
 
+@final
+class AlertScriptRow(NamedTuple):
+    """What publishing an alert (#349, `chatbot2k.alerts.publish`) writes into its script: a new-language script with
+    one Twitch event trigger, run as the alert's lane settings say."""
+
+    name: str
+    source_code: str
+    event_kind: str
+    run_mode: str
+    lane: Optional[str]
+
+
 def _add_to_chatter_total(s: Session, increment: ChatterTotalIncrement) -> None:
     stored: Final = s.get(ChatterTotal, (increment.platform, increment.user_id))
     if stored is None:
@@ -3278,14 +3290,29 @@ class Database:
                 .order_by(desc(StageAlertRevision.revision))
             ).first()
 
-    def publish_stage_alert(self, *, alert_id: str, base_revision: int, now: datetime) -> None:
+    def publish_stage_alert(  # noqa: PLR0913
+        self,
+        *,
+        alert_id: str,
+        base_revision: int,
+        now: datetime,
+        script: Optional[AlertScriptRow] = None,
+        templates: Iterable[tuple[str, str]] = (),
+    ) -> None:
         """Publishes the draft: marks its revision as published (kept for good) and stores it as the published
-        document. Raises like `add_stage_alert_revision`."""
+        document. With `script`, in the same transaction: writes the alert's script (creates it, or replaces the code,
+        the triggers and the run settings of the one it manages; whether it's switched off stays) and its templates
+        (`(name, data)`; the alert's other templates are deleted). Raises like `add_stage_alert_revision`, and
+        `ValueError` if a script or template of the name exists that the alert doesn't manage."""
         with self._session() as s:
             alert: Final = self._stage_alert_at(s, alert_id, base_revision)
             revision: Final = s.get(StageAlertRevision, (alert_id, alert.draft_revision))
             if revision is None:
                 raise KeyError(f"Revision {alert.draft_revision} of alert '{alert_id}' not found")
+            if script is not None:
+                self._write_alert_templates(s, alert_id, templates, now)
+                self._write_alert_script(s, alert_id, script)
+                alert.script_name = script.name
             revision.is_published = True
             alert.published_json = alert.draft_json
             alert.published_revision = alert.draft_revision
@@ -3294,14 +3321,96 @@ class Database:
             s.add(alert)
             s.commit()
 
-    def remove_stage_alert(self, *, alert_id: str, base_revision: int) -> None:
-        """Deletes an alert, its revisions and the stored templates it manages. Raises like
-        `add_stage_alert_revision`."""
+    @staticmethod
+    def _write_alert_templates(s: Session, alert_id: str, templates: Iterable[tuple[str, str]], now: datetime) -> None:
+        wanted: Final = dict(templates)
+        managed: Final = s.exec(select(StoredTemplate).where(StoredTemplate.managed_by_alert_id == alert_id)).all()
+        for row in managed:
+            if row.name not in wanted:
+                s.delete(row)
+        s.flush()
+        for name, data in wanted.items():
+            row = s.get(StoredTemplate, name)
+            if row is None:
+                s.add(
+                    StoredTemplate(name=name, data=data, created_at=now, updated_at=now, managed_by_alert_id=alert_id)
+                )
+            elif row.managed_by_alert_id == alert_id:
+                row.data = data
+                row.updated_at = now
+                s.add(row)
+            else:
+                raise ValueError(f"Template '{name}' already exists")
+
+    @staticmethod
+    def _write_alert_script(s: Session, alert_id: str, script: AlertScriptRow) -> None:
+        row = s.get(Script, script.name)
+        if row is None:
+            row = Script(
+                name=script.name,
+                source_code=script.source_code,
+                script_json="",
+                is_code_public=False,
+                language_version=3,
+                managed_by_alert_id=alert_id,
+            )
+        elif row.managed_by_alert_id != alert_id:
+            raise ValueError(f"Script '{script.name}' already exists")
+        row.source_code = script.source_code
+        row.script_json = ""
+        row.compile_error = None
+        row.language_version = 3
+        row.run_mode = script.run_mode
+        row.lane = script.lane
+        s.add(row)
+        s.flush()
+        kept = False
+        for trigger in s.exec(select(ScriptTrigger).where(ScriptTrigger.script_name == script.name)).all():
+            if trigger.kind == TriggerKind.EVENT and trigger.argument == script.event_kind and not kept:
+                kept = True
+            else:
+                s.delete(trigger)
+        if not kept:
+            s.add(
+                ScriptTrigger(
+                    id=uuid4().hex, script_name=script.name, kind=TriggerKind.EVENT, argument=script.event_kind
+                )
+            )
+
+    def remove_stage_alert(self, *, alert_id: str, base_revision: int) -> list[str]:
+        """Deletes an alert, its revisions, the stored templates it manages and the script it manages (with its
+        triggers and stores). Returns the names of the deleted scripts. Raises like `add_stage_alert_revision`."""
         with self._session() as s:
             alert: Final = self._stage_alert_at(s, alert_id, base_revision)
             s.exec(delete(StoredTemplate).where(col(StoredTemplate.managed_by_alert_id) == alert_id))
+            scripts: Final = s.exec(select(Script).where(Script.managed_by_alert_id == alert_id)).all()
+            names: Final = [script.name for script in scripts]
+            for script in scripts:
+                s.delete(script)
+            s.flush()
             s.delete(alert)
             s.commit()
+            return names
+
+    def convert_stage_alert(self, *, alert_id: str, base_revision: int, source_code: str) -> Optional[str]:
+        """Turns an alert into an ordinary script for good: the script it manages (with `source_code`) and its stored
+        templates become ordinary ones, and the alert with its revisions is deleted. Returns the script's name (`None`
+        if it has none). Raises like `add_stage_alert_revision`."""
+        with self._session() as s:
+            alert: Final = self._stage_alert_at(s, alert_id, base_revision)
+            script: Final = s.exec(select(Script).where(Script.managed_by_alert_id == alert_id)).first()
+            name: Final = None if script is None else script.name
+            if script is not None:
+                script.managed_by_alert_id = None
+                script.source_code = source_code
+                s.add(script)
+            for template in s.exec(select(StoredTemplate).where(StoredTemplate.managed_by_alert_id == alert_id)).all():
+                template.managed_by_alert_id = None
+                s.add(template)
+            s.flush()
+            s.delete(alert)
+            s.commit()
+            return name
 
     # region Roles (#505)
 

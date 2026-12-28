@@ -9,12 +9,13 @@ who calls them:
   the service refuses it if the draft has moved on since (two tabs, or the assistant and a person);
 - the operations that change a draft have a **pure apply function**: document and arguments in, a new document, a
   summary, the changed paths and warnings out. It never touches the database, the overlay or a script. The service
-  (`alerts.service`) runs the history ones (undo, redo, …), publishing and the queries.
+  (`alerts.service`) runs the history ones (undo, redo, …), publishing, enabling, deleting, converting (with
+  `alerts.publish`) and the queries.
 
 Named permissions (#505): `alerts.view`, `alerts.edit`, `alerts.preview`, `alerts.publish`, `alerts.test_on_stream`
 and `alerts.convert`. Until the permission system's named web permissions exist (#505, R5), all of them are granted to
-the broadcaster only (`permits`). `alerts.preview`, `alerts.test_on_stream` and `alerts.convert` have no operations
-yet: preview, test on stream and "Convert to script" come with code generation (A5, A6, A9).
+the broadcaster only (`permits`). `alerts.preview` and `alerts.test_on_stream` have no operations yet: preview and
+test on stream come later (A6, A9).
 """
 
 import secrets
@@ -87,9 +88,9 @@ class AlertPermission(StrEnum):
     VIEW = "alerts.view"  # Read alerts, their history, placeholders and condition fields.
     EDIT = "alerts.edit"  # Change drafts (no effect on stream), create and copy alerts, undo and redo.
     PREVIEW = "alerts.preview"  # Run a preview (nothing leaves the page; A6).
-    PUBLISH = "alerts.publish"  # Publish a draft, delete an alert.
+    PUBLISH = "alerts.publish"  # Publish a draft, enable or disable an alert, delete an alert.
     TEST_ON_STREAM = "alerts.test_on_stream"  # Play an alert on the real overlay with a fake event (A9).
-    CONVERT = "alerts.convert"  # Convert an alert to a script for good (A9).
+    CONVERT = "alerts.convert"  # Convert an alert to a script for good.
 
 
 @final
@@ -170,7 +171,7 @@ class OperationKind(StrEnum):
     CREATE = "create"  # Makes a new alert (`duplicate_alert` reads `alert`); no `base_revision`.
     EDIT = "edit"  # Changes the draft of `alert` (an apply function).
     HISTORY = "history"  # Moves through the draft's history (undo, redo, restore, discard).
-    STATE = "state"  # Publishes or deletes `alert`.
+    STATE = "state"  # Publishes, enables, deletes or converts `alert` (its script and templates).
     QUERY = "query"  # Reads; changes nothing.
 
 
@@ -664,6 +665,13 @@ class SetHoldArguments(_VariantArguments):
 @final
 class NoArguments(Arguments):
     pass
+
+
+@final
+class SetEnabledArguments(Arguments):
+    """Whether the published alert plays (its generated script is switched on) or not."""
+
+    enabled: bool
 
 
 @final
@@ -1415,15 +1423,35 @@ def _operations() -> Iterator[Operation[Any]]:
         )
     yield Operation(
         name="publish",
-        description="Publishes the draft: the live alert plays it from the next event on.",
+        description=(
+            "Publishes the draft: generates and checks its script and templates; the live alert plays it from the "
+            + "next event on."
+        ),
         permission=AlertPermission.PUBLISH,
         kind=OperationKind.STATE,
         arguments=NoArguments,
     )
     yield Operation(
-        name="delete_alert",
-        description="Deletes an alert with its history.",
+        name="set_enabled",
+        description="Enables or disables a published alert (switches its generated script on or off).",
         permission=AlertPermission.PUBLISH,
+        kind=OperationKind.STATE,
+        arguments=SetEnabledArguments,
+    )
+    yield Operation(
+        name="delete_alert",
+        description="Deletes an alert with its history, its generated script and its templates.",
+        permission=AlertPermission.PUBLISH,
+        kind=OperationKind.STATE,
+        arguments=NoArguments,
+    )
+    yield Operation(
+        name="convert_to_script",
+        description=(
+            "Turns the published version of an alert into an ordinary, editable script for good, and deletes the "
+            + "alert with its history (unpublished changes are lost). Can't be undone."
+        ),
+        permission=AlertPermission.CONVERT,
         kind=OperationKind.STATE,
         arguments=NoArguments,
     )

@@ -1,8 +1,9 @@
 """Runs the operations on alerts (#349): permissions, the revision check, drafts, publishing and the history.
 
 - Every alert has a **draft** and, once published, a **published** document. Operations change the draft only; a live
-  alert never plays half-done edits. Publishing (code generation comes with A5) stores the draft as the published
-  document.
+  alert never plays half-done edits. Publishing stores the draft as the published document and, with a publisher
+  (`alerts.publish.AlertPublisher`), generates and writes the alert's script and templates (A5); so do deleting and
+  "convert to script". `set_enabled` switches the generated script off or on.
 - After every operation that changes the draft, a **snapshot** of it is stored as a new revision
   (`stage_alert_revision`, with the operation and who sent it: UI, assistant or MCP). The last `MAX_REVISIONS` are
   kept, and every published one.
@@ -19,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Final
 from typing import Optional
@@ -43,6 +45,7 @@ from chatbot2k.alerts.operations import Operation
 from chatbot2k.alerts.operations import OperationError
 from chatbot2k.alerts.operations import OperationKind
 from chatbot2k.alerts.operations import RestoreRevisionArguments
+from chatbot2k.alerts.operations import SetEnabledArguments
 from chatbot2k.alerts.operations import document_warnings
 from chatbot2k.alerts.operations import duplicate_document
 from chatbot2k.alerts.operations import find_operation
@@ -53,7 +56,11 @@ from chatbot2k.alerts.placeholders import condition_fields
 from chatbot2k.alerts.placeholders import placeholders
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import StageAlertConflict
+from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import StageAlert
+
+if TYPE_CHECKING:
+    from chatbot2k.alerts.publish import AlertPublisher
 
 # How many draft revisions are kept (published ones are kept in addition).
 MAX_REVISIONS: Final = 100
@@ -120,7 +127,8 @@ def _dump(document: AlertDocument) -> str:
 @final
 class AlertService:
     """The one place that changes alerts. `context` gives what apply functions may look at (assets, layers, the ID
-    source); `now` the time for the rows."""
+    source); `now` the time for the rows; `publisher` writes the alerts' scripts and templates (`None`: publishing
+    only stores the published document, and converting is refused; for tests of the documents and the history)."""
 
     def __init__(
         self,
@@ -128,10 +136,12 @@ class AlertService:
         *,
         context: Callable[[], EditContext] = EditContext,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        publisher: Optional["AlertPublisher"] = None,
     ) -> None:
         self._database: Final = database
         self._context: Final = context
         self._now: Final = now
+        self._publisher: Final = publisher
 
     def execute(self, actor: Actor, request: OperationRequest) -> OperationResult:
         """Runs one operation. Raises `OperationError` (`PermissionDenied`, `UnknownAlert`, `RevisionConflict`, or
@@ -180,7 +190,12 @@ class AlertService:
     def _query(self, operation: Operation[Any], alert_id: Optional[str], args: Arguments) -> OperationResult:
         match operation.name:
             case "list_alerts":
-                return OperationResult(data=[_summary(row) for row in self._database.get_stage_alerts()])
+                scripts = {script.name: script for script in self._database.get_scripts()}
+                return OperationResult(
+                    data=[
+                        _summary(row, scripts.get(row.script_name or "")) for row in self._database.get_stage_alerts()
+                    ]
+                )
             case "get_alert":
                 if alert_id is None or not isinstance(args, GetAlertArguments):
                     raise AssertionError("checked by the registry")
@@ -192,11 +207,12 @@ class AlertService:
                         raise OperationError(f"Revision {args.revision} isn't stored (any more).")
                     document_json = stored.document_json
                 document = load_document(document_json)
+                script = None if row.script_name is None else self._database.get_script(row.script_name)
                 return OperationResult(
                     alert=alert_id,
                     revision=row.draft_revision,
                     data={
-                        **_summary(row),
+                        **_summary(row, script),
                         "document": document.model_dump(mode="json"),
                         "warnings": list(document_warnings(document)),
                     },
@@ -306,7 +322,7 @@ class AlertService:
                 case OperationKind.HISTORY:
                     return self._history(actor, operation, row, base_revision, args)
                 case _:
-                    return self._state(operation, row, base_revision)
+                    return self._state(operation, row, base_revision, args)
         except StageAlertConflict as conflict:
             raise RevisionConflict(conflict.current_revision) from None
         except KeyError:
@@ -395,25 +411,82 @@ class AlertService:
             warnings=document_warnings(document),
         )
 
-    def _state(self, operation: Operation[Any], row: StageAlert, base_revision: int) -> OperationResult:
+    def _state(
+        self, operation: Operation[Any], row: StageAlert, base_revision: int, args: Arguments
+    ) -> OperationResult:
         match operation.name:
             case "publish":
-                already: Final = row.published_revision == row.draft_revision
-                self._database.publish_stage_alert(alert_id=row.id, base_revision=base_revision, now=self._now())
-                return OperationResult(
-                    alert=row.id,
-                    revision=row.draft_revision,
-                    summary=f"Published revision {row.draft_revision}",
-                    warnings=("This revision was already published.",) if already else (),
-                )
+                return self._publish(row, base_revision)
+            case "set_enabled":
+                if not isinstance(args, SetEnabledArguments):
+                    raise AssertionError("checked by the registry")
+                return self._set_enabled(row, args.enabled)
             case "delete_alert":
-                self._database.remove_stage_alert(alert_id=row.id, base_revision=base_revision)
+                if self._publisher is None:
+                    self._database.remove_stage_alert(alert_id=row.id, base_revision=base_revision)
+                else:
+                    self._publisher.delete(row, base_revision)
                 return OperationResult(alert=row.id, summary=f"Deleted the alert '{row.name}'")
+            case "convert_to_script":
+                return self._convert(row, base_revision)
             case _:
                 raise AssertionError(f"unknown operation {operation.name}")
 
+    def _publish(self, row: StageAlert, base_revision: int) -> OperationResult:
+        already: Final = row.published_revision == row.draft_revision
+        document: Final = load_document(row.draft_json)
+        if self._publisher is None:
+            self._database.publish_stage_alert(alert_id=row.id, base_revision=base_revision, now=self._now())
+            script_name = None
+        else:
+            try:
+                script_name = self._publisher.publish(row, document, base_revision, self._now())
+            except ValueError as error:
+                if isinstance(error, OperationError):
+                    raise
+                raise OperationError(f"The alert can't be published: {error}.") from None
+        warnings: Final = (
+            *(("This revision was already published.",) if already else ()),
+            *document_warnings(document),
+        )
+        return OperationResult(
+            alert=row.id,
+            revision=row.draft_revision,
+            summary=f"Published revision {row.draft_revision}"
+            + ("" if script_name is None else f" as the script '{script_name}'"),
+            warnings=warnings,
+            data=None if script_name is None else {"script": script_name},
+        )
 
-def _summary(row: StageAlert) -> dict[str, Any]:
+    def _set_enabled(self, row: StageAlert, enabled: bool) -> OperationResult:
+        script: Final = None if row.script_name is None else self._database.get_script(row.script_name)
+        if script is None or script.managed_by_alert_id != row.id:
+            raise OperationError("The alert has no script yet: publish it first.")
+        self._database.set_script_switched_off(script.name, not enabled)
+        return OperationResult(
+            alert=row.id,
+            revision=row.draft_revision,
+            summary=f"{'Enabled' if enabled else 'Disabled'} the alert '{row.name}'",
+        )
+
+    def _convert(self, row: StageAlert, base_revision: int) -> OperationResult:
+        if self._publisher is None:
+            raise OperationError("Converting an alert needs code generation.")
+        if row.published_json is None:
+            raise OperationError("The alert has never been published: publish it first, then convert it.")
+        lost: Final = row.published_revision != row.draft_revision
+        script_name: Final = self._publisher.convert(row, load_document(row.published_json), base_revision)
+        return OperationResult(
+            alert=row.id,
+            summary=f"Converted the alert '{row.name}' into the script '{script_name}'",
+            warnings=("The draft's unpublished changes were dropped.",) if lost else (),
+            data={"script": script_name},
+        )
+
+
+def _summary(row: StageAlert, script: Optional[Script]) -> dict[str, Any]:
+    """`script`: the alert's generated script (`None`: not published yet); `is_enabled` is `None` without one."""
+    managed: Final = script is not None and script.managed_by_alert_id == row.id
     return {
         "alert": row.id,
         "name": row.name,
@@ -421,6 +494,8 @@ def _summary(row: StageAlert) -> dict[str, Any]:
         "revision": row.draft_revision,
         "published_revision": row.published_revision,
         "has_unpublished_changes": row.published_revision != row.draft_revision,
+        "script": row.script_name if managed else None,
+        "is_enabled": (not script.is_switched_off) if managed and script is not None else None,
     }
 
 
