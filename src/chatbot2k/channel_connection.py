@@ -47,6 +47,8 @@ OPTIONAL_SCOPE_PURPOSES: Final = {
     AuthScope.CHANNEL_READ_SUBSCRIPTIONS: "learn about subs, resubs and gift subs",
     AuthScope.BITS_READ: "learn about cheers",
     AuthScope.CHANNEL_READ_HYPE_TRAIN: "follow hype trains",
+    # `chatbot2k.user_attributes` (#505).
+    AuthScope.CHANNEL_READ_VIPS: "check who is a VIP of your channel also outside the chat",
     # Not used yet: asked for now, so the broadcaster doesn't have to reconnect again when scripts can raid (#362).
     AuthScope.CHANNEL_MANAGE_RAIDS: "start and cancel raids",
 }

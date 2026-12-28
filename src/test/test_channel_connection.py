@@ -362,6 +362,7 @@ async def test_a_connection_without_an_optional_scope_keeps_working(
         "channel:read:subscriptions",
         "bits:read",
         "channel:read:hype_train",
+        "channel:read:vips",
         "channel:manage:raids",
     )
     assert not manager.has_scope(AuthScope.MODERATION_READ)
@@ -408,5 +409,6 @@ def test_the_bot_asks_for_the_optional_scopes() -> None:
         "channel:read:subscriptions",
         "bits:read",
         "channel:read:hype_train",
+        "channel:read:vips",
         "channel:manage:raids",
     }

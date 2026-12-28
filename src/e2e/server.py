@@ -86,11 +86,14 @@ from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
+from chatbot2k.user_attributes.attributes import UserAttributes
 from chatbot2k.utils.changes import ChangeSignal
 from e2e.blocks_v3_page import include_blocks_editor_v3
 from e2e.overlay import Secret
 from test.fake_twitch_moderation import FakeTwitchModerationApi
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
+from test.user_attributes_fakes import FakeDiscordMembers
+from test.user_attributes_fakes import FakeHelix
 
 BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 
@@ -189,6 +192,12 @@ def _tts_player(engine: TtsEngine, audio_store: TtsAudioStore) -> TtsPlayer:
     return TtsPlayer(engine=engine, language_detector=_EnglishDetector(), audio_store=audio_store, publish=publish)
 
 
+def _user_attributes(database: Database, chat_activity: ChatActivity) -> UserAttributes:
+    return UserAttributes(
+        database=database, chat_activity=chat_activity, helix=FakeHelix(), discord_members=FakeDiscordMembers()
+    )
+
+
 @final
 class E2EAppState:
     """The parts of `AppState` that the web routes use. The tests swap the database for a fresh one per test."""
@@ -256,6 +265,8 @@ class E2EAppState:
         self.twitch_event_changes = ChangeSignal()
         # The chat messages per viewer and stream (#366), for the privacy page.
         self.chat_activity = ChatActivity(database=self.database)
+        # The user attributes (#505), with fake sources (never the real Twitch or Discord).
+        self.user_attributes = _user_attributes(self.database, self.chat_activity)
         # The stores of new-language scripts (for the privacy page), on the current database.
         self._live_stores: Optional[LiveStores] = None
         # The compiled new-language scripts (`chatbot2k.script_versions`).
@@ -312,6 +323,7 @@ class E2EAppState:
         self.redemption_changes = ChangeSignal()
         self.twitch_event_changes = ChangeSignal()
         self.chat_activity = ChatActivity(database=database)
+        self.user_attributes = _user_attributes(database, self.chat_activity)
         self.overlay_version = None
         self.meter_relay = MeterRelay()
         self.event_script_handler = None

@@ -134,6 +134,9 @@ _NOTES: Final = (
     + "many messages, in how many streams) is deleted automatically "
     + f"{CHAT_TOTALS_RETENTION_DAYS} days after your last message.",
     "The server log records the Twitch or Discord user ID of every login.",
+    "To check who may use what, the bot asks Twitch and Discord about you (e.g. whether you follow or subscribe, "
+    + "your Discord roles) and keeps the answers in memory for up to a day. They are never stored, so they aren't "
+    + "part of this export, and they are forgotten when you delete everything.",
     "Custom commands can store values that mention your name. Ask the broadcaster if you want them removed.",
     f"Channel point redemptions are deleted automatically after {REDEMPTION_RETENTION_DAYS} days.",
     f"Twitch events (e.g. follows, subs, cheers and raids) are deleted automatically after {EVENT_RETENTION_DAYS} "

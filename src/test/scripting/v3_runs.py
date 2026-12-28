@@ -38,6 +38,7 @@ from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.types.permission_level import PermissionLevel
+from chatbot2k.user_attributes.attributes import UserAttributes
 from test.test_execution import _MockAppState  # pyright: ignore[reportPrivateUsage]
 
 CHANNEL: Final = "streamer"
@@ -63,6 +64,11 @@ class RunAppState(_MockAppState):
         if self._activity is None:
             self._activity = ChatActivity(database=self.database)
         return self._activity
+
+    @property
+    @override
+    def user_attributes(self) -> UserAttributes:
+        raise NotImplementedError
 
     @property
     @override

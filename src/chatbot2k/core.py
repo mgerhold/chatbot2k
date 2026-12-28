@@ -219,6 +219,8 @@ async def run_main_loop(app_state: AppState) -> None:
     event_script_handler.subscribe(app_state.twitch_events)
     # Counts the chat messages per stream (#366).
     app_state.chat_activity.subscribe(app_state.twitch_events)
+    # Follow events update the follow dates of the user attributes (#505).
+    app_state.user_attributes.subscribe(app_state.twitch_events)
     # For the admin pages: replays from the Event Log and test runs on stream (#343).
     app_state.event_script_handler = event_script_handler
 
@@ -299,6 +301,7 @@ async def run_main_loop(app_state: AppState) -> None:
                 case ChatMessage():
                     if chats[i] is twitch_chat:
                         _count_chat_message(app_state, chat_message, bot_user_id=twitch_chat.bot_user_id)
+                    _record_sender_facts(app_state, chat_message)
                     _deliver_to_waiting_scripts(
                         app_state,
                         chat_message,
@@ -369,6 +372,15 @@ def _count_chat_message(app_state: AppState, chat_message: ChatMessage, *, bot_u
             app_state.chat_activity.count_message(chatter)
     except Exception:
         logger.exception("Counting a chat message failed.")
+
+
+def _record_sender_facts(app_state: AppState, chat_message: ChatMessage) -> None:
+    """Keeps what a chat message tells about its sender for the user attributes (#505). A failure must not keep the
+    message from being processed."""
+    try:
+        app_state.user_attributes.record_chat_message(chat_message)
+    except Exception:
+        logger.exception("Recording the facts of a chat message's sender failed.")
 
 
 def _deliver_to_waiting_scripts(app_state: AppState, chat_message: ChatMessage, *, bot_user_id: Optional[str]) -> None:

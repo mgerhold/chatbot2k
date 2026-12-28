@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from chatbot2k.tts.audio_store import TtsAudioStore
     from chatbot2k.tts.player import TtsPlayer
     from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
+    from chatbot2k.user_attributes.attributes import UserAttributes
     from chatbot2k.utils.changes import ChangeSignal
 
 
@@ -212,6 +213,11 @@ class AppState(ABC):
     @abstractmethod
     def chat_activity(self) -> ChatActivity:
         """How many chat messages the viewers send (#366): for the scripts, the stream summary and the privacy page."""
+
+    @property
+    @abstractmethod
+    def user_attributes(self) -> UserAttributes:
+        """What the permission system can ask about a user (#505): Twitch and Discord attributes, with their caches."""
 
     @property
     @abstractmethod
