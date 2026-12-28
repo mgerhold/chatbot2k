@@ -12,6 +12,7 @@ from chatbot2k.scripting.catalogue.functions import BuiltinFunction
 from chatbot2k.scripting.catalogue.functions import Status
 from chatbot2k.scripting.catalogue.functions import namespace_function
 from chatbot2k.scripting.catalogue.methods import METHODS
+from chatbot2k.scripting.catalogue.methods import ROLE_PLACEHOLDER
 from chatbot2k.scripting.catalogue.methods import Method
 from chatbot2k.scripting.catalogue.methods import method
 from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
@@ -56,6 +57,9 @@ _ALL_FUNCTIONS: Final[list[BuiltinFunction]] = [
     *FREE_FUNCTIONS.values(),
 ]
 _ALL_METHODS: Final[list[Method]] = [entry for table in METHODS.values() for entry in table.values()]
+# What the spec lists: the built-ins of scripts. The attribute functions and `User.has_role` of role rules (#505) come to
+# scripts and the spec with R8 (`test_role_rules.py`).
+_SCRIPT_FUNCTIONS: Final = [function for function in _ALL_FUNCTIONS if function.in_scripts]
 
 
 # Every signature parses into types.
@@ -124,7 +128,9 @@ def test_generic_parameters_are_declared_by_the_signature_or_the_receiver() -> N
             if part is not None
             for found in _type_parameters_in(part)
         }
-        assert used <= {*entry.signature.type_parameters, *entry.receiver_parameters}, entry.text
+        # `Role` stands for the generated `Role` enum of the check context (#505).
+        allowed = {*entry.signature.type_parameters, *entry.receiver_parameters, ROLE_PLACEHOLDER}
+        assert used <= allowed, entry.text
 
 
 @pytest.mark.parametrize(
@@ -316,12 +322,17 @@ _SPEC_METHODS: Final = {
 
 
 def test_every_namespace_function_is_listed() -> None:
-    assert {namespace: set(table) for namespace, table in NAMESPACE_FUNCTIONS.items()} == _SPEC_FUNCTIONS
+    assert {
+        namespace: {name for name, function in table.items() if function.in_scripts}
+        for namespace, table in NAMESPACE_FUNCTIONS.items()
+    } == _SPEC_FUNCTIONS
     assert set(FREE_FUNCTIONS) == {"log"}
 
 
 def test_every_method_is_listed() -> None:
-    assert {receiver: set(table) for receiver, table in METHODS.items()} == _SPEC_METHODS
+    assert {
+        receiver: {name for name, entry in table.items() if entry.in_scripts} for receiver, table in METHODS.items()
+    } == _SPEC_METHODS
 
 
 def test_the_namespaces_are_the_reserved_names() -> None:
@@ -367,8 +378,8 @@ _EFFECTS: Final = {
 
 
 def test_waits_and_effect_flags() -> None:
-    assert {function.qualified_name for function in _ALL_FUNCTIONS if function.waits} == _WAITS
-    assert {function.qualified_name for function in _ALL_FUNCTIONS if function.effect} == _EFFECTS
+    assert {function.qualified_name for function in _SCRIPT_FUNCTIONS if function.waits} == _WAITS
+    assert {function.qualified_name for function in _SCRIPT_FUNCTIONS if function.effect} == _EFFECTS
 
 
 # §5.6 (#553): the store-writing helpers and `signal.send` write state; reading helpers (`store.top`) don't.
@@ -391,7 +402,7 @@ def test_writes_state_flag() -> None:
 
 
 def test_purity() -> None:
-    impure = {function.qualified_name for function in _ALL_FUNCTIONS if not function.pure}
+    impure = {function.qualified_name for function in _SCRIPT_FUNCTIONS if not function.pure}
     assert impure == _WAITS | _EFFECTS | _WRITES | {"scripts.call"}
     # §6.3.8 and §6.3.13: `time.*` and `random.*` (except `time.wait`) and `log` count as pure for atomicity.
     for name in ("time.now", "time.since", "random.int", "random.choice", "log"):

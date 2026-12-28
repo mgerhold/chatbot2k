@@ -53,7 +53,12 @@ def diagnostics_of(source: str) -> tuple[Diagnostic, ...]:
 
 def test_every_method_of_the_catalogue_is_implemented() -> None:
     implemented: Final = set(pure_natives().methods)
-    listed: Final = {(receiver, name) for receiver, table in CATALOGUE_METHODS.items() for name in table}
+    listed: Final = {
+        (receiver, name)
+        for receiver, table in CATALOGUE_METHODS.items()
+        for name, method in table.items()
+        if method.in_scripts  # `User.has_role` of role rules: `test_role_rules.py`.
+    }
     assert implemented == listed
 
 

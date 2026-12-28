@@ -2,11 +2,13 @@
 attribute functions as catalogued, `User.has_role` with the generated `Role` enum, the trusted analysis and the cycle
 check."""
 
+import inspect
 from typing import Final
 
 import pytest
 
 from chatbot2k.scripting.blocks.palette import offered
+from chatbot2k.scripting.builtins import pure_natives
 from chatbot2k.scripting.catalogue.functions import NAMESPACE_FUNCTIONS
 from chatbot2k.scripting.catalogue.methods import METHODS
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
@@ -20,6 +22,7 @@ from chatbot2k.scripting.rules import RuleCheck
 from chatbot2k.scripting.rules import check_rule
 from chatbot2k.scripting.rules import compile_rule
 from chatbot2k.scripting.rules import cycle_diagnostic
+from chatbot2k.scripting.rules import default_rule_natives
 from chatbot2k.scripting.rules import find_cycle
 from chatbot2k.scripting.rules import role_enum
 from chatbot2k.scripting.rules import trusted_roles
@@ -345,3 +348,12 @@ def test_a_rule_with_waiting_attributes_compiles_to_the_async_path() -> None:
 def test_only_a_valid_rule_compiles() -> None:
     with pytest.raises(ValueError, match="without errors"):
         compile_rule(check_rule("1", _ROLES), _ROLES)
+
+
+def test_every_attribute_function_and_rule_method_is_implemented() -> None:
+    natives: Final = default_rule_natives()
+    for name in _ATTRIBUTES:
+        assert f"users.{name}" in natives.functions
+    assert ("User", "has_role") in natives.methods
+    assert inspect.iscoroutinefunction(natives.methods[("User", "has_role")])
+    assert natives.methods[("User", "is_broadcaster")] is not pure_natives().methods[("User", "is_broadcaster")]
