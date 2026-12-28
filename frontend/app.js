@@ -30,6 +30,7 @@ import { initNotificationsContent } from "./components/notifications.js";
 import { initPlacementEditorContent } from "./components/placement-editor.js";
 import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
 import { initRunSettings } from "./components/run-settings.js";
+import { initScriptCheckContent } from "./components/script-check.js";
 import { initSecretToggles } from "./components/secret-field.js";
 import { initSettingsFormContent, initSettingsForms } from "./components/settings-form.js";
 import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
@@ -131,4 +132,5 @@ htmx.onLoad((root) => {
     initPlacementEditorContent(root);
     initUnsavedChangesContent(root);
     initBlocksEditorContent(root);
+    initScriptCheckContent(root);
 });

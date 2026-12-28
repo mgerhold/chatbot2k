@@ -7,6 +7,7 @@ resolves by applying the bot's settings again or taking over Twitch's.
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import replace
 from datetime import UTC
@@ -35,9 +36,11 @@ from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import check_v3_script
 from chatbot2k.script_versions import forget_deleted_script
 from chatbot2k.script_versions import is_new_language
+from chatbot2k.script_versions import other_v3_trigger_kinds
 from chatbot2k.script_versions import store_v3_script
-from chatbot2k.script_versions import v3_trigger_kinds
+from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
+from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting_engine.analysis import reads_text_out
 from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.compiler import CompileError
@@ -47,6 +50,7 @@ from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.tts.state import is_tts_enabled
+from chatbot2k.tts.state import reads_text_out_v3
 
 MAX_TITLE_LENGTH: Final = 45
 MAX_PROMPT_LENGTH: Final = 200
@@ -94,6 +98,11 @@ class RewardScriptForm:
     # How the script's runs wait for each other (#342, see `chatbot2k.lanes`).
     run_mode: str = RunMode.PARALLEL.value
     lane: str = ""
+    # The new language (#491, only with the developer flag): a new reward script written in it, and the script's
+    # settings (`None`: as saved).
+    new_language: bool = False
+    permission: Optional[str] = None
+    may_control_obs: Optional[bool] = None
 
     @classmethod
     def of(cls, reward_script: RewardScript) -> "RewardScriptForm":
@@ -118,16 +127,19 @@ class RewardScriptForm:
             remove_noise=reward_script.remove_noise,
             run_mode=reward_script.run_mode,
             lane=reward_script.lane or "",
+            new_language=is_new_language(reward_script),
         )
 
 
 @final
 class SaveError(Exception):
-    """Saving failed. `errors` maps a field name (or "source", or "twitch") to the message shown next to it."""
+    """Saving failed. `errors` maps a field name (or "source", or "twitch") to the message shown next to it.
+    `diagnostics`: the errors of a new-language script with their positions (the editor lists them)."""
 
-    def __init__(self, errors: dict[str, str]) -> None:
+    def __init__(self, errors: dict[str, str], diagnostics: Sequence[Diagnostic] = ()) -> None:
         super().__init__(" ".join(errors.values()))
         self.errors: Final = errors
+        self.diagnostics: Final = tuple(diagnostics)
 
 
 @final
@@ -296,10 +308,10 @@ class RewardScriptService:
         reward script. Raises `SaveError`."""
         reward_script_id: Final = uuid4().hex
         settings, checks, run_settings, compiled = await self._validate(
-            reward_script_name(reward_script_id), replace(form, is_enabled=False, is_paused=False)
+            reward_script_name(reward_script_id),
+            replace(form, is_enabled=False, is_paused=False),
+            new_language=form.new_language,
         )
-        if isinstance(compiled, CheckedV3Script):
-            raise AssertionError("new reward scripts are written in the current language")
         try:
             reward: Final = await self._rewards_api.create_reward(settings)
         except TwitchRewardsError as e:
@@ -318,12 +330,17 @@ class RewardScriptService:
             is_enabled=twitch_settings.is_enabled,
             is_paused=twitch_settings.is_paused,
             source_code=form.source_code,
-            script_json=compiled.script_json,
+            script_json="" if isinstance(compiled, CheckedV3Script) else compiled.script_json,
             twitch_reward_id=reward.id,
             created_at=datetime.now(UTC),
         )
         _apply_text_checks(reward_script, checks)
-        self._database.add_reward_script(reward_script, compiled.stores)
+        if isinstance(compiled, CheckedV3Script):
+            self._database.add_reward_script(reward_script, [])
+            store_v3_script(self._app_state, compiled)
+            reward_script.language_version = LANGUAGE_VERSION
+        else:
+            self._database.add_reward_script(reward_script, compiled.stores)
         self._save_run_settings(reward_script, run_settings)
         return reward_script
 
@@ -336,10 +353,11 @@ class RewardScriptService:
         )
         if reward_script.twitch_reward_id is None:
             raise SaveError({"twitch": "The reward doesn't exist on Twitch. Recreate it first."})
-        # While TTS is off, visible TTS rewards stay paused (and are resumed when it is turned on again). New-language
-        # scripts don't count as TTS rewards yet (see `chatbot2k.tts.state.is_tts_reward`).
-        is_tts_reward: Final = not isinstance(compiled, CheckedV3Script) and reads_text_out(
-            Script.model_validate_json(compiled.script_json)
+        # While TTS is off, visible TTS rewards stay paused (and are resumed when it is turned on again).
+        is_tts_reward: Final = (
+            reads_text_out_v3(compiled.source_code)
+            if isinstance(compiled, CheckedV3Script)
+            else reads_text_out(Script.model_validate_json(compiled.script_json))
         )
         is_paused_for_tts: Final = (
             is_tts_reward
@@ -450,32 +468,43 @@ class RewardScriptService:
         if not isinstance(run_settings, RunSettings):
             errors.update(run_settings)
         compiled: Final = (
-            self._check_v3(script_name, form.source_code)
+            self._check_v3(script_name, form)
             if new_language
             else await compile_script(script_name, form.source_code, TriggerKind.REWARD, self._app_state)
         )
+        diagnostics: Final = compiled.diagnostics if isinstance(compiled, V3SaveError) else ()
         if isinstance(compiled, CompileError):
             errors["source"] = "\n".join(compiled.messages)
-        if isinstance(compiled, str):
-            errors["source"] = compiled
+        if isinstance(compiled, V3SaveError):
+            errors["source"] = str(compiled)
         if (
             errors
             or not isinstance(settings, RewardSettings)
             or not isinstance(checks, TextChecks)
             or not isinstance(run_settings, RunSettings)
-            or isinstance(compiled, CompileError | str)
+            or isinstance(compiled, CompileError | V3SaveError)
         ):
-            raise SaveError(errors)
+            raise SaveError(errors, diagnostics)
         return settings, checks, run_settings, compiled
 
-    def _check_v3(self, script_name: str, source_code: str) -> CheckedV3Script | str:
+    def _check_v3(self, script_name: str, form: RewardScriptForm) -> CheckedV3Script | V3SaveError:
         """A new-language script (#491, only with the developer flag) with its reward trigger and its other triggers;
         why it can't be saved otherwise."""
-        kinds: Final = (V3TriggerKind.REWARD, *v3_trigger_kinds(self._database.get_script_triggers(script_name)))
+        kinds: Final = (
+            V3TriggerKind.REWARD,
+            *other_v3_trigger_kinds(self._app_state, script_name, TriggerKind.REWARD),
+        )
         try:
-            return check_v3_script(self._app_state, script_name, source_code, kinds)
+            return check_v3_script(
+                self._app_state,
+                script_name,
+                form.source_code,
+                kinds,
+                permission=form.permission,
+                may_control_obs=form.may_control_obs,
+            )
         except V3SaveError as e:
-            return str(e)
+            return e
 
     def _compare(self, reward_script: RewardScript, rewards: ChannelRewards) -> RewardScriptStatus:
         reward: Final = next(

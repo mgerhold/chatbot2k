@@ -9,8 +9,8 @@
 //
 // Markup (data attributes of the editor's root, besides those of the tabs):
 // - `data-palette-url`, `data-from-code-url`, `data-to-code-url`, `data-missing-arms-url`, `data-when-triggered-url`;
-// - `data-trigger-inputs`: a selector of the form's trigger checkboxes (their values are trigger kinds), or
-//   `data-triggers`: the trigger kinds, comma-separated; `data-may-control-obs="true"` for "may control OBS".
+// - `data-trigger-inputs`: a selector of the form's trigger checkboxes (their values are trigger kinds), and/or
+//   `data-triggers`: further trigger kinds, comma-separated; `data-may-control-obs="true"` for "may control OBS".
 //
 // Disabling a trigger regenerates the "when triggered" arms; if the arm of that trigger holds blocks, the editor asks
 // first ("The Raid arm contains blocks and will be deleted. Disable anyway?"), and keeps the trigger if the answer is
@@ -239,10 +239,10 @@ export async function mountBlocksEditor(root) {
     }
 
     function context() {
-        const inputs = triggerInputs();
-        const triggers = inputs.length
-            ? inputs.filter((input) => input.checked).map((input) => input.value)
-            : (root.dataset.triggers ?? "").split(",").filter(Boolean);
+        const checked = triggerInputs()
+            .filter((input) => input.checked)
+            .map((input) => input.value);
+        const triggers = [...new Set([...checked, ...(root.dataset.triggers ?? "").split(",").filter(Boolean)])];
         return { triggers, mayControlObs: root.dataset.mayControlObs === "true" };
     }
 

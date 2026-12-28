@@ -1113,6 +1113,14 @@
         display: none;
     }
 
+    /* The problems of a new-language script (#491, admin/partials/script_diagnostics.html), each with its position. */
+    .script-diagnostics {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        font-size: var(--text-small);
+    }
+
     .script-editor-side {
         display: flex;
         flex-direction: column;
@@ -1178,6 +1186,12 @@
             gap: 4px;
             height: 3.5rem;
             overflow-y: auto;
+        }
+
+        /* Room for a few problems of a new-language script with their positions; more scroll. */
+        .script-editor-status-v3,
+        .script-editor-status-v3:empty {
+            height: 6.5rem;
         }
 
         .script-editor-side {

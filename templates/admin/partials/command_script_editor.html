@@ -2,13 +2,14 @@
 {% from "components/forms.html" import text_field, checkbox, radio_group %}
 {% from "components/badges.html" import command_chip %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings with context %}
+{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings, v3_settings, language_switch_link with context %}
 {#- The chat command script editor on its page (#436, admin/script_editor.html): adding (`script_name` is none) or
     editing. The layout is the one of the event script editor: the header, the code editor ("Blocks | Code") and the
     side panel (trigger, Commands page, test, help). Saving keeps the page (adding goes on to the new script's page);
     problems come back here with inline errors (422). The trigger (the command) can only be set when adding: the
     script is named after it, and its stores are keyed by its name. -#}
 {%- set editing = script_name is not none -%}
+{%- set v3 = v3 | default(none) -%}
 {%- set action = request.app.url_path_for("update_command_script") if editing
                  else request.app.url_path_for("add_command_script") -%}
 <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#script-editor" hx-swap="innerHTML"
@@ -17,15 +18,19 @@
     {{ script_editor_header(request.app.url_path_for("admin_scripts") ~ "?trigger=command", "Scripts",
                             "Edit !" ~ form.command if editing else "Add command",
                             "Save command" if editing else "Add command",
-                            delete_dialog="command-script-delete" if editing else None) }}
+                            delete_dialog="command-script-delete" if editing else None,
+                            format=v3 is not none) }}
 
     <div class="script-editor-body">
         {{ script_code_editor("command-script", form.source_code, error=errors.get("source"), trigger="command",
                               help_id="command-script-source-help", view=script_editor_view | default("code"),
-                              blocks_layout=blocks_layout | default(none)) }}
+                              blocks_layout=blocks_layout | default(none), v3=v3,
+                              may_control_obs=form.may_control_obs) }}
 
         <aside class="script-editor-side" aria-label="Script settings and test">
-            {%- if editing %}<input type="hidden" name="name" value="{{ script_name }}">{% endif %}
+            {%- if editing %}<input type="hidden" name="name" value="{{ script_name }}">
+            {%- else %}{{ language_switch_link(language_switch | default(none)) }}
+            {%- if v3 %}<input type="hidden" name="language" value="3">{% endif %}{% endif %}
             {% include "admin/partials/script_compile_error.html" %}
 
             <fieldset class="flex flex-col gap-4" data-testid="script-triggers">
@@ -46,6 +51,10 @@
                                      "spellcheck": "false"}) }}
                 {%- endif %}
             </fieldset>
+
+            {%- if v3 %}
+            {{ v3_settings("command-script", form, v3) }}
+            {%- endif %}
 
             {{ run_settings("command-script", form, errors, run_mode_choices, known_lanes) }}
 
@@ -75,9 +84,15 @@
 
             <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="command-script-help-heading">
                 <h2 class="text-h3 text-fg" id="command-script-help-heading">Help</h2>
+                {%- if v3 %}
+                <p id="command-script-source-help">The code, in the new scripting language (developer preview). The
+                    parameters of <code>main</code> are the command's arguments. Who may run it is set under
+                    Permission.</p>
+                {%- else %}
                 <p id="command-script-source-help">The code, or a URL to fetch the code from. Start with PERMISSION
                     moderator; or PERMISSION broadcaster; to limit who may run it from chat (everyone, if it doesn't).
                     Scripts that call it don't need the permission.</p>
+                {%- endif %}
                 {{ blocks_help() }}
             </section>
         </aside>

@@ -184,6 +184,48 @@ def diagnostics_message(diagnostics: Sequence[Diagnostic]) -> str:
     )
 
 
+def other_v3_trigger_kinds(
+    app_state: AppState, script_name: Optional[str], edited: TriggerKind
+) -> tuple[V3TriggerKind, ...]:
+    """The new language's trigger kinds of the script's saved triggers that an editor doesn't set: all but those of the
+    `edited` kind (the chat command, reward or Twitch event editor sets the triggers of its kind). None for a script
+    that isn't saved yet (`script_name` `None`)."""
+    if script_name is None:
+        return ()
+    return v3_trigger_kinds(
+        trigger for trigger in app_state.database.get_script_triggers(script_name) if trigger.kind != edited
+    )
+
+
+def permission_choices() -> list[tuple[str, str]]:
+    """The choices of a new-language script's permission setting (spec §5.9): (stored value, label). The editors'
+    permission field is fed by this list, so the roles of #505 can replace the fixed levels here."""
+    from chatbot2k.scripting.runtime.runs import Permission  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+
+    labels: Final = {
+        Permission.VIEWER: "Everyone",
+        Permission.MODERATOR: "Moderators and the broadcaster",
+        Permission.BROADCASTER: "Only the broadcaster",
+    }
+    return [(permission.value, labels[permission]) for permission in Permission]
+
+
+def managed_names(app_state: AppState) -> dict[str, frozenset[str]]:
+    """The names that exist for each name type of the new language (spec §4.2: `Asset`, `Clip`, `Template`, `Layer`),
+    for checking name literals when a script is saved and in the editor's live check. Not at startup: a missing name
+    is only a warning at runtime (§7.5), so deleting an asset doesn't disable the scripts that use it."""
+    from chatbot2k.stage.layers import load_stage_layers  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+    from chatbot2k.stage.templates import template_names  # noqa: PLC0415
+
+    database: Final = app_state.database
+    return {
+        "Asset": frozenset(asset.name for asset in database.get_stage_assets()),
+        "Clip": frozenset(command.name for command in database.get_soundboard_commands()),
+        "Template": frozenset(template_names(database)),
+        "Layer": frozenset(layer.name for layer in load_stage_layers(database).layers),
+    }
+
+
 def _settings(kinds: Iterable[V3TriggerKind], *, permission: str, may_control_obs: bool) -> ScriptSettings | str:
     from chatbot2k.scripting.compiled_scripts import ScriptSettings  # noqa: PLC0415 (see `TYPE_CHECKING` above)
     from chatbot2k.scripting.runtime.runs import Permission  # noqa: PLC0415
@@ -326,23 +368,27 @@ def check_v3_script(
     may_control_obs: Optional[bool] = None,
     library: bool = False,
 ) -> CheckedV3Script:
-    """Checks a new-language script's code and settings (`None`: as saved) for the trigger kinds it will have, before
-    it is saved; with `library`, it's a library (no trigger kinds). The script's row must exist (with any language
-    version: saving makes it a new-language script). Every script that imports it (directly or not) is compiled against
-    the new code; if one that compiles now wouldn't anymore, saving is refused with the list (§5.5). Raises
-    `V3SaveError` and `KeyError`."""
+    """Checks a new-language script's code and settings for the trigger kinds it will have, before it is saved (and in
+    the editor's live check), with the names that exist (`managed_names`); with `library`, it's a library (no trigger
+    kinds). Settings that are `None` stay as saved; for a script that isn't saved yet (no row with the name), they are
+    the defaults (viewer, no OBS). Saving an existing row (with any language version) makes it a new-language script.
+    Every script that imports it (directly or not) is compiled against the new code; if one that compiles now wouldn't
+    anymore, saving is refused with the list (§5.5). Raises `V3SaveError`."""
     from chatbot2k.scripting.compiled_scripts import compile_entry  # noqa: PLC0415 (see `TYPE_CHECKING` above)
     from chatbot2k.scripting.libraries import BrokenLibrary  # noqa: PLC0415
     from chatbot2k.scripting.libraries import ImportRefused  # noqa: PLC0415
+    from chatbot2k.scripting.runtime.runs import Permission  # noqa: PLC0415
     from chatbot2k.scripting.runtime.runs import V3Script  # noqa: PLC0415
 
-    script: Final = app_state.database.get_script(name)
-    if script is None:
-        raise KeyError(name)
     if not is_scripting_v3_enabled():
         raise V3SaveError(FLAG_NEEDED)
-    permission_: Final = script.permission if permission is None else permission
-    may_control_obs_: Final = script.may_control_obs if may_control_obs is None else may_control_obs
+    script: Final = app_state.database.get_script(name)
+    permission_: Final = (
+        permission if permission is not None else script.permission if script is not None else Permission.VIEWER.value
+    )
+    may_control_obs_: Final = (
+        may_control_obs if may_control_obs is not None else script is not None and script.may_control_obs
+    )
     settings: Final = _settings(kinds, permission=permission_, may_control_obs=may_control_obs_)
     if isinstance(settings, str):
         raise V3SaveError(settings)
@@ -364,7 +410,7 @@ def check_v3_script(
     entry: Optional[CompiledEntry] = None
     compiled: V3Script | Library
     if settings.kinds:
-        entry = compile_entry(name, source_code, settings, session=session)
+        entry = compile_entry(name, source_code, settings, managed_names=managed_names(app_state), session=session)
         if not isinstance(entry.compiled, V3Script):
             raise V3SaveError(diagnostics_message(entry.compiled), diagnostics=entry.compiled)
         compiled = entry.compiled
@@ -510,7 +556,7 @@ def save_v3_script(  # noqa: PLR0913
     is_code_public: Optional[bool] = None,
     library: bool = False,
 ) -> V3Script | Library:
-    """`check_v3_script`, then `store_v3_script`. Raises `V3SaveError` and `KeyError`."""
+    """`check_v3_script`, then `store_v3_script` (the script's row must exist). Raises `V3SaveError` and `KeyError`."""
     checked: Final = check_v3_script(
         app_state, name, source_code, kinds, permission=permission, may_control_obs=may_control_obs, library=library
     )

@@ -1,7 +1,7 @@
 {% from "components/buttons.html" import button %}
 {% from "components/forms.html" import text_field, checkbox_group, select_field, radio_group %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings with context %}
+{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings, v3_settings, language_switch_link with context %}
 {#- The event script editor (#340, #436) on its page (admin/script_editor.html): adding (`script_name` is none) or
     editing. One layout for both tabs: the header with the back link and the actions, the editor (the tabs "Blocks |
     Code", the editor surface and a status line) and the side panel (name, events, test, help). Switching the tabs
@@ -9,6 +9,7 @@
     back here with inline errors (422). The name can only be set when adding: the script's stores are keyed by it.
     The test runs the script for a fake event (#343). -#}
 {%- set editing = script_name is not none -%}
+{%- set v3 = v3 | default(none) -%}
 {%- set action = request.app.url_path_for("update_event_script") if editing
                  else request.app.url_path_for("add_event_script") -%}
 <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#script-editor" hx-swap="innerHTML"
@@ -17,21 +18,26 @@
     {{ script_editor_header(request.app.url_path_for("admin_scripts") ~ "?trigger=event", "Scripts",
                             "Edit " ~ script_name if editing else "Add event script",
                             "Save event script" if editing else "Add event script",
-                            delete_dialog="event-script-delete" if editing else None) }}
+                            delete_dialog="event-script-delete" if editing else None,
+                            format=v3 is not none) }}
 
     <div class="script-editor-body">
         {{ script_code_editor("event-script", form.source_code, error=errors.get("source"), trigger="event",
                               help_id="event-script-source-help", view=script_editor_view | default("code"),
-                              blocks_layout=blocks_layout | default(none)) }}
+                              blocks_layout=blocks_layout | default(none), v3=v3,
+                              may_control_obs=form.may_control_obs) }}
 
         <aside class="script-editor-side" aria-label="Script settings and test">
             {%- if editing %}
             <input type="hidden" name="name" value="{{ script_name }}">
             {% include "admin/partials/script_compile_error.html" %}
             {%- else %}
+            {{ language_switch_link(language_switch | default(none)) }}
+            {%- if v3 %}<input type="hidden" name="language" value="3">{% endif %}
             {{ text_field("name", "Name", value=form.name, id="event-script-name", required=True, error=errors.get("name"),
-                          placeholder="e.g. sub-alert", mono=True,
-                          help="Lowercase letters, digits, - and _. It can't be changed later: the script's stored values belong to it, and other scripts call it by it.",
+                          placeholder="e.g. sub_alert" if v3 else "e.g. sub-alert", mono=True,
+                          help=("Lowercase letters, digits and _, starting with a letter. " if v3 else "Lowercase letters, digits, - and _. ")
+                               ~ "It can't be changed later: the script's stored values belong to it, and other scripts call it by it.",
                           attrs={"maxlength": max_name_length, "autocomplete": "off", "autocapitalize": "off",
                                  "spellcheck": "false"}) }}
             {%- endif %}
@@ -41,6 +47,10 @@
                                   error=errors.get("event_kinds"),
                                   help="The script runs when one of them comes in. 'event_type'() tells which one it was.") }}
             </div>
+
+            {%- if v3 %}
+            {{ v3_settings("event-script", form, v3) }}
+            {%- endif %}
 
             {{ run_settings("event-script", form, errors, run_mode_choices, known_lanes) }}
 
@@ -66,10 +76,17 @@
 
             <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="event-script-help-heading">
                 <h2 class="text-h3 text-fg" id="event-script-help-heading">Help</h2>
+                {%- if v3 %}
+                <p id="event-script-source-help">The code, in the new scripting language (developer preview). With
+                    a parameter <code>trigger: Trigger</code>, <code>main</code> gets the event, e.g.
+                    <code>match trigger { Trigger::Follow(follow) =&gt; … }</code>. The script's
+                    <code>log</code> lines are shown in the Event Log.</p>
+                {%- else %}
                 <p id="event-script-source-help">Read the event with 'event_type'(), 'event_user'() and
                     'event_field'(name), e.g. 'event_field'('months'). Send chat messages with 'chat_send'(text), post
                     to Discord with 'discord_send'(channel, text) and read texts out with 'tts_say'(text): the script's
                     output isn't sent to the chat, but shown in the Event Log.</p>
+                {%- endif %}
                 <p>Events that arrive more than 30 seconds late (e.g. after the bot restarted) don't run scripts. The
                     <a class="link" href="{{ request.app.url_path_for('admin_event_log') }}">Event Log</a> shows what
                     the scripts did with each event, and can replay an event.</p>

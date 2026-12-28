@@ -6,6 +6,8 @@ shows the list as it is afterwards.
 """
 
 from collections.abc import Iterable
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC
 from typing import Annotated
 from typing import Final
@@ -57,11 +59,18 @@ from chatbot2k.routes.admin_event_log import get_event_script_handler
 from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
 from chatbot2k.routes.script_editor_page import TEST_MODES
 from chatbot2k.routes.script_editor_page import form_blocks_layout
+from chatbot2k.routes.script_editor_page import is_new_language_request
+from chatbot2k.routes.script_editor_page import language_switch
 from chatbot2k.routes.script_editor_page import run_settings_context
 from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
 from chatbot2k.routes.script_editor_page import saved_and_redirected
 from chatbot2k.routes.script_editor_page import script_editor_page
+from chatbot2k.routes.script_editor_page import v3_editor_context
+from chatbot2k.routes.script_editor_page import v3_form_settings
+from chatbot2k.script_versions import is_new_language
+from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
+from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.reward_script_store import reward_script_name
@@ -97,6 +106,15 @@ IF result == 'played' {
 } ELSE {
     redeem.refund('Sorry, that did not work (' + result + ').');
 }"""
+# The same in the new language (#491): `main` returns the decision (spec §7.6).
+NEW_V3_REWARD_SCRIPT_SOURCE: Final = """function main(trigger: Trigger) ~> Decision {
+    let Trigger::Reward(redemption) = trigger;
+    match tts.say("{redemption.user.name} says: {redemption.input}") {
+        TtsResult::Played => Decision::Fulfill,
+        other => Decision::Refund("Sorry, that didn't work ({other:?})."),
+    }
+}
+"""
 # Who redeems in a fake redeem, unless the broadcaster enters someone.
 DEFAULT_FAKE_USER: Final = "TestViewer"
 # The description of new rewards: viewers should know that a computer voice reads their text.
@@ -202,6 +220,9 @@ def _form(
     remove_noise: Optional[str],
     run_mode: str = "",
     lane: str = "",
+    *,
+    new_language: bool = False,
+    v3_settings: tuple[Optional[str], Optional[bool]] = (None, None),
 ) -> RewardScriptForm:
     return RewardScriptForm(
         title=title,
@@ -222,6 +243,9 @@ def _form(
         remove_noise=remove_noise is not None,
         run_mode=run_mode or RunMode.PARALLEL.value,
         lane=lane,
+        new_language=new_language,
+        permission=v3_settings[0],
+        may_control_obs=v3_settings[1],
     )
 
 
@@ -234,13 +258,16 @@ type _Checkbox = Annotated[Optional[str], Form()]
 _EDITOR_TEMPLATE: Final = "admin/partials/reward_script_editor.html"
 
 
-def _editor_context(
+def _editor_context(  # noqa: PLR0913
+    app_state: AppState,
     *,
     reward_script_id: Optional[str],
     form: RewardScriptForm,
     errors: Optional[dict[str, str]] = None,
+    diagnostics: Sequence[Diagnostic] = (),
     compile_error: Optional[str] = None,
     is_switched_off: bool = False,
+    language_switch: Optional[dict[str, str]] = None,
 ) -> dict[str, object]:
     """The editor's form: adding (`reward_script_id=None`) or editing, with inline errors. `compile_error`: why the
     script is disabled (`Script.compile_error`); `is_switched_off`: `Script.is_switched_off`."""
@@ -261,17 +288,26 @@ def _editor_context(
             (ReviewDecision.REFUSED.value, "Refuses the text"),
             (ReviewDecision.TIMEOUT.value, "Doesn't decide in time"),
         ],
+        "language_switch": language_switch,
+        **v3_editor_context(
+            app_state,
+            new_language=form.new_language,
+            script_name=None if reward_script_id is None else reward_script_name(reward_script_id),
+            edited=TriggerKind.REWARD,
+            own_kinds=(V3TriggerKind.REWARD,),
+            diagnostics=diagnostics,
+        ),
     }
 
 
-def _editor_errors(
+def _editor_errors(  # noqa: PLR0913
     request: Request,
     templates: Jinja2Templates,
     app_state: AppState,
     *,
     reward_script_id: Optional[str],
     form: RewardScriptForm,
-    errors: dict[str, str],
+    error: SaveError,
     blocks_layout: Optional[str],
 ) -> Response:
     """The editor's form again, with the user's input and inline errors (422); swapped into the page (the block
@@ -280,7 +316,13 @@ def _editor_errors(
         request=request,
         name=_EDITOR_TEMPLATE,
         context={
-            **_editor_context(reward_script_id=reward_script_id, form=form, errors=errors),
+            **_editor_context(
+                app_state,
+                reward_script_id=reward_script_id,
+                form=form,
+                errors=error.errors,
+                diagnostics=error.diagnostics,
+            ),
             "blocks_layout": blocks_layout,
             **run_settings_context(app_state),
         },
@@ -338,7 +380,10 @@ async def new_reward_script_editor(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
+    language: Optional[str] = None,
 ) -> Response:
+    """The editor of a new reward; `?language=3`: its script in the new language (only with the developer flag)."""
+    new_language: Final = is_new_language_request(language)
     return script_editor_page(
         request,
         templates,
@@ -347,8 +392,14 @@ async def new_reward_script_editor(
         page_title="Add reward",
         editor_template=_EDITOR_TEMPLATE,
         editor_context=_editor_context(
+            app_state,
             reward_script_id=None,
-            form=RewardScriptForm(prompt=NEW_REWARD_PROMPT, source_code=NEW_REWARD_SCRIPT_SOURCE),
+            form=RewardScriptForm(
+                prompt=NEW_REWARD_PROMPT,
+                source_code=NEW_V3_REWARD_SCRIPT_SOURCE if new_language else NEW_REWARD_SCRIPT_SOURCE,
+                new_language=new_language,
+            ),
+            language_switch=language_switch(request, "new_reward_script_editor", new_language=new_language),
         ),
     )
 
@@ -362,6 +413,7 @@ async def reward_script_editor(
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
     reward_script: Final = _get(app_state, reward_script_id)
+    script: Final = app_state.database.get_script(reward_script.script_name)
     return script_editor_page(
         request,
         templates,
@@ -370,8 +422,13 @@ async def reward_script_editor(
         page_title=f"Edit “{reward_script.title}”",
         editor_template=_EDITOR_TEMPLATE,
         editor_context=_editor_context(
+            app_state,
             reward_script_id=reward_script.id,
-            form=RewardScriptForm.of(reward_script),
+            form=replace(
+                RewardScriptForm.of(reward_script),
+                permission=None if script is None else script.permission,
+                may_control_obs=None if script is None else script.may_control_obs,
+            ),
             compile_error=reward_script.compile_error,
             is_switched_off=reward_script.is_switched_off,
         ),
@@ -401,6 +458,10 @@ async def add_reward_script(
     run_mode: _Text = "",
     lane: _Text = "",
     blocks_layout: _Text = "",
+    language: _Text = "",
+    v3_settings: _Text = "",
+    permission: _Text = "",
+    may_control_obs: _Checkbox = None,
 ) -> Response:
     """Creates the reward on Twitch (hidden) and saves the reward script, then goes on to its editor page. Problems
     come back in the form (422)."""
@@ -422,6 +483,8 @@ async def add_reward_script(
         remove_noise,
         run_mode,
         lane,
+        new_language=is_new_language_request(language),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
     )
     try:
         reward_script: Final = await service.create(form)
@@ -434,7 +497,7 @@ async def add_reward_script(
             app_state,
             reward_script_id=None,
             form=form,
-            errors=e.errors,
+            error=e,
             blocks_layout=form_blocks_layout(app_state, None, form.source_code, blocks_layout),
         )
     save_blocks_layout(app_state, reward_script.script_name, form.source_code, blocks_layout)
@@ -469,8 +532,12 @@ async def update_reward_script(
     run_mode: _Text = "",
     lane: _Text = "",
     blocks_layout: _Text = "",
+    v3_settings: _Text = "",
+    permission: _Text = "",
+    may_control_obs: _Checkbox = None,
 ) -> Response:
-    script_name: Final = _get(app_state, reward_script_id).script_name
+    existing: Final = _get(app_state, reward_script_id)
+    script_name: Final = existing.script_name
     form: Final = _form(
         title,
         cost,
@@ -489,6 +556,8 @@ async def update_reward_script(
         remove_noise,
         run_mode,
         lane,
+        new_language=is_new_language(existing),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
     )
     try:
         reward_script: Final = await service.update(reward_script_id, form)
@@ -501,7 +570,7 @@ async def update_reward_script(
             app_state,
             reward_script_id=reward_script_id,
             form=form,
-            errors=e.errors,
+            error=e,
             blocks_layout=form_blocks_layout(app_state, script_name, form.source_code, blocks_layout),
         )
     save_blocks_layout(app_state, script_name, form.source_code, blocks_layout)

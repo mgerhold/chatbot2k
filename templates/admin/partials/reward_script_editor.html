@@ -2,12 +2,13 @@
 {% from "components/feedback.html" import alert %}
 {% from "components/forms.html" import text_field, textarea_field, checkbox, select_field, radio_group %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings with context %}
+{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings, v3_settings, language_switch_link with context %}
 {#- The reward script editor on its page (#436, admin/script_editor.html): adding (`reward_script_id` is none) or
     editing. The layout is the one of the other script editors: the header, the code editor ("Blocks | Code") and the
     side panel (the reward's settings, the test, help). Saving creates or updates the reward on Twitch and keeps the
     page (adding goes on to the new reward's page); problems come back here with inline errors (422). -#}
 {%- set editing = reward_script_id is not none -%}
+{%- set v3 = v3 | default(none) -%}
 {%- set action = request.app.url_path_for("update_reward_script", reward_script_id=reward_script_id) if editing
                  else request.app.url_path_for("add_reward_script") -%}
 <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#script-editor" hx-swap="innerHTML"
@@ -16,17 +17,21 @@
     {{ script_editor_header(request.app.url_path_for("admin_scripts") ~ "?trigger=reward", "Scripts",
                             "Edit “" ~ form.title ~ "”" if editing else "Add reward",
                             "Save reward" if editing else "Add reward",
-                            delete_dialog="reward-script-delete" if editing else None) }}
+                            delete_dialog="reward-script-delete" if editing else None,
+                            format=v3 is not none) }}
 
     <div class="script-editor-body">
         {{ script_code_editor("reward-script", form.source_code, error=errors.get("source"), trigger="reward",
                               help_id="reward-script-source-help", view=script_editor_view | default("code"),
-                              blocks_layout=blocks_layout | default(none)) }}
+                              blocks_layout=blocks_layout | default(none), v3=v3,
+                              may_control_obs=form.may_control_obs) }}
 
         <aside class="script-editor-side" aria-label="Reward settings and test">
             <p class="text-fg-secondary">
                 {%- if editing %}Saving updates the reward on Twitch too.
                 {%- else %}The bot creates the reward on Twitch. It starts hidden, so viewers can't redeem it yet.{% endif %}</p>
+            {%- if not editing %}{{ language_switch_link(language_switch | default(none)) }}
+            {%- if v3 %}<input type="hidden" name="language" value="3">{% endif %}{% endif %}
             {% include "admin/partials/script_compile_error.html" %}
             {%- if errors.get("twitch") %}
             <div data-testid="reward-script-twitch-error">{{ alert("Twitch didn't accept the change", errors.get("twitch"), tone="danger", urgent=True) }}</div>
@@ -90,6 +95,10 @@
                 </div>
             </fieldset>
 
+            {%- if v3 %}
+            {{ v3_settings("reward-script", form, v3) }}
+            {%- endif %}
+
             {{ run_settings("reward-script", form, errors, run_mode_choices, known_lanes) }}
 
             {%- if editing %}
@@ -133,8 +142,14 @@
 
             <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="reward-script-help-heading">
                 <h2 class="text-h3 text-fg" id="reward-script-help-heading">Help</h2>
+                {%- if v3 %}
+                <p id="reward-script-source-help">The script runs when a viewer redeems the reward. It's written in
+                    the new scripting language (developer preview): <code>main</code> returns the decision,
+                    <code>Decision::Fulfill</code> or <code>Decision::Refund(reason)</code>.</p>
+                {%- else %}
                 <p id="reward-script-source-help">The script runs when a viewer redeems the reward. It must call
                     'redeem_fulfill'() or 'redeem_refund'(reason) exactly once on every path.</p>
+                {%- endif %}
                 {{ blocks_help() }}
             </section>
         </aside>

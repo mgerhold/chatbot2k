@@ -128,12 +128,19 @@ class Imports:
     import_errors: Mapping[str, str] = field(default_factory=dict[str, str])  # Why an import failed, by name.
     versions: tuple[tuple[str, str], ...] = ()  # (name, version) of each imported library, by name.
 
-    def context(self, kinds: Iterable[TriggerKind], *, may_control_obs: bool = False) -> CheckContext:
+    def context(
+        self,
+        kinds: Iterable[TriggerKind],
+        *,
+        may_control_obs: bool = False,
+        managed_names: Optional[Mapping[str, frozenset[str]]] = None,
+    ) -> CheckContext:
         return CheckContext.for_triggers(
             kinds,
             {name: library.interface for name, library in self.libraries.items()},
             may_control_obs=may_control_obs,
             import_errors=self.import_errors,
+            managed_names=managed_names,
         )
 
     def compiled(self) -> dict[str, CompiledScript]:

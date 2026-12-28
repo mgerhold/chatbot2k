@@ -2,18 +2,27 @@
 script editors each provide their form (`editor_template`), the page puts it into the admin layout, with the whole
 window for the editor."""
 
+from collections.abc import Sequence
 from typing import Final
 from typing import Optional
+from urllib.parse import urlencode
 
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
+from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.fake_events import FakeEventMode
 from chatbot2k.lanes import RUN_MODE_CHOICES
 from chatbot2k.lanes import known_lanes
 from chatbot2k.routes.admin_visual_scripts import script_editor_view
+from chatbot2k.script_versions import other_v3_trigger_kinds
+from chatbot2k.script_versions import permission_choices
+from chatbot2k.scripting import LANGUAGE_VERSION
+from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
+from chatbot2k.scripting.diagnostics import Diagnostic
+from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.types.template_contexts import AdminContext
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import CommonContext
@@ -37,6 +46,67 @@ ON_STREAM_NEEDS_THE_BOT: Final = "The bot isn't running, so nothing can happen o
 def run_settings_context(app_state: AppState) -> dict[str, object]:
     """What the editors' lane fields need (#342, `run_settings` in components/script_editor.html)."""
     return {"run_mode_choices": RUN_MODE_CHOICES, "known_lanes": known_lanes(app_state.database)}
+
+
+def v3_editor_context(  # noqa: PLR0913
+    app_state: AppState,
+    *,
+    new_language: bool,
+    script_name: Optional[str],
+    edited: TriggerKind,
+    own_kinds: Sequence[V3TriggerKind] = (),
+    trigger_inputs: Optional[str] = None,
+    diagnostics: Sequence[Diagnostic] = (),
+) -> dict[str, object]:
+    """What an editor needs for a new-language script (#491; `v3` in components/script_editor.html): `v3` is `None`
+    for a script in the current language, and always without the developer flag (the editors are as before).
+    The trigger kinds the checker and the block editor use are the script's saved triggers of other kinds than
+    `edited`, `own_kinds`, and the checked inputs that `trigger_inputs` selects (the event editor's events).
+    `diagnostics`: the errors of the last save, with their positions."""
+    if not new_language or not is_scripting_v3_enabled():
+        return {"v3": None}
+    kinds: Final = [*own_kinds, *other_v3_trigger_kinds(app_state, script_name, edited)]
+    return {
+        "v3": {
+            "triggers": ",".join(dict.fromkeys(kind.value for kind in kinds)),
+            "trigger_inputs": trigger_inputs,
+            "script_name": script_name or "",
+            "permission_choices": permission_choices(),
+            "diagnostics": list(diagnostics),
+        }
+    }
+
+
+# The language a new script is written in: `?language=3` in the editor's URL (only with the developer flag).
+LANGUAGE_PARAMETER: Final = "language"
+
+
+def is_new_language_request(language: Optional[str]) -> bool:
+    """Whether a new script (an editor's `language` field or URL parameter) is written in the new language (#491)."""
+    return language == str(LANGUAGE_VERSION) and is_scripting_v3_enabled()
+
+
+def language_switch(request: Request, route_name: str, *, new_language: bool) -> Optional[dict[str, str]]:
+    """On the page of a new script, with the developer flag: the link to the same editor in the other language."""
+    if not is_scripting_v3_enabled():
+        return None
+    url: Final = request.app.url_path_for(route_name)
+    if new_language:
+        return {"url": url, "label": "Use the current scripting language instead"}
+    return {
+        "url": f"{url}?{urlencode({LANGUAGE_PARAMETER: LANGUAGE_VERSION})}",
+        "label": "Use the new scripting language instead (developer preview)",
+    }
+
+
+def v3_form_settings(
+    v3_settings: str, permission: str, may_control_obs: Optional[str]
+) -> tuple[Optional[str], Optional[bool]]:
+    """The new-language settings an editor's form sent (`v3_settings` marks that it has them): the permission and "may
+    control OBS"; both `None` without them (they stay as saved). An empty permission stays as saved too."""
+    if not v3_settings:
+        return None, None
+    return permission or None, may_control_obs is not None
 
 
 def script_editor_page(
