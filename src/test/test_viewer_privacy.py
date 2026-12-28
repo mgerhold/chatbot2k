@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Final
 from typing import Optional
+from typing import cast
 
 import pytest
 from fastapi import FastAPI
@@ -20,6 +21,7 @@ from sqlmodel import SQLModel
 from chatbot2k import personal_data
 from chatbot2k.chat_activity import ChatActivity
 from chatbot2k.chat_activity import Chatter
+from chatbot2k.chats.chat import Chat
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import Script
@@ -38,15 +40,23 @@ from chatbot2k.scripting.compiler.program import CompiledScript
 from chatbot2k.scripting.stores import LiveStores
 from chatbot2k.twitch_events.models import StreamOnlineEvent
 from chatbot2k.twitch_events.models import TwitchUser
+from chatbot2k.types.chat_message import ChatMessage
+from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
+from chatbot2k.types.permission_level import PermissionLevel
+from chatbot2k.types.sender_facts import TwitchBadgeFacts
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
+from chatbot2k.user_attributes.attributes import Account
+from chatbot2k.user_attributes.attributes import UserAttributes
 from chatbot2k.utils import auth as auth_utils
 from chatbot2k.utils.changes import ChangeSignal
 from test.scripting.fake_host import compiled_script
+from test.user_attributes_fakes import FakeDiscordMembers
+from test.user_attributes_fakes import FakeHelix
 
 _VIEWER: Final = UserInfo(id="7", login="viewer", display_name="Viewer")
 _BROADCASTER_ID: Final = "1"
@@ -59,6 +69,7 @@ class _AppState(SimpleNamespace):
     twitch_event_changes: ChangeSignal = ChangeSignal()
     chat_activity: ChatActivity
     live_stores: LiveStores
+    user_attributes: UserAttributes
 
     def reload_command_handlers(self) -> None:
         self.reloads += 1
@@ -109,9 +120,16 @@ def broadcaster_id(monkeypatch: pytest.MonkeyPatch) -> list[Optional[str]]:
 
 @pytest.fixture
 def app_state(database: Database) -> _AppState:
+    chat_activity: Final = ChatActivity(database=database)
     return _AppState(
         database=database,
-        chat_activity=ChatActivity(database=database),
+        chat_activity=chat_activity,
+        user_attributes=UserAttributes(
+            database=database,
+            chat_activity=chat_activity,
+            helix=FakeHelix(),
+            discord_members=FakeDiscordMembers(),
+        ),
         live_stores=LiveStores(database),
         config=SimpleNamespace(
             twitch_channel="the_broadcaster",
@@ -466,6 +484,28 @@ def test_delete_everything(
     database.add_raid_event_action(
         twitch_user_id=_VIEWER.id, chat_message_to_send="Hi", soundboard_clip_to_play=None, should_shoutout=False
     )
+    attributes: Final = app_state.user_attributes
+    attributes.record_chat_message(
+        ChatMessage(
+            text="Hi",
+            sender_name=_VIEWER.login,
+            sender_chat=cast(Chat, None),
+            sender_permission_level=PermissionLevel.VIEWER,
+            meta_data=None,
+            sender=ChatUser(ChatPlatform.TWITCH, _VIEWER.id, _VIEWER.login, _VIEWER.display_name),
+            sender_facts=TwitchBadgeFacts(
+                is_broadcaster=False,
+                is_moderator=False,
+                is_vip=False,
+                is_subscriber=True,
+                sub_tier=1,
+                sub_months=4,
+                is_founder=False,
+            ),
+        )
+    )
+    subject: Final = attributes.subject_of_account(Account(ChatPlatform.TWITCH, _VIEWER.id))
+    assert attributes.sub_months(subject).value == 4
 
     response = client.post("/viewer/privacy/delete-everything", data={"confirm_login": " VIEWER "})
 
@@ -480,6 +520,8 @@ def test_delete_everything(
     assert data.email is None and data.pending_clips == [] and data.broadcaster_entries == []
     assert app_state.chat_activity.top_chatters(5) == []
     assert app_state.chat_activity.chatter_total(ChatPlatform.TWITCH, _VIEWER.id) is None
+    # What was kept in memory from Twitch is forgotten.
+    assert not attributes.sub_months(subject).is_available
     assert app_state.reloads == 1
     [message] = _broadcaster_notifications(database)
     assert "deleted all of their data, including the automatic shoutout and the raid reaction" in message

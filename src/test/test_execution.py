@@ -68,6 +68,7 @@ from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
 from chatbot2k.types.commands import Command
+from chatbot2k.user_attributes.attributes import UserAttributes
 from chatbot2k.utils.changes import ChangeSignal
 from test.mock_store import MockStore
 
@@ -226,6 +227,11 @@ class _MockAppState(AppState):
     @property
     @override
     def chat_activity(self) -> ChatActivity:
+        raise NotImplementedError
+
+    @property
+    @override
+    def user_attributes(self) -> UserAttributes:
         raise NotImplementedError
 
     @property

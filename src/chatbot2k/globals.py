@@ -49,6 +49,9 @@ from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
 from chatbot2k.types.commands import Command
 from chatbot2k.types.commands import ReloadBroadcastersCommand
+from chatbot2k.user_attributes.attributes import UserAttributes
+from chatbot2k.user_attributes.sources import LiveDiscordMembers
+from chatbot2k.user_attributes.sources import LiveHelix
 from chatbot2k.utils.changes import ChangeSignal
 
 if TYPE_CHECKING:
@@ -83,6 +86,12 @@ class Globals(AppState):
         self._stage: Final = StageHub()
         self._twitch_events: Final = TwitchEventDispatcher()
         self._chat_activity: Final = ChatActivity(database=self._database)
+        self._user_attributes: Final = UserAttributes(
+            database=self._database,
+            chat_activity=self._chat_activity,
+            helix=LiveHelix(self),
+            discord_members=LiveDiscordMembers(self),
+        )
         self._chat_waits: Final = ChatWaits()
         self._live_stores: Final = LiveStores(self._database)
         self._v3_scripts: Final = CompiledScripts()
@@ -212,6 +221,11 @@ class Globals(AppState):
     @override
     def chat_activity(self) -> ChatActivity:
         return self._chat_activity
+
+    @property
+    @override
+    def user_attributes(self) -> UserAttributes:
+        return self._user_attributes
 
     @property
     @override

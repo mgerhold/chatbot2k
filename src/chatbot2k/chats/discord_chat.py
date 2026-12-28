@@ -32,6 +32,9 @@ from chatbot2k.types.feature_flags import FeatureFlags
 from chatbot2k.types.feature_flags import FormattingSupport
 from chatbot2k.types.live_notification import LiveNotification
 from chatbot2k.types.permission_level import PermissionLevel
+from chatbot2k.types.sender_facts import DiscordMemberFacts
+from chatbot2k.types.sender_facts import as_utc
+from chatbot2k.types.sender_facts import discord_permission_level
 from chatbot2k.types.shoutout_command import ShoutoutCommand
 from chatbot2k.utils.discord_markup import strip_discord_hidden_text
 
@@ -59,6 +62,7 @@ class DiscordChatMessage(NamedTuple):
     meta_data: Any  # Platform-specific metadata.
     sender: Optional[ChatUser] = None
     replied_to: Optional[RepliedToMessage] = None
+    sender_facts: Optional[DiscordMemberFacts] = None
 
     def to_chat_message(self, sender_chat: Chat) -> ChatMessage:
         return ChatMessage(
@@ -69,6 +73,7 @@ class DiscordChatMessage(NamedTuple):
             meta_data=self.meta_data,
             sender=self.sender,
             replied_to=self.replied_to,
+            sender_facts=self.sender_facts,
         )
 
 
@@ -78,6 +83,30 @@ def discord_user_of(user: discord.User | discord.Member) -> ChatUser:
         user_id=str(user.id),
         login=user.name,
         display_name=user.display_name,
+    )
+
+
+def discord_member_facts_of(member: discord.Member) -> DiscordMemberFacts:
+    """What the bot knows about a member of its server."""
+    return DiscordMemberFacts(
+        role_ids=frozenset(str(role.id) for role in member.roles if not role.is_default()),
+        is_administrator=member.guild_permissions.administrator,
+        member_since=as_utc(member.joined_at),
+        is_booster=member.premium_since is not None,
+    )
+
+
+def combined_member_facts(facts: Sequence[DiscordMemberFacts]) -> Optional[DiscordMemberFacts]:
+    """One user's member facts in several servers of the bot, as one: all roles, administrator or booster in any, and
+    the earliest join. `None` without any."""
+    if not facts:
+        return None
+    joins: Final = [fact.member_since for fact in facts if fact.member_since is not None]
+    return DiscordMemberFacts(
+        role_ids=frozenset(role_id for fact in facts for role_id in fact.role_ids),
+        is_administrator=any(fact.is_administrator for fact in facts),
+        member_since=min(joins) if joins else None,
+        is_booster=any(fact.is_booster for fact in facts),
     )
 
 
@@ -127,6 +156,11 @@ async def replied_to_of(message: Message) -> Optional[RepliedToMessage]:
 
 
 @final
+class DiscordNotReadyError(Exception):
+    """The bot isn't connected to Discord (yet)."""
+
+
+@final
 class _DiscordClient(Client):
     def __init__(
         self,
@@ -145,22 +179,16 @@ class _DiscordClient(Client):
     async def on_message(self, message: Message) -> None:
         if message.author == self.user:
             return
-        permissions_level = PermissionLevel.VIEWER
-        if isinstance(message.author, discord.Member):
-            if message.author.guild_permissions.administrator:
-                permissions_level = PermissionLevel.ADMIN
-            elif self._moderator_role_id is not None and any(
-                role.id == self._moderator_role_id for role in message.author.roles
-            ):
-                permissions_level = PermissionLevel.MODERATOR
+        facts: Final = discord_member_facts_of(message.author) if isinstance(message.author, discord.Member) else None
         await self._chat_message_queue.put(
             DiscordChatMessage(
                 text=message.content,
                 sender_name=message.author.name,
-                sender_permission_level=permissions_level,
+                sender_permission_level=discord_permission_level(facts, moderator_role_id=self._moderator_role_id),
                 meta_data=DiscordChatMessageMetadata(message=message),
                 sender=discord_user_of(message.author),
                 replied_to=await replied_to_of(message),
+                sender_facts=facts,
             )
         )
 
@@ -383,6 +411,24 @@ class DiscordChat(Chat):
             str(DiscordChat._DEFAULT_DICTIONARY_COOLDOWN_MESSAGES),
         )
         return int(value)
+
+    async def fetch_member_facts(self, user_id: str) -> Optional[DiscordMemberFacts]:
+        """A user's member facts in the bot's servers (combined if it is in several, see `combined_member_facts`);
+        `None` if the user is in none of them. Asks Discord over HTTP if the member isn't cached (no privileged intent
+        needed). Raises `DiscordNotReadyError` before the bot is connected, and Discord's errors."""
+        await self._ensure_started()
+        if not self._client.is_ready():
+            raise DiscordNotReadyError
+        facts: Final[list[DiscordMemberFacts]] = []
+        for guild in self._client.guilds:
+            member = guild.get_member(int(user_id))
+            if member is None:
+                try:
+                    member = await guild.fetch_member(int(user_id))
+                except discord.NotFound:
+                    continue
+            facts.append(discord_member_facts_of(member))
+        return combined_member_facts(facts)
 
     def list_writable_text_channels(self) -> list[discord.TextChannel]:
         """The text channels the bot can see and post in, in all its guilds (fresh from the client's cache)."""

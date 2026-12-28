@@ -52,6 +52,7 @@ from chatbot2k.types.template_contexts import ViewerDashboardActivePage
 from chatbot2k.types.template_contexts import ViewerPrivacyContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.types.user_info import Viewer
+from chatbot2k.user_attributes.attributes import UserAttributes
 from chatbot2k.utils.auth import resolve_broadcaster_id
 from chatbot2k.utils.auth import revoke_and_delete_twitch_tokens
 from chatbot2k.utils.notifications import notify_user
@@ -374,6 +375,11 @@ async def privacy_delete_everything(
     if viewer.twitch is not None:
         # Also the counts of the current stream, which are in memory.
         app_state.chat_activity.forget_viewer(viewer.twitch.id)
+    # And what the bot keeps in memory from Twitch and Discord about the viewer's accounts (#505).
+    subject: Final = UserAttributes.subject_of_viewer(viewer)
+    for account in (subject.account, subject.linked):
+        if account is not None:
+            app_state.user_attributes.forget_user(account)
     app_state.reload_command_handlers()
     app_state.redemption_changes.notify()
     app_state.twitch_event_changes.notify()

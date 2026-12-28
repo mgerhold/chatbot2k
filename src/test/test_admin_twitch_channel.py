@@ -165,6 +165,7 @@ def test_an_older_connection_is_asked_to_reconnect_for_the_moderator_check(
     assert "channel:read:subscriptions, to learn about subs, resubs and gift subs" in hint
     assert "bits:read, to learn about cheers" in hint
     assert "channel:read:hype_train, to follow hype trains" in hint
+    assert "channel:read:vips, to check who is a VIP of your channel also outside the chat" in hint
     assert "channel:manage:raids, to start and cancel raids" in hint
     assert f'href="{_PAGE}/connect"' in html
 

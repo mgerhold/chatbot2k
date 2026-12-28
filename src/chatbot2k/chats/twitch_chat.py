@@ -39,7 +39,8 @@ from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.feature_flags import FeatureFlags
 from chatbot2k.types.feature_flags import FormattingSupport
 from chatbot2k.types.live_notification import LiveNotification
-from chatbot2k.types.permission_level import PermissionLevel
+from chatbot2k.types.sender_facts import twitch_badge_facts_of
+from chatbot2k.types.sender_facts import twitch_permission_level
 from chatbot2k.types.shoutout_command import ShoutoutCommand
 from chatbot2k.types.stream_context import StreamContext
 
@@ -248,17 +249,22 @@ class TwitchChat(Chat):
         )
 
     async def _on_message(self, message: TwitchChatMessage) -> None:
+        facts: Final = twitch_badge_facts_of(
+            login=message.user.name,
+            channel=self._channel,
+            is_moderator=message.user.mod,
+            is_vip=message.user.vip,
+            is_subscriber=message.user.subscriber,
+            badges=_tag_dict(getattr(message.user, "badges", None)),
+            badge_info=_tag_dict(getattr(message.user, "badge_info", None)),
+        )
         self._app_loop.call_soon_threadsafe(
             self._message_queue.put_nowait,
             ChatMessage(
                 text=message.text,
                 sender_name=message.user.name,
                 sender_chat=self,
-                sender_permission_level=(
-                    PermissionLevel.ADMIN
-                    if message.user.name == self._channel
-                    else (PermissionLevel.MODERATOR if message.user.mod else PermissionLevel.VIEWER)
-                ),
+                sender_permission_level=twitch_permission_level(facts),
                 meta_data=TwitchChatMessageMetadata(message=message),
                 sender=ChatUser(
                     platform=ChatPlatform.TWITCH,
@@ -269,6 +275,7 @@ class TwitchChat(Chat):
                 replied_to=replied_to_of(message),
                 sender_is_subscriber=message.user.subscriber,
                 sender_is_vip=message.user.vip,
+                sender_facts=facts,
             ),
         )
 
@@ -343,3 +350,10 @@ class TwitchChat(Chat):
 
     async def _is_channel_live(self) -> bool:
         return await self.get_live_stream() is not None
+
+
+def _tag_dict(value: object) -> Optional[dict[str, str]]:
+    """twitchAPI's parsed `badges` and `badge-info` tags (e.g. `{"subscriber": "12"}`), or `None`."""
+    if not isinstance(value, dict):
+        return None
+    return {str(key): str(item) for key, item in cast(dict[object, object], value).items()}
