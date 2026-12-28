@@ -1,6 +1,7 @@
 """End-to-end tests for the mixer page (#392, #435): channel strips with input gain, a limiter slot, fader, mute and
 solo. The strips are two layers, "Soundboard" and "TTS" (on top), with these kinds of sounds routed to them."""
 
+import re
 import time
 from collections.abc import Callable
 from typing import Final
@@ -171,6 +172,9 @@ def test_mute_and_solo_dont_shift_the_layout(page: Page, e2e_state: E2EAppState)
     mute = tts.get_by_role("button", name="Mute TTS")
     solo = tts.get_by_role("button", name="Solo TTS")
     master_mute = page.get_by_role("button", name="Mute Master")
+    # The first meter snapshot shows the status line above the strips ("No overlay connected"), which makes the desk
+    # taller. It arrives over its own connection after the page has loaded, so measure only once it is there (#595).
+    expect(page.get_by_test_id("mixer")).to_have_attribute("data-metering", re.compile(r".+"))
     before: Final = _desk_layout(page)
 
     mute.click()
