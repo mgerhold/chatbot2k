@@ -3,9 +3,9 @@
 *Pure* code doesn't wait, has no effect, doesn't write state and calls only pure functions: no waiting built-in, no
 effect, no `scripts.*`, no call that writes state (the store-writing `store.*` helpers and `signal.send`, #491
 2026-12-27), no assignment to a store, no `spawn`, and only functions of the script that are pure themselves (computed
-transitively, also through recursion). Methods of built-in types are pure; so are `time.*`, `random.*` (except
-`time.wait`) and `log`. A library function is pure if its library's check found it pure (`LibraryFunction.impure`), and
-reads the stores its library's check found (`LibraryFunction.reads`).
+transitively, also through recursion). Methods of built-in types are pure, except `User.has_role` (it waits, #505); so
+are `time.*`, `random.*` (except `time.wait`) and `log`. A library function is pure if its library's check found it
+pure (`LibraryFunction.impure`), and reads the stores its library's check found (`LibraryFunction.reads`).
 
 - **Lambdas** must be pure.
 - **Constant and store initializers** are computed when saving: they may use literals, constants, operators,
@@ -164,6 +164,8 @@ class _Purity:
                 builtin = target.builtin
                 what = "waits" if builtin.waits else "has an effect" if builtin.effect else "writes state"
                 return f"`{builtin.qualified_name}` {what}"
+            case CallKind.METHOD if target.method is not None and target.method.waits:
+                return f"`{target.method.name}` waits"
             case CallKind.LIBRARY if target.library_function is not None and target.library_function.impure:
                 function = target.library_function
                 return f"`{target.library}.{function.name}` isn't pure ({function.impure})"
@@ -231,10 +233,14 @@ class _Purity:
                     reason, span = f"it reads the store `{_store_name(store)}`", node.span
                 case ast.Call():
                     target = self._calls.target(node)
-                    if target.kind in (CallKind.FUNCTION, CallKind.LIBRARY, CallKind.BUILTIN, CallKind.SCRIPT):
+                    if target.kind in (CallKind.FUNCTION, CallKind.LIBRARY, CallKind.BUILTIN, CallKind.SCRIPT) or (
+                        target.method is not None and target.method.waits
+                    ):
                         written = target.function.name.text if target.function is not None else None
                         if target.builtin is not None:
                             written = target.builtin.qualified_name
+                        elif target.method is not None:
+                            written = target.method.name
                         reason = f"it calls {'a function' if written is None else f'`{written}`'}"
                         span = node.callee.span
                 case _:

@@ -8,7 +8,8 @@
 6. `check_unused()`: unused names and unused results (PR 9);
 7. `check_purity()`: pure lambdas, constant initializers and atomic store assignments (PR 9);
 8. `check_triggers()`: which trigger kinds may call which built-ins (PR 9);
-9. `check_literals()`: regular expressions written as literals (PR 12).
+9. `check_literals()`: regular expressions written as literals (PR 12);
+10. `check_role_rules()`: what role rules and scripts may call (#505, R3).
 """
 
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from chatbot2k.scripting.checker.main import check_main
 from chatbot2k.scripting.checker.patterns import check_patterns
 from chatbot2k.scripting.checker.purity import PurityCheck
 from chatbot2k.scripting.checker.purity import check_purity
+from chatbot2k.scripting.checker.role_rules import check_role_rules
 from chatbot2k.scripting.checker.statements import StatementCheck
 from chatbot2k.scripting.checker.statements import check_statements
 from chatbot2k.scripting.checker.triggers import check_triggers
@@ -68,6 +70,7 @@ def check_script(script: ast.Script, context: Optional[CheckContext] = None) -> 
         *purity.diagnostics,
         *check_triggers(script, calls, context_),
         *check_literals(script, calls),
+        *check_role_rules(script, calls, declarations, expressions, context_),
     ]
     return ScriptCheck(
         declarations=declarations,
