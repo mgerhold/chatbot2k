@@ -1,0 +1,24 @@
+{% from "components/icons.html" import icon %}
+{#- The problems of a new-language script (#491, spec §7.5) below its code: after saving (422) and from the live check
+    (`chatbot2k.routes.admin_scripts_v3.v3_script_check`, which answers with this partial). `diagnostics`: the errors
+    with their positions; each position is a button that selects the place in the code
+    (frontend/components/script-check.js). `message`: a problem without a position (e.g. no trigger). `checked`:
+    whether the code was checked (else nothing shows, e.g. before the first live check). -#}
+{%- if diagnostics %}
+<p class="field-message field-message-error">{{ icon("alert", size="sm") }}<span>{{ diagnostics | length }}
+    {{- " problem" if diagnostics | length == 1 else " problems" }} in the code</span></p>
+<ul class="script-diagnostics" data-testid="script-diagnostic-list">
+    {%- for diagnostic in diagnostics %}
+    <li data-testid="script-diagnostic">
+        <button type="button" class="link" data-diagnostic-line="{{ diagnostic.line }}"
+                data-diagnostic-column="{{ diagnostic.column }}" data-diagnostic-end-line="{{ diagnostic.end.line }}"
+                data-diagnostic-end-column="{{ diagnostic.end.column }}">Line {{ diagnostic.line }}, column {{ diagnostic.column }}</button>:
+        <span class="whitespace-pre-line">{{ diagnostic.message }}</span>
+    </li>
+    {%- endfor %}
+</ul>
+{%- elif message %}
+<p class="field-message field-message-error">{{ icon("alert", size="sm") }}<span class="whitespace-pre-line">{{ message }}</span></p>
+{%- elif checked %}
+<p class="text-small text-fg-secondary inline-flex items-center gap-1">{{ icon("check", size="sm") }}<span>No problems found.</span></p>
+{%- endif %}

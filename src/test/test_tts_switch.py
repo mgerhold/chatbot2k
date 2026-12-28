@@ -135,8 +135,8 @@ async def test_turning_tts_off_pauses_the_visible_tts_rewards_and_on_resumes_the
     # A change in the Twitch dashboard isn't overwritten by pausing.
     assert tts.twitch_reward_id is not None
     switched.setup.twitch.change_on_twitch(tts.twitch_reward_id, cost=1234)
-    assert is_tts_reward(tts)
-    assert not is_tts_reward(other)
+    assert is_tts_reward(tts, switched.setup.database)
+    assert not is_tts_reward(other, switched.setup.database)
 
     result: Final = await switched.switch.set_enabled(False, by=_BY)
 

@@ -131,13 +131,17 @@ class CheckContext:
         *,
         may_control_obs: bool = False,
         import_errors: Optional[Mapping[str, str]] = None,
+        managed_names: Optional[Mapping[str, frozenset[str]]] = None,
     ) -> "CheckContext":
-        """The context of a script with these trigger kinds (none: a library), with the synthesized `Trigger`."""
+        """The context of a script with these trigger kinds (none: a library), with the synthesized `Trigger`. The one
+        place that builds a script's context from its settings (the save path, the live check and the block editor
+        use it)."""
         return CheckContext(
             trigger=trigger_enum(kinds),
             libraries={} if libraries is None else libraries,
             import_errors={} if import_errors is None else import_errors,
             may_control_obs=may_control_obs,
+            managed_names=managed_names,
         )
 
 

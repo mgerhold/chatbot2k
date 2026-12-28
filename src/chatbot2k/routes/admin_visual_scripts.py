@@ -109,8 +109,13 @@ v3_router: Final = APIRouter()
 
 
 def include_scripting_v3_routes(app: FastAPI) -> None:
-    """Makes the endpoints of the new language reachable in `app`, under `/admin`, for the broadcaster only."""
+    """Makes the endpoints of the new language reachable in `app`, under `/admin`, for the broadcaster only: those of
+    the block editor and those of the script editors (`chatbot2k.routes.admin_scripts_v3`)."""
+    # Imported here: that module imports the script editors' modules, which import this one.
+    from chatbot2k.routes.admin_scripts_v3 import v3_editor_router  # noqa: PLC0415
+
     app.include_router(v3_router, prefix="/admin", dependencies=[Depends(get_broadcaster_user)])
+    app.include_router(v3_editor_router, prefix="/admin", dependencies=[Depends(get_broadcaster_user)])
 
 
 TRIGGER_KIND_VALUES: Final = frozenset(kind.value for kind in V3TriggerKind)

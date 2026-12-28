@@ -10,6 +10,7 @@ compiled libraries are cached too (`CompiledScripts.libraries`).
 """
 
 from collections.abc import Iterable
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
@@ -86,12 +87,16 @@ def compile_v3(
     source: str,
     settings: ScriptSettings,
     *,
+    managed_names: Optional[Mapping[str, frozenset[str]]] = None,
     natives_: Optional[Natives] = None,
     session: Optional[LibrarySession] = None,
 ) -> Compiled:
     """Parses, checks and compiles the script against its libraries (from `session`; none without it); its diagnostics
-    if it has errors. It must have a trigger (libraries are compiled by `chatbot2k.scripting.libraries`)."""
-    return compile_entry(name, source, settings, natives_=natives_, session=session).compiled
+    if it has errors. It must have a trigger (libraries are compiled by `chatbot2k.scripting.libraries`).
+    `managed_names`: the names that exist per name type (when saving; `None`: name literals aren't checked)."""
+    return compile_entry(
+        name, source, settings, managed_names=managed_names, natives_=natives_, session=session
+    ).compiled
 
 
 def compile_entry(
@@ -99,6 +104,7 @@ def compile_entry(
     source: str,
     settings: ScriptSettings,
     *,
+    managed_names: Optional[Mapping[str, frozenset[str]]] = None,
     natives_: Optional[Natives] = None,
     session: Optional[LibrarySession] = None,
 ) -> CompiledEntry:
@@ -119,6 +125,7 @@ def compile_entry(
         settings.kinds,
         permission=settings.permission,
         may_control_obs=settings.may_control_obs,
+        managed_names=managed_names,
         natives_=natives_,
         imports=imports,
     )

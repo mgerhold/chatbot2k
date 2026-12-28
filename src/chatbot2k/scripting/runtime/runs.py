@@ -21,6 +21,7 @@ Dark until the developer flag of PR 16: only tests use it. A run goes like this:
 import logging
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
@@ -236,16 +237,18 @@ def prepare_v3_script(  # noqa: PLR0913
     *,
     permission: Permission = Permission.VIEWER,
     may_control_obs: bool = False,
+    managed_names: Optional[Mapping[str, frozenset[str]]] = None,
     natives_: Optional[Natives] = None,
     imports: Optional[Callable[[ast.Script], Imports]] = None,
 ) -> V3Script | tuple[Diagnostic, ...]:
     """Parses, checks and compiles a script with these trigger kinds; its diagnostics if it has errors. `imports`
-    resolves the libraries it imports (none without it)."""
+    resolves the libraries it imports (none without it). `managed_names`: the names that exist per name type, to check
+    name literals (only when saving, §4.2)."""
     parsed: Final = parse(source)
     if parsed.diagnostics:
         return tuple(parsed.diagnostics)
     found: Final = Imports() if imports is None else imports(parsed.script)
-    context: Final = found.context(kinds, may_control_obs=may_control_obs)
+    context: Final = found.context(kinds, may_control_obs=may_control_obs, managed_names=managed_names)
     check: Final = check_script(parsed.script, context)
     if check.diagnostics:
         return check.diagnostics

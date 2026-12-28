@@ -8,6 +8,7 @@ script is switched off and on here (#431); switched-off scripts are listed after
 Included in the admin router, so only the broadcaster can open it.
 """
 
+from collections.abc import Sequence
 from typing import Annotated
 from typing import Final
 from typing import Optional
@@ -41,6 +42,7 @@ from chatbot2k.dependencies import get_templates
 from chatbot2k.event_log import kind_label
 from chatbot2k.event_script_editing import MAX_NAME_LENGTH
 from chatbot2k.event_script_editing import NEW_EVENT_SCRIPT_SOURCE
+from chatbot2k.event_script_editing import NEW_V3_EVENT_SCRIPT_SOURCE
 from chatbot2k.event_script_editing import EventScriptError
 from chatbot2k.event_script_editing import EventScriptForm
 from chatbot2k.event_script_editing import default_test_kind
@@ -69,12 +71,18 @@ from chatbot2k.routes.admin_reward_scripts import switched_on_first
 from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
 from chatbot2k.routes.script_editor_page import TEST_MODES
 from chatbot2k.routes.script_editor_page import form_blocks_layout
+from chatbot2k.routes.script_editor_page import is_new_language_request
+from chatbot2k.routes.script_editor_page import language_switch
 from chatbot2k.routes.script_editor_page import run_settings_context
 from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
 from chatbot2k.routes.script_editor_page import saved_and_redirected
 from chatbot2k.routes.script_editor_page import script_editor_page
+from chatbot2k.routes.script_editor_page import v3_editor_context
+from chatbot2k.routes.script_editor_page import v3_form_settings
 from chatbot2k.script_versions import is_new_language
+from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
+from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script as ScriptAst
 from chatbot2k.tts.state import is_tts_enabled
@@ -99,6 +107,11 @@ router: Final = APIRouter()
 # A starting point for new chat command scripts.
 NEW_COMMAND_SCRIPT_SOURCE: Final = """PARAMS name;
 PRINT 'Hello, ' + name + '!';"""
+# The same in the new language (#491).
+NEW_V3_COMMAND_SCRIPT_SOURCE: Final = """function main(name: String) {
+    chat.reply("Hello, {name}!");
+}
+"""
 
 type _Text = Annotated[str, Form()]
 type _Checkbox = Annotated[Optional[str], Form()]
@@ -256,13 +269,16 @@ async def admin_reward_scripts(
 _COMMAND_EDITOR_TEMPLATE: Final = "admin/partials/command_script_editor.html"
 
 
-def _command_editor_context(
+def _command_editor_context(  # noqa: PLR0913
+    app_state: AppState,
     *,
     script_name: Optional[str],
     form: CommandScriptForm,
     errors: Optional[dict[str, str]] = None,
+    diagnostics: Sequence[Diagnostic] = (),
     compile_error: Optional[str] = None,
     is_switched_off: bool = False,
+    language_switch: Optional[dict[str, str]] = None,
 ) -> dict[str, object]:
     return {
         "script_name": script_name,
@@ -272,17 +288,26 @@ def _command_editor_context(
         "is_switched_off": is_switched_off,
         "max_command_length": MAX_COMMAND_LENGTH,
         "test_modes": TEST_MODES,
+        "language_switch": language_switch,
+        **v3_editor_context(
+            app_state,
+            new_language=form.new_language,
+            script_name=script_name,
+            edited=TriggerKind.COMMAND,
+            own_kinds=(V3TriggerKind.COMMAND,),
+            diagnostics=diagnostics,
+        ),
     }
 
 
-def _command_editor_errors(
+def _command_editor_errors(  # noqa: PLR0913
     request: Request,
     templates: Jinja2Templates,
     app_state: AppState,
     *,
     script_name: Optional[str],
     form: CommandScriptForm,
-    errors: dict[str, str],
+    error: CommandScriptError,
     blocks_layout: Optional[str],
 ) -> Response:
     """The editor's form again, with the user's input and inline errors (422); swapped into the page."""
@@ -290,7 +315,9 @@ def _command_editor_errors(
         request=request,
         name=_COMMAND_EDITOR_TEMPLATE,
         context={
-            **_command_editor_context(script_name=script_name, form=form, errors=errors),
+            **_command_editor_context(
+                app_state, script_name=script_name, form=form, errors=error.errors, diagnostics=error.diagnostics
+            ),
             "blocks_layout": blocks_layout,
             **run_settings_context(app_state),
         },
@@ -314,8 +341,15 @@ def _command(app_state: AppState, script_name: str) -> str:
     return command
 
 
-def _form(
-    command: str, source_code: str, is_code_public: Optional[str], run_mode: str = "", lane: str = ""
+def _form(  # noqa: PLR0913
+    command: str,
+    source_code: str,
+    is_code_public: Optional[str],
+    run_mode: str = "",
+    lane: str = "",
+    *,
+    new_language: bool = False,
+    v3_settings: tuple[Optional[str], Optional[bool]] = (None, None),
 ) -> CommandScriptForm:
     return CommandScriptForm(
         command=command,
@@ -324,6 +358,9 @@ def _form(
         is_code_public=is_code_public is not None,
         run_mode=run_mode or RunMode.PARALLEL.value,
         lane=lane,
+        new_language=new_language,
+        permission=v3_settings[0],
+        may_control_obs=v3_settings[1],
     )
 
 
@@ -333,7 +370,10 @@ async def new_command_script_editor(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
+    language: Optional[str] = None,
 ) -> Response:
+    """The editor of a new command script; `?language=3`: in the new language (only with the developer flag)."""
+    new_language: Final = is_new_language_request(language)
     return script_editor_page(
         request,
         templates,
@@ -342,7 +382,13 @@ async def new_command_script_editor(
         page_title="Add command",
         editor_template=_COMMAND_EDITOR_TEMPLATE,
         editor_context=_command_editor_context(
-            script_name=None, form=CommandScriptForm(source_code=NEW_COMMAND_SCRIPT_SOURCE)
+            app_state,
+            script_name=None,
+            form=CommandScriptForm(
+                source_code=NEW_V3_COMMAND_SCRIPT_SOURCE if new_language else NEW_COMMAND_SCRIPT_SOURCE,
+                new_language=new_language,
+            ),
+            language_switch=language_switch(request, "new_command_script_editor", new_language=new_language),
         ),
     )
 
@@ -367,6 +413,7 @@ async def command_script_editor(
         page_title=f"Edit !{command}",
         editor_template=_COMMAND_EDITOR_TEMPLATE,
         editor_context=_command_editor_context(
+            app_state,
             script_name=name,
             form=CommandScriptForm.of(script, command),
             compile_error=script.compile_error,
@@ -387,9 +434,21 @@ async def add_command_script(
     run_mode: _Text = "",
     lane: _Text = "",
     blocks_layout: _Text = "",
+    language: _Text = "",
+    v3_settings: _Text = "",
+    permission: _Text = "",
+    may_control_obs: _Checkbox = None,
 ) -> Response:
     """Adds the script; the editor goes on with the new script's page."""
-    form: Final = _form(command, source_code, is_code_public, run_mode, lane)
+    form: Final = _form(
+        command,
+        source_code,
+        is_code_public,
+        run_mode,
+        lane,
+        new_language=is_new_language_request(language),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
+    )
     try:
         added: Final = await command_scripts.create(app_state, form)
     except CommandScriptError as e:
@@ -401,7 +460,7 @@ async def add_command_script(
             app_state,
             script_name=None,
             form=form,
-            errors=e.errors,
+            error=e,
             blocks_layout=form_blocks_layout(app_state, None, form.source_code, blocks_layout),
         )
     save_blocks_layout(app_state, added, form.source_code, blocks_layout)
@@ -423,10 +482,22 @@ async def update_command_script(
     run_mode: _Text = "",
     lane: _Text = "",
     blocks_layout: _Text = "",
+    v3_settings: _Text = "",
+    permission: _Text = "",
+    may_control_obs: _Checkbox = None,
 ) -> Response:
     """Saves the script; the page stays as it is."""
     command: Final = _command(app_state, name)
-    form: Final = _form(command, source_code, is_code_public, run_mode, lane)
+    script: Final = app_state.database.get_script(name)
+    form: Final = _form(
+        command,
+        source_code,
+        is_code_public,
+        run_mode,
+        lane,
+        new_language=script is not None and is_new_language(script),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
+    )
     try:
         await command_scripts.update(app_state, name, form)
     except CommandScriptError as e:
@@ -438,7 +509,7 @@ async def update_command_script(
             app_state,
             script_name=name,
             form=form,
-            errors=e.errors,
+            error=e,
             blocks_layout=form_blocks_layout(app_state, name, form.source_code, blocks_layout),
         )
     save_blocks_layout(app_state, name, form.source_code, blocks_layout)
@@ -510,13 +581,16 @@ async def test_command_script(
     return result(timeline=list(outcome))
 
 
-def _event_editor_context(
+def _event_editor_context(  # noqa: PLR0913
+    app_state: AppState,
     *,
     script_name: Optional[str],
     form: EventScriptForm,
     errors: Optional[dict[str, str]] = None,
+    diagnostics: Sequence[Diagnostic] = (),
     compile_error: Optional[str] = None,
     is_switched_off: bool = False,
+    language_switch: Optional[dict[str, str]] = None,
 ) -> dict[str, object]:
     return {
         "script_name": script_name,
@@ -527,14 +601,23 @@ def _event_editor_context(
         "event_kinds": event_kind_choices(),
         "max_name_length": MAX_NAME_LENGTH,
         "test_modes": TEST_MODES,
+        "language_switch": language_switch,
         **_test_fields_context(default_test_kind(form.event_kinds)),
+        **v3_editor_context(
+            app_state,
+            new_language=form.new_language,
+            script_name=script_name,
+            edited=TriggerKind.EVENT,
+            trigger_inputs='input[name="event_kinds"]',
+            diagnostics=diagnostics,
+        ),
     }
 
 
 _EVENT_EDITOR_TEMPLATE: Final = "admin/partials/event_script_editor.html"
 
 
-def _event_editor_page(
+def _event_editor_page(  # noqa: PLR0913
     request: Request,
     templates: Jinja2Templates,
     common_context: CommonContext,
@@ -545,6 +628,7 @@ def _event_editor_page(
     compile_error: Optional[str] = None,
     is_switched_off: bool = False,
     blocks_layout: Optional[str] = None,
+    language_switch: Optional[dict[str, str]] = None,
 ) -> Response:
     """The page of the event script editor (#436): adding (`script_name=None`) or editing.
     `compile_error`: why the script is disabled (`Script.compile_error`); `is_switched_off`: whether the broadcaster
@@ -557,20 +641,25 @@ def _event_editor_page(
         page_title=f"Edit {script_name}" if script_name is not None else "Add event script",
         editor_template=_EVENT_EDITOR_TEMPLATE,
         editor_context=_event_editor_context(
-            script_name=script_name, form=form, compile_error=compile_error, is_switched_off=is_switched_off
+            app_state,
+            script_name=script_name,
+            form=form,
+            compile_error=compile_error,
+            is_switched_off=is_switched_off,
+            language_switch=language_switch,
         ),
         blocks_layout=blocks_layout,
     )
 
 
-def _event_editor_errors(
+def _event_editor_errors(  # noqa: PLR0913
     request: Request,
     templates: Jinja2Templates,
     app_state: AppState,
     *,
     script_name: Optional[str],
     form: EventScriptForm,
-    errors: dict[str, str],
+    error: EventScriptError,
     blocks_layout: Optional[str],
 ) -> Response:
     """The editor's form again, with the user's input and inline errors (422); swapped into the page."""
@@ -578,7 +667,9 @@ def _event_editor_errors(
         request=request,
         name=_EVENT_EDITOR_TEMPLATE,
         context={
-            **_event_editor_context(script_name=script_name, form=form, errors=errors),
+            **_event_editor_context(
+                app_state, script_name=script_name, form=form, errors=error.errors, diagnostics=error.diagnostics
+            ),
             "blocks_layout": blocks_layout,
             **run_settings_context(app_state),
         },
@@ -623,8 +714,15 @@ def _event_kinds(app_state: AppState, script_name: str) -> list[str]:
     return kinds
 
 
-def _event_form(
-    name: str, event_kinds: list[str], source_code: str, run_mode: str = "", lane: str = ""
+def _event_form(  # noqa: PLR0913
+    name: str,
+    event_kinds: list[str],
+    source_code: str,
+    run_mode: str = "",
+    lane: str = "",
+    *,
+    new_language: bool = False,
+    v3_settings: tuple[Optional[str], Optional[bool]] = (None, None),
 ) -> EventScriptForm:
     return EventScriptForm(
         name=name,
@@ -633,6 +731,9 @@ def _event_form(
         source_code=source_code.replace("\r\n", "\n"),
         run_mode=run_mode or RunMode.PARALLEL.value,
         lane=lane,
+        new_language=new_language,
+        permission=v3_settings[0],
+        may_control_obs=v3_settings[1],
     )
 
 
@@ -643,10 +744,14 @@ async def new_event_script_editor(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
     template: Optional[str] = None,
+    language: Optional[str] = None,
 ) -> Response:
     """The editor of a new event script: with an example, or with a template's name, events and code ("New from
-    template", #436)."""
-    form = EventScriptForm(source_code=NEW_EVENT_SCRIPT_SOURCE)
+    template", #436). `?language=3`: in the new language (only with the developer flag; no templates yet)."""
+    new_language: Final = is_new_language_request(language) and template is None
+    form = EventScriptForm(
+        source_code=NEW_V3_EVENT_SCRIPT_SOURCE if new_language else NEW_EVENT_SCRIPT_SOURCE, new_language=new_language
+    )
     if template is not None:
         chosen = event_script_template(template)
         if chosen is None:
@@ -656,7 +761,17 @@ async def new_event_script_editor(
             event_kinds=tuple(kind.value for kind in chosen.event_kinds),
             source_code=chosen.source_code,
         )
-    return _event_editor_page(request, templates, common_context, app_state, script_name=None, form=form)
+    return _event_editor_page(
+        request,
+        templates,
+        common_context,
+        app_state,
+        script_name=None,
+        form=form,
+        language_switch=None
+        if template is not None
+        else language_switch(request, "new_event_script_editor", new_language=new_language),
+    )
 
 
 @router.get("/scripts/event/edit", name="event_script_editor")
@@ -695,9 +810,21 @@ async def add_event_script(
     run_mode: _Text = "",
     lane: _Text = "",
     blocks_layout: _Text = "",
+    language: _Text = "",
+    v3_settings: _Text = "",
+    permission: _Text = "",
+    may_control_obs: _Checkbox = None,
 ) -> Response:
     """Adds the script; the editor goes on with the new script's page."""
-    form: Final = _event_form(name, event_kinds, source_code, run_mode, lane)
+    form: Final = _event_form(
+        name,
+        event_kinds,
+        source_code,
+        run_mode,
+        lane,
+        new_language=is_new_language_request(language),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
+    )
     try:
         added: Final = await event_script_editing.create(app_state, form)
     except EventScriptError as e:
@@ -709,7 +836,7 @@ async def add_event_script(
             app_state,
             script_name=None,
             form=form,
-            errors=e.errors,
+            error=e,
             blocks_layout=form_blocks_layout(app_state, None, form.source_code, blocks_layout),
         )
     save_blocks_layout(app_state, added, form.source_code, blocks_layout)
@@ -729,10 +856,22 @@ async def update_event_script(
     run_mode: _Text = "",
     lane: _Text = "",
     blocks_layout: _Text = "",
+    v3_settings: _Text = "",
+    permission: _Text = "",
+    may_control_obs: _Checkbox = None,
 ) -> Response:
     """Saves the script; the page stays as it is (no swap, so the block editor keeps its view)."""
     _event_kinds(app_state, name)
-    form: Final = _event_form(name, event_kinds, source_code, run_mode, lane)
+    script: Final = app_state.database.get_script(name)
+    form: Final = _event_form(
+        name,
+        event_kinds,
+        source_code,
+        run_mode,
+        lane,
+        new_language=script is not None and is_new_language(script),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
+    )
     try:
         await event_script_editing.update(app_state, name, form)
     except EventScriptError as e:
@@ -744,7 +883,7 @@ async def update_event_script(
             app_state,
             script_name=name,
             form=form,
-            errors=e.errors,
+            error=e,
             blocks_layout=form_blocks_layout(app_state, name, form.source_code, blocks_layout),
         )
     save_blocks_layout(app_state, name, form.source_code, blocks_layout)
