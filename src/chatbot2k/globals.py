@@ -38,6 +38,7 @@ from chatbot2k.quotes import QuoteDisplayState
 from chatbot2k.roles.service import RoleService
 from chatbot2k.roles.setup import apply_clip_review_setting
 from chatbot2k.roles.setup import apply_discord_moderator_role
+from chatbot2k.roles.setup import apply_quote_submitters_setting
 from chatbot2k.scripting.compiled_scripts import CompiledScripts
 from chatbot2k.scripting.runtime.chat_waits import ChatWaits
 from chatbot2k.scripting.runtime.signals import Signals
@@ -98,6 +99,7 @@ class Globals(AppState):
         )
         apply_discord_moderator_role(self._database, self._config.discord_moderator_role_id)
         apply_clip_review_setting(self._database)
+        apply_quote_submitters_setting(self._database)
         self._roles: Final = RoleService(
             database=self._database, attributes=self._user_attributes, channel=self._config.twitch_channel
         )
@@ -304,7 +306,8 @@ class Globals(AppState):
 
     @override
     def reload_command_handlers(self) -> None:
-        """Reload all command handlers from the database."""
+        """Reload all command handlers from the database, with the audiences (a removed command's audience is gone)."""
+        self._roles.reload_settings()
         self._command_handlers.clear()
         self._command_handlers.extend(self._reload_command_handlers())
 

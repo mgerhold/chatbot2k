@@ -7,6 +7,7 @@ from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
+from chatbot2k.roles.audiences import Audience
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatAttachment
 from chatbot2k.types.chat_response import ChatResponse
@@ -68,6 +69,12 @@ class ClipHandler(CommandHandler):
                 )
             ]
         return []
+
+    @property
+    @override
+    def audience(self) -> Audience:
+        """Who may use the command (#505, R7): set by the broadcaster, everyone by default."""
+        return self._app_state.roles.user_command_audience(self.name)
 
     @property
     @override

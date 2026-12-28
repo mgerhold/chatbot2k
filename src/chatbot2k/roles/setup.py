@@ -8,6 +8,8 @@ from typing import Final
 from typing import Optional
 
 from chatbot2k.database.engine import Database
+from chatbot2k.roles.audiences import AudienceKind
+from chatbot2k.roles.audiences import BuiltinCommand
 from chatbot2k.roles.audiences import BuiltinRole
 from chatbot2k.roles.permissions import Permission
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
@@ -72,3 +74,34 @@ def apply_clip_review_setting(database: Database) -> None:
         setting=ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL,
     ):
         logger.info("Moderators skipped the clip review: granted them the permission clips.upload_without_review.")
+
+
+# The values of the old quote submitters setting (#282) and the audience each becomes (R7): (kind, built-in role).
+_QUOTE_SUBMITTERS: Final = {
+    "everyone": (AudienceKind.NONE, None),
+    "subscribers": (AudienceKind.ROLE, BuiltinRole.SUBSCRIBERS),
+    "moderators": (AudienceKind.ROLE, BuiltinRole.MODERATORS),
+}
+
+
+def apply_quote_submitters_setting(database: Database) -> None:
+    """Moves the old General Settings choice "Who can add quotes" (#282) into the audience of `!quote add` (#505, R7),
+    once: everyone → no restriction, subscribers → the Subscribers role, moderators → the Moderators role (holders of
+    `quotes.review` may always add quotes). A role that was deleted, or a value that makes no sense, becomes
+    broadcaster-only (fail closed). Without the setting (a new installation), everyone may add quotes. Nothing changes
+    if the audience exists already; the setting is deleted either way."""
+    stored: Final = database.retrieve_configuration_setting(ConfigurationSettingKind.QUOTE_SUBMITTERS)
+    kind, role_key = _QUOTE_SUBMITTERS.get(stored or "everyone", (AudienceKind.BROADCASTER, None))
+    role_id: Optional[int] = None
+    if role_key is not None:
+        role = next((role for role in database.get_roles() if role.key == role_key), None)
+        role_id = None if role is None else role.id
+        if role_id is None:
+            kind = AudienceKind.BROADCASTER
+    if database.add_command_audience_once(
+        command_key=BuiltinCommand.QUOTE_ADD.value,
+        kind=kind.value,
+        role_id=role_id,
+        setting=ConfigurationSettingKind.QUOTE_SUBMITTERS,
+    ):
+        logger.info(f"Moved the quote submitters setting ({stored or 'not set'}) to the audience of !quote add.")

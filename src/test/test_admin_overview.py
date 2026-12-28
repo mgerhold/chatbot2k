@@ -120,11 +120,13 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "/admin/automatic-shoutouts",
         "/admin/broadcasts",
         "/admin/constants",
+        "/admin/chat-commands",
         "/admin/live-notifications",
         "/admin/discord-channels",
         "/admin/general-settings",
         "/admin/twitch-channel",
         "/admin/roles",
+        "/admin/permissions",
     ]
     all_sections: Final = _visible_text(response.text).split("All sections", 1)[1].strip()
     expected: Final = [
@@ -146,13 +148,15 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "Automatic Shoutouts 0 users",
         "Broadcasts 1 message",
         "Constants 2 constants",
+        "Chat Commands 0 custom commands",
         "Discord",
         "Live Notifications 0 rules",
         "Discord Channels 0 channels",
         "Setup",
-        "General Settings 12 settings",
+        "General Settings 11 settings",
         "Twitch Channel not set up",
         "Roles 0 roles",
+        "Permissions 0 granted",
     ]
     assert all_sections.startswith(" ".join(expected))
 

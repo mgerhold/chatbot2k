@@ -278,7 +278,8 @@ def test_the_navigation_shows_how_many_quotes_wait(client: TestClient, database:
 
 def test_the_quote_settings(client: TestClient, database: Database) -> None:
     page: Final = client.get("/admin/general-settings").text
-    assert 'name="quote_submitters"' in page and 'name="quote_cooldown_seconds"' in page
+    # Who may add quotes moved to the Chat Commands page (!quote add, #505 R7).
+    assert 'name="quote_submitters"' not in page and 'name="quote_cooldown_seconds"' in page
 
     form: Final = {
         "bot_name": "Bot",
@@ -291,15 +292,11 @@ def test_the_quote_settings(client: TestClient, database: Database) -> None:
         "script_max_steps": "100000",
         "dictionary_twitch_cooldown_seconds": "60",
         "dictionary_discord_cooldown_messages": "20",
-        "quote_submitters": "nobody",
-        "quote_cooldown_seconds": "10",
+        "quote_cooldown_seconds": "-1",
     }
     assert client.post("/admin/general-settings", data=form).status_code == 422
-    assert client.post("/admin/general-settings", data={**form, "quote_submitters": "subscribers"}).status_code == 303
+    assert client.post("/admin/general-settings", data={**form, "quote_cooldown_seconds": "10"}).status_code == 303
 
-    from chatbot2k.quotes import QuoteSubmitters
     from chatbot2k.quotes import quote_cooldown_seconds
-    from chatbot2k.quotes import quote_submitters
 
-    assert quote_submitters(database) == QuoteSubmitters.SUBSCRIBERS
     assert quote_cooldown_seconds(database) == 10

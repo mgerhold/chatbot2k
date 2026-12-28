@@ -20,7 +20,8 @@ from chatbot2k.database.tables import Script
 from chatbot2k.personal_data import collect_personal_data
 from chatbot2k.personal_data import delete_personal_data
 from chatbot2k.personal_data import delete_role_membership_of_user
-from chatbot2k.quotes import QuoteSubmitters
+from chatbot2k.roles.audiences import BuiltinCommand
+from chatbot2k.roles.audiences import user_command_key
 from chatbot2k.roles.editing import RoleForm
 from chatbot2k.roles.editing import check_role_form
 from chatbot2k.roles.editing import check_role_rule
@@ -33,7 +34,6 @@ from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.builtins.users import user_value
 from chatbot2k.types.chat_platform import ChatPlatform
-from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
@@ -98,14 +98,20 @@ def test_where_roles_are_used(database: Database) -> None:
         session.add(Script(name="shout", source_code="", script_json="", language_version=3, permission="moderator"))
         session.add(Script(name="hello", source_code="", script_json="", language_version=3, permission="viewer"))
         session.commit()
-    database.store_configuration_setting(ConfigurationSettingKind.QUOTE_SUBMITTERS, QuoteSubmitters.SUBSCRIBERS)
+    database.set_command_audiences(
+        {
+            BuiltinCommand.QUOTE_ADD.value: ("role", SUBSCRIBERS_ID),
+            user_command_key("Discord"): ("role", _VIPS_ID),
+            user_command_key("hug"): ("none", None),
+        }
+    )
     usages = role_usages(database, load_roles(database))
 
     assert usages[MODERATORS_ID][:3] == ["who may use !command", "who may use !dict", "who may use !tts"]
     assert "the permission quotes.review" in usages[MODERATORS_ID]
     assert usages[MODERATORS_ID][-1] == "the permission of the script shout (moderators)"
-    assert usages[_VIPS_ID] == ["the rule of the role Helpers"]
-    assert usages[SUBSCRIBERS_ID] == ["the quote submitters setting (subscribers)"]
+    assert usages[_VIPS_ID] == ["who may use !discord", "the rule of the role Helpers"]
+    assert usages[SUBSCRIBERS_ID] == ["who may use !quote add (who may add quotes)"]
     assert _EVERYONE_ID not in usages
 
 
@@ -166,7 +172,6 @@ def test_a_rule_can_t_close_a_cycle(database: Database) -> None:
 
 def test_a_role_that_holds_permissions_stays_trusted(database: Database) -> None:
     helpers = _add(database, "Helpers", "user.has_role(Role::VIPs)")
-    database.store_configuration_setting(ConfigurationSettingKind.QUOTE_SUBMITTERS, QuoteSubmitters.EVERYONE)
     table = load_roles(database)
     report = check_role_rule(
         database, table, role_id=MODERATORS_ID, key="Moderators", source="user.has_role(Role::Helpers)"

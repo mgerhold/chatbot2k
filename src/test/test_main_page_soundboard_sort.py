@@ -5,6 +5,7 @@ resulting full-page reload (issue #209 follow-up; each section is its own page s
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
 from fastapi import FastAPI
@@ -14,6 +15,8 @@ from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.roles.audiences import NO_RESTRICTION
+from chatbot2k.roles.audiences import Audience
 from chatbot2k.routes import commands
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
@@ -33,8 +36,14 @@ class _FakeDictionary:
         return {}
 
 
+def _everyone(_name: str) -> Audience:
+    return NO_RESTRICTION
+
+
 def _make_clip_handler(name: str, filename: str) -> ClipHandler:
-    return ClipHandler(cast(AppState, object()), name=name, filename=filename, volume=1.0)
+    # Everyone may play the clips (#505, R7: their audience).
+    app_state = SimpleNamespace(roles=SimpleNamespace(user_command_audience=_everyone))
+    return ClipHandler(cast(AppState, app_state), name=name, filename=filename, volume=1.0)
 
 
 def _make_client(

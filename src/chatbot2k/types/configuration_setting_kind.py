@@ -14,8 +14,8 @@ class ConfigurationSettingKind(Enum):
     # by the named permission `clips.upload_without_review` (#505): read and deleted once at startup
     # (`chatbot2k.roles.setup.apply_clip_review_setting`).
     MODERATORS_SKIP_CLIP_APPROVAL = "moderators_skip_clip_approval"
-    # Who may add quotes (#282): a `QuoteSubmitters` value ("everyone", "subscribers" or "moderators"). Everyone if
-    # not set.
+    # Who could add quotes (#282): "everyone", "subscribers" or "moderators". Replaced by the audience of `!quote add`
+    # (#505, R7): read and deleted once at startup (`chatbot2k.roles.setup.apply_quote_submitters_setting`).
     QUOTE_SUBMITTERS = "quote_submitters"
     # The Discord role ID of `DISCORD_MODERATOR_ROLE_ID` once it was added to the rule of the Moderators role (#505,
     # `chatbot2k.roles.setup`). Not set before that.

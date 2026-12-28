@@ -1,17 +1,19 @@
 {% from "components/icons.html" import icon %}
 {% from "components/buttons.html" import button %}
 {% from "components/feedback.html" import alert %}
+{% from "components/forms.html" import select_field %}
 {% from "components/media.html" import clip_player %}
 {% from "components/overlays.html" import confirm_dialog %}
 {% from "components/placement.html" import placement_editor %}
-{#- Content of the edit sheet of a soundboard clip (#clip-editor-panel): rename, volume, placement of a video (#432),
-    delete. One form for the name, the volume and the placement (#475), saved with Apply (the sheet stays open) or OK
+{#- Content of the edit sheet of a soundboard clip (#clip-editor-panel): rename, who may play it, volume, placement of a
+    video (#432), delete. One form for the name, the audience, the volume and the placement (#475), saved with Apply (the sheet stays open) or OK
     (it closes once saved; #485); closing the sheet with unsaved changes asks first (frontend/components/unsaved-changes.js).
 
-    clip:           SoundboardCommand
-    name_value:     the name in the field (after a failed rename)
-    rename_error:   why renaming failed
-    replace_row_id: after renaming, the id of the clip's old row in the library (replaced out of band) -#}
+    clip:             SoundboardCommand
+    audience_choices: the choices of who may play it in chat (#505, R7)
+    name_value:       the name in the field (after a failed rename)
+    rename_error:     why saving failed
+    replace_row_id:   after renaming, the id of the clip's old row in the library (replaced out of band) -#}
 {%- set save_url = request.app.url_path_for("update_soundboard_command", old_command_name=clip.url_name) -%}
 {%- set name_input_value = name_value if name_value is defined and name_value is not none else clip.command -%}
 <div class="dialog-handle" aria-hidden="true"></div>
@@ -46,6 +48,11 @@
                 </button>
             </div>
         </div>
+
+        {%- if audience_choices is defined and audience_choices %}
+        {{ select_field("audience", "Who may play it in chat", audience_choices, selected=clip.audience, id="clip-editor-audience",
+                        help="With its command. You pass every role.") }}
+        {%- endif %}
 
         {%- if clip.media == "video" and clip.playable %}
         {#- One view for the preview and the placement (#457): the player plays the video in the placement frame. #}

@@ -6,8 +6,13 @@ anything. The broadcaster passes every audience (decision 5); `chatbot2k.roles.s
 them.
 
 The built-in roles are created by the migration as if the broadcaster had made them by hand (decision 3), so they can
-be edited and deleted (R6). Code that needs one of them (the old scripting language's `PERMISSION moderator;`, the
-quote submitters setting) finds it by its key and falls back to the broadcaster if it's gone (fail closed).
+be edited and deleted (R6). Code that needs one of them (the old scripting language's `PERMISSION moderator;`) finds
+it by its key and falls back to the broadcaster if it's gone (fail closed).
+
+**Where audiences are stored** (`CommandAudience`, by key): the built-in commands (`BuiltinCommand`, a row each; a
+missing one is broadcaster-only), the quote submitters (`BuiltinCommand.QUOTE_ADD`, R7) and the commands made in chat
+or on the soundboard page (`user_command_key`, R7: static, parameterized and soundboard-clip commands; without a row
+everyone may use them).
 
 **As text** (`audience_text`, `parse_audience`): a setting stored in one string (a new-language script's permission
 setting, R9) holds the kind as the command audiences store it, with the role ID for a role: `none`, `broadcaster`,
@@ -95,3 +100,20 @@ class BuiltinCommand(StrEnum):
     QUOTE = "builtin.quote"
     SOUNDBOARD = "builtin.soundboard"  # `!soundboard on/off`
     TTS = "builtin.tts"
+    # Who may add quotes (`!quote add`, the quote submitters setting, R7). Holders of `quotes.review` always may.
+    QUOTE_ADD = "builtin.quote_add"
+
+
+_USER_COMMAND_PREFIX: Final = "command."
+
+
+def user_command_key(name: str) -> str:
+    """The audience key of a static, parameterized or soundboard-clip command (R7). By the lowercase name: the names
+    are unique without regard to case across the three kinds, and `!command update` (which may turn a static command
+    into a parameterized one) keeps the audience."""
+    return f"{_USER_COMMAND_PREFIX}{name.lower()}"
+
+
+def user_command_of_key(key: str) -> Optional[str]:
+    """The (lowercase) command name of a `user_command_key`; `None` for other keys."""
+    return key.removeprefix(_USER_COMMAND_PREFIX) if key.startswith(_USER_COMMAND_PREFIX) else None

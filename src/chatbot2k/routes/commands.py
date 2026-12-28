@@ -2,7 +2,8 @@
 
 Which commands it lists (#505, decision 15): commands without a restriction to everyone, also without a login;
 role-limited ones (built-in, script and soundboard commands alike) only to logged-in visitors who have the role, and
-broadcaster-only ones only to the broadcaster (`chatbot2k.roles.web.permits_visitor`).
+broadcaster-only ones only to the broadcaster (`chatbot2k.roles.web.permits_visitor`). Their badges show the role's
+name, or "Broadcaster" (R7).
 """
 
 import asyncio
@@ -40,8 +41,6 @@ from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.dependencies import get_web_access
 from chatbot2k.roles.audiences import Audience
-from chatbot2k.roles.audiences import AudienceKind
-from chatbot2k.roles.audiences import BuiltinRole
 from chatbot2k.roles.web import WebAccess
 from chatbot2k.roles.web import permits_visitor
 from chatbot2k.types.template_contexts import Command
@@ -71,22 +70,23 @@ router: Final = APIRouter()
 logger: Final = logging.getLogger(__name__)
 
 
-def _is_moderators(app_state: AppState, audience: Audience) -> bool:
-    return audience.kind is AudienceKind.ROLE and audience.role_id == app_state.roles.role_id(BuiltinRole.MODERATORS)
+# The badge of a command that only the broadcaster may use (a role badge shows the role's name).
+BROADCASTER_BADGE: Final = "Broadcaster"
+# The badge of a command everyone may use (on the Commands section; script commands have none then).
+EVERYONE_BADGE: Final = "Everyone"
+
+
+def _role_badge(app_state: AppState, audience: Audience) -> str:
+    """The badge of a command that not everyone may use (#505, R7): the role's display name, or "Broadcaster". A role
+    that doesn't exist anymore admits nobody but the broadcaster."""
+    if audience.role_id is None:
+        return BROADCASTER_BADGE
+    return app_state.roles.role_name(audience.role_id) or BROADCASTER_BADGE
 
 
 def _permission_label(app_state: AppState, audience: Audience) -> str:
-    """The permission badge of a command: "User" (no restriction), "Moderator" (the Moderators role),
-    "Administrator" (the broadcaster) or the name of another role."""
-    match audience.kind:
-        case AudienceKind.NONE:
-            return "User"
-        case AudienceKind.BROADCASTER:
-            return "Administrator"
-        case AudienceKind.ROLE:
-            if _is_moderators(app_state, audience) or audience.role_id is None:
-                return "Moderator"
-            return app_state.roles.role_name(audience.role_id) or "Moderator"
+    """The badge of a command on the Commands section: "Everyone", the role's name or "Broadcaster"."""
+    return EVERYONE_BADGE if audience.is_unrestricted else _role_badge(app_state, audience)
 
 
 async def _is_listed(app_state: AppState, access: WebAccess, audience: Audience) -> bool:
@@ -142,16 +142,8 @@ async def _commands(app_state: AppState, access: WebAccess) -> list[Command]:
 
 
 def _permission_badge(app_state: AppState, audience: Audience) -> Optional[str]:
-    """The badge of a script command that not everyone may run."""
-    match audience.kind:
-        case AudienceKind.NONE:
-            return None
-        case AudienceKind.BROADCASTER:
-            return "Broadcaster"
-        case AudienceKind.ROLE:
-            if _is_moderators(app_state, audience) or audience.role_id is None:
-                return "Mods"
-            return app_state.roles.role_name(audience.role_id) or "Mods"
+    """The badge of a script command that not everyone may run: the role's name or "Broadcaster"."""
+    return None if audience.is_unrestricted else _role_badge(app_state, audience)
 
 
 def _script_audience(handler: CommandHandler) -> Optional[Audience]:

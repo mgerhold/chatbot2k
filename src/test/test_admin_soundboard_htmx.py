@@ -29,6 +29,9 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils import soundboard as soundboard_utils
 from test.html_helpers import find_all_by_test_id
+from test.roles_fakes import MODERATORS_ID
+from test.roles_fakes import fake_roles
+from test.roles_fakes import seed_builtin_roles
 from test.web_access_fakes import grant_all_to_broadcaster
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
@@ -39,6 +42,8 @@ class _AppState:
     def __init__(self, database: Database) -> None:
         self.database = database
         self.is_soundboard_enabled = True
+        # Who may play each clip (#505, R7), with fake Twitch and Discord sources.
+        self.roles = fake_roles(database).roles
 
     @property
     def command_handlers(self) -> list[SimpleNamespace]:
@@ -64,6 +69,7 @@ def app_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_AppS
 
     database = Database(tmp_path / "test.db")
     SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    seed_builtin_roles(database)
     (clips_directory / "bonk.mp3").write_bytes(b"ID3 bonk")
     database.add_soundboard_command(
         name="bonk",
@@ -260,6 +266,30 @@ def test_the_volume_is_saved_with_the_sheet(app_state: _AppState) -> None:
     events = _events(response.headers)
     assert "changesSaved" in events
     assert events["toast"] == {"kind": "success", "message": "!bonk saved."}
+
+
+def test_who_may_play_the_clip_is_saved_with_the_sheet(app_state: _AppState) -> None:
+    """#505, R7: the clip's audience; a role that doesn't exist saves nothing, and renaming keeps the audience."""
+    client = _make_client(app_state)
+    editor = client.get("/admin/soundboard/edit/bonk").text
+    assert 'name="audience"' in editor and '<option value="none" selected>Everyone (no restriction)</option>' in editor
+
+    refused = client.post(
+        "/admin/soundboard/update/bonk", data={"command_name": "bonk2", "audience": "role:99"}, headers=_HTMX
+    )
+    assert refused.status_code == 422
+    assert "doesn&#39;t exist anymore" in refused.text
+    assert [command.name for command in app_state.database.get_soundboard_commands()] == ["bonk"]
+
+    saved = client.post(
+        "/admin/soundboard/update/bonk",
+        data={"command_name": "bonk2", "audience": f"role:{MODERATORS_ID}"},
+        headers=_HTMX,
+    )
+    assert saved.status_code == 200
+    assert f'<option value="role:{MODERATORS_ID}" selected>' in saved.text
+    audiences = {row.command_key: (row.kind, row.role_id) for row in app_state.database.get_command_audiences()}
+    assert audiences["command.bonk2"] == ("role", MODERATORS_ID) and "command.bonk" not in audiences
 
 
 def test_ok_closes_the_sheet_once_saved(app_state: _AppState) -> None:

@@ -2,7 +2,7 @@
 
 - **Creating:** reply to a chat message with `!quote add` (Twitch's reply feature, Discord's replies): the replied-to
   message is quoted as it was written, with its author and message ID. Or `!quote add [@user] <text>` for something
-  said on stream (the broadcaster if no `@user`). Who may create quotes is a setting (`QuoteSubmitters`).
+  said on stream (the broadcaster if no `@user`). Who may create quotes is the audience of `!quote add` (#505).
 - **Approval:** quotes of those who review quotes (the permission `quotes.review`: moderators) and of the broadcaster
   are approved right away; the others wait (`QuoteStatus`) until a reviewer approves or rejects them, in chat
   (`!quote approve <id>`, `!quote reject <id>`) or on the web.
@@ -35,10 +35,8 @@ from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import Quote
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
-from chatbot2k.roles.audiences import BROADCASTER_ONLY
-from chatbot2k.roles.audiences import NO_RESTRICTION
 from chatbot2k.roles.audiences import Audience
-from chatbot2k.roles.audiences import BuiltinRole
+from chatbot2k.roles.audiences import BuiltinCommand
 from chatbot2k.roles.permissions import Permission
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
@@ -63,38 +61,9 @@ class QuoteStatus(StrEnum):
     REJECTED = "rejected"
 
 
-@final
-class QuoteSubmitters(StrEnum):
-    """Who may create quotes (an audience, see `submitters_audience`). Those who review quotes (moderators) and the
-    broadcaster always may."""
-
-    EVERYONE = "everyone"
-    # The Subscribers role. On Discord, only users who linked a subscribed Twitch account are subscribers.
-    SUBSCRIBERS = "subscribers"
-    MODERATORS = "moderators"
-
-    @property
-    def label(self) -> str:
-        match self:
-            case QuoteSubmitters.EVERYONE:
-                return "Everyone"
-            case QuoteSubmitters.SUBSCRIBERS:
-                return "Subscribers and moderators"
-            case QuoteSubmitters.MODERATORS:
-                return "Moderators only"
-
-
 def platform_name(platform: ChatPlatform) -> str:
     """How a platform is stored with a quote, e.g. "twitch"."""
     return platform.name.lower()
-
-
-def quote_submitters(database: Database) -> QuoteSubmitters:
-    stored: Final = database.retrieve_configuration_setting(ConfigurationSettingKind.QUOTE_SUBMITTERS)
-    try:
-        return QuoteSubmitters(stored) if stored is not None else QuoteSubmitters.EVERYONE
-    except ValueError:
-        return QuoteSubmitters.EVERYONE
 
 
 def quote_cooldown_seconds(database: Database) -> int:
@@ -105,22 +74,15 @@ def quote_cooldown_seconds(database: Database) -> int:
         return DEFAULT_QUOTE_COOLDOWN_SECONDS
 
 
-def submitters_audience(roles: "RoleService", submitters: QuoteSubmitters) -> Audience:
-    """The audience of the quote submitters setting (#505): everyone → no restriction, subscribers → the Subscribers
-    role, moderators → nobody but the broadcaster. Holders of `quotes.review` may always add quotes (see
-    `may_create_quotes`)."""
-    match submitters:
-        case QuoteSubmitters.EVERYONE:
-            return NO_RESTRICTION
-        case QuoteSubmitters.SUBSCRIBERS:
-            return roles.builtin_role_audience(BuiltinRole.SUBSCRIBERS)
-        case QuoteSubmitters.MODERATORS:
-            return BROADCASTER_ONLY
+def submitters_audience(roles: "RoleService") -> Audience:
+    """Who may add quotes (#505, R7: the audience of `!quote add`, set on the Chat Commands page). Holders of
+    `quotes.review` always may (see `may_create_quotes`)."""
+    return roles.command_audience(BuiltinCommand.QUOTE_ADD.value)
 
 
-async def may_create_quotes(roles: "RoleService", chat_message: ChatMessage, submitters: QuoteSubmitters) -> bool:
+async def may_create_quotes(roles: "RoleService", chat_message: ChatMessage) -> bool:
     """Whether the sender may add quotes: they are among the submitters, or they review quotes (moderators)."""
-    audience: Final = submitters_audience(roles, submitters)
+    audience: Final = submitters_audience(roles)
     if audience.is_unrestricted:
         return True
     return await roles.holds_for_message(Permission.QUOTES_REVIEW, chat_message) or await roles.permits_message(

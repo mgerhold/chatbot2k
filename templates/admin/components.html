@@ -67,9 +67,9 @@
         {{ count_badge(3, label="3 unread") }}
         {{ count_badge(12, muted=True, label="12 in total") }}
         {{ count_badge("99+", label="More than 99") }}
-        {{ permission_badge("User") }}
-        {{ permission_badge("Moderator") }}
-        {{ permission_badge("Administrator") }}
+        {{ permission_badge("Everyone") }}
+        {{ permission_badge("Moderators") }}
+        {{ permission_badge("Broadcaster") }}
         {{ privacy_badge(True) }}
         {{ privacy_badge(False) }}
         {{ pill("Video", tone="accent", icon_name="play") }}

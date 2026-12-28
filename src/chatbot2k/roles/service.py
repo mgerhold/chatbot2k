@@ -12,7 +12,7 @@ the audiences of the chat commands.
   per role and account for `ROLE_RESULT_TTL`; unknown results aren't cached.
 - **`holds(permission, subject)`**: the broadcaster, or whoever has the role granted the permission (`PermissionGrant`).
 - **Command audiences** (`CommandAudience`) are read by `reload()` too; a built-in command without one is
-  broadcaster-only (fail closed).
+  broadcaster-only (fail closed), a command made in chat or on the soundboard page without one is unrestricted (R7).
 """
 
 import logging
@@ -33,6 +33,7 @@ from chatbot2k.roles.audiences import AudienceKind
 from chatbot2k.roles.audiences import BuiltinRole
 from chatbot2k.roles.audiences import parse_audience
 from chatbot2k.roles.audiences import role_audience
+from chatbot2k.roles.audiences import user_command_key
 from chatbot2k.roles.evaluator import RuleEvaluator
 from chatbot2k.roles.evaluator import RuleOutcome
 from chatbot2k.roles.evaluator import RuleResult
@@ -133,11 +134,15 @@ class RoleService:
                 members.setdefault(member.role_id, set()).add(Account(platform, member.user_id))
         self._members = {role_id: frozenset(accounts) for role_id, accounts in members.items()}
 
+        self.reload_settings()
+        self._results.clear()
+
+    def reload_settings(self) -> None:
+        """Reads the audiences and grants again (after they changed, R7); the roles and cached results stay."""
         self._audiences = {
             row.command_key: _audience_of(row.kind, row.role_id) for row in self._database.get_command_audiences()
         }
         self._grants = {row.permission_key: row.role_id for row in self._database.get_permission_grants()}
-        self._results.clear()
 
     # The roles.
 
@@ -197,6 +202,11 @@ class RoleService:
             logger.warning(f"The command `{command_key}` has no audience; only the broadcaster may use it.")
             return BROADCASTER_ONLY
         return found
+
+    def user_command_audience(self, name: str) -> Audience:
+        """The audience of a static, parameterized or soundboard-clip command (R7); no restriction if it has none,
+        as these commands start out."""
+        return self._audiences.get(user_command_key(name), NO_RESTRICTION)
 
     # `RoleSource`.
 

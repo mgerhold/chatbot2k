@@ -1,0 +1,35 @@
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import alert %}
+{% from "components/forms.html" import select_field %}
+{#- The Permissions form (#505, R7). htmx replaces it: with the error (422, nothing saved) or with the saved values.
+    frontend/components/settings-form.js shows "Unsaved changes" while it differs from what was loaded.
+
+    grants: `chatbot2k.roles.settings.GrantRow`
+    error:  why nothing was saved -#}
+{%- set action = request.app.url_path_for("update_permissions") -%}
+<form id="permissions-form" method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="this" hx-swap="outerHTML"
+      hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" data-settings-form data-testid="permissions-form">
+    {%- if error %}
+    {{ alert("Not saved", error, tone="danger", urgent=True) }}
+    {%- endif %}
+    <section class="card flex flex-col gap-4" aria-labelledby="permissions-heading">
+        <h2 class="text-h3" id="permissions-heading">Permissions</h2>
+        <div class="grid gap-4 md:grid-cols-2">
+            {%- for grant in grants %}
+            <div class="flex flex-col gap-1" data-testid="permission" data-permission="{{ grant.key }}">
+                {{ select_field(grant.key, grant.key, grant.choices, selected=grant.value, id="permission-" ~ grant.key | replace(".", "-"),
+                                help=grant.description ~ " (" ~ grant.applies ~ ")") }}
+                {%- if grant.problem %}
+                <p class="field-message field-message-warning" data-testid="permission-problem">{{ icon("alert", size="sm") }}<span>{{ grant.problem }}</span></p>
+                {%- endif %}
+            </div>
+            {%- endfor %}
+        </div>
+    </section>
+
+    <div class="sticky-actions" data-testid="settings-actions">
+        <p class="flex-1 text-small" data-settings-status aria-live="polite">No unsaved changes</p>
+        {{ button("Save", variant="primary", type="submit", icon="check") }}
+    </div>
+</form>
