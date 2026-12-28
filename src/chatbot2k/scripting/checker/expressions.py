@@ -28,6 +28,7 @@ from chatbot2k.scripting.catalogue.functions import NAMESPACE_FUNCTIONS
 from chatbot2k.scripting.catalogue.methods import METHODS
 from chatbot2k.scripting.catalogue.methods import method as find_method
 from chatbot2k.scripting.catalogue.methods import receiver_name
+from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
 from chatbot2k.scripting.catalogue.signatures import ParameterMode
 from chatbot2k.scripting.catalogue.signatures import Signature
 from chatbot2k.scripting.checker.declarations import CheckContext
@@ -79,6 +80,8 @@ from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
 from chatbot2k.scripting.printer import print_expression
 from chatbot2k.scripting.source import Span
+
+RUN_RESULT: Final = BUILTIN_ENUMS["RunResult"]  # What `scripts.<name>(…)` gives (§5.8).
 
 C: Final = DiagnosticCode
 Op: Final = ast.BinaryOperator
@@ -612,6 +615,12 @@ class _ExpressionChecker:
                     f"`{symbol.name}.{access.field.text}` is a built-in function, not a value: call it",
                     access.span,
                 )
+            elif symbol.name == "scripts":
+                self._report(
+                    C.NOT_A_VALUE,
+                    f"`scripts.{access.field.text}` runs another script, it isn't a value: call it",
+                    access.span,
+                )
         return None
 
     def _namespace_function(self, namespace: str, access: ast.FieldAccess) -> Optional[Signature]:
@@ -685,7 +694,9 @@ class _ExpressionChecker:
                         return None
                     return self._library_call(function, call.arguments, call, f"`{_text(callee)}`")
                 signature = self._namespace_function(special.name, callee)
-                if signature is None:  # `scripts.<name>` (PR 18).
+                if signature is None and special.name == "scripts":
+                    return self._script_call(callee, call)
+                if signature is None:
                     self._skip(call.arguments)
                     return None
                 return self._builtin_call(signature, call.arguments, {}, call, f"`{_text(callee)}`")
@@ -718,6 +729,42 @@ class _ExpressionChecker:
                 )
                 self._skip(call.arguments)
                 return None
+
+    def _script_call(self, callee: ast.FieldAccess, call: ast.Call) -> Optional[Type]:
+        """`scripts.<name>(…)` (§5.8): another script with the trigger "called by scripts", whose `main`'s command
+        parameters the arguments match (types and, for literals, bounds). Gives a `RunResult`."""
+        name: Final = callee.field.text
+        scripts: Final = self._context.scripts
+        if scripts is None or (name in scripts and scripts[name] is None):  # Not checked here.
+            self._skip(call.arguments)
+            return RUN_RESULT
+        interface: Final = scripts.get(name)
+        if interface is None:
+            suggestion = closest(name, scripts)
+            message = f"there is no script `{name}` with the trigger “called by scripts”" + (
+                "" if suggestion is None else f": did you mean `{suggestion}`?"
+            )
+            self._report(C.UNKNOWN_SCRIPT, message, callee.field.span, suggestion)
+            self._skip(call.arguments)
+            return RUN_RESULT
+        parameters: Final = interface.parameters
+        names: Final = [parameter.name for parameter in parameters]
+        types: Final[list[Optional[Type]]] = [parameter.type for parameter in parameters]
+        what: Final = f"`scripts.{name}`"
+        result: Final = self._function_call(what, "a script", names, types, RUN_RESULT, call.arguments, call, None)
+        for parameter, argument in zip(parameters, call.arguments, strict=False):
+            literal = _number_literal(argument)
+            if parameter.bounds is None or literal is None:
+                continue
+            low, high, inclusive = parameter.bounds
+            if not (low <= literal <= high if inclusive else low <= literal < high):
+                range_ = f"{low}{'..=' if inclusive else '..<'}{high}"
+                self._report(
+                    C.ARGUMENT_OUT_OF_BOUNDS,
+                    f"{what} takes `{parameter.name}` in `{range_}`, not {literal}",
+                    argument.span,
+                )
+        return result
 
     def _method_call(
         self, receiver: Type, callee: ast.FieldAccess, arguments: Sequence[ast.Expression], call: ast.Call
@@ -1677,3 +1724,15 @@ def _first_element_note(first: Type, element: ast.Expression, what: str = "eleme
 
 def _pattern_text(pattern: ast.BindingPattern | ast.WildcardPattern) -> str:
     return pattern.name.text if isinstance(pattern, ast.BindingPattern) else "_"
+
+
+def _number_literal(expression: ast.Expression) -> Optional[int | float]:
+    """The value of a number literal (`5`, `-2.5`), for the bounds of a called script's parameters."""
+    match expression:
+        case ast.IntLiteral(value=value) | ast.FloatLiteral(value=value):
+            return value
+        case ast.UnaryExpression(operator=ast.UnaryOperator.NEGATE, operand=operand):
+            inner = _number_literal(operand)
+            return None if inner is None else -inner
+        case _:
+            return None

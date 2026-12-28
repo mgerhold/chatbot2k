@@ -105,6 +105,8 @@ class DiagnosticCode(StrEnum):
     MISSING_RETURN = "check.missing-return"
     NOT_A_STORE_PLACE = "check.not-a-store-place"
     INVALID_SPAWN = "check.invalid-spawn"
+    UNKNOWN_SCRIPT = "check.unknown-script"
+    ARGUMENT_OUT_OF_BOUNDS = "check.argument-out-of-bounds"
     MAIN_CALLED = "check.main-called"
     MISSING_MAIN = "check.missing-main"
     MAIN_IN_LIBRARY = "check.main-in-library"

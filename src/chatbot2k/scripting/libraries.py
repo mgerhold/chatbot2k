@@ -34,6 +34,7 @@ from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.declarations import LibraryFunction
 from chatbot2k.scripting.checker.declarations import LibraryInterface
 from chatbot2k.scripting.checker.declarations import LibraryStore
+from chatbot2k.scripting.checker.declarations import ScriptInterface
 from chatbot2k.scripting.checker.purity import Store
 from chatbot2k.scripting.checker.scopes import Symbol
 from chatbot2k.scripting.checker.script import ScriptCheck
@@ -134,6 +135,7 @@ class Imports:
         *,
         may_control_obs: bool = False,
         managed_names: Optional[Mapping[str, frozenset[str]]] = None,
+        scripts: Optional[Mapping[str, Optional[ScriptInterface]]] = None,
     ) -> CheckContext:
         return CheckContext.for_triggers(
             kinds,
@@ -141,6 +143,7 @@ class Imports:
             may_control_obs=may_control_obs,
             import_errors=self.import_errors,
             managed_names=managed_names,
+            scripts=scripts,
         )
 
     def compiled(self) -> dict[str, CompiledScript]:

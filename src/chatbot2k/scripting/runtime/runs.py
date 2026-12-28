@@ -29,6 +29,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Final
 from typing import Optional
+from typing import cast
 from typing import final
 
 from chatbot2k.app_state import AppState
@@ -53,6 +54,7 @@ from chatbot2k.script_runs.runs import ScriptTimeoutError
 from chatbot2k.script_runs.runs import supervise_run
 from chatbot2k.scripting import ast
 from chatbot2k.scripting.arguments import ArgumentError
+from chatbot2k.scripting.arguments import Bounds
 from chatbot2k.scripting.arguments import CommandSignature
 from chatbot2k.scripting.arguments import command_signature
 from chatbot2k.scripting.arguments import parse_arguments
@@ -65,6 +67,7 @@ from chatbot2k.scripting.builtins.users import chat_user_value
 from chatbot2k.scripting.builtins.users import sender_value
 from chatbot2k.scripting.builtins.users import user_value
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
+from chatbot2k.scripting.checker.declarations import ScriptInterface
 from chatbot2k.scripting.checker.script import check_script
 from chatbot2k.scripting.checker.types import EnumType
 from chatbot2k.scripting.compiler.program import CompiledScript
@@ -80,6 +83,8 @@ from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Natives
 from chatbot2k.scripting.runtime.run import Run
 from chatbot2k.scripting.runtime.run import Stores
+from chatbot2k.scripting.runtime.signals import Signals
+from chatbot2k.scripting.runtime.spawn import RunTree
 from chatbot2k.scripting.runtime.values import EnumValue
 from chatbot2k.scripting.runtime.values import RecordValue
 from chatbot2k.scripting.runtime.values import UserValue
@@ -240,15 +245,17 @@ def prepare_v3_script(  # noqa: PLR0913
     managed_names: Optional[Mapping[str, frozenset[str]]] = None,
     natives_: Optional[Natives] = None,
     imports: Optional[Callable[[ast.Script], Imports]] = None,
+    scripts: Optional[Mapping[str, Optional[ScriptInterface]]] = None,
 ) -> V3Script | tuple[Diagnostic, ...]:
     """Parses, checks and compiles a script with these trigger kinds; its diagnostics if it has errors. `imports`
     resolves the libraries it imports (none without it). `managed_names`: the names that exist per name type, to check
-    name literals (only when saving, §4.2)."""
+    name literals (only when saving, §4.2). `scripts`: the scripts it can call, to check its
+    `scripts.<name>(…)` calls (when saving; `None`: not checked)."""
     parsed: Final = parse(source)
     if parsed.diagnostics:
         return tuple(parsed.diagnostics)
     found: Final = Imports() if imports is None else imports(parsed.script)
-    context: Final = found.context(kinds, may_control_obs=may_control_obs, managed_names=managed_names)
+    context: Final = found.context(kinds, may_control_obs=may_control_obs, managed_names=managed_names, scripts=scripts)
     check: Final = check_script(parsed.script, context)
     if check.diagnostics:
         return check.diagnostics
@@ -343,6 +350,8 @@ class V3RunResult:
     log: tuple[str, ...] = ()  # The run's `log` lines.
     warnings: tuple[str, ...] = field(default=())  # Waits a preview run skipped.
     store_changes: tuple[StoreValueChange, ...] = ()  # Test runs: what they changed in their copy of the stores.
+    # The run tree (e.g. to wait for the runs it spawned); `None` if the run didn't start.
+    tree: Optional[RunTree] = field(default=None, repr=False, compare=False)
 
     def reward_result(self) -> RewardScriptResult:
         """For `RedemptionHandler`: no decision means the redemption is refunded (the error is on the redemption)."""
@@ -481,12 +490,17 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     max_waiting_seconds: float = DEFAULT_MAX_WAITING_SECONDS,
     max_steps: Optional[int] = None,
     approved_texts: Sequence[str] = (),
+    tree: Optional[RunTree] = None,
+    parent: Optional[BotHost] = None,
+    depth: int = 0,
+    generation: int = 0,
 ) -> V3RunResult:
     """Runs the script for `start` (see the module's description). `effects`: the run's effects (`None`: the live
     ones, with `targets`); `lane`: the script's lane (`None`: it starts at once, e.g. test runs); `stores`: the run's
     stores (`None`: the live ones, or for test runs a private copy of them, whose changes the result lists);
-    `approved_texts`: texts a moderator already allowed, which text moderation lets through. Errors are returned, not
-    raised."""
+    `approved_texts`: texts a moderator already allowed, which text moderation lets through. A called run (PR 18,
+    `chatbot2k.scripting.runtime.scripts_calls`) belongs to the run tree of its caller (`tree`, `parent`: the
+    caller's host), at the call depth `depth` and spawn generation `generation`. Errors are returned, not raised."""
     trigger_enum: Final = script.trigger
     if trigger_enum is None:
         raise ValueError("a library can't run")
@@ -496,23 +510,38 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     live: Final = origin is Origin.LIVE
     command: Final = prepared.command
     from_chat: Final = prepared.kind in (TriggerKind.COMMAND, TriggerKind.CHAT_PATTERN)
+    root: Final = tree is None
+    tree_: Final = tree or _new_tree(app_state, prepared, origin, effects or live_effects(app_state, targets), effects)
+    if root:  # The limits of each run of the tree.
+        tree_.timeout_seconds = timeout_seconds or script_timeout_seconds(app_state.database)
+        tree_.max_waiting_seconds = max_waiting_seconds
 
-    # 1. Who may run it (§5.9).
-    if from_chat and not permits(script.permission, prepared.caller):
-        logger.info(f"Script {script.name!r}: the sender may not run it (permission {script.permission.value}).")
-        return V3RunResult(ran=False, refused=f"Only {script.permission.value}s and above may run this script.")
+    # 1. Who may run it (§5.9): from chat, and when called by a script in a tree started from chat or by a daemon
+    # (against the user who started the tree, §5.8).
+    called_and_checked: Final = prepared.kind is TriggerKind.CALLED and tree_.checks_permission
+    if (from_chat or called_and_checked) and not permits(script.permission, prepared.caller):
+        logger.info(f"Script {script.name!r}: the user may not run it (permission {script.permission.value}).")
+        who: Final = "this script" if from_chat else f"the script '{script.name}'"
+        return V3RunResult(ran=False, refused=f"Only {script.permission.value}s and above may run {who}.")
 
     users: Final = known_users(app_state, prepared.message)
-    host: Final = BotHost(
-        app_state,
-        effects or live_effects(app_state, targets),
-        origin=origin,
-        platform=prepared.platform,
-        caller=prepared.caller,
-        may_control_obs=script.may_control_obs,
-        known_users=users,
-        twitch_lookup=twitch_lookup,
-        approved_texts=approved_texts,
+    run_effects: Final = tree_.effects if root else (effects or tree_.run_effects())
+    host: Final = (
+        BotHost(
+            app_state,
+            run_effects,
+            origin=origin,
+            platform=prepared.platform,
+            caller=prepared.caller,
+            may_control_obs=script.may_control_obs,
+            known_users=users,
+            twitch_lookup=twitch_lookup,
+            approved_texts=approved_texts,
+            tree=tree_,
+            script_name=script.name,
+        )
+        if parent is None
+        else parent.child(run_effects, script_name=script.name, may_control_obs=script.may_control_obs)
     )
 
     # 2. Command arguments (§5.4), before the run.
@@ -530,6 +559,12 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
                 await targets.reply(message)
             return V3RunResult(ran=False, refused=message)
         arguments = parsed
+    if prepared.kind is TriggerKind.CALLED:
+        problem = _called_arguments_problem(script, arguments)
+        if problem is not None:
+            return (
+                V3RunResult(ran=False, refused=problem[1]) if problem[0] else V3RunResult(ran=False, error=problem[1])
+            )
     if script.signature.takes_trigger:
         arguments.insert(0, trigger_value(trigger_enum, prepared.kind, prepared.trigger))
     elif trigger_enum.variant(prepared.kind.variant_name) is None:
@@ -543,7 +578,7 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
         else None
     )
     run_stores: Final = stores or preview_stores or app_state.live_stores.for_script(script.compiled)
-    run: Final = Run(budget=budget, stores=run_stores, context=host)
+    run: Final = Run(budget=budget, stores=run_stores, context=host, depth=depth, generation=generation)
     returned: list[object] = []
 
     async def execute() -> Optional[str]:
@@ -555,7 +590,7 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
             execute,
             budget=budget,
             effects=host.effects,
-            timeout_seconds=timeout_seconds or script_timeout_seconds(app_state.database),
+            timeout_seconds=tree_.timeout_seconds,
             max_waiting_seconds=max_waiting_seconds,
         )
 
@@ -583,6 +618,10 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
         name = command.name if command is not None else script.name
         await targets.reply(error_reply(name, str(error).removeprefix("Timed out: "), timed_out=timed_out))
 
+    # A preview test run shows what its spawned runs did too (they don't wait in a preview, §7.7).
+    if root and origin is Origin.TEST_PREVIEW:
+        await tree_.spawned.finish()
+
     # 5. Reward decisions (§7.6).
     decision: Final = (
         decision_of(returned[0]) if prepared.kind is TriggerKind.REWARD and error is None and returned else None
@@ -596,7 +635,56 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
         log=tuple(host.logged),
         warnings=tuple(host.notes),
         store_changes=() if preview_stores is None else tuple(preview_stores.changes()),
+        tree=tree_,
     )
+
+
+def _new_tree(
+    app_state: AppState, prepared: _Prepared, origin: Origin, effects: Effects, given: Optional[Effects]
+) -> RunTree:
+    """The run tree of a run a trigger started: live runs share the bot's signals, a preview has its own; further
+    runs of a live tree get an overlay of their own."""
+    # Imported here: the overlay's effects import the stage, which imports much of the bot.
+    from chatbot2k.stage.script_effects import LiveStageEffects  # noqa: PLC0415
+
+    return RunTree(
+        caller=prepared.caller,
+        platform=prepared.platform,
+        origin=origin,
+        effects=effects,
+        signals=Signals(preview=True) if origin is Origin.TEST_PREVIEW else app_state.script_signals,
+        # Trees started by events and rewards (no user-chosen command) count as permitted (§5.8).
+        checks_permission=prepared.kind
+        in (TriggerKind.COMMAND, TriggerKind.CHAT_PATTERN, TriggerKind.CALLED, TriggerKind.DAEMON),
+        new_stage=(lambda: LiveStageEffects(app_state)) if given is None else None,
+    )
+
+
+def _called_arguments_problem(script: V3Script, arguments: Sequence[object]) -> Optional[tuple[bool, str]]:
+    """Why a called run's arguments don't fit its `main` (§5.8): `(True, reason)` for a computed argument out of
+    bounds (the call is rejected), `(False, error)` if they don't match the signature (it changed since the caller was
+    saved: the call fails)."""
+    parameters: Final = script.signature.arguments
+    required: Final = sum(1 for parameter in parameters if not parameter.optional)
+    if not required <= len(arguments) <= len(parameters):
+        return False, (
+            f"The script '{script.name}' takes {len(parameters)} argument(s), not {len(arguments)}: "
+            + "its parameters changed."
+        )
+    for parameter, argument in zip(parameters, arguments, strict=False):
+        if parameter.bounds is None:
+            continue
+        values: tuple[object, ...] = (
+            cast(tuple[object, ...], argument) if parameter.rest and isinstance(argument, tuple) else (argument,)
+        )
+        for value in values:
+            if isinstance(value, int | float) and not parameter.bounds.contains(value):
+                return True, f"The argument {parameter.name} is {value}, not from {_range_text(parameter.bounds)}."
+    return None
+
+
+def _range_text(bounds: Bounds) -> str:
+    return f"{bounds.low} to {bounds.high}" if bounds.inclusive else f"{bounds.low} to below {bounds.high}"
 
 
 def _user_lookup(

@@ -11,6 +11,7 @@ Steps (§7.3) are counted inline: one per statement, loop iteration and function
 back-edges, calls of suspending functions and higher-order methods (`map`, `filter`, …) are yield points.
 """
 
+import inspect
 import operator
 from collections.abc import Awaitable
 from collections.abc import Callable
@@ -23,7 +24,10 @@ from typing import final
 
 from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.scripting import ast
+from chatbot2k.scripting.builtins.host import host_of
+from chatbot2k.scripting.builtins.scripts import call_script
 from chatbot2k.scripting.catalogue.functions import BuiltinFunction
+from chatbot2k.scripting.catalogue.functions import namespace_function
 from chatbot2k.scripting.catalogue.methods import method as find_method
 from chatbot2k.scripting.catalogue.methods import receiver_name
 from chatbot2k.scripting.catalogue.signatures import ParameterMode
@@ -38,6 +42,8 @@ from chatbot2k.scripting.checker.types import PrimitiveType
 from chatbot2k.scripting.checker.types import RecordType
 from chatbot2k.scripting.checker.types import StoreEntryType
 from chatbot2k.scripting.checker.types import Type
+from chatbot2k.scripting.checker.walk import SCRIPTS_CALL
+from chatbot2k.scripting.checker.walk import SCRIPTS_NAMESPACE
 from chatbot2k.scripting.checker.walk import CallKind
 from chatbot2k.scripting.checker.walk import CallTarget
 from chatbot2k.scripting.checker.walk import descendants
@@ -51,11 +57,14 @@ from chatbot2k.scripting.compiler.shared import CompileError
 from chatbot2k.scripting.compiler.shared import FunctionCell
 from chatbot2k.scripting.compiler.shared import Layout
 from chatbot2k.scripting.compiler.shared import Shared
+from chatbot2k.scripting.printer import print_expression
 from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import PerType
+from chatbot2k.scripting.runtime.run import Run
 from chatbot2k.scripting.runtime.run import pauses
 from chatbot2k.scripting.runtime.run import run_to_end
 from chatbot2k.scripting.runtime.run import run_with_pauses
+from chatbot2k.scripting.runtime.spawn import count_spawn
 from chatbot2k.scripting.runtime.text import formatter
 from chatbot2k.scripting.runtime.values import INT_LIMIT
 from chatbot2k.scripting.runtime.values import NONE
@@ -610,8 +619,151 @@ class FunctionCompiler:
                 return self._builtin_call(target.builtin, call)
             case CallKind.LIBRARY:
                 return self._library_call(target, self._arguments(call), call.span)
+            case CallKind.SCRIPT:
+                return self._script_call(call)
             case _:
                 raise CompileError(f"calls of {target.kind.value}s aren't supported yet", call.span)
+
+    @staticmethod
+    def _script_name(call: ast.Call) -> Optional[str]:
+        """`x` of `scripts.x(…)`; `None` for `scripts.call(…)` (the built-in with a computed name)."""
+        if not isinstance(call.callee, ast.FieldAccess):
+            raise AssertionError("a script call is `scripts.<name>(…)`")
+        name: Final = call.callee.field.text
+        return None if name == SCRIPTS_CALL else name
+
+    def _script_call(self, call: ast.Call) -> Code:
+        """`scripts.<name>(…)` (§5.8): the host runs the script and returns its `RunResult`; `scripts.call(name)` is a
+        built-in."""
+        name: Final = self._script_name(call)
+        if name is None:
+            builtin = namespace_function(SCRIPTS_NAMESPACE, SCRIPTS_CALL)
+            if builtin is None:
+                raise AssertionError("`scripts.call` is a built-in")
+            return self._builtin_call(builtin, call)
+
+        async def call_named(run: Run, *values: Value) -> Value:
+            return await call_script(run, name, values)
+
+        return self._native(call_named, self._arguments(call), call.span, suspends=True)
+
+    def spawn(self, statement: ast.SpawnStatement) -> Code:
+        """`spawn call;` (§5.7): the arguments are evaluated here, then the call starts as a new run (a script: in its
+        own lane, see `_script_call`)."""
+        call: Final = statement.call
+        span: Final = call.span
+        target: Final = self.shared.calls.target(call)
+        arguments: list[Code]
+        work: Callable[[Run, list[Value]], Awaitable[object]]
+        what: Final = print_expression(call.callee)
+        match target.kind:
+            case CallKind.SCRIPT:
+                name = self._script_name(call)
+                return self._spawn_script(name, self._arguments(call), span)
+            case CallKind.FUNCTION | CallKind.LIBRARY:
+                if target.kind is CallKind.FUNCTION:
+                    if target.function is None:
+                        raise AssertionError
+                    cell = self.shared.function(target.function, sync=False)
+                elif target.library is None or target.library_function is None:
+                    raise AssertionError("an unknown library function")
+                else:
+                    cell = self.shared.library_cell(target.library, target.library_function.name, sync=False)
+                arguments = self._arguments(call)
+                if isinstance(call.callee, ast.FieldAccess) and self._is_link(call):  # UFCS: the receiver first.
+                    arguments.insert(0, self.expression(call.callee.target))
+                work = _cell_work(cell, len(arguments), self.shared.name, what, span)
+            case CallKind.BUILTIN:
+                if target.builtin is None:
+                    raise AssertionError
+                arguments, work = self._builtin_work(target.builtin, call)
+            case _:
+                raise AssertionError(f"`spawn` of a {target.kind.value}")
+        fns: Final = [code.fn for code in arguments]
+
+        def start(frame: Frame, values: list[Value]) -> None:
+            run: Final[Run] = frame[0]
+            try:
+                count_spawn(run)
+            except ScriptFailure as failure:
+                failure.span = span
+                raise
+
+            async def run_work(new_run: Run) -> object:
+                return await work(new_run, values)
+
+            host_of(run).spawn(run, run_work, what)
+
+        if not any(code.suspends for code in arguments):
+
+            def spawn_now(frame: Frame) -> Value:
+                start(frame, [fn(frame) for fn in fns])
+
+            return Code(spawn_now, suspends=False)
+        adapted: Final = [asynchronous(code) for code in arguments]
+
+        async def spawn_later(frame: Frame) -> Value:
+            start(frame, [await fn(frame) for fn in adapted])
+
+        return Code(spawn_later, suspends=True)
+
+    def _spawn_script(self, name: Optional[str], arguments: list[Code], span: Span) -> Code:
+        """`spawn scripts.<name>(…)` and `spawn scripts.call(name)`: the host starts the script's run."""
+
+        def start(frame: Frame, values: list[Value]) -> None:
+            run: Final[Run] = frame[0]
+            try:
+                count_spawn(run)
+            except ScriptFailure as failure:
+                failure.span = span
+                raise
+            if name is None:  # `scripts.call(name)`.
+                host_of(run).spawn_script(run, values[0], ())
+            else:
+                host_of(run).spawn_script(run, name, tuple(values))
+
+        fns: Final = [code.fn for code in arguments]
+        if not any(code.suspends for code in arguments):
+
+            def spawn_now(frame: Frame) -> Value:
+                start(frame, [fn(frame) for fn in fns])
+
+            return Code(spawn_now, suspends=False)
+        adapted: Final = [asynchronous(code) for code in arguments]
+
+        async def spawn_later(frame: Frame) -> Value:
+            start(frame, [await fn(frame) for fn in adapted])
+
+        return Code(spawn_later, suspends=True)
+
+    def _builtin_work(
+        self, builtin: BuiltinFunction, call: ast.Call
+    ) -> tuple[list[Code], Callable[[Run, list[Value]], Awaitable[object]]]:
+        """The arguments and the work of `spawn tts.say(…)` and other built-ins (a `store.*` helper's store place is
+        resolved here)."""
+        native: Final = self.shared.natives.functions.get(builtin.qualified_name)
+        if native is None:
+            raise CompileError(f"`{builtin.qualified_name}` isn't available yet", call.span)
+        parameters: Final = builtin.signature.parameters
+        arguments: Final = (
+            self._store_helper_arguments(call)
+            if parameters and parameters[0].mode is not ParameterMode.VALUE
+            else self._defaults(builtin.signature, self._arguments(call))
+        )
+        span: Final = call.span
+
+        async def work(run: Run, values: list[Value]) -> object:
+            try:
+                result = native(run, *values)
+                return (await result) if inspect.isawaitable(result) else result
+            except ScriptFailure as failure:
+                if failure.span is None:
+                    failure.span = span
+                raise
+            except ExecutionError as error:
+                raise ScriptFailure(str(error), span) from None
+
+        return arguments, work
 
     def _arguments(self, call: ast.Call) -> list[Code]:
         return [self.expression(argument) for argument in call.arguments]
@@ -673,6 +825,11 @@ class FunctionCompiler:
         """A `store.*` helper (§6.3.6): its first argument is a store place, resolved here, so the implementation is
         called as `native(run, store_name, user, *rest)` (`user`: `None` unless the place is a per-user entry), or
         `native(run, store_name, *rest)` for a whole per-user store (`store.top`)."""
+        return self._native(native, self._store_helper_arguments(call), call.span, suspends=False)
+
+    def _store_helper_arguments(self, call: ast.Call) -> list[Code]:
+        """The arguments of a `store.*` helper's implementation after the run: the stores, the store's name, the user
+        (unless it's a whole per-user store) and the rest."""
         place: Final = call.arguments[0]
         rest: Final = [self.expression(argument) for argument in call.arguments[1:]]
         library: Optional[str] = None
@@ -692,7 +849,7 @@ class FunctionCompiler:
         stores: Final = self.shared.stores(library)
         where: Final = Code(lambda frame: stores(frame[0]), suspends=False)
         arguments: Final = [where, constant(store)] + ([] if per_user else [user or constant(None)])
-        return self._native(native, [*arguments, *rest], call.span, suspends=False)
+        return [*arguments, *rest]
 
     def _native(self, native: Callable[..., Value], arguments: list[Code], span: Span, *, suspends: bool) -> Code:
         """A call of a built-in's implementation: `native(run, *arguments)` (see `runtime.run`)."""
@@ -975,3 +1132,27 @@ def call_cell(cell: FunctionCell, arguments: list[Code], omitted: list[Value], *
             run.depth -= 1
 
     return Code(call_async, suspends=True)
+
+
+def _cell_work(
+    cell: FunctionCell, count: int, script: str, what: str, span: Span
+) -> Callable[[Run, list[Value]], Awaitable[object]]:
+    """A spawned call of a compiled function (own or library): its body in a fresh frame of the new run. An error names
+    the script and the spawned function."""
+    omitted: Final = [NONE] * (cell.parameter_count - count)  # Trailing `T?` parameters (§4.11).
+    name: Final = cell.name
+
+    async def work(run: Run, values: list[Value]) -> object:
+        frame: Final = [run, None, *values, *omitted, *cell.padding]
+        try:
+            result = cell.body(frame)
+            return (await result) if cell.suspends else result
+        except ScriptFailure as failure:
+            if failure.function is None:
+                failure.function = name
+            failure.chain.append((f"spawn {what}", span))
+            if failure.script is None:
+                failure.script = script
+            raise
+
+    return work

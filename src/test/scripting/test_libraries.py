@@ -50,7 +50,6 @@ from chatbot2k.scripting.runtime.values import EnumValue
 from chatbot2k.scripting.stores import LiveStores
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from test.scripting import spec_examples
-from test.scripting.checker_helpers import STAND_INS
 from test.scripting.checker_helpers import script_errors
 from test.scripting.checker_helpers import with_libraries
 from test.scripting.fake_host import FakeHost
@@ -83,7 +82,7 @@ def flag(monkeypatch: pytest.MonkeyPatch) -> None:
 
 ADA: Final = user_value(Platform.TWITCH, "1", "ada", "Ada")
 
-# The spec's examples (§1.4 example 4, §5.5) with stand-ins for built-ins of later PRs (`signal.send`).
+# The spec's examples (§1.4 example 4, §5.5).
 SPEC_LIBRARIES: Final = {
     "event_history": spec_examples.EVENT_HISTORY_LIBRARY,
     "alerts": spec_examples.ALERTS_LIBRARY,
@@ -147,7 +146,7 @@ def compiled(
 ) -> CompiledScript:
     """`source` compiled against its libraries (`MATH` as `math` by default), with the real built-ins."""
     host: Final = FakeHost()
-    natives: Final = host.natives(STAND_INS)
+    natives: Final = host.natives()
     session: Final = LibraryCache(natives).session(({"math": MATH} if libraries is None else libraries).get)
     parsed: Final = parse(with_main(source, kinds))
     imports: Final = session.imports(parsed.script)
@@ -190,7 +189,7 @@ def test_the_spec_examples_check_and_compile(source: str, kinds: list[TriggerKin
 
 
 def test_the_spec_libraries_compile_with_their_interfaces() -> None:
-    session: Final = LibraryCache(FakeHost().natives(STAND_INS)).session(SPEC_LIBRARIES.get)
+    session: Final = LibraryCache(FakeHost().natives()).session(SPEC_LIBRARIES.get)
     history: Final = session.library("event_history")
     assert isinstance(history, Library)
     interface: Final = history.interface

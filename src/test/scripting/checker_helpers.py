@@ -18,7 +18,6 @@ from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
 from chatbot2k.scripting.libraries import LibraryCache
 from chatbot2k.scripting.parser import parse
-from chatbot2k.scripting.runtime.run import Native
 
 
 def trigger_enum() -> EnumType:
@@ -33,22 +32,13 @@ SCRIPT: Final = CheckContext(trigger=trigger_enum())  # A script with triggers.
 LIBRARY: Final = CheckContext()  # A script without triggers.
 
 
-def _no_signal(_run: object, _signal: object) -> None:
-    pass
-
-
-# Built-ins that come with later PRs, so the spec's libraries compile (`signal.send`: PR 18).
-# Stand-ins for built-ins of later PRs that the tests of libraries need.
-STAND_INS: Final[dict[str, Native]] = {"signal.send": _no_signal}
-
-
 def with_libraries(
     source: str, libraries: Mapping[str, str], kinds: Optional[list[TriggerKind]] = None
 ) -> CheckContext:
     """The context of `source` (by default a command script) with the libraries it imports, compiled from `libraries`
     (sources by name)."""
     parsed: Final = parse(source)
-    session: Final = LibraryCache(natives(STAND_INS)).session(libraries.get)
+    session: Final = LibraryCache(natives()).session(libraries.get)
     return session.imports(parsed.script).context([TriggerKind.COMMAND] if kinds is None else kinds)
 
 

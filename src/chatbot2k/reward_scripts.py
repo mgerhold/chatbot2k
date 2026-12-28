@@ -37,7 +37,10 @@ from chatbot2k.script_versions import check_v3_script
 from chatbot2k.script_versions import forget_deleted_script
 from chatbot2k.script_versions import is_new_language
 from chatbot2k.script_versions import other_v3_trigger_kinds
+from chatbot2k.script_versions import save_called_trigger
+from chatbot2k.script_versions import script_name_problem
 from chatbot2k.script_versions import store_v3_script
+from chatbot2k.script_versions import suggested_script_name
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
@@ -105,6 +108,9 @@ class RewardScriptForm:
     new_language: bool = False
     permission: Optional[str] = None
     may_control_obs: Optional[bool] = None
+    called: Optional[bool] = None  # "Called by scripts" (`scripts.<name>(…)`, §5.8).
+    # A new new-language script's name (snake_case, §5.8); empty: made from the title (`suggested_script_name`).
+    script_name: str = ""
 
     @classmethod
     def of(cls, reward_script: RewardScript) -> "RewardScriptForm":
@@ -317,10 +323,16 @@ class RewardScriptService:
         """Creates the reward on Twitch (hidden from viewers until the broadcaster makes it visible) and saves the
         reward script. Raises `SaveError`."""
         reward_script_id: Final = uuid4().hex
+        script_name: Final = (
+            form.script_name.strip() or suggested_script_name(form.title)
+            if form.new_language
+            else reward_script_name(reward_script_id)
+        )
         settings, checks, run_settings, compiled = await self._validate(
-            reward_script_name(reward_script_id),
+            script_name,
             replace(form, is_enabled=False, is_paused=False),
             new_language=form.new_language,
+            new_name=form.new_language,
         )
         try:
             reward: Final = await self._rewards_api.create_reward(settings)
@@ -343,11 +355,13 @@ class RewardScriptService:
             script_json="" if isinstance(compiled, CheckedV3Script) else compiled.script_json,
             twitch_reward_id=reward.id,
             created_at=datetime.now(UTC),
+            script_name=script_name,
         )
         _apply_text_checks(reward_script, checks)
         if isinstance(compiled, CheckedV3Script):
             self._database.add_reward_script(reward_script, [])
             store_v3_script(self._app_state, compiled)
+            save_called_trigger(self._app_state, script_name, form.called)
             reward_script.language_version = LANGUAGE_VERSION
         else:
             self._database.add_reward_script(reward_script, compiled.stores)
@@ -398,6 +412,7 @@ class RewardScriptService:
         if isinstance(compiled, CheckedV3Script):
             self._database.update_reward_script(reward_script)
             store_v3_script(self._app_state, compiled)
+            save_called_trigger(self._app_state, reward_script.script_name, form.called)
         else:
             reward_script.script_json = compiled.script_json
             self._database.update_reward_script(
@@ -467,10 +482,16 @@ class RewardScriptService:
         reward_script.lane = run_settings.lane
 
     async def _validate(
-        self, script_name: str, form: RewardScriptForm, *, new_language: bool = False
+        self, script_name: str, form: RewardScriptForm, *, new_language: bool = False, new_name: bool = False
     ) -> tuple[RewardSettings, TextChecks, RunSettings, CompiledScript | CheckedV3Script]:
+        """`new_name`: `script_name` is the name of a new new-language script, which must be snake_case and free."""
         settings: Final = validate_settings(form)
         errors: Final = {} if isinstance(settings, RewardSettings) else dict(settings)
+        name_problem: Final = script_name_problem(script_name) if new_name else None
+        if name_problem is not None:
+            errors["script_name"] = name_problem
+        elif new_name and self._database.get_script(script_name) is not None:
+            errors["script_name"] = "A script with this name already exists."
         checks: Final = validate_text_checks(form)
         if not isinstance(checks, TextChecks):
             errors.update(checks)
@@ -502,7 +523,7 @@ class RewardScriptService:
         why it can't be saved otherwise."""
         kinds: Final = (
             V3TriggerKind.REWARD,
-            *other_v3_trigger_kinds(self._app_state, script_name, TriggerKind.REWARD),
+            *other_v3_trigger_kinds(self._app_state, script_name, TriggerKind.REWARD, called=form.called),
         )
         try:
             return check_v3_script(

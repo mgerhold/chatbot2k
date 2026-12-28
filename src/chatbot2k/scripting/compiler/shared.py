@@ -99,7 +99,9 @@ class Shared:
         natives: Natives,
         libraries: Optional[Mapping[str, "CompiledScript"]] = None,
         own: Optional[LibraryRef] = None,
+        name: str = "",
     ) -> None:
+        self.name: Final = name  # The script's (or library's) name: it owns the signals it declares.
         self.libraries: Final[Mapping[str, CompiledScript]] = {} if libraries is None else libraries
         self.own: Final = own  # Set when compiling a library.
         self.types: Final[dict[int, Type]] = {id(e): t for e, t in check.expressions.types.items()}
@@ -196,5 +198,5 @@ class Shared:
 
     def signal(self, symbol: Symbol) -> SignalValue:
         if symbol not in self._signals:
-            self._signals[symbol] = SignalValue(symbol.name)
+            self._signals[symbol] = SignalValue(symbol.name, self.name)
         return self._signals[symbol]

@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import unicodedata
 from collections.abc import Iterable
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -45,6 +47,7 @@ from chatbot2k.database.tables import ScriptTrigger
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
+from chatbot2k.scripting.lexer import RESERVED_KEYWORDS
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import carry_over_store_values
 from chatbot2k.scripting_engine.compiler import compile_script
@@ -54,6 +57,7 @@ from chatbot2k.scripting_engine.types.ast import Script as ScriptAst
 
 if TYPE_CHECKING:
     # The new engine is imported where it's used: it imports much of the bot, which imports this module.
+    from chatbot2k.scripting.checker.declarations import ScriptInterface
     from chatbot2k.scripting.compiled_scripts import CompiledEntry
     from chatbot2k.scripting.compiled_scripts import ScriptSettings
     from chatbot2k.scripting.compiler.program import CompiledScript
@@ -174,6 +178,8 @@ def v3_trigger_kinds(triggers: Iterable[ScriptTrigger]) -> tuple[V3TriggerKind, 
             case TriggerKind.EVENT:
                 if trigger.argument in V3TriggerKind:
                     kinds.add(V3TriggerKind(trigger.argument))
+            case TriggerKind.CALLED:
+                kinds.add(V3TriggerKind.CALLED)
     return tuple(sorted(kinds, key=list(V3TriggerKind).index))
 
 
@@ -185,16 +191,36 @@ def diagnostics_message(diagnostics: Sequence[Diagnostic]) -> str:
 
 
 def other_v3_trigger_kinds(
-    app_state: AppState, script_name: Optional[str], edited: TriggerKind
+    app_state: AppState, script_name: Optional[str], edited: TriggerKind, *, called: Optional[bool] = None
 ) -> tuple[V3TriggerKind, ...]:
     """The new language's trigger kinds of the script's saved triggers that an editor doesn't set: all but those of the
     `edited` kind (the chat command, reward or Twitch event editor sets the triggers of its kind). None for a script
-    that isn't saved yet (`script_name` `None`)."""
-    if script_name is None:
-        return ()
-    return v3_trigger_kinds(
-        trigger for trigger in app_state.database.get_script_triggers(script_name) if trigger.kind != edited
+    that isn't saved yet (`script_name` `None`). `called`: the editor's "Called by scripts" setting (`None`: as
+    saved)."""
+    saved: Final = (
+        ()
+        if script_name is None
+        else v3_trigger_kinds(
+            trigger for trigger in app_state.database.get_script_triggers(script_name) if trigger.kind != edited
+        )
     )
+    if called is None:
+        return saved
+    return (*(kind for kind in saved if kind is not V3TriggerKind.CALLED), *((V3TriggerKind.CALLED,) if called else ()))
+
+
+def is_called_by_scripts(app_state: AppState, script_name: Optional[str]) -> bool:
+    """Whether the saved script has the trigger "called by scripts" (§5.8)."""
+    return script_name is not None and any(
+        trigger.kind == TriggerKind.CALLED for trigger in app_state.database.get_script_triggers(script_name)
+    )
+
+
+def save_called_trigger(app_state: AppState, script_name: str, called: Optional[bool]) -> None:
+    """After a new-language script was saved: its trigger "called by scripts" as the editor set it (`None`: as
+    saved)."""
+    if called is not None:
+        app_state.database.set_called_trigger(script_name, called=called)
 
 
 def permission_choices() -> list[tuple[str, str]]:
@@ -277,6 +303,140 @@ def compiled_v3_script(
     return compiled if isinstance(compiled, V3Script) else diagnostics_message(compiled)
 
 
+# --- Calls between scripts (§5.8) ---
+
+type Interfaces = dict[str, Optional[ScriptInterface]]
+
+
+def callable_v3_scripts(app_state: AppState) -> Interfaces:
+    """What callers see of the saved new-language scripts with the trigger "called by scripts" (§5.8), by name, for
+    checking `scripts.<name>(…)` calls when saving; `None` for one that doesn't compile (calls of it aren't checked
+    then: the run checks the arguments)."""
+    from chatbot2k.scripting.runtime.runs import V3Script  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+    from chatbot2k.scripting.runtime.scripts_calls import script_interface  # noqa: PLC0415
+
+    database: Final = app_state.database
+    triggers: Final[dict[str, list[ScriptTrigger]]] = {}
+    for trigger in database.get_script_triggers():
+        triggers.setdefault(trigger.script_name, []).append(trigger)
+    found: Final[Interfaces] = {}
+    for script in database.get_scripts():
+        kinds = v3_trigger_kinds(triggers.get(script.name, []))
+        if not is_new_language(script) or V3TriggerKind.CALLED not in kinds:
+            continue
+        compiled = compiled_v3_script(app_state, script, kinds)
+        found[script.name] = script_interface(compiled.signature) if isinstance(compiled, V3Script) else None
+    return found
+
+
+def _calls_of(name: str) -> re.Pattern[str]:
+    return re.compile(rf"\bscripts\s*\.\s*{re.escape(name)}\b")
+
+
+_SCRIPT_NAME: Final = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
+
+
+def script_name_problem(name: str) -> Optional[str]:
+    """Why `name` can't be a new new-language script's name (`scripts.<name>(…)`, §5.8); `None` if it can."""
+    if not _SCRIPT_NAME.fullmatch(name):
+        return (
+            "A script name is snake_case: lowercase letters, digits and single underscores, starting with a letter "
+            + "(e.g. give_points)."
+        )
+    if name == "call":
+        return "The name call is taken: scripts.call(name) runs a script by a computed name."
+    if name in RESERVED_KEYWORDS:
+        return f"The name {name} is a keyword of the scripting language."
+    return None
+
+
+def suggested_script_name(text: str) -> str:
+    """A snake_case script name for a command or reward name (the editor suggests it), e.g. `Give Points!` →
+    `give_points`."""
+    ascii_text: Final = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()  # `Ü` → `U`.
+    words: Final = re.findall(r"[a-z0-9]+", ascii_text.lower())
+    name = "_".join(words) or "script"
+    if name[0].isdigit():
+        name = f"script_{name}"
+    return name if script_name_problem(name) is None else f"{name}_script"
+
+
+def callers_of(app_state: AppState, name: str) -> list[str]:
+    """The saved new-language scripts whose code calls the script `name` (`scripts.<name>(…)`), by name."""
+    calls: Final = _calls_of(name)
+    return [
+        script.name
+        for script in app_state.database.get_scripts()
+        if script.name != name and is_new_language(script) and calls.search(script.source_code)
+    ]
+
+
+def _with_own(interfaces: Interfaces, name: str) -> Interfaces:
+    """The interfaces as `name`'s code sees them: a script calling itself isn't checked."""
+    return {**interfaces, name: None} if name in interfaces else interfaces
+
+
+def _broken_callers(app_state: AppState, name: str, before: Interfaces, after: Interfaces) -> list[BrokenImporter]:
+    """The scripts with triggers that call `name`, compile with the interfaces `before` and wouldn't anymore with
+    `after` (the script's new signature, or without it when it loses the trigger "called by scripts")."""
+    from chatbot2k.scripting.compiled_scripts import compile_entry  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+    from chatbot2k.scripting.runtime.runs import V3Script  # noqa: PLC0415
+
+    database: Final = app_state.database
+    broken: Final[list[BrokenImporter]] = []
+    for caller in callers_of(app_state, name):
+        script = database.get_script(caller)
+        kinds = v3_trigger_kinds(database.get_script_triggers(caller))
+        if script is None or not kinds:  # Libraries' calls are checked when they run.
+            continue
+        settings = _settings(kinds, permission=script.permission, may_control_obs=script.may_control_obs)
+        if isinstance(settings, str):
+            continue
+        session = app_state.v3_scripts.session(library_lookup(app_state))
+        now = compile_entry(caller, script.source_code, settings, session=session, scripts=_with_own(before, caller))
+        if not isinstance(now.compiled, V3Script):  # Already broken: not because of this script.
+            continue
+        then = compile_entry(caller, script.source_code, settings, session=session, scripts=_with_own(after, caller))
+        if not isinstance(then.compiled, V3Script):
+            broken.append(BrokenImporter(name=caller, diagnostics=then.compiled))
+    return broken
+
+
+def _refuse_broken_callers(broken: Sequence[BrokenImporter]) -> None:
+    if broken:
+        one: Final = len(broken) == 1
+        lines = [f"Saving would break {'this script, which calls' if one else 'these scripts, which call'} it:"]
+        lines += [f"{item.name}: {diagnostics_message(item.diagnostics)}" for item in broken]
+        raise V3SaveError("\n".join(lines), broken_callers=broken)
+
+
+def refuse_if_called(app_state: AppState, name: str) -> None:
+    """Before a script loses its trigger "called by scripts" with its last other trigger (it's deleted): refused if a
+    script calls it (§5.8). Raises `V3SaveError`."""
+    callers: Final = [caller for caller in callers_of(app_state, name) if app_state.database.get_script(caller)]
+    if callers:
+        raise V3SaveError(
+            f"The script '{name}' can't be deleted: {', '.join(callers)} "
+            + f"{'calls' if len(callers) == 1 else 'call'} it."
+        )
+
+
+def remove_v3_triggers(app_state: AppState, name: str, kind: TriggerKind) -> bool:
+    """Removes the script's triggers of `kind` (and the script, if it has no others). A new-language script that would
+    only keep the trigger "called by scripts" loses it too, so it's deleted (no editor shows such a script yet); that
+    is refused if a script calls it. Returns whether it had triggers of `kind`. Raises `V3SaveError`."""
+    database: Final = app_state.database
+    script: Final = database.get_script(name)
+    remaining: Final = {trigger.kind for trigger in database.get_script_triggers(name) if trigger.kind != kind}
+    orphaned: Final = script is not None and is_new_language(script) and remaining == {TriggerKind.CALLED}
+    if orphaned:
+        refuse_if_called(app_state, name)
+    removed: Final = database.remove_triggers(name, kind)
+    if removed and orphaned:
+        database.remove_triggers(name, TriggerKind.CALLED)
+    return removed
+
+
 async def recompile_v3_scripts(app_state: AppState) -> RecompileSummary:
     """At startup, with the developer flag: compiles every new-language script from its source (and caches it), the
     libraries first. One that doesn't compile anymore is disabled, one that was disabled and compiles again is
@@ -328,7 +488,7 @@ class BrokenImporter:
 @final
 class V3SaveError(Exception):
     """A new-language script can't be saved; the message says why (e.g. its diagnostics, one per line). For the editor:
-    the script's `diagnostics`, and the importers that saving it would break (§5.5)."""
+    the script's `diagnostics`, and the importers (§5.5) and callers (§5.8) that saving it would break."""
 
     def __init__(
         self,
@@ -336,10 +496,12 @@ class V3SaveError(Exception):
         *,
         diagnostics: Sequence[Diagnostic] = (),
         broken_importers: Sequence[BrokenImporter] = (),
+        broken_callers: Sequence[BrokenImporter] = (),
     ) -> None:
         super().__init__(message)
         self.diagnostics: Final = tuple(diagnostics)
         self.broken_importers: Final = tuple(broken_importers)
+        self.broken_callers: Final = tuple(broken_callers)  # Scripts that call it (`scripts.<name>`, §5.8).
 
 
 @final
@@ -379,6 +541,7 @@ def check_v3_script(
     from chatbot2k.scripting.libraries import ImportRefused  # noqa: PLC0415
     from chatbot2k.scripting.runtime.runs import Permission  # noqa: PLC0415
     from chatbot2k.scripting.runtime.runs import V3Script  # noqa: PLC0415
+    from chatbot2k.scripting.runtime.scripts_calls import script_interface  # noqa: PLC0415
 
     if not is_scripting_v3_enabled():
         raise V3SaveError(FLAG_NEEDED)
@@ -410,10 +573,23 @@ def check_v3_script(
     entry: Optional[CompiledEntry] = None
     compiled: V3Script | Library
     if settings.kinds:
-        entry = compile_entry(name, source_code, settings, managed_names=managed_names(app_state), session=session)
+        before = callable_v3_scripts(app_state)
+        callable_ = V3TriggerKind.CALLED in settings.kinds
+        others = {other: interface for other, interface in before.items() if other != name}
+        entry = compile_entry(
+            name,
+            source_code,
+            settings,
+            managed_names=managed_names(app_state),
+            session=session,
+            scripts={**others, name: None} if callable_ else others,
+        )
         if not isinstance(entry.compiled, V3Script):
             raise V3SaveError(diagnostics_message(entry.compiled), diagnostics=entry.compiled)
         compiled = entry.compiled
+        if name in before or callable_:  # §5.8: a changed signature or a removed trigger mustn't break callers.
+            after = {**others, name: script_interface(compiled.signature)} if callable_ else others
+            _refuse_broken_callers(_broken_callers(app_state, name, before, after))
     else:
         checked = session.check_library(name, source_code)
         if isinstance(checked, BrokenLibrary):

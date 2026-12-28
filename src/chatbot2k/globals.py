@@ -37,6 +37,7 @@ from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.quotes import QuoteDisplayState
 from chatbot2k.scripting.compiled_scripts import CompiledScripts
 from chatbot2k.scripting.runtime.chat_waits import ChatWaits
+from chatbot2k.scripting.runtime.signals import Signals
 from chatbot2k.scripting.stores import LiveStores
 from chatbot2k.stage.hub import StageHub
 from chatbot2k.translations_manager import TranslationsManager
@@ -93,6 +94,7 @@ class Globals(AppState):
             discord_members=LiveDiscordMembers(self),
         )
         self._chat_waits: Final = ChatWaits()
+        self._script_signals: Final = Signals()
         self._live_stores: Final = LiveStores(self._database)
         self._v3_scripts: Final = CompiledScripts()
         self._tts_audio_store: Final = TtsAudioStore()
@@ -181,6 +183,11 @@ class Globals(AppState):
     @override
     def chat_waits(self) -> ChatWaits:
         return self._chat_waits
+
+    @property
+    @override
+    def script_signals(self) -> Signals:
+        return self._script_signals
 
     @property
     @override

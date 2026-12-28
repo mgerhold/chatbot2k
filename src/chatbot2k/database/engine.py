@@ -665,11 +665,13 @@ class Database:
         script_json: str,
         stores: list[ScriptStoreData],
         is_code_public: bool = True,
+        name: Optional[str] = None,
     ) -> Script:
-        """Add a script with a chat command trigger, and its stores. The script is named after the command.
+        """Add a script with a chat command trigger, and its stores. The script is named after the command, unless
+        `name` is given (new-language scripts have a snake_case name of their own, #491).
 
         Args:
-            command: Command name (e.g., "hello-world"), also the script's name
+            command: Command name (e.g., "hello-world"), also the script's name by default
             source_code: Original source code
             script_json: JSON representation of the `Script` Pydantic model
             stores: List of `ScriptStoreData` containing store information
@@ -678,20 +680,21 @@ class Database:
         Returns:
             The created `Script` object
         """
+        script_name: Final = command if name is None else name
         with self._session() as s:
-            existing: Final = s.get(Script, command)
+            existing: Final = s.get(Script, script_name)
             if existing is not None:
-                raise ValueError(f"Script '{command}' already exists")
+                raise ValueError(f"Script '{script_name}' already exists")
 
             script_object: Final = Script(
-                name=command,
+                name=script_name,
                 source_code=source_code,
                 script_json=script_json,
                 is_code_public=is_code_public,
             )
             s.add(script_object)
-            s.add(ScriptTrigger(id=uuid4().hex, script_name=command, kind=TriggerKind.COMMAND, argument=command))
-            s.add_all(_store_rows(command, stores))
+            s.add(ScriptTrigger(id=uuid4().hex, script_name=script_name, kind=TriggerKind.COMMAND, argument=command))
+            s.add_all(_store_rows(script_name, stores))
             s.commit()
             s.refresh(script_object)
             return script_object
@@ -899,6 +902,24 @@ class Database:
                 ScriptTrigger(id=uuid4().hex, script_name=script_name, kind=TriggerKind.EVENT, argument=kind)
                 for kind in sorted(wanted - kept)
             )
+            s.commit()
+
+    def set_called_trigger(self, script_name: str, *, called: bool) -> None:
+        """Adds or removes the script's trigger "called by scripts" (new-language scripts, `scripts.<name>(…)`); its
+        other triggers stay, and so does the script. Raises `KeyError`."""
+        with self._session() as s:
+            if s.get(Script, script_name) is None:
+                raise KeyError(f"Script '{script_name}' not found")
+            existing: Final = s.exec(
+                select(ScriptTrigger).where(
+                    ScriptTrigger.script_name == script_name, ScriptTrigger.kind == TriggerKind.CALLED
+                )
+            ).all()
+            if called and not existing:
+                s.add(ScriptTrigger(id=uuid4().hex, script_name=script_name, kind=TriggerKind.CALLED))
+            elif not called:
+                for trigger in existing:
+                    s.delete(trigger)
             s.commit()
 
     def get_event_scripts(self, event_kind: Optional[str] = None) -> list[EventScript]:

@@ -53,7 +53,7 @@
             </fieldset>
 
             {%- if v3 %}
-            {{ v3_settings("command-script", form, v3) }}
+            {{ v3_settings("command-script", form, v3, errors, name_field=True) }}
             {%- endif %}
 
             {{ run_settings("command-script", form, errors, run_mode_choices, known_lanes) }}

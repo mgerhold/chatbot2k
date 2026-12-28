@@ -138,15 +138,23 @@ class RangeValue:
 
 @final
 class SignalValue:
-    """A declared signal; compares by declaration (identity)."""
+    """A declared signal; compares by declaration (spec §5.7): the script or library that declares it (`owner`) and its
+    name, so it stays the same signal when its script is compiled again."""
 
-    __slots__ = ("name",)
+    __slots__ = ("name", "owner")
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, owner: str = "") -> None:
         self.name: Final = name
+        self.owner: Final = owner
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, SignalValue) and (other.owner, other.name) == (self.owner, self.name)
+
+    def __hash__(self) -> int:
+        return hash((self.owner, self.name))
 
     def __repr__(self) -> str:
-        return f"SignalValue({self.name})"
+        return f"SignalValue({self.owner}.{self.name})" if self.owner else f"SignalValue({self.name})"
 
 
 class RecordValue(tuple[object, ...]):

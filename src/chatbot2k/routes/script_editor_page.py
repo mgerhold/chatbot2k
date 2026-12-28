@@ -17,6 +17,7 @@ from chatbot2k.fake_events import FakeEventMode
 from chatbot2k.lanes import RUN_MODE_CHOICES
 from chatbot2k.lanes import known_lanes
 from chatbot2k.routes.admin_visual_scripts import script_editor_view
+from chatbot2k.script_versions import is_called_by_scripts
 from chatbot2k.script_versions import other_v3_trigger_kinds
 from chatbot2k.script_versions import permission_choices
 from chatbot2k.scripting import LANGUAGE_VERSION
@@ -65,12 +66,15 @@ def v3_editor_context(  # noqa: PLR0913
     `diagnostics`: the errors of the last save, with their positions."""
     if not new_language or not is_scripting_v3_enabled():
         return {"v3": None}
-    kinds: Final = [*own_kinds, *other_v3_trigger_kinds(app_state, script_name, edited)]
+    # "Called by scripts" comes from its checkbox.
+    kinds: Final = [*own_kinds, *other_v3_trigger_kinds(app_state, script_name, edited, called=False)]
     return {
         "v3": {
             "triggers": ",".join(dict.fromkeys(kind.value for kind in kinds)),
-            "trigger_inputs": trigger_inputs,
+            "trigger_inputs": ", ".join(selector for selector in (trigger_inputs, CALLED_TRIGGER_INPUT) if selector),
             "script_name": script_name or "",
+            "called": is_called_by_scripts(app_state, script_name),
+            "adding": script_name is None,
             "permission_choices": permission_choices(),
             "diagnostics": list(diagnostics),
         }
@@ -100,13 +104,19 @@ def language_switch(request: Request, route_name: str, *, new_language: bool) ->
 
 
 def v3_form_settings(
-    v3_settings: str, permission: str, may_control_obs: Optional[str]
-) -> tuple[Optional[str], Optional[bool]]:
-    """The new-language settings an editor's form sent (`v3_settings` marks that it has them): the permission and "may
-    control OBS"; both `None` without them (they stay as saved). An empty permission stays as saved too."""
+    v3_settings: str, permission: str, may_control_obs: Optional[str], called_by_scripts: Optional[str] = None
+) -> tuple[Optional[str], Optional[bool], Optional[bool]]:
+    """The new-language settings an editor's form sent (`v3_settings` marks that it has them): the permission, "may
+    control OBS" and "called by scripts"; all `None` without them (they stay as saved). An empty permission stays as
+    saved too."""
     if not v3_settings:
-        return None, None
-    return permission or None, may_control_obs is not None
+        return None, None, None
+    return permission or None, may_control_obs is not None, called_by_scripts is not None
+
+
+# The editors' "Called by scripts" checkbox (`v3_settings` in components/script_editor.html): a trigger input whose
+# value is the trigger kind, so the live check and the block editor follow it.
+CALLED_TRIGGER_INPUT: Final = "input[data-called-trigger]"
 
 
 def script_editor_page(
