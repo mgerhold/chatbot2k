@@ -3,7 +3,9 @@ admin page "Event Log" and later the event history widget (#354), the stream sum
 
 Channel point redemptions of every reward (also those the bot doesn't manage) are recorded too, with the kind
 `REDEMPTION_KIND` (`EventLog.record_redemption`, for the stream summary). They aren't a `TwitchEventKind`: event scripts
-don't react to them (reward triggers do, see `chatbot2k.redemptions`), and they can't be replayed.
+don't react to them (reward triggers do, see `chatbot2k.redemptions`), and they can't be replayed. Neither can the runs
+of the script editors' Run button (#491, `RUN_BUTTON_KIND`, `chatbot2k.script_test_runs.start_run_button`), which
+are recorded with the script's run, but not counted in the daily statistics.
 
 Every event of the dispatcher (`AppState.twitch_events`) is recorded with `EventLog.record`: by the event scripts'
 handler (`chatbot2k.event_scripts`), which records an event before it runs the event's scripts, so that the scripts'
@@ -71,8 +73,16 @@ KIND_LABELS: Final = {
 # The kind of the recorded channel point redemptions (not a `TwitchEventKind`, see above).
 REDEMPTION_KIND: Final = "redemption"
 
-# The kinds of the Event Log page's filter: the Twitch events and the redemptions.
-LOG_KIND_LABELS: Final[Mapping[str, str]] = {**KIND_LABELS, REDEMPTION_KIND: "Redemptions"}
+# The kind of the runs of the Run button (new-language scripts, `run.origin()` `RunButton`); the payload names the
+# script and the trigger (`run_button_payload`).
+RUN_BUTTON_KIND: Final = "run_button"
+
+# The kinds of the Event Log page's filter: the Twitch events, the redemptions and the Run button's runs.
+LOG_KIND_LABELS: Final[Mapping[str, str]] = {
+    **KIND_LABELS,
+    REDEMPTION_KIND: "Redemptions",
+    RUN_BUTTON_KIND: "Run button",
+}
 
 # The fields of a redemption's payload that are stored: who redeemed which reward, when. The viewer's text isn't.
 _REDEMPTION_KEYS: Final = (
@@ -182,6 +192,24 @@ def redemption_reward(record: TwitchEventRecord) -> Optional[tuple[str, str]]:
     return reward_id, title
 
 
+def run_button_payload(*, script: str, trigger: str) -> str:
+    """The stored payload of a run of the Run button: the script and the trigger's label."""
+    return json.dumps({"script": script, "trigger": trigger})
+
+
+def _run_button_text(record: TwitchEventRecord) -> str:
+    try:
+        payload: object = json.loads(record.raw_payload)
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        return "ran a script with the Run button"
+    script: Final[object] = payload.get("script")  # type: ignore[reportUnknownMemberType]
+    trigger: Final[object] = payload.get("trigger")  # type: ignore[reportUnknownMemberType]
+    as_trigger: Final = f" as “{trigger}”" if isinstance(trigger, str) else ""
+    return f"ran “{script}”{as_trigger} with the Run button"
+
+
 def describe(record: TwitchEventRecord) -> str:
     """What happened, as a sentence without the full stop, e.g. "alice cheered 100 bits"."""
     who: Final = record.user_display_name or "Anonymous"
@@ -217,6 +245,8 @@ def describe(record: TwitchEventRecord) -> str:
         case kind if kind == REDEMPTION_KIND:
             reward = redemption_reward(record)
             return f"{who} redeemed “{reward[1]}”" if reward is not None else f"{who} redeemed a reward"
+        case kind if kind == RUN_BUTTON_KIND:
+            return f"{who} {_run_button_text(record)}"
         case _:
             return f"{record.kind} by {who}"
 

@@ -7,6 +7,9 @@ The live check runs what saving runs (`chatbot2k.script_versions.check_v3_script
 exist, compute the constants and store initial values), with the editor's unsaved settings, and answers with the
 problems as the editor shows them after saving (admin/partials/script_diagnostics.html).
 
+The Run button (spec §5.3, `chatbot2k.script_run_button`) runs the saved script for real, after a dialog that picks
+the trigger and fills its fields like the Test section.
+
 The Test section (spec §7.7, `chatbot2k.script_test_runs`) runs the editor's code with its unsaved settings for a fake
 trigger of one of its trigger kinds, as a preview or on stream, and answers with the timeline
 (admin/partials/fake_redeem_result.html).
@@ -28,7 +31,9 @@ from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
+from chatbot2k.database.tables import Script
 from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_templates
 from chatbot2k.event_scripts import EventScriptHandler
 from chatbot2k.fake_redeems import FakeRedeem
@@ -42,6 +47,8 @@ from chatbot2k.routes.admin_event_log import get_event_script_handler
 from chatbot2k.routes.script_editor_page import DEFAULT_FAKE_USER
 from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
 from chatbot2k.routes.script_editor_page import v3_test_fields_context
+from chatbot2k.script_run_button import broadcaster_value
+from chatbot2k.script_run_button import start_run_button
 from chatbot2k.script_test_runs import MAX_SENDER_LENGTH
 from chatbot2k.script_test_runs import FakeReward
 from chatbot2k.script_test_runs import FakeSender
@@ -52,12 +59,23 @@ from chatbot2k.script_test_runs import kind_label
 from chatbot2k.script_test_runs import run_v3_test
 from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import check_v3_script
+from chatbot2k.script_versions import compiled_v3_script
+from chatbot2k.script_versions import is_new_language
 from chatbot2k.script_versions import suggested_script_name
+from chatbot2k.script_versions import v3_trigger_kinds
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.parser import parse
 from chatbot2k.scripting.printer import print_script
+from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.htmx import HX_RESWAP_HEADER
+from chatbot2k.utils.htmx import Toast
+from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import close_dialogs
+from chatbot2k.utils.htmx import htmx_error_response
+from chatbot2k.utils.htmx import trigger_toast
 
 v3_editor_router: Final = APIRouter()
 
@@ -162,12 +180,14 @@ async def v3_script_test_fields(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     test_trigger: str = "",
+    run_button: str = "",
 ) -> Response:
-    """The fields of a test of the trigger kind (when another one is chosen in the Test section)."""
+    """The fields of a test of the trigger kind (when another one is chosen in the Test section, or in the Run
+    button's dialog: `run_button`)."""
     return templates.TemplateResponse(
         request=request,
         name="admin/partials/v3_test_fields.html",
-        context={"v3_test": v3_test_fields_context(app_state, _test_kind(test_trigger))},
+        context={"v3_test": v3_test_fields_context(app_state, _test_kind(test_trigger), run_button=bool(run_button))},
     )
 
 
@@ -254,11 +274,7 @@ async def v3_script_test(  # noqa: PLR0914
         arguments=text("command_arguments"),
         message=text("chat_message").replace("\r\n", "\n"),
         caller_script=text("caller_script"),
-        event_values={
-            key.removeprefix(_EVENT_FIELD_PREFIX): value
-            for key, value in form.multi_items()
-            if key.startswith(_EVENT_FIELD_PREFIX) and key not in _NOT_EVENT_FIELDS and isinstance(value, str)
-        },
+        event_values=_event_values(form),
         redeem=redeem,
         reward=reward,
     )
@@ -274,6 +290,14 @@ async def v3_script_test(  # noqa: PLR0914
     if outcome and isinstance(outcome[0], str):
         return result(errors=[str(message) for message in outcome])
     return result(timeline=[entry for entry in outcome if isinstance(entry, TimelineEntry)])
+
+
+def _event_values(form: FormData) -> dict[str, str]:
+    return {
+        key.removeprefix(_EVENT_FIELD_PREFIX): value
+        for key, value in form.multi_items()
+        if key.startswith(_EVENT_FIELD_PREFIX) and key not in _NOT_EVENT_FIELDS and isinstance(value, str)
+    }
 
 
 def _fake_redemption(
@@ -317,3 +341,153 @@ def _fake_redemption(
             twitch_reward_id=None if saved is None else saved.twitch_reward_id,
         ),
     )
+
+
+# --- The Run button (spec §5.3, `chatbot2k.script_run_button`) ---
+
+
+def _saved_v3_script(app_state: AppState, name: str) -> Script:
+    script: Final = app_state.database.get_script(name)
+    if script is None:
+        raise HTTPException(status_code=404, detail="The script doesn't exist anymore.")
+    if not is_new_language(script):
+        raise HTTPException(status_code=409, detail="Only scripts in the new language have the Run button.")
+    return script
+
+
+def _run_kinds(app_state: AppState, name: str) -> list[V3TriggerKind]:
+    """The trigger kinds the Run button offers: the saved script's (daemons can't be run from here yet)."""
+    return [
+        kind
+        for kind in v3_trigger_kinds(app_state.database.get_script_triggers(name))
+        if kind is not V3TriggerKind.DAEMON
+    ]
+
+
+def _run_problem(app_state: AppState, script: Script, kinds: list[V3TriggerKind]) -> Optional[str]:
+    """Why the saved script can't run with the Run button now."""
+    if script.is_switched_off:
+        return "The script is switched off. Switch it on to run it."
+    if script.compile_error is not None:
+        return f"The script is disabled: {script.compile_error}"
+    if not kinds:
+        return "The script has no trigger to run it with."
+    return None
+
+
+@v3_editor_router.get("/scripts/v3/run", name="v3_script_run_dialog")
+async def v3_script_run_dialog(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: str = "",
+) -> Response:
+    """The content of the Run button's dialog: one of the saved script's triggers with its fields (prefilled), and
+    the confirmation that it acts on stream."""
+    script: Final = _saved_v3_script(app_state, name)
+    kinds: Final = _run_kinds(app_state, name)
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/v3_run_dialog.html",
+        context={
+            "script_name": script.name,
+            "problem": _run_problem(app_state, script, kinds),
+            "choices": [(kind.value, kind_label(kind)) for kind in kinds],
+            "fields": v3_test_fields_context(app_state, kinds[0], run_button=True) if kinds else None,
+        },
+    )
+
+
+@v3_editor_router.post("/scripts/v3/run", name="v3_script_run")
+async def v3_script_run(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    handler: Annotated[Optional[EventScriptHandler], Depends(get_event_script_handler)],
+    broadcaster: Annotated[UserInfo, Depends(get_broadcaster_user)],
+) -> Response:
+    """Runs the saved script for real with the dialog's trigger and fields (`chatbot2k.script_run_button`): through
+    its lane, with the real stored values and effects, recorded in the Event Log."""
+    form: Final = await request.form()
+
+    def text(key: str) -> str:
+        return _form_text(form, key)
+
+    script: Final = _saved_v3_script(app_state, text("script_name"))
+    kinds: Final = _run_kinds(app_state, script.name)
+    kind: Final = _test_kind(text("test_trigger"))
+    problem: Final = _run_problem(app_state, script, kinds) or (
+        None if kind in kinds else f"The script has no trigger “{kind_label(kind)}”."
+    )
+    if problem is not None:
+        return htmx_error_response(problem, status_code=409)
+    if handler is None:
+        return htmx_error_response(ON_STREAM_NEEDS_THE_BOT, status_code=503)
+    compiled: Final = compiled_v3_script(app_state, script)
+    if isinstance(compiled, str):
+        return htmx_error_response(f"The script doesn't compile: {compiled}", status_code=409)
+    errors: Final[list[str]] = []
+    redeem: Optional[FakeRedeem] = None
+    reward: Optional[FakeReward] = None
+    if kind is V3TriggerKind.REWARD:
+        redeem, reward = _saved_reward_redemption(app_state, script.name, text, errors)
+    command_trigger: Final = next(
+        (
+            trigger.argument
+            for trigger in app_state.database.get_script_triggers(script.name)
+            if trigger.kind == TriggerKind.COMMAND and trigger.argument
+        ),
+        script.name,
+    )
+    if errors:
+        return htmx_error_response(" ".join(errors), status_code=422)
+    started: Final = start_run_button(
+        app_state,
+        compiled,
+        V3Test(
+            kind=kind,
+            on_stream=True,
+            sender=FakeSender(name=broadcaster.display_name),
+            command=command_trigger,
+            arguments=text("command_arguments"),
+            message=text("chat_message").replace("\r\n", "\n"),
+            caller_script=text("caller_script"),
+            event_values=_event_values(form),
+            redeem=redeem,
+            reward=reward,
+            user=broadcaster_value(broadcaster.id, broadcaster.login, broadcaster.display_name),
+        ),
+        broadcaster=broadcaster_value(broadcaster.id, broadcaster.login, broadcaster.display_name),
+        handler=handler,
+    )
+    if isinstance(started, list):
+        return htmx_error_response(" ".join(started), status_code=422)
+    response: Final = Response(status_code=200, headers={HX_RESWAP_HEADER: "none"})
+    close_dialogs(response)
+    return trigger_toast(
+        response, Toast(kind=ToastKind.SUCCESS, message=f"“{script.name}” is running. Its run shows in the Event Log.")
+    )
+
+
+def _saved_reward_redemption(
+    app_state: AppState, script_name: str, text: Callable[[str], str], errors: list[str]
+) -> tuple[Optional[FakeRedeem], Optional[FakeReward]]:
+    """The redemption of a Run button's run of a reward script: the saved reward's settings and text checks, with the
+    dialog's viewer and text. Real moderators are asked about texts (no fake decision)."""
+    saved: Final = next(
+        (reward for reward in app_state.database.get_reward_scripts() if reward.script_name == script_name), None
+    )
+    if saved is None:
+        errors.append("The script's reward doesn't exist anymore.")
+        return None, None
+    fields: Final = {
+        "title": saved.title,
+        "cost": str(saved.cost),
+        "is_user_input_required": "on" if saved.is_user_input_required else "",
+        "max_input_length": "" if saved.max_input_length is None else str(saved.max_input_length),
+        "check_terms": "on" if saved.check_terms else "",
+        "remove_links": "on" if saved.remove_links else "",
+        "remove_noise": "on" if saved.remove_noise else "",
+        "reward_script_id": saved.id,
+        "fake_review": "",
+    }
+    return _fake_redemption(app_state, lambda key: fields[key] if key in fields else text(key), errors)

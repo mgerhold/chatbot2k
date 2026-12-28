@@ -13,6 +13,7 @@ from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
+from e2e.helpers import dismiss_toasts
 from e2e.helpers import expect_htmx_settled
 from e2e.server import E2EAppState
 
@@ -115,3 +116,51 @@ def test_an_event_script_is_tested_with_a_fake_event(page: Page, data: E2EData, 
     assert e2e_state.sent_chat_messages == []
     assert data.database.get_recent_twitch_events(limit=10) == []
     assert_accessible(page)
+
+
+def test_the_run_button_runs_the_saved_script_for_real_after_asking(
+    page: Page, data: E2EData, e2e_state: E2EAppState
+) -> None:
+    data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
+    page.goto("/admin/scripts/command/new?language=3")
+    editor = page.get_by_test_id("command-script-editor")
+    expect(editor.get_by_test_id("script-run-button")).to_have_count(0)  # Not saved yet.
+    editor.get_by_label("Chat command").fill("!greet")
+    editor.get_by_label("Script", exact=True).fill(_GREET)
+    editor.get_by_role("button", name="Add command").click()
+    expect(page).to_have_url("/admin/scripts/command/edit?name=greet")
+    e2e_state.use_event_script_handler()
+
+    # The dialog asks first; Cancel runs nothing.
+    editor = page.get_by_test_id("command-script-editor")
+    with page.expect_response(lambda response: "/admin/scripts/v3/run" in response.url):
+        editor.get_by_test_id("script-run-button").click()
+    expect_htmx_settled(page)
+    dialog: Final = page.get_by_test_id("script-run-dialog")
+    expect(dialog).to_contain_text("This acts on stream")
+    expect(page.get_by_role("heading", name="Run “greet” now?")).to_be_visible()
+    expect(dialog.get_by_label("Trigger")).to_have_value("command")
+    expect(dialog.get_by_label("Sender")).to_have_count(0)  # The broadcaster runs it.
+    assert_accessible(page)
+    dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog).to_be_hidden()
+    assert e2e_state.sent_chat_messages == []
+
+    with page.expect_response(lambda response: "/admin/scripts/v3/run" in response.url):
+        editor.get_by_test_id("script-run-button").click()
+    expect_htmx_settled(page)  # The dialog's content is loaded again.
+    dismiss_toasts(page)
+    dialog.get_by_label("Arguments").fill("Bob")
+    dialog.get_by_test_id("confirm-script-run").click()
+    expect(page.get_by_text("“greet” is running.")).to_be_visible()
+    expect(dialog).to_be_hidden()
+
+    # The run is in the Event Log, as the broadcaster's, with the origin RunButton; the stored value changed.
+    page.goto("/admin/event-log")
+    expect(page.get_by_text("ran “greet” as “Chat command” with the Run button")).to_be_visible()
+    expect(page.get_by_text("origin: RunOrigin::RunButton")).to_be_visible()
+    assert e2e_state.sent_chat_messages == ["Hello, Bob!"]
+
+    # The Scripts page's card has the Run button too.
+    page.goto("/admin/scripts?trigger=command")
+    expect(page.get_by_test_id("command-script").get_by_test_id("script-run-button")).to_be_visible()

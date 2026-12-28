@@ -110,13 +110,14 @@ def v3_test_context(
 ) -> dict[str, object]:
     """What the Test section of a new-language script needs (`v3_test_section` in components/script_editor.html): the
     trigger kinds it offers (`own_kinds` and `test_kinds`, which the editor sets, the saved ones and "called by
-    scripts"; a test needs the kind to be on), the one chosen first (a saved one, else the editor's own), and its
-    fields."""
+    scripts" but not for a reward script; a test needs the kind to be on), the one chosen first (a saved one, else
+    the editor's own), and its fields."""
     saved: Final = () if script_name is None else v3_trigger_kinds(app_state.database.get_script_triggers(script_name))
     order: Final = list(V3TriggerKind)
-    kinds: Final = sorted(
-        {*own_kinds, *test_kinds, *saved, V3TriggerKind.CALLED} - {V3TriggerKind.DAEMON}, key=order.index
-    )
+    offered: Final = {*own_kinds, *test_kinds, *saved, V3TriggerKind.CALLED}
+    # A reward script can't be called by scripts (spec §5.3/§6.5), a daemon isn't tested from the editor.
+    left_out: Final = {V3TriggerKind.DAEMON, *((V3TriggerKind.CALLED,) if V3TriggerKind.REWARD in offered else ())}
+    kinds: Final = sorted(offered - left_out, key=order.index)
     chosen: Final = next(
         (kind for kind in (*saved, *own_kinds, *kinds) if kind in kinds and kind is not V3TriggerKind.CALLED), kinds[0]
     )
@@ -129,10 +130,10 @@ def v3_test_context(
     }
 
 
-def v3_test_fields_context(app_state: AppState, kind: V3TriggerKind) -> dict[str, object]:
+def v3_test_fields_context(app_state: AppState, kind: V3TriggerKind, *, run_button: bool = False) -> dict[str, object]:
     """The fields of a test of the trigger kind (admin/partials/v3_test_fields.html): the sender (command, chat
     pattern, call), the arguments (command, call), the message (chat pattern), the redemption (reward), the event's
-    fields (Twitch events)."""
+    fields (Twitch events). `run_button`: those of the Run button's dialog (`chatbot2k.script_run_button`)."""
     from chatbot2k.script_test_runs import DEFAULT_CALLER_SCRIPT  # noqa: PLC0415 (see `v3_test_context`)
     from chatbot2k.script_test_runs import DEFAULT_SENDER_LEVEL  # noqa: PLC0415
     from chatbot2k.script_test_runs import MAX_SENDER_LENGTH  # noqa: PLC0415
@@ -142,6 +143,8 @@ def v3_test_fields_context(app_state: AppState, kind: V3TriggerKind) -> dict[str
 
     context: dict[str, object] = {
         "test_kind": kind.value,
+        "run_button": run_button,
+        "id_prefix": "v3-run" if run_button else "v3-test",
         "sender_choices": sender_choices(),
         "default_sender_level": DEFAULT_SENDER_LEVEL,
         "platform_choices": platform_choices(),

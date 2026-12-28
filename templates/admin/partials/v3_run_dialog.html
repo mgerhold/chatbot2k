@@ -1,0 +1,38 @@
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import alert %}
+{% from "components/forms.html" import select_field %}
+{#- Content of the Run button's dialog (#script-run-dialog-panel; #491, spec §5.3, `chatbot2k.script_run_button`):
+    asks before the saved script runs for real, for one of its triggers (`choices`) with that trigger's fields
+    (admin/partials/v3_test_fields.html with `fields`, replaced when another one is chosen). Expects `script_name`,
+    `problem` (why it can't run, or none), `choices` and `fields`. -#}
+{%- set action = request.app.url_path_for("v3_script_run") -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title break-words" id="script-run-dialog-title">Run “{{ script_name }}” now?</h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body" data-testid="script-run-dialog">
+    {%- if problem %}
+    {{ alert("The script can't run", problem, tone="warning") }}
+    <div class="dialog-actions">{{ button("Close", attrs={"data-dialog-close": ""}) }}</div>
+    {%- else %}
+    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-swap="none"
+          hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4">
+        <input type="hidden" name="script_name" value="{{ script_name }}">
+        {{ alert("This acts on stream", "The saved script runs for real, as if the trigger had happened: chat messages are sent, texts are read out, the overlay plays and stored values change. Unsaved changes in the editor don't count. You are run.caller().", tone="warning") }}
+        {{ select_field("test_trigger", "Trigger", choices, selected=fields.test_kind, id="v3-run-trigger",
+                        attrs={"hx-get": request.app.url_path_for("v3_script_test_fields") ~ "?run_button=1",
+                               "hx-trigger": "change", "hx-target": "#v3-run-fields", "hx-swap": "outerHTML",
+                               "hx-disabled-elt": "this"}) }}
+        {%- with v3_test = fields %}
+        {% include "admin/partials/v3_test_fields.html" %}
+        {%- endwith %}
+        <p class="text-small text-fg-secondary">The run shows in the Event Log, with its log lines and errors.</p>
+        <div class="dialog-actions">
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {{ button("Run now", variant="primary", type="submit", icon="play",
+                      attrs={"data-testid": "confirm-script-run"}) }}
+        </div>
+    </form>
+    {%- endif %}
+</div>

@@ -70,6 +70,7 @@ from chatbot2k.routes.script_editor_page import saved_and_redirected
 from chatbot2k.routes.script_editor_page import script_editor_page
 from chatbot2k.routes.script_editor_page import v3_editor_context
 from chatbot2k.routes.script_editor_page import v3_form_settings
+from chatbot2k.script_versions import can_run
 from chatbot2k.script_versions import is_new_language
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
@@ -155,6 +156,7 @@ def _card(reward_script: RewardScript, sync: str, differences: list[str], *, is_
         is_switched_off=reward_script.is_switched_off,
         is_paused_while_off=reward_script.is_paused_while_off,
         script_name=reward_script.script_name,
+        can_run=can_run(reward_script),
     )
 
 

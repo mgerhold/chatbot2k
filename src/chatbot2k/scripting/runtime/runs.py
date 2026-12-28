@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Final
@@ -553,6 +554,7 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     depth: int = 0,
     generation: int = 0,
     count_effects: Optional[Callable[[], int]] = None,
+    caller: Optional[UserValue] = None,
 ) -> V3RunResult:
     """Runs the script for `start` (see the module's description). `effects`: the run's effects (`None`: the live
     ones, with `targets`); `lane`: the script's lane (`None`: it starts at once, e.g. test runs); `stores`: the run's
@@ -560,14 +562,15 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     `approved_texts`: texts a moderator already allowed, which text moderation lets through. A called run (PR 18,
     `chatbot2k.scripting.runtime.scripts_calls`) belongs to the run tree of its caller (`tree`, `parent`: the
     caller's host), at the call depth `depth` and spawn generation `generation`. `count_effects`: how many effects the
-    test run's recording effects hold (for the run tree's journal, `RunTree.count_effects`). Errors are returned, not
-    raised."""
+    test run's recording effects hold (for the run tree's journal, `RunTree.count_effects`). `caller`: `run.caller()`
+    in place of the trigger's user (the Run button's runs: the broadcaster, §5.3). Errors are returned, not raised."""
     trigger_enum: Final = script.trigger
     if trigger_enum is None:
         raise ValueError("a library can't run")
-    prepared: Final = _prepare(app_state, start)
-    if isinstance(prepared, str):
-        return V3RunResult(ran=False, refused=prepared)
+    prepared_or_refused: Final = _prepare(app_state, start)
+    if isinstance(prepared_or_refused, str):
+        return V3RunResult(ran=False, refused=prepared_or_refused)
+    prepared: Final = prepared_or_refused if caller is None else replace(prepared_or_refused, caller=caller)
     live: Final = origin is Origin.LIVE
     command: Final = prepared.command
     from_chat: Final = prepared.kind in (TriggerKind.COMMAND, TriggerKind.CHAT_PATTERN)
@@ -684,6 +687,10 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     if root and origin is Origin.TEST_PREVIEW:
         await tree_.spawned.finish()
 
+    store_changes: Final = () if preview_stores is None else tuple(preview_stores.changes())
+    if store_changes and not root:  # The test run's timeline shows them too (§7.7).
+        tree_.called_store_changes.append((script.name, store_changes))
+
     # 5. Reward decisions (§7.6).
     decision: Final = (
         decision_of(returned[0]) if prepared.kind is TriggerKind.REWARD and error is None and returned else None
@@ -696,7 +703,7 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
         decision=decision,
         log=tuple(host.logged),
         warnings=tuple(host.notes),
-        store_changes=() if preview_stores is None else tuple(preview_stores.changes()),
+        store_changes=store_changes,
         tree=tree_,
     )
 

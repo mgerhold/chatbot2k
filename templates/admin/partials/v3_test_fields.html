@@ -5,47 +5,58 @@
     A chat command, a chat message (chat pattern) and a call by another script have a sender: name, platform (Twitch
     first) and level (`sender_choices`, so #505's roles can take the levels' place). A redemption has the viewer, their
     text and the moderator's decision; a Twitch event its fields (admin/partials/event_script_test_fields.html).
-    Expects `v3_test` (`chatbot2k.routes.script_editor_page.v3_test_fields_context`). -#}
+    Expects `v3_test` (`chatbot2k.routes.script_editor_page.v3_test_fields_context`). With `v3_test.run_button` (the
+    Run button's dialog, `chatbot2k.script_run_button`), the sender and the moderator's decision are left out: the
+    broadcaster runs it, and real moderators are asked. -#}
 {%- set t = v3_test -%}
 {%- set kind = t.test_kind -%}
-<div id="v3-test-fields" class="flex flex-col gap-4" data-testid="v3-test-fields" data-kind="{{ kind }}">
+{%- set p = t.id_prefix -%}
+<div id="{{ p }}-fields" class="flex flex-col gap-4" data-testid="{{ p }}-fields" data-kind="{{ kind }}">
     {%- if kind in ("command", "called", "chat_pattern") %}
     {%- if kind == "called" %}
-    {{ text_field("caller_script", "Calling script", value=t.default_caller_script, id="v3-test-caller", mono=True,
+    {{ text_field("caller_script", "Calling script", value=t.default_caller_script, id=p ~ "-caller", mono=True,
                   help="The script that calls it (call.script).",
                   attrs={"maxlength": t.max_sender_length * 2, "autocomplete": "off", "autocapitalize": "off",
                          "spellcheck": "false"}) }}
     {%- endif %}
+    {%- if not t.run_button %}
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
         {{ text_field("sender_name", "Who started the run" if kind == "called" else "Sender", value=t.default_sender,
-                      id="v3-test-sender",
+                      id=p ~ "-sender",
                       help="run.caller(): the permission setting is checked against this user." if kind == "called" else None,
                       attrs={"maxlength": t.max_sender_length, "autocomplete": "off"}) }}
         {{ select_field("sender_platform", "Platform", t.platform_choices, selected=t.platform_choices[0][0],
-                        id="v3-test-platform", help="User arguments are looked up on this platform.") }}
-        {{ select_field("sender_level", "Level", t.sender_choices, selected=t.default_sender_level, id="v3-test-level",
+                        id=p ~ "-platform", help="User arguments are looked up on this platform.") }}
+        {{ select_field("sender_level", "Level", t.sender_choices, selected=t.default_sender_level, id=p ~ "-level",
                         help="Who may run it (the permission setting) is checked against it.") }}
     </div>
+    {%- endif %}
     {%- if kind == "chat_pattern" %}
-    {{ textarea_field("chat_message", "Message", id="v3-test-message", rows=2,
+    {{ textarea_field("chat_message", "Message", id=p ~ "-message", rows=2,
                       attrs={"maxlength": t.max_message_length, "autocomplete": "off"}) }}
     {%- else %}
-    {{ text_field("command_arguments", "Arguments", id="v3-test-arguments", optional=True, mono=True,
+    {{ text_field("command_arguments", "Arguments", id=p ~ "-arguments", optional=True, mono=True,
                   help="Separated by spaces, like in chat. Use quotes for an argument with spaces.",
                   attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
     {%- endif %}
     {%- elif kind == "reward" %}
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
-        {{ text_field("fake_user", "Viewer", value=t.default_fake_user, id="v3-test-viewer",
+        {{ text_field("fake_user", "Viewer", value=t.default_fake_user, id=p ~ "-viewer",
                       attrs={"maxlength": t.max_sender_length, "autocomplete": "off"}) }}
-        {{ select_field("fake_review", "If a moderator is asked", t.review_decisions, id="v3-test-review",
+        {%- if not t.run_button %}
+        {{ select_field("fake_review", "If a moderator is asked", t.review_decisions, id=p ~ "-review",
                         help="Texts that may contain a blocked term, and text.review.") }}
+        {%- endif %}
     </div>
-    {{ textarea_field("fake_text", "Viewer's text", id="v3-test-text", rows=2,
+    {{ textarea_field("fake_text", "Viewer's text", id=p ~ "-text", rows=2,
                       help="Only used if viewers enter a text.", attrs={"autocomplete": "off"}) }}
+    {%- if t.run_button %}
+    <p class="text-small text-fg-secondary">The script's decision is listed in the Event Log, but does nothing: there
+        is no real redemption to fulfil or refund.</p>
+    {%- endif %}
     {%- elif t.fields is defined %}
     {%- with fields = t.fields, values = t["values"], max_user_length = t.max_user_length,
-             max_message_length = t.max_event_message_length %}
+             max_message_length = t.max_event_message_length, id_prefix = p ~ "-event" %}
     {% include "admin/partials/event_script_test_fields.html" %}
     {%- endwith %}
     {%- endif %}

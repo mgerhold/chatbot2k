@@ -2,7 +2,7 @@
 {% from "components/feedback.html" import alert %}
 {% from "components/forms.html" import text_field, textarea_field, checkbox, select_field, radio_group %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings, v3_settings, v3_test_section, language_switch_link with context %}
+{% from "components/script_editor.html" import script_editor_header, script_run_dialog, script_code_editor, blocks_help, run_settings, v3_settings, v3_test_section, language_switch_link with context %}
 {#- The reward script editor on its page (#436, admin/script_editor.html): adding (`reward_script_id` is none) or
     editing. The layout is the one of the other script editors: the header, the code editor ("Blocks | Code") and the
     side panel (the reward's settings, the test, help). Saving creates or updates the reward on Twitch and keeps the
@@ -18,7 +18,7 @@
                             "Edit “" ~ form.title ~ "”" if editing else "Add reward",
                             "Save reward" if editing else "Add reward",
                             delete_dialog="reward-script-delete" if editing else None,
-                            format=v3 is not none) }}
+                            format=v3 is not none, run_script=v3.script_name if v3 and editing else None) }}
 
     <div class="script-editor-body">
         {{ script_code_editor("reward-script", form.source_code, error=errors.get("source"), trigger="reward",
@@ -96,7 +96,7 @@
             </fieldset>
 
             {%- if v3 %}
-            {{ v3_settings("reward-script", form, v3, errors, name_field=True, suggested_from="the title") }}
+            {{ v3_settings("reward-script", form, v3, errors, name_field=True, suggested_from="the title", called_trigger=False) }}
             {%- endif %}
 
             {{ run_settings("reward-script", form, errors, run_mode_choices, known_lanes) }}
@@ -165,4 +165,7 @@
                   "The reward is deleted on Twitch too, and its stored values are lost. This can't be undone.",
                   request.app.url_path_for("delete_reward_script", reward_script_id=reward_script_id), "Delete",
                   hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}
+{%- endif %}
+{%- if v3 and editing %}
+{{ script_run_dialog() }}
 {%- endif %}

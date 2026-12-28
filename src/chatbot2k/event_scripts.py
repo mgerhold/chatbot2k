@@ -26,11 +26,13 @@ import asyncio
 import logging
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Coroutine
 from contextlib import suppress
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from enum import StrEnum
+from typing import Any
 from typing import Final
 from typing import Optional
 from typing import final
@@ -206,6 +208,13 @@ class EventScriptHandler:
         """The real effects (chat messages, TTS) of a run of the script for the event, as the handler's runs get them
         (e.g. for a test run on stream, `chatbot2k.fake_events`)."""
         return self._make_effects(_tts_info(event, script_name))
+
+    def run_in_background(self, work: Coroutine[Any, Any, None]) -> None:
+        """Runs `work` in the background like the event scripts (e.g. a run of the Run button): cancelled when the bot
+        stops, waited for by `wait_until_idle`."""
+        task: Final = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def live_effects_for(self, info: TtsRequestInfo) -> Effects:
         """The bot's real effects for a test run on stream of a chat command or reward script (#467): chat messages are

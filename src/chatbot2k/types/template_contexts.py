@@ -629,6 +629,9 @@ class RewardScriptCard(BaseModel):
     # The name of the reward's script (`Script.name`), for switching it off and on.
     script_name: str = ""
 
+    # Whether the card has the Run button (#491: a new-language script, with the developer flag).
+    can_run: bool = False
+
     @computed_field
     @property
     def dom_id(self) -> str:
@@ -654,6 +657,9 @@ class CommandScriptCard(BaseModel):
     compile_error: Optional[str] = None
     # Whether the script is switched off (#431, `Script.is_switched_off`).
     is_switched_off: bool = False
+
+    # Whether the card has the Run button (#491: a new-language script, with the developer flag).
+    can_run: bool = False
 
     @computed_field
     @property
@@ -688,6 +694,9 @@ class EventScriptCard(BaseModel):
     compile_error: Optional[str] = None
     # Whether the script is switched off (#431, `Script.is_switched_off`).
     is_switched_off: bool = False
+
+    # Whether the card has the Run button (#491: a new-language script, with the developer flag).
+    can_run: bool = False
 
     @computed_field
     @property

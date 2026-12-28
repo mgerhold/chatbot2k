@@ -26,6 +26,7 @@ from collections.abc import Coroutine
 from dataclasses import dataclass
 from dataclasses import field
 from enum import StrEnum
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Final
 from typing import Optional
@@ -38,6 +39,9 @@ from chatbot2k.script_runs.effects import DiscordSendOutcome
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.effects import TtsSayOutcome
 from chatbot2k.scripting.builtins.host import Origin
+
+if TYPE_CHECKING:
+    from chatbot2k.scripting.stores import StoreValueChange
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Run
@@ -193,6 +197,11 @@ class RunTree:
     journal: list[JournalEntry] = field(default_factory=list[JournalEntry])
     # How many effects the tree's effects have recorded so far (test runs, for the journal); `None`: not recorded.
     count_effects: Optional[Callable[[], int]] = None
+    # The stored values that called and spawned scripts of a test run changed, each on a copy of its own: (script,
+    # changes), in the order the runs ended.
+    called_store_changes: list[tuple[str, tuple["StoreValueChange", ...]]] = field(
+        default_factory=list[tuple[str, tuple["StoreValueChange", ...]]]
+    )
 
     def record(self, kind: JournalKind, text: str, script: str) -> None:
         """Adds an entry to the journal (also to `logged` or `notes` for `log` lines and skipped waits)."""

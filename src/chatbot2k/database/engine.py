@@ -2081,22 +2081,24 @@ class Database:
             )
             s.commit()
 
-    def add_twitch_event(self, record: TwitchEventRecord) -> bool:
-        """Records a Twitch event and counts it in the daily statistics of its day (UTC). Returns `False` (and changes
-        nothing) if an event with the same message ID was recorded before."""
+    def add_twitch_event(self, record: TwitchEventRecord, *, counted: bool = True) -> bool:
+        """Records a Twitch event and counts it in the daily statistics of its day (UTC), unless not `counted` (the
+        Run button's runs). Returns `False` (and changes nothing) if an event with the same message ID was recorded
+        before."""
         with self._session() as s:
             if s.get(TwitchEventRecord, record.message_id) is not None:
                 return False
-            occurred_at: Final = record.occurred_at
-            day: Final = (occurred_at if occurred_at.tzinfo is None else occurred_at.astimezone(UTC)).date()
-            statistic: Final = s.get(TwitchEventDailyStatistic, (day, record.kind)) or TwitchEventDailyStatistic(
-                day=day, kind=record.kind
-            )
-            statistic.count += 1
-            statistic.bits += record.bits or 0
-            statistic.gift_subs += record.gift_total or 0
-            statistic.raid_viewers += record.viewers or 0
-            s.add(statistic)
+            if counted:
+                occurred_at = record.occurred_at
+                day = (occurred_at if occurred_at.tzinfo is None else occurred_at.astimezone(UTC)).date()
+                statistic = s.get(TwitchEventDailyStatistic, (day, record.kind)) or TwitchEventDailyStatistic(
+                    day=day, kind=record.kind
+                )
+                statistic.count += 1
+                statistic.bits += record.bits or 0
+                statistic.gift_subs += record.gift_total or 0
+                statistic.raid_viewers += record.viewers or 0
+                s.add(statistic)
             s.add(record)
             s.commit()
             s.refresh(record)

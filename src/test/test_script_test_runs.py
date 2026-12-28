@@ -248,6 +248,24 @@ def test_a_call_of_another_script_runs_in_the_test_and_shows_its_result(
     assert "returns `RunResult::Finished`" in entries[3][1]
 
 
+def test_store_changes_of_called_and_spawned_scripts_show_with_their_names(
+    client: TestClient, app_state: _AppState
+) -> None:
+    helper_source: Final = "store calls: Int = 7;\n\nfunction main() {\n    calls += 1;\n}\n"
+    app_state.database.add_script(command="helper", source_code="", script_json="", stores=[])
+    save_v3_script(app_state, "helper", helper_source, [V3TriggerKind.COMMAND, V3TriggerKind.CALLED])
+    app_state.database.set_called_trigger("helper", called=True)
+    source: Final = "function main() {\n    let _ = scripts.helper();\n    spawn scripts.helper();\n}\n"
+    entries: Final = _entries(_test(client, source))
+    changes: Final = [text for kind, text in entries if kind == "store_changes"]
+    assert len(changes) == 1
+    # Each run works on a copy of its own, so both start from the saved value.
+    assert changes[0].count("helper: calls 7 → 8") == 2
+    assert "Each called script works on a copy of its own." in changes[0]
+    row: Final = app_state.database.get_script_store(script_name="helper", store_name="calls")
+    assert row is None or '"value":7' in row.value_json
+
+
 def test_a_test_on_stream_needs_the_running_bot(client: TestClient) -> None:
     assert _errors(_test(client, "function main() {}\n", test_mode="on_stream")) == [
         "The bot isn't running, so nothing can happen on stream. Try again in a moment."
@@ -364,7 +382,8 @@ def test_the_editors_have_the_test_section_of_the_new_language(client: TestClien
     html: Final = client.get(path).text
     assert len(find_all_by_test_id(html, "script-v3-test")) == 1
     assert find_by_test_id(html, "v3-test-fields")["data-kind"] == kind
-    assert '<option value="called"' in html  # "Called by a script" can always be chosen.
+    # "Called by a script" can always be chosen, except for a reward script (spec §5.3/§6.5).
+    assert ('<option value="called"' in html) == (kind != "reward")
     for old in ("command-script-test", "event-script-test", "fake-redeem"):
         assert find_all_by_test_id(html, old) == []
 

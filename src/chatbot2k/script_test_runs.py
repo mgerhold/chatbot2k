@@ -198,6 +198,8 @@ class V3Test:
     event_values: Mapping[str, str] = field(default_factory=dict[str, str])  # Event tests: the fields as entered.
     redeem: Optional[FakeRedeem] = None  # Reward tests.
     reward: Optional[FakeReward] = None
+    # The user of a command, chat message or call in place of the sender's fake account (the Run button's broadcaster).
+    user: Optional[UserValue] = None
 
 
 def compile_for_test(
@@ -253,7 +255,7 @@ async def run_v3_test(
 
 @final
 @dataclass(kw_only=True)
-class _Start:
+class PreparedTest:
     start: Optional[RunStart]  # `None`: the redemption was refunded before the script (its text checks).
     entries: list[TimelineEntry]
     redeemed: Optional[RedeemTimeline] = None
@@ -269,8 +271,9 @@ def _test_detail(test: V3Test, detail: str = "") -> str:
     return f"{prefix} {detail}".strip()
 
 
-def _start(app_state: AppState, script: V3Script, test: V3Test) -> _Start | list[str]:  # noqa: C901, PLR0911
-    """What starts the run, and the timeline's first entries; or the problems of the test's fields."""
+def prepare_test(app_state: AppState, script: V3Script, test: V3Test) -> PreparedTest | list[str]:  # noqa: C901, PLR0911
+    """What starts the run, and the timeline's first entries; or the problems of the test's fields (also for the Run
+    button, `chatbot2k.script_run_button`)."""
     trigger: Final = script.trigger
     if trigger is None or trigger.variant(test.kind.variant_name) is None:
         return [f"The script has no trigger “{kind_label(test.kind)}”: turn it on first."]
@@ -293,11 +296,11 @@ def _start(app_state: AppState, script: V3Script, test: V3Test) -> _Start | list
                 problems.append(f"Calling script: use at most {MAX_SENDER_LENGTH * 2} characters.")
             if problems:
                 return problems
-            user = sender_user(sender)
+            user = test.user or sender_user(sender)
             if test.kind is TriggerKind.COMMAND:
                 command = test.command.strip().removeprefix("!") or script.name
                 arguments = test.arguments.strip()
-                return _Start(
+                return PreparedTest(
                     start=TestCommandStart(
                         name=command, words=tuple(words), arguments=arguments, user=user, time_ms=time_ms
                     ),
@@ -312,7 +315,7 @@ def _start(app_state: AppState, script: V3Script, test: V3Test) -> _Start | list
                     tts_user=sender.name.strip(),
                 )
             if test.kind is TriggerKind.CHAT_PATTERN:
-                return _Start(
+                return PreparedTest(
                     start=TestChatPatternStart(text=test.message.strip(), user=user, time_ms=time_ms),
                     entries=[
                         TimelineEntry(
@@ -326,7 +329,7 @@ def _start(app_state: AppState, script: V3Script, test: V3Test) -> _Start | list
                 )
             caller = test.caller_script.strip() or DEFAULT_CALLER_SCRIPT
             arguments = test.arguments.strip()
-            return _Start(
+            return PreparedTest(
                 start=CalledStart(script=caller, caller=user, platform=sender.platform, words=tuple(words)),
                 entries=[
                     TimelineEntry(
@@ -372,7 +375,7 @@ def _start(app_state: AppState, script: V3Script, test: V3Test) -> _Start | list
                     redeemed_at=now,
                 )
             )
-            return _Start(
+            return PreparedTest(
                 start=start,
                 entries=redeemed.entries,
                 redeemed=redeemed,
@@ -393,7 +396,7 @@ def _start(app_state: AppState, script: V3Script, test: V3Test) -> _Start | list
             except FakeEventError as e:
                 return list(e.errors)
             record = record_of_event(event)
-            return _Start(
+            return PreparedTest(
                 start=EventStart(event=event),
                 entries=[
                     TimelineEntry(
@@ -430,7 +433,7 @@ async def _run(
     test: V3Test,
     live_effects: Optional[Callable[[TtsRequestInfo], Effects]],
 ) -> list[TimelineEntry] | list[str]:
-    started: Final = _start(app_state, script, test)
+    started: Final = prepare_test(app_state, script, test)
     if isinstance(started, list):
         return started
     timeline: Final = started.entries
@@ -469,13 +472,18 @@ async def _run(
         )
         return timeline if redeemed is None else redeemed.decided(None, missing="The script didn't run.")
     timeline.extend(_in_order(script.name, effects.recorded, result, on_stream=test.on_stream))
-    if result.store_changes:
+    called_changes: Final = () if result.tree is None else tuple(result.tree.called_store_changes)
+    if result.store_changes or called_changes:
         timeline.append(
             TimelineEntry(
                 EntryKind.STORE_CHANGES,
                 "Stored values change",
-                detail="Only in this test: the stored values stay as they are.",
-                store_changes=tuple(_store_change(change) for change in result.store_changes),
+                detail="Only in this test: the stored values stay as they are."
+                + (" Each called script works on a copy of its own." if called_changes else ""),
+                store_changes=(
+                    *(_store_change(change) for change in result.store_changes),
+                    *(_store_change(change, script=called) for called, changes in called_changes for change in changes),
+                ),
             )
         )
     if result.error is not None:
@@ -548,8 +556,11 @@ def _journal_entry(script: str, entry: JournalEntry) -> TimelineEntry:
             return TimelineEntry(EntryKind.CALL, entry.text, detail=where or None)
 
 
-def _store_change(change: StoreValueChange) -> StoreChange:
+def _store_change(change: StoreValueChange, *, script: Optional[str] = None) -> StoreChange:
+    """`script`: the called or spawned script whose store it is (its name labels the change)."""
     name = change.store if change.library is None else f"{change.library}.{change.store}"
+    if script is not None and change.library is None:
+        name = f"{script}: {name}"
     if isinstance(change.user, UserValue):
         name = f"{name}[{change.user[4]}]"
     return StoreChange(
