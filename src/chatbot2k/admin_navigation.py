@@ -79,6 +79,7 @@ ADMIN_NAV_GROUPS: Final = (
         (
             AdminNavEntry("general_settings", "General Settings", "admin_general_settings", "settings"),
             AdminNavEntry("twitch_channel", "Twitch Channel", "admin_twitch_channel", "shield"),
+            AdminNavEntry("roles", "Roles", "admin_roles", "users"),
         ),
     ),
 )

@@ -37,6 +37,7 @@ from chatbot2k.personal_data import delete_email
 from chatbot2k.personal_data import delete_pending_clip
 from chatbot2k.personal_data import delete_personal_data
 from chatbot2k.personal_data import delete_quote_of_user
+from chatbot2k.personal_data import delete_role_membership_of_user
 from chatbot2k.personal_data import delete_store_value_of_user
 from chatbot2k.personal_data import export_personal_data
 from chatbot2k.personal_data import remove_clip_credit
@@ -78,6 +79,7 @@ class PrivacyMessage(StrEnum):
     CREDIT_REMOVED = "credit_removed"
     QUOTE_DELETED = "quote_deleted"
     STORE_VALUE_DELETED = "store_value_deleted"
+    ROLE_MEMBERSHIP_DELETED = "role_membership_deleted"
     ENTRY_DELETED = "entry_deleted"
     ALREADY_GONE = "already_gone"
     NOT_CONFIRMED = "not_confirmed"
@@ -115,6 +117,8 @@ def _notice(message: PrivacyMessage) -> ProfileNotice:
             return ProfileNotice(tone="success", title="Quote deleted", text="Its number isn't used again.")
         case PrivacyMessage.STORE_VALUE_DELETED:
             return ProfileNotice(tone="success", title="Script value deleted")
+        case PrivacyMessage.ROLE_MEMBERSHIP_DELETED:
+            return ProfileNotice(tone="success", title="Removed from the role")
         case PrivacyMessage.ENTRY_DELETED:
             return ProfileNotice(
                 tone="success",
@@ -325,6 +329,21 @@ async def privacy_delete_store_value(  # noqa: PLR0913
     return _back(request, PrivacyMessage.STORE_VALUE_DELETED)
 
 
+@router.post("/role-memberships/delete", name="privacy_delete_role_membership")
+async def privacy_delete_role_membership(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
+    role_id: Annotated[int, Query()],
+    platform: Annotated[str, Query()],
+) -> Response:
+    """Remove the viewer (their Twitch or Discord account) from the hand-picked members of a role (#505)."""
+    if not delete_role_membership_of_user(app_state.database, viewer, role_id=role_id, platform=platform):
+        return _back(request, PrivacyMessage.ALREADY_GONE)
+    app_state.roles.reload()
+    return _back(request, PrivacyMessage.ROLE_MEMBERSHIP_DELETED)
+
+
 @router.post("/credited-clips/remove-name", name="privacy_remove_clip_credit")
 async def privacy_remove_clip_credit(
     request: Request,
@@ -380,6 +399,8 @@ async def privacy_delete_everything(
     for account in (subject.account, subject.linked):
         if account is not None:
             app_state.user_attributes.forget_user(account)
+    # The hand-picked memberships are gone from the database.
+    app_state.roles.reload()
     app_state.reload_command_handlers()
     app_state.redemption_changes.notify()
     app_state.twitch_event_changes.notify()

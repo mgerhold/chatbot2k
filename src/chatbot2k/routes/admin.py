@@ -59,6 +59,7 @@ from chatbot2k.routes import admin_discord_channels
 from chatbot2k.routes import admin_event_log
 from chatbot2k.routes import admin_mixer
 from chatbot2k.routes import admin_reward_scripts
+from chatbot2k.routes import admin_roles
 from chatbot2k.routes import admin_scripts
 from chatbot2k.routes import admin_stage
 from chatbot2k.routes import admin_text_moderation
@@ -336,6 +337,9 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
             len(database.get_moderation_terms()),
             "term",
             "terms",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.ROLES, "Roles", "admin_roles", len(database.get_roles()), "role", "roles"
         ),
         AdminSectionSummary(
             page=AdminDashboardActivePage.TWITCH_CHANNEL,
@@ -3109,6 +3113,7 @@ router.include_router(admin_visual_scripts.router)
 router.include_router(admin_text_moderation.router)
 router.include_router(admin_event_log.router)
 router.include_router(admin_discord_channels.router)
+router.include_router(admin_roles.router)
 # The pages shared with the moderator area (#495): the TTS queue, the lanes and the quotes.
 router.include_router(moderation_tts.admin_router)
 router.include_router(moderation_lanes.admin_router)

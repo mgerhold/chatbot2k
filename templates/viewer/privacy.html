@@ -482,6 +482,38 @@
         {%- endif %}
     </section>
 
+    <section class="card flex flex-col gap-3" aria-labelledby="role-memberships-heading" data-testid="privacy-role-memberships">
+        <h2 class="text-h2" id="role-memberships-heading">Roles</h2>
+        {%- if data.role_memberships %}
+        <p class="text-fg-secondary">
+            The broadcaster picked you for these roles, e.g. to let you use some commands. Removing yourself takes those
+            away.
+        </p>
+        {% call list(label="Roles") %}
+            {%- for membership in data.role_memberships %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3" data-testid="privacy-role-membership">
+                <div class="flex min-w-0 flex-col items-start gap-1">
+                    <p class="break-words">{{ membership.role }}</p>
+                    <span class="text-small text-fg-secondary">
+                        {{- membership.name or "Your account" }} on {{ "Discord" if membership.platform == "discord" else "Twitch" }}
+                    </span>
+                </div>
+                {{ delete_entry("delete-role-membership-" ~ loop.index, "Remove yourself from " ~ membership.role ~ "?",
+                                "You lose what the role lets you do, unless its rule grants it to you another way. "
+                                ~ "Only the broadcaster can add you again.",
+                                request.app.url_path_for("privacy_delete_role_membership")
+                                ~ "?" ~ {"role_id": membership.role_id, "platform": membership.platform} | urlencode,
+                                label="Remove", confirm_label="Remove") }}
+            </div>
+            {% endcall %}
+            {%- endfor %}
+        {% endcall %}
+        {%- else %}
+        {{ empty("You aren't a hand-picked member of any role.") }}
+        {%- endif %}
+    </section>
+
     <section class="card flex flex-col gap-3" aria-labelledby="not-listed-heading" data-testid="privacy-not-listed">
         <h2 class="text-h2" id="not-listed-heading">What isn't listed here</h2>
         <ul class="flex list-disc flex-col gap-1 pl-5 text-fg-secondary">

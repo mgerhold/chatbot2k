@@ -30,6 +30,10 @@ tiles under the same headings.
   `@everyone`/`@here` and role mentions may ping there (see [Chat Functions](#chat-functions))
 - **Event Log** – The channel's latest Twitch events, filtered by kind and updated live (see
   [Event Log](#event-log))
+- **Roles** – Who may use what: each role's rule (an expression such as
+  `users.is_subscriber(user) and users.chat_messages(user) >= 200`, checked while typing), its hand-picked members,
+  where it is used, and "Check a user" with the values the rule used. Only trusted roles (no engagement counters) can
+  hold permissions; a role in use keeps its key and can't be deleted
 - **Moderation** – A moderator area at `/moderation/` (see [Moderator Area](#moderator-area))
 - **Overlay** – Embedded media player for OBS/streaming software (see [Overlay and Audio Mixer](#overlay-and-audio-mixer))
 

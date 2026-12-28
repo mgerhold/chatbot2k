@@ -92,6 +92,30 @@ async def get_discord_text_channel_options(app_state: AppState) -> Optional[list
     )
 
 
+@final
+@dataclass(frozen=True)
+class DiscordRoleOption:
+    """A role of the bot's Discord server(s), for the roles page (#505, N1: rules name Discord roles by ID)."""
+
+    id: str
+    name: str
+    guild_name: str
+
+
+async def get_discord_role_options(app_state: AppState) -> Optional[list[DiscordRoleOption]]:
+    """The roles of the bot's Discord servers, by guild and name, or `None` if Discord isn't reachable."""
+    discord_chat: Final = await _discord_chat(app_state, _CHANNEL_LIST_TIMEOUT_SECONDS)
+    if discord_chat is None:
+        return None
+    return sorted(
+        (
+            DiscordRoleOption(id=str(role.id), name=role.name, guild_name=role.guild.name)
+            for role in discord_chat.list_roles()
+        ),
+        key=lambda option: (option.guild_name.lower(), option.name.lower(), option.id),
+    )
+
+
 async def send_discord_message(app_state: AppState, channel_id: int, text: str, *, allow_pings: bool = False) -> bool:
     """Posts the text to the Discord channel and returns whether it worked. With `allow_pings`, @everyone, @here and
     role mentions ping."""

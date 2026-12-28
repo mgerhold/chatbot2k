@@ -89,6 +89,7 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
         "userstorevalue.user_id",
         "userstorevalue.login",
         "userstorevalue.display_name",
+        "rolemember.user_id",
     }
 )
 
@@ -102,16 +103,10 @@ _MODERATOR_ACTIVITY_REASON: Final = (
     + f"did what. Kept for {MODERATOR_ACTIVITY_RETENTION_DAYS} days, also after the moderator deletes their data (see "
     + "`KEPT_AFTER_DELETION`)."
 )
-_ROLE_MEMBER_REASON: Final = (
-    "The hand-picked members of a role (#505). Always empty for now: nothing adds members until the roles page (R6), "
-    + "which handles them on the privacy page."
-)
 NOT_PERSONAL_DATA_COLUMNS: Final[dict[str, str]] = {
     "twitchchannelconnection.twitch_user_id": _CHANNEL_CONNECTION_REASON,
     "twitchchannelconnection.twitch_login": _CHANNEL_CONNECTION_REASON,
     "moderatoractivity.moderator_twitch_user_id": _MODERATOR_ACTIVITY_REASON,
-    # TODO(#505, R6): list, export and delete the hand-picked members on the privacy page once they can be added.
-    "rolemember.user_id": _ROLE_MEMBER_REASON,
     "quote.decided_by": (
         "The name of the moderator who approved or rejected a quote, in their role. Kept with the quote, also after "
         + "the moderator deletes their data (see `KEPT_AFTER_DELETION`)."
@@ -410,6 +405,20 @@ class StoreValueData(BaseModel):
 
 
 @final
+class RoleMembershipData(BaseModel):
+    """A role the broadcaster hand-picked the user for (#505), e.g. "Helpers"."""
+
+    model_config = ConfigDict(frozen=True)
+
+    role_id: int
+    role: str
+    # The user's account that is the member ("twitch" or "discord"), and their name when they were added.
+    platform: str
+    name: str
+    added_at: datetime
+
+
+@final
 class PersonalData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -437,6 +446,8 @@ class PersonalData(BaseModel):
     created_quotes: list[CreatedQuoteData] = []
     # Values scripts keep per user, of both accounts, by script and store.
     store_values: list[StoreValueData] = []
+    # The roles the user was hand-picked for, of both accounts.
+    role_memberships: list[RoleMembershipData] = []
 
     @property
     def broadcaster_entries(self) -> list[BroadcasterEntry]:
@@ -599,6 +610,7 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
         quotes=_quotes_of(database, viewer),
         created_quotes=_quotes_created_by(database, viewer),
         store_values=_store_values_of(database, viewer),
+        role_memberships=_role_memberships_of(database, viewer),
     )
 
 
@@ -753,6 +765,30 @@ def delete_store_value_of_user(database: Database, viewer: Viewer, *, script: st
     return database.delete_user_store_value(script_name=script, store_name=store, platform=platform, user_id=user_id)
 
 
+def _role_memberships_of(database: Database, viewer: Viewer) -> list[RoleMembershipData]:
+    names: Final = {role.id: role.name for role in database.get_roles()}
+    return [
+        RoleMembershipData(
+            role_id=member.role_id,
+            role=names.get(member.role_id, str(member.role_id)),
+            platform=platform,
+            name=member.user_name,
+            added_at=_as_utc(member.added_at),
+        )
+        for platform, user_id in _accounts(viewer)
+        for member in database.get_role_members_by_user(platform=platform.upper(), user_id=user_id)
+    ]
+
+
+def delete_role_membership_of_user(database: Database, viewer: Viewer, *, role_id: int, platform: str) -> bool:
+    """Removes the viewer (their Twitch or Discord account) from a role's hand-picked members. Returns whether they
+    were one. The caller reloads the roles (`RoleService.reload`)."""
+    user_id: Final = account_id(viewer, platform)
+    if user_id is None:
+        return False
+    return database.delete_role_members_by_user(platform=platform.upper(), user_id=user_id, role_id=role_id) > 0
+
+
 def delete_quote_of_user(database: Database, viewer: Viewer, quote_id: int) -> bool:
     """Delete one quote of what the viewer said (its ID isn't used again). Returns whether there was one."""
     quote: Final = database.get_quote(id_=quote_id)
@@ -779,6 +815,8 @@ def delete_personal_data(database: Database, viewer: Viewer) -> list[Broadcaster
     # The caller also forgets them in memory (`LiveStores.forget_user`).
     for platform, account_id in _accounts(viewer):
         database.delete_user_store_values_by_user(platform=platform, user_id=account_id)
+        # The caller reloads the roles (`RoleService.reload`).
+        database.delete_role_members_by_user(platform=platform.upper(), user_id=account_id)
     if viewer.twitch is not None:
         database.delete_account_link(twitch_user_id=viewer.twitch.id)
     elif viewer.discord is not None:
@@ -821,6 +859,7 @@ def _collect_discord_only(database: Database, viewer: Viewer) -> PersonalData:
         quotes=_quotes_of(database, viewer),
         created_quotes=_quotes_created_by(database, viewer),
         store_values=_store_values_of(database, viewer),
+        role_memberships=_role_memberships_of(database, viewer),
     )
 
 

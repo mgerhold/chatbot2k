@@ -422,6 +422,13 @@ class DiscordChat(Chat):
             facts.append(discord_member_facts_of(member))
         return combined_member_facts(facts)
 
+    def list_roles(self) -> list[discord.Role]:
+        """The roles of the bot's guilds, without @everyone (fresh from the client's cache; for the roles page's Discord
+        role picker, #505)."""
+        if not self._client.is_ready():
+            return []
+        return [role for guild in self._client.guilds for role in guild.roles if not role.is_default()]
+
     def list_writable_text_channels(self) -> list[discord.TextChannel]:
         """The text channels the bot can see and post in, in all its guilds (fresh from the client's cache)."""
         return [

@@ -130,6 +130,8 @@ def app_state(database: Database) -> _AppState:
             discord_members=FakeDiscordMembers(),
         ),
         live_stores=LiveStores(database),
+        # The roles (#505) are only reloaded after the hand-picked memberships are deleted.
+        roles=SimpleNamespace(reload=lambda: None),
         config=SimpleNamespace(
             twitch_channel="the_broadcaster",
             smtp_settings=object(),

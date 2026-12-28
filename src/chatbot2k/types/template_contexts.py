@@ -224,6 +224,7 @@ class AdminDashboardActivePage(StrEnum):
     MIXER = "mixer"
     STAGE = "stage"
     ASSETS = "assets"
+    ROLES = "roles"
     # The pages shared with the moderator area (#495): the same values as there (`ModerationActivePage`).
     TTS_QUEUE = "tts_queue"
     LANES = "lanes"

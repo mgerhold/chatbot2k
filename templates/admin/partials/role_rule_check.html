@@ -1,0 +1,30 @@
+{% from "components/icons.html" import icon %}
+{#- The live check of a role's rule (#505, R6; `chatbot2k.routes.admin_roles.role_rule_check`): the problems (as for
+    scripts), whether the role would be trusted and why not, the permissions that refuse the rule, and the current name
+    of each Discord role it mentions (N1). -#}
+{%- with checked=True %}{% include "admin/partials/script_diagnostics.html" %}{% endwith %}
+{%- if report and not report.diagnostics %}
+{%- if report.refused_grants %}
+<p class="field-message field-message-error">{{ icon("alert", size="sm") }}<span>Only trusted roles can hold permissions, and with
+    this rule these would lose theirs: {{ report.refused_grants | join(", ") }}. Grant the permissions to another role first.</span></p>
+{%- elif report.is_trusted %}
+<p class="text-small text-fg-secondary inline-flex items-center gap-1" data-testid="role-trust">{{ icon("shield", size="sm") }}<span>Trusted: the role can hold permissions.</span></p>
+{%- else %}
+<p class="text-small text-fg-secondary" data-testid="role-trust">Not trusted, so the role can't hold permissions:
+    {{ report.untrusted | join("; ") }}.</p>
+{%- endif %}
+{%- endif %}
+{%- if discord_names %}
+<ul class="mt-1 flex flex-col gap-1 text-small" data-testid="role-discord-roles">
+    {%- for role_id, name in discord_names %}
+    {%- if name %}
+    <li class="text-fg-secondary">Discord role <code>{{ role_id }}</code> is {{ name }}.</li>
+    {%- elif discord_reachable %}
+    <li class="field-message field-message-warning">{{ icon("alert", size="sm") }}<span>The bot's Discord servers have no role
+        <code>{{ role_id }}</code>, so nobody has it.</span></li>
+    {%- else %}
+    <li class="text-fg-secondary">Discord role <code>{{ role_id }}</code> (the bot can't reach Discord to show its name).</li>
+    {%- endif %}
+    {%- endfor %}
+</ul>
+{%- endif %}
