@@ -613,7 +613,6 @@ def test_if_condition_must_be_bool() -> None:
         ("store.update(count, |c| c + 1)", "Int"),
         ("xs.find(|x| x > 2)", "Int?"),
         ("r.to_list()", "List<Int>"),
-        ("u.has_level(Level::Moderator)", "Bool"),
     ],
 )
 def test_generic_built_ins_are_instantiated(expression: str, expected: str) -> None:
@@ -759,9 +758,7 @@ def test_records_are_nominal() -> None:
 
 
 def test_built_in_records_cant_be_constructed() -> None:
-    assert let_error(
-        'User { key: "k", platform: Platform::Twitch, id: "1", login: "a", name: "a", level: Level::Regular }'
-    ) == (
+    assert let_error('User { key: "k", platform: Platform::Twitch, id: "1", login: "a", name: "a" }') == (
         C.NOT_CONSTRUCTIBLE,
         "`User` is a built-in record: scripts can read it but not build it",
     )
@@ -1122,7 +1119,7 @@ def test_library_variants_and_records() -> None:
 
 @pytest.mark.parametrize(
     ("target", "expected"),
-    [("Platform", "Platform?"), ("Language", "Language?"), ("Level", "Level?"), ("TtsResult", "TtsResult?")],
+    [("Platform", "Platform?"), ("Language", "Language?"), ("TtsResult", "TtsResult?")],
 )
 def test_parse_accepts_built_in_enums_without_data(target: str, expected: str) -> None:
     assert type_of(f"parse<{target}>(s)") == expected

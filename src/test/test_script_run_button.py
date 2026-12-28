@@ -158,7 +158,7 @@ def test_the_run_acts_for_real_as_the_broadcaster_and_is_logged(
     assert finished is not None and finished.outcome == "ran"
     (run,) = app_state.database.get_event_script_runs([record.message_id])
     assert run.script_name == "counter" and run.error is None and run.finished_at is not None
-    assert run.output is not None and "level: Level::Broadcaster" in run.output and "RunOrigin::RunButton" in run.output
+    assert run.output is not None and "RunOrigin::RunButton" in run.output
     assert 'login: "streamer"' in run.output
     # Not a Twitch event: not in the daily statistics.
     assert app_state.database.get_twitch_event_daily_statistics() == []

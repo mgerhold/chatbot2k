@@ -66,7 +66,7 @@ from test.scripting.fake_host import FakeStores
 
 ANN: Final = user_value(Platform.TWITCH, "1", "ann", "Ann")
 BOB: Final = user_value(Platform.TWITCH, "2", "bob", "Bob")
-BROADCASTER: Final = user_value(Platform.TWITCH, "9", "streamer", "Streamer", "Broadcaster")
+BROADCASTER: Final = user_value(Platform.TWITCH, "9", "streamer", "Streamer")
 DISCORD_DORA: Final = user_value(Platform.DISCORD, "77", "dora", "Dora")
 
 
@@ -88,7 +88,7 @@ def execute(  # noqa: PLR0913
     host_: Final = host or FakeHost()
     parsed: Final = parse(source)
     assert not parsed.diagnostics, parsed.diagnostics
-    context: Final = CheckContext.for_triggers(kinds, may_control_obs=may_control_obs)
+    context: Final = CheckContext.for_triggers(kinds, may_control_obs=may_control_obs, role=host_.roles.enum)
     check: Final = check_script(parsed.script, context)
     assert not check.diagnostics, check.diagnostics
     compiled: Final = compile_script("test", parsed.script, check, host_.natives())

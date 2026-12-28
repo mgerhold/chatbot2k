@@ -47,7 +47,7 @@ RUN_BUTTON_TRIGGER: Final = "Run button"
 
 def broadcaster_value(user_id: str, login: str, display_name: str) -> UserValue:
     """The broadcaster's `User` (`run.caller()` of the Run button's runs), from the logged-in broadcaster."""
-    return user_value(Platform.TWITCH, user_id, login, display_name, "Broadcaster")
+    return user_value(Platform.TWITCH, user_id, login, display_name)
 
 
 def start_run_button(

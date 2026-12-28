@@ -34,14 +34,17 @@ from chatbot2k.roles.audiences import BuiltinRole
 from chatbot2k.roles.audiences import role_audience
 from chatbot2k.roles.evaluator import RuleEvaluator
 from chatbot2k.roles.evaluator import RuleOutcome
+from chatbot2k.roles.evaluator import RuleResult
 from chatbot2k.roles.permissions import Permission
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.builtins.users import user_value
 from chatbot2k.scripting.checker.names import NameKind
 from chatbot2k.scripting.checker.names import fits
+from chatbot2k.scripting.checker.role_enum import NO_ROLES
 from chatbot2k.scripting.rules import BROADCASTER
 from chatbot2k.scripting.rules import CompiledRule
 from chatbot2k.scripting.rules import RoleKey
+from chatbot2k.scripting.rules import Roles
 from chatbot2k.scripting.rules import check_rule
 from chatbot2k.scripting.rules import compile_rule
 from chatbot2k.scripting.rules import role_enum
@@ -86,6 +89,7 @@ class RoleService:
         self._now: Final = now
         self._evaluator: Final = RuleEvaluator(attributes=attributes, roles=self, now=now)
         self._rules: dict[int, CompiledRule] = {}
+        self._roles: Roles = NO_ROLES
         self._ids_by_key: dict[str, int] = {}
         self._names: dict[int, str] = {}
         self._members: dict[int, frozenset[Account]] = {}
@@ -117,6 +121,7 @@ class RoleService:
                 continue
             rules[role.id] = compile_rule(checked, enum, name=role.key)
         self._rules = rules
+        self._roles = enum
         self._ids_by_key = dict(enum.ids)
         self._names = {role.id: role.name for role in roles if role.id is not None}
 
@@ -134,6 +139,11 @@ class RoleService:
         self._results.clear()
 
     # The roles.
+
+    @property
+    def roles(self) -> Roles:
+        """The generated `Role` enum of the current roles (scripts are checked against it, R8)."""
+        return self._roles
 
     def role_id(self, key: str) -> Optional[int]:
         """The ID of the role with this key (`None` if there's none, or its key can't be used)."""
@@ -215,22 +225,32 @@ class RoleService:
 
     async def has_role(self, role_id: int, subject: Subject, *, user: Optional[UserValue] = None) -> bool:
         """Whether the subject has the role (not counting the broadcaster's pass); unknown is no."""
-        now: Final = self._now()
-        key: Final = (role_id, subject.account)
-        cached: Final = self._results.get(key)
-        if cached is not None and now - cached.at < ROLE_RESULT_TTL:
-            return cached.granted
-        result: Final = await self._evaluator.evaluate(role_id, subject, user=user)
+        result: Final = await self.role_result(role_id, subject, user=user)
         if result.outcome is RuleOutcome.UNKNOWN:
             logger.info(
                 f"Whether a {_platform_of(subject)} user has the role {self._key_of(role_id)} is unknown, so they "
                 + f"don't: {result.reason}"
             )
-            return False
+        return result.is_granted
+
+    async def role_result(
+        self, role_id: int, subject: Subject, *, user: Optional[UserValue] = None, cached: bool = True
+    ) -> RuleResult:
+        """The result of the role's rule for the subject (not counting the broadcaster's pass), unknown included (a
+        script's `has_role` fails then, R8). `cached`: results are kept and reused for `ROLE_RESULT_TTL` (not for
+        test runs, whose made-up senders change from one run to the next)."""
+        now: Final = self._now()
+        key: Final = (role_id, subject.account)
+        found: Final = self._results.get(key) if cached else None
+        if found is not None and now - found.at < ROLE_RESULT_TTL:
+            return RuleResult(outcome=RuleOutcome.GRANTED if found.granted else RuleOutcome.NOT_GRANTED)
+        result: Final = await self._evaluator.evaluate(role_id, subject, user=user)
+        if result.outcome is RuleOutcome.UNKNOWN or not cached:
+            return result
         if len(self._results) >= _MAX_CACHED_RESULTS:
             self._drop_outdated(now)
         self._results[key] = _CachedResult(granted=result.is_granted, at=now)
-        return result.is_granted
+        return result
 
     # For chat messages.
 

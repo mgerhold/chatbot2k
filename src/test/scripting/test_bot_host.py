@@ -79,7 +79,6 @@ async def test_live_runs_wait_for_chat_through_the_bots_chat_waits() -> None:
     assert isinstance(user, UserValue)
     assert user == ANN
     assert tuple(user)[2:5] == ("1", "ann", "Ann")
-    assert str(user[5]) != ""
     assert messages[0][1] == "hello"
 
 

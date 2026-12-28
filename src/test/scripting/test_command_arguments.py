@@ -170,10 +170,10 @@ def test_enums_without_data_by_variant_name() -> None:
 
 
 def test_built_in_enums_as_arguments() -> None:
-    value: Final = parsed("function main(p: Platform, l: Level, lang: Language) {}", ["discord", "vip", "de"])
+    value: Final = parsed("function main(p: Platform, s: Side, lang: Language) {}", ["discord", "top", "de"])
     assert isinstance(value, list)
     names: Final[list[str]] = [v.variant.name for v in cast(list[object], value) if isinstance(v, EnumValue)]
-    assert names == ["Discord", "Vip", "De"]
+    assert names == ["Discord", "Top", "De"]
 
 
 # --- Optional and list parameters, the number of words ---
@@ -359,7 +359,7 @@ def test_unknown_twitch_users_are_asked_from_twitch() -> None:
     assert asked == ["raider", "ghost"]
 
 
-def test_the_broadcaster_is_known_with_their_level() -> None:
+def test_the_broadcaster_is_known() -> None:
     app_state: Final = RunAppState()
     app_state.database.add_twitch_event(
         TwitchEventRecord(
@@ -374,8 +374,7 @@ def test_the_broadcaster_is_known_with_their_level() -> None:
     )
     user: Final = known_users(app_state)("streamer", Platform.TWITCH)
     assert user is not None
-    level: Final = user[5]
-    assert isinstance(level, EnumValue) and level.variant.name == "Broadcaster"
+    assert tuple(user)[2:] == ("9", "streamer", "Streamer")
 
 
 # --- `User` from Discord: mentions and known members, never Twitch ---

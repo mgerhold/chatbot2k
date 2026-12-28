@@ -5,10 +5,10 @@
 operators, methods, the `users.*` attribute functions (`chatbot2k.scripting.catalogue.functions`),
 `user.is_broadcaster()` and `user.has_role(Role::X)`, nothing else (`chatbot2k.scripting.checker.role_rules`).
 
-**The `Role` enum.** `role_enum()` generates it from the roles: one variant per role key (ordered by role ID), plus
-`Broadcaster`, the hard-coded role. Variants carry no data; each stands for its role ID, fixed when the rule is
-compiled. `Role` is non-exhaustive: a `match` on it needs a `_` arm, so adding a role never breaks a rule (or, with
-R8, a script).
+**The `Role` enum.** `role_enum()` (`chatbot2k.scripting.checker.role_enum`) generates it from the roles: one variant
+per role key (ordered by role ID), plus `Broadcaster`, the hard-coded role. Variants carry no data; each stands for its
+role ID, fixed when the rule is compiled. `Role` is non-exhaustive: a `match` on it needs a `_` arm, so adding a role
+never breaks a rule or a script.
 
 **Checking.** `check_rule()` parses the rule and checks it as the body of a synthesized function
 `rule(user: User) ~> Bool` in the rule check context (`CheckContext.for_rule`), with the usual checker phases. The
@@ -39,14 +39,15 @@ from chatbot2k.scripting import ast
 from chatbot2k.scripting.builtins import pure_natives
 from chatbot2k.scripting.builtins.attributes import rule_natives
 from chatbot2k.scripting.checker.declarations import CheckContext
-from chatbot2k.scripting.checker.names import NameKind
-from chatbot2k.scripting.checker.names import fits
+from chatbot2k.scripting.checker.role_enum import BROADCASTER as BROADCASTER
+from chatbot2k.scripting.checker.role_enum import ROLE_TYPE_NAME as ROLE_TYPE_NAME
+from chatbot2k.scripting.checker.role_enum import RoleKey as RoleKey
+from chatbot2k.scripting.checker.role_enum import Roles as Roles
+from chatbot2k.scripting.checker.role_enum import role_enum as role_enum
 from chatbot2k.scripting.checker.script import ScriptCheck
 from chatbot2k.scripting.checker.script import check_script
 from chatbot2k.scripting.checker.types import USER
-from chatbot2k.scripting.checker.types import EnumType
 from chatbot2k.scripting.checker.types import OptionType
-from chatbot2k.scripting.checker.types import Variant
 from chatbot2k.scripting.checker.walk import CallKind
 from chatbot2k.scripting.checker.walk import Calls
 from chatbot2k.scripting.checker.walk import descendants
@@ -62,9 +63,6 @@ from chatbot2k.scripting.source import Position
 from chatbot2k.scripting.source import Source
 from chatbot2k.scripting.source import Span
 
-ROLE_TYPE_NAME: Final = "Role"
-# The hard-coded role: the broadcaster's Twitch account and the Discord account linked to it (decision 11, R4).
-BROADCASTER: Final = "Broadcaster"
 RULE_FUNCTION: Final = "rule"
 RULE_PARAMETER: Final = "user"
 
@@ -73,43 +71,6 @@ _UNTRUSTED_FIELDS: Final = frozenset({"login", "name"})
 # Where the synthesized parts of the rule's function are (they have no source text); names are never empty, so no
 # written name has this span.
 _SYNTHESIZED: Final = Span(0, 0, Position(1, 1), Position(1, 1))
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class RoleKey:
-    """A role as the `Role` enum sees it: its ID (what settings store) and its key (the variant's name)."""
-
-    id: int
-    key: str
-
-
-@final
-@dataclass(frozen=True, slots=True)
-class Roles:
-    """The generated `Role` enum and the role ID each variant stands for (`Broadcaster` has none)."""
-
-    enum: EnumType
-    ids: Mapping[str, int]
-
-    @property
-    def keys(self) -> Mapping[int, str]:
-        """The key of each role ID."""
-        return {role_id: key for key, role_id in self.ids.items()}
-
-
-def role_enum(roles: Iterable[RoleKey]) -> Roles:
-    """The `Role` enum of these roles: one variant per key, ordered by role ID, then `Broadcaster`. Keys must be
-    distinct UpperCamelCase names other than `Broadcaster` (the roles page checks that when saving, R6)."""
-    ordered: Final = sorted(roles, key=lambda role: role.id)
-    ids: Final[dict[str, int]] = {}
-    for role in ordered:
-        if role.key == BROADCASTER or role.key in ids or not fits(role.key, NameKind.TYPE):
-            raise ValueError(f"`{role.key}` can't be the key of a role")
-        ids[role.key] = role.id
-    enum: Final = EnumType(ROLE_TYPE_NAME, builtin=True, exhaustive=False)
-    enum.variants = (*(Variant(role.key, None) for role in ordered), Variant(BROADCASTER, None))
-    return Roles(enum=enum, ids=ids)
 
 
 @final
@@ -164,6 +125,18 @@ def check_rule(source: str, roles: Roles) -> RuleCheck:
         untrusted=untrusted,
         script=script,
         check=check,
+    )
+
+
+def mentioned_roles(script: ast.Script) -> frozenset[str]:
+    """The `Role` variants a script (or a rule's synthesized script) mentions, `Broadcaster` included, whether or not
+    such a role exists: `Role::X` in expressions and patterns (R8, for the refusal of N6)."""
+    return frozenset(
+        node.variant.text
+        for node in descendants(script)
+        if isinstance(node, ast.VariantReference | ast.VariantPattern)
+        and node.library is None
+        and node.enum.text == ROLE_TYPE_NAME
     )
 
 

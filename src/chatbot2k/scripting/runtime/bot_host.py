@@ -19,9 +19,12 @@ from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from datetime import UTC
+from datetime import datetime
 from random import Random
 from typing import Final
 from typing import Optional
+from typing import cast
 from typing import final
 
 from chatbot2k.app_state import AppState
@@ -30,14 +33,19 @@ from chatbot2k.live_badge import live_since
 from chatbot2k.moderation.checks import CheckResult
 from chatbot2k.moderation.checks import Verdict
 from chatbot2k.moderation.text_moderation import check_texts
+from chatbot2k.roles.evaluator import RuleOutcome
 from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.effects import DiscordMessage
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.runs import ScriptTimeoutError
 from chatbot2k.script_runs.runs import supervise_run
+from chatbot2k.scripting.builtins.attributes import AttributeUnavailableError
 from chatbot2k.scripting.builtins.host import Origin
 from chatbot2k.scripting.builtins.host import Platform
+from chatbot2k.scripting.builtins.users import platform_of
 from chatbot2k.scripting.builtins.users import user_value
+from chatbot2k.scripting.checker.role_enum import BROADCASTER
+from chatbot2k.scripting.checker.types import USER
 from chatbot2k.scripting.runtime.chat_waits import Matcher
 from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Run
@@ -49,6 +57,7 @@ from chatbot2k.scripting.runtime.values import RecordValue
 from chatbot2k.scripting.runtime.values import SignalValue
 from chatbot2k.scripting.runtime.values import UserValue
 from chatbot2k.scripting.runtime.values import duration_text
+from chatbot2k.scripting.runtime.values import field_index
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.assets import Asset
 from chatbot2k.stage.assets import asset_resolver
@@ -58,9 +67,20 @@ from chatbot2k.stage.script_effects import ElementRequest
 from chatbot2k.stage.script_effects import element_request
 from chatbot2k.stage.templates import find_template
 from chatbot2k.tts.types import TtsLanguage
+from chatbot2k.types.chat_platform import ChatPlatform
+from chatbot2k.user_attributes.attributes import Account
+from chatbot2k.user_attributes.attributes import Subject
+from chatbot2k.user_attributes.attributes import UserAttributes
 from chatbot2k.utils.twitch import get_twitch_user_by_login
 
 logger: Final = logging.getLogger(__name__)
+
+_PLATFORM_FIELD: Final = field_index(USER, "platform")
+_ID_FIELD: Final = field_index(USER, "id")
+_CHAT_PLATFORMS: Final = {Platform.TWITCH: ChatPlatform.TWITCH, Platform.DISCORD: ChatPlatform.DISCORD}
+# Test runs make their senders up (§7.7): their role results aren't cached, and they aren't the broadcaster unless
+# chosen so.
+_TEST_ORIGINS: Final = frozenset({Origin.TEST_PREVIEW, Origin.TEST_ON_STREAM})
 
 # How long `users.twitch` waits for Twitch.
 TWITCH_LOOKUP_TIMEOUT_SECONDS: Final = 10.0
@@ -213,6 +233,64 @@ class BotHost:
     @property
     def platform(self) -> Platform:
         return self._tree.platform
+
+    def caller_is_broadcaster(self) -> bool:
+        caller: Final = self._tree.caller
+        if caller is None:
+            return False
+        known: Final = self._tree.caller_is_broadcaster
+        return known if known is not None else self.is_broadcaster(self.subject_of(caller))
+
+    # --- The user attributes and roles of #505 (`builtins.attributes.AttributeHost`) ---
+
+    @property
+    def attributes(self) -> UserAttributes:
+        return self._app_state.user_attributes
+
+    def now(self) -> datetime:
+        return datetime.now(UTC)
+
+    def subject_of(self, user: UserValue) -> Subject:
+        """The subject of a `User`: the run tree's caller with the facts of the chat message that started it."""
+        tree: Final = self._tree
+        platform: Final = platform_of(cast(EnumValue, user[_PLATFORM_FIELD]))
+        account: Final = Account(_CHAT_PLATFORMS[platform], str(user[_ID_FIELD]))
+        facts: Final = tree.caller_facts if tree.caller is not None and user == tree.caller else None
+        return self.attributes.subject_of_account(account, facts=facts)
+
+    def _is_caller(self, subject: Subject) -> bool:
+        caller: Final = self._tree.caller
+        return (
+            caller is not None
+            and subject.account.user_id == str(caller[_ID_FIELD])
+            and (_CHAT_PLATFORMS[platform_of(cast(EnumValue, caller[_PLATFORM_FIELD]))] == subject.account.platform)
+        )
+
+    def is_broadcaster(self, subject: Subject) -> bool:
+        known: Final = self._tree.caller_is_broadcaster
+        if known is not None and self._is_caller(subject):
+            return known
+        if self.origin in _TEST_ORIGINS and self._is_caller(subject):
+            return False  # A test run's made-up sender is the broadcaster only if chosen so.
+        return self._app_state.roles.is_broadcaster(subject)
+
+    def is_hand_picked(self, subject: Subject) -> bool:
+        raise ScriptFailure("`users.hand_picked` is only available in role rules")
+
+    async def has_role(self, subject: Subject, variant: str) -> bool:
+        """Whether the subject has the role (`AttributeUnavailableError` if that's unknown). The role is found by its
+        key: renaming the key of a role that a script mentions is refused (N6), so it's the one the script was checked
+        against. The broadcaster has `Role::Broadcaster`; other roles go by their rule, as in role rules."""
+        if variant == BROADCASTER:
+            return self.is_broadcaster(subject)
+        roles: Final = self._app_state.roles
+        role_id: Final = roles.role_id(variant)
+        if role_id is None:
+            raise AttributeUnavailableError(f"there is no role `{variant}` anymore")
+        result: Final = await roles.role_result(role_id, subject, cached=self.origin not in _TEST_ORIGINS)
+        if result.outcome is RuleOutcome.UNKNOWN:
+            raise AttributeUnavailableError(f"whether the user has the role `{variant}`: {result.reason or 'unknown'}")
+        return result.is_granted
 
     @property
     def may_control_obs(self) -> bool:

@@ -8,9 +8,8 @@ built with that very enum (the compiled `match` tells variants apart by it). Eac
   (`script_call_value`), and one record per Twitch event kind (`event_value`, from the dispatcher's models of
   `twitch_events.models`). `Daemon` has none.
 
-`User` values: from a chat message (`builtins.users.sender_value`: the level from the chat's badges and roles, VIPs
-included), from a Twitch identity of an event or a redemption (`twitch_user_value`: the broadcaster is recognised,
-everyone else is `Level::Regular`, since events don't carry badges).
+`User` values: from a chat message (`builtins.users.sender_value`) or from a Twitch identity of an event or a redemption
+(`twitch_user_value`). Who the broadcaster is, and what else is known about a user, isn't part of the value (#505).
 """
 
 from collections.abc import Mapping
@@ -75,11 +74,9 @@ def timestamp(time: datetime) -> Timestamp:
     return Timestamp(round(time.timestamp() * 1000))
 
 
-def twitch_user_value(user: TwitchUser, *, is_broadcaster: bool = False) -> UserValue:
-    """The `User` of a Twitch identity of an event or a redemption: `Level::Broadcaster` for the broadcaster,
-    otherwise `Level::Regular` (events and redemptions carry no badges)."""
-    level: Final = "Broadcaster" if is_broadcaster else "Regular"
-    return user_value(Platform.TWITCH, user.user_id, user.login, user.display_name, level)
+def twitch_user_value(user: TwitchUser) -> UserValue:
+    """The `User` of a Twitch identity of an event or a redemption."""
+    return user_value(Platform.TWITCH, user.user_id, user.login, user.display_name)
 
 
 # --- Payloads of the non-event trigger kinds ---
@@ -103,15 +100,14 @@ def script_call_value(*, script: str, caller: Optional[UserValue]) -> RecordValu
     return record_value("ScriptCall", script=script, caller=optional_value(caller))
 
 
-def redemption_value(redemption: Redemption, *, redeemed_at: datetime, broadcaster_login: str) -> RecordValue:
-    """`Redemption`: `input` is the text cleaned as the reward's settings say, `input_raw` as entered.
-    `broadcaster_login` is the channel's login, to recognise the broadcaster."""
+def redemption_value(redemption: Redemption, *, redeemed_at: datetime) -> RecordValue:
+    """`Redemption`: `input` is the text cleaned as the reward's settings say, `input_raw` as entered."""
     user: Final = TwitchUser(
         user_id=redemption.user_id, login=redemption.user_login, display_name=redemption.user_display_name
     )
     return record_value(
         "Redemption",
-        user=twitch_user_value(user, is_broadcaster=user.login.lower() == broadcaster_login.lower()),
+        user=twitch_user_value(user),
         reward=redemption.reward_title,
         cost=redemption.cost,
         input=redemption.user_input,
@@ -218,10 +214,6 @@ def event_value(
     payload: Final = kind.payload
     if payload is None:
         raise AssertionError("every event kind has a record")
-    user: Final = (
-        None
-        if event.user is None
-        else twitch_user_value(event.user, is_broadcaster=event.user.user_id == event.broadcaster.user_id)
-    )
+    user: Final = None if event.user is None else twitch_user_value(event.user)
     fields: Final = {**_event_fields(event, user, cheermote_prefixes), "time": timestamp(event.timestamp)}
     return kind, record_value(payload[1], **fields)

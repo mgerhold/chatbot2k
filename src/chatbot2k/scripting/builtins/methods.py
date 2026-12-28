@@ -18,9 +18,7 @@ from datetime import datetime
 from typing import Any
 from typing import Final
 
-from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
 from chatbot2k.scripting.checker.types import FLOAT
-from chatbot2k.scripting.checker.types import USER
 from chatbot2k.scripting.checker.types import ListType
 from chatbot2k.scripting.checker.types import Type
 from chatbot2k.scripting.compiler.operators import checked_int
@@ -37,9 +35,7 @@ from chatbot2k.scripting.runtime.values import NONE
 from chatbot2k.scripting.runtime.values import Duration
 from chatbot2k.scripting.runtime.values import RangeValue
 from chatbot2k.scripting.runtime.values import Timestamp
-from chatbot2k.scripting.runtime.values import field_index
 from chatbot2k.scripting.runtime.values import unwrap
-from chatbot2k.scripting.runtime.values import variant_value
 from chatbot2k.scripting.runtime.values import wrap
 
 type Value = Any
@@ -584,30 +580,7 @@ def _rev(run: Run, range_: RangeValue) -> Items:
     return tuple(reversed(range_.range))
 
 
-# `User`.
-
-_LEVEL: Final = field_index(USER, "level")
-_LEVELS: Final = BUILTIN_ENUMS["Level"]
-_ORDER: Final = {variant.name: index for index, variant in enumerate(_LEVELS.variants)}  # Regular < … < Broadcaster.
-_MODERATOR: Final = variant_value(_LEVELS, "Moderator")
-_VIP: Final = variant_value(_LEVELS, "Vip")
-_BROADCASTER: Final = variant_value(_LEVELS, "Broadcaster")
-
-
-def _is_moderator(_run: Run, user: Items) -> bool:
-    return user[_LEVEL] in (_MODERATOR, _BROADCASTER)
-
-
-def _is_vip(_run: Run, user: Items) -> bool:
-    return user[_LEVEL] == _VIP
-
-
-def _is_broadcaster(_run: Run, user: Items) -> bool:
-    return user[_LEVEL] == _BROADCASTER
-
-
-def _has_level(_run: Run, user: Items, minimum: Value) -> bool:
-    return _ORDER[user[_LEVEL].variant.name] >= _ORDER[minimum.variant.name]
+# `User`: `is_broadcaster` and `has_role` ask the host (`chatbot2k.scripting.builtins.attributes`, #505).
 
 
 METHODS: Final[Mapping[tuple[str, str], Native | PerType]] = {
@@ -690,8 +663,4 @@ METHODS: Final[Mapping[tuple[str, str], Native | PerType]] = {
     ("Range", "length"): _range_length,
     ("Range", "to_list"): _to_list,
     ("Range", "rev"): _rev,
-    ("User", "is_moderator"): _is_moderator,
-    ("User", "is_vip"): _is_vip,
-    ("User", "is_broadcaster"): _is_broadcaster,
-    ("User", "has_level"): _has_level,
 }

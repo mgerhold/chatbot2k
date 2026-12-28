@@ -22,11 +22,14 @@ from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.effects import TtsSayOutcome
 from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.scripting.builtins import natives
+from chatbot2k.scripting.builtins.attributes import AttributeUnavailableError
 from chatbot2k.scripting.builtins.host import Origin
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.checker.declarations import CheckContext
+from chatbot2k.scripting.checker.role_enum import NO_ROLES
+from chatbot2k.scripting.checker.role_enum import Roles
 from chatbot2k.scripting.checker.script import check_script
 from chatbot2k.scripting.compiler.program import CompiledScript
 from chatbot2k.scripting.compiler.program import CompileResult
@@ -56,6 +59,10 @@ from chatbot2k.stage.templates import StageTemplate
 from chatbot2k.stage.templates import fill_template
 from chatbot2k.stage.templates import require_template
 from chatbot2k.tts.types import TtsLanguage
+from chatbot2k.types.chat_platform import ChatPlatform
+from chatbot2k.user_attributes.attributes import Account
+from chatbot2k.user_attributes.attributes import Subject
+from chatbot2k.user_attributes.attributes import UserAttributes
 
 NOW: Final = Timestamp(1_766_671_387_000)  # 2025-12-25 14:03:07 UTC
 
@@ -190,6 +197,12 @@ class FakeHost:
         # Stand-ins for other scripts (`scripts.<name>`), by name: the run and the arguments give the `RunResult`.
         self.scripts: Final[dict[str, Callable[[Run, tuple[object, ...]], Awaitable[EnumValue]]]] = {}
         self.script_calls: Final[list[tuple[str, tuple[object, ...]]]] = []
+        # #505: the broadcaster's Twitch user ID, the roles' members (by variant: user keys), the user attributes.
+        self.broadcaster_id = "9"
+        self.roles: Roles = NO_ROLES  # Scripts are checked against their `Role` enum.
+        self.role_members: Final[dict[str, set[str]]] = {}
+        self.unknown_roles: Final[set[str]] = set()  # Variants whose rule's result is unknown.
+        self.user_attributes: Optional[UserAttributes] = None
 
     def now_ms(self) -> int:
         return self.now
@@ -266,6 +279,35 @@ class FakeHost:
 
     def known_user(self, name: str, platform: Platform) -> Optional[UserValue]:
         return self.known_users.get((name, platform))
+
+    # #505 (`builtins.attributes.AttributeHost`).
+
+    @property
+    def attributes(self) -> UserAttributes:
+        if self.user_attributes is None:
+            raise AssertionError("the test has no user attributes")
+        return self.user_attributes
+
+    def subject_of(self, user: UserValue) -> Subject:
+        platform: Final = ChatPlatform.TWITCH if str(user[0]).startswith("twitch:") else ChatPlatform.DISCORD
+        return Subject(account=Account(platform, str(user[2])), linked=None)
+
+    def is_broadcaster(self, subject: Subject) -> bool:
+        return subject.account == Account(ChatPlatform.TWITCH, self.broadcaster_id)
+
+    def caller_is_broadcaster(self) -> bool:
+        return self.caller is not None and self.is_broadcaster(self.subject_of(self.caller))
+
+    def is_hand_picked(self, subject: Subject) -> bool:
+        raise AssertionError("scripts can't call `users.hand_picked`")
+
+    async def has_role(self, subject: Subject, variant: str) -> bool:
+        if variant in self.unknown_roles:
+            raise AttributeUnavailableError(f"the role `{variant}` is unknown")
+        if variant == "Broadcaster":
+            return self.is_broadcaster(subject)
+        key: Final = f"{subject.account.platform.name.lower()}:{subject.account.user_id}"
+        return key in self.role_members.get(variant, set())
 
     async def wait_for_chat(
         self, matches: Callable[[RecordValue], bool], timeout_ms: int, *, collect: bool, description: str
@@ -348,7 +390,9 @@ def compiled(
     if parsed.diagnostics:
         raise AssertionError(parsed.diagnostics)
     default: Final = [TriggerKind.COMMAND] if "function main(" in source else []
-    context: Final = CheckContext.for_triggers(default if kinds is None else kinds)
+    context: Final = CheckContext.for_triggers(
+        default if kinds is None else kinds, role=None if host is None else host.roles.enum
+    )
     check: Final = check_script(parsed.script, context)
     if check.diagnostics:
         raise AssertionError(check.diagnostics)

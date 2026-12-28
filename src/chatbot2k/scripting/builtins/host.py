@@ -83,6 +83,8 @@ class Host(Protocol):
     @property
     def caller(self) -> Optional[UserValue]: ...  # `run.caller()`: who started the run tree (§6.3.11).
 
+    def caller_is_broadcaster(self) -> bool: ...  # Whether the run tree was started by the broadcaster (`raid.*`).
+
     @property
     def platform(self) -> Platform: ...  # The platform of the run's trigger (Twitch for events, rewards, daemons).
 

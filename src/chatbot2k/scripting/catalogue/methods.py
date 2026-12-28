@@ -1,11 +1,10 @@
 """The methods of built-in types (spec §6.4).
 
 All methods are pure, may be called from every trigger kind, and may be used in constant initializers (§5.1), except
-`User.has_role` (#505): it **waits** (it may ask Twitch or Discord about the other role's rule), and only role rules
-may call it until scripts get it (R8). Its parameter's type `Role` stands for the generated `Role` enum of the check
-context (`ROLE_PLACEHOLDER`). In role rules, the `Level`-based `User` methods aren't allowed (they're replaced by roles,
-R8). Each
-entry is the receiver type and the method's signature as the spec writes them. A receiver may restrict its generic
+`User.has_role` (#505): it **waits** (it may ask Twitch or Discord about the role's rule). Its parameter's type `Role`
+stands for the generated `Role` enum of the check context (`ROLE_PLACEHOLDER`). `User.is_broadcaster` asks the bot who
+the broadcaster is (the hard-coded role, R8). Each entry is the receiver type and the method's signature as the spec
+writes them. A receiver may restrict its generic
 parameters: `List<String>` for `join`, `List<T: Int | Float>` for `sum`, and the *ordered* types of §4.8.2 for
 `sort`, `min` and `max`. Indexing (`xs[i]`, `m[key]`) is syntax, not a method.
 
@@ -45,7 +44,7 @@ class Method:
     text: str  # Receiver and signature as written in the catalogue.
     waits: bool = False  # Suspends the run (`User.has_role`): not pure.
     in_rules: bool = True  # Role rules may call it (#505).
-    in_scripts: bool = True  # Scripts may call it (`False` for `User.has_role` until R8).
+    in_scripts: bool = True  # Scripts may call it.
     trusted: bool = True  # A rule that calls it can still be trusted (`has_role`: if the role is, see `role_rules`).
 
     @property
@@ -72,12 +71,8 @@ def _methods(receiver_text: str, *signatures: str) -> list[Method]:
     ]
 
 
-def _rules_only(methods: list[Method], *, waits: bool) -> list[Method]:
-    return [replace(method, waits=waits, in_scripts=False) for method in methods]
-
-
-def _not_in_rules(methods: list[Method]) -> list[Method]:
-    return [replace(method, in_rules=False) for method in methods]
+def _waiting(methods: list[Method]) -> list[Method]:
+    return [replace(method, waits=True) for method in methods]
 
 
 _METHODS: Final = (
@@ -175,10 +170,8 @@ _METHODS: Final = (
         "map<U>(f: |T| ~> U) ~> U?",
     ),
     *_methods("Range", "contains(x: Int) ~> Bool", "length() ~> Int", "to_list() ~> List<Int>", "rev() ~> List<Int>"),
-    *_not_in_rules(_methods("User", "is_moderator() ~> Bool", "is_vip() ~> Bool")),
     *_methods("User", "is_broadcaster() ~> Bool"),
-    *_not_in_rules(_methods("User", "has_level(min: Level) ~> Bool")),
-    *_rules_only(_methods("User", "has_role(role: Role) ~> Bool"), waits=True),
+    *_waiting(_methods("User", "has_role(role: Role) ~> Bool")),
 )
 
 

@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
 from chatbot2k.script_test_runs import FakeSender
 from chatbot2k.script_test_runs import sender_choices
+from chatbot2k.script_test_runs import sender_facts
 from chatbot2k.script_test_runs import sender_user
 from chatbot2k.script_test_runs import value_text
 from chatbot2k.script_versions import save_v3_script
@@ -22,6 +23,8 @@ from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.builtins.users import user_value
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.runtime.values import NONE
+from chatbot2k.types.sender_facts import DiscordMemberFacts
+from chatbot2k.types.sender_facts import TwitchBadgeFacts
 from test import test_admin_scripts_v3 as editors
 from test.html_helpers import find_all_by_test_id
 from test.html_helpers import find_by_test_id
@@ -117,13 +120,32 @@ def test_the_permission_setting_is_checked_against_the_senders_level(client: Tes
     assert allowed == ["command", "chat_message", "finished"]
 
 
-@pytest.mark.parametrize(("platform", "level"), [("Twitch", "Broadcaster"), ("Discord", "Moderator")])
-def test_the_sender_is_the_runs_caller_on_the_chosen_platform(client: TestClient, platform: str, level: str) -> None:
-    source: Final = 'function main() {\n    log("{run.caller():?} {run.origin():?}");\n}\n'
+@pytest.mark.parametrize(
+    ("platform", "level", "facts"),
+    [
+        ("Twitch", "Broadcaster", "broadcaster true, moderator true, Discord admin false"),
+        ("Twitch", "Moderator", "broadcaster false, moderator true, Discord admin false"),
+        ("Twitch", "Vip", "broadcaster false, moderator false, Discord admin false"),
+        ("Discord", "Moderator", "broadcaster false, moderator false, Discord admin true"),
+    ],
+)
+def test_the_sender_is_the_runs_caller_on_the_chosen_platform(
+    client: TestClient, platform: str, level: str, facts: str
+) -> None:
+    source: Final = """\
+function main() {
+    log("{run.caller():?} {run.origin():?}");
+    if let u = run.caller() {
+        log("broadcaster {u.is_broadcaster()}, moderator {users.is_twitch_moderator(u)}, "
+            + "Discord admin {users.is_discord_admin(u)}");
+    }
+}
+"""
     html: Final = _test(client, source, sender_platform=platform, sender_level=level)
-    logged: Final = _entries(html)[1][1]
-    assert f"platform: Platform::{platform}" in logged and f"level: Level::{level}" in logged
-    assert 'name: "Alice"' in logged and "RunOrigin::TestPreview" in logged
+    entries: Final = _entries(html)
+    assert f"platform: Platform::{platform}" in entries[1][1]
+    assert 'name: "Alice"' in entries[1][1] and "RunOrigin::TestPreview" in entries[1][1]
+    assert f"“{facts}”" in entries[2][1]
 
 
 def test_user_arguments_are_looked_up_on_the_senders_platform(client: TestClient) -> None:
@@ -413,9 +435,14 @@ def test_without_the_flag_the_test_endpoints_dont_exist(client: TestClient, monk
 
 
 def test_the_sender_is_a_fake_user_with_the_chosen_level_and_platform() -> None:
-    user: Final = sender_user(FakeSender(name="Some One", platform=Platform.DISCORD, level="Vip"))
-    assert user == user_value(Platform.DISCORD, "test-some_one", "some_one", "Some One", "Vip")
-    assert value_text(user).endswith("level: Level::Vip }")
+    sender: Final = FakeSender(name="Some One", platform=Platform.DISCORD, level="Moderator")
+    user: Final = sender_user(sender)
+    assert user == user_value(Platform.DISCORD, "test-some_one", "some_one", "Some One")
+    assert value_text(user).endswith('name: "Some One" }')
+    facts: Final = sender_facts(sender)
+    assert isinstance(facts, DiscordMemberFacts) and facts.is_administrator
+    badges: Final = sender_facts(FakeSender(name="x", level="Broadcaster"))
+    assert isinstance(badges, TwitchBadgeFacts) and not badges.is_broadcaster  # Never taken for the real one.
 
 
 def test_values_show_in_their_debug_form() -> None:

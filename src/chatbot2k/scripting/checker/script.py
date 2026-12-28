@@ -70,7 +70,7 @@ def check_script(script: ast.Script, context: Optional[CheckContext] = None) -> 
         *purity.diagnostics,
         *check_triggers(script, calls, context_),
         *check_literals(script, calls),
-        *check_role_rules(script, calls, declarations, expressions, context_),
+        *check_role_rules(script, calls, context_),
     ]
     return ScriptCheck(
         declarations=declarations,

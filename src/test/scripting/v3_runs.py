@@ -42,6 +42,8 @@ from chatbot2k.user_attributes.attributes import UserAttributes
 from test.roles_fakes import discord_member
 from test.roles_fakes import twitch_badges
 from test.test_execution import _MockAppState  # pyright: ignore[reportPrivateUsage]
+from test.user_attributes_fakes import FakeDiscordMembers
+from test.user_attributes_fakes import FakeHelix
 
 CHANNEL: Final = "streamer"
 NOW_MS: Final = 1_766_671_387_000  # 2025-12-25 14:03:07 UTC
@@ -54,6 +56,7 @@ class RunAppState(_MockAppState):
     def __init__(self) -> None:
         super().__init__()
         self._activity: Optional[ChatActivity] = None  # Created on first use, with the database (slow to create).
+        self._attributes: Optional[UserAttributes] = None
 
     @property
     @override
@@ -70,7 +73,15 @@ class RunAppState(_MockAppState):
     @property
     @override
     def user_attributes(self) -> UserAttributes:
-        raise NotImplementedError
+        """With fake sources (never the real ones), created on first use."""
+        if self._attributes is None:
+            self._attributes = UserAttributes(
+                database=self.database,
+                chat_activity=self.chat_activity,
+                helix=FakeHelix(),
+                discord_members=FakeDiscordMembers(),
+            )
+        return self._attributes
 
     @property
     @override
