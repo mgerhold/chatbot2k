@@ -50,6 +50,8 @@ from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.tts.state import is_tts_enabled
+from chatbot2k.tts.state import is_tts_reward
+from chatbot2k.tts.state import library_source
 from chatbot2k.tts.state import reads_text_out_v3
 
 MAX_TITLE_LENGTH: Final = 45
@@ -158,6 +160,8 @@ class RewardScriptStatus:
     sync: SyncState
     # The labels of the settings that differ on Twitch (`CHANGED_ON_TWITCH`).
     differences: list[str]
+    # Whether the script reads texts out (`is_tts_reward`), so its reward is paused while TTS is off.
+    is_tts: bool = False
 
 
 @final
@@ -293,12 +297,18 @@ class RewardScriptService:
             rewards: Final = await self._rewards_api.get_rewards()
         except TwitchRewardsError as e:
             return RewardScriptsOverview(
-                reward_scripts=[RewardScriptStatus(script, SyncState.UNKNOWN, []) for script in reward_scripts],
+                reward_scripts=[
+                    RewardScriptStatus(script, SyncState.UNKNOWN, [], is_tts_reward(script, self._database))
+                    for script in reward_scripts
+                ],
                 total_rewards=None,
                 error=str(e),
             )
         return RewardScriptsOverview(
-            reward_scripts=[self._compare(script, rewards) for script in reward_scripts],
+            reward_scripts=[
+                replace(self._compare(script, rewards), is_tts=is_tts_reward(script, self._database))
+                for script in reward_scripts
+            ],
             total_rewards=rewards.total_count,
             error=None,
         )
@@ -355,7 +365,7 @@ class RewardScriptService:
             raise SaveError({"twitch": "The reward doesn't exist on Twitch. Recreate it first."})
         # While TTS is off, visible TTS rewards stay paused (and are resumed when it is turned on again).
         is_tts_reward: Final = (
-            reads_text_out_v3(compiled.source_code)
+            reads_text_out_v3(compiled.source_code, library_source(self._database))
             if isinstance(compiled, CheckedV3Script)
             else reads_text_out(Script.model_validate_json(compiled.script_json))
         )

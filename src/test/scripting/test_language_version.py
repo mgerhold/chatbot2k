@@ -594,7 +594,7 @@ async def test_the_reward_editor_saves_a_new_language_script(database: Database,
     script: Final = database.get_script(reward_script.script_name)
     assert script is not None and (script.language_version, script.source_code, script.script_json) == (3, refund, "")
     saved: Final = database.get_reward_script(reward_script.id)
-    assert saved is not None and not is_tts_reward(saved)  # It doesn't call `tts.say`.
+    assert saved is not None and not is_tts_reward(saved, database)  # It doesn't call `tts.say`.
 
     await setup.service.delete(reward_script.id)
     assert app_state_forgot(setup, reward_script.script_name)

@@ -325,7 +325,7 @@ def test_adding_and_saving_a_reward_script_in_the_new_language(
     assert (reward_script.language_version, reward_script.source_code, reward_script.script_json) == (3, source, "")
     assert len(twitch.rewards) == 1
     # It calls `tts.say`, so it's a TTS reward: paused while TTS is off.
-    assert is_tts_reward(reward_script)
+    assert is_tts_reward(reward_script, app_state.database)
 
     app_state.database.store_configuration_setting(ConfigurationSettingKind.TTS_ENABLED, "false")
     saved: Final = client.post(
@@ -399,6 +399,7 @@ function main() {
     sound.play("chime");
     let _ = overlay.show("sub-alert", "hi");
     let _ = overlay.show("toast");
+    let _ = overlay.show_texts("sub-alert", ["title": "Hi"]);
 }
 """
     assert "No problems found." in _check(client, source, "command")
@@ -407,6 +408,10 @@ function main() {
     ]
     assert _diagnostics(_check(client, 'function main() { sound.clip("nope"); }', "command")) == [
         "Line 1, column 30: there is no clip named `nope`"
+    ]
+    texts: Final = 'function main() {\n    let _ = overlay.show_texts("sub-alrt", ["title": "Hi"]);\n}\n'
+    assert _diagnostics(_check(client, texts, "command")) == [
+        "Line 2, column 32: there is no template named `sub-alrt`: did you mean `sub-alert`?"
     ]
     names: Final = managed_names(app_state)
     assert set(names) == {"Asset", "Clip", "Template", "Layer"}
@@ -441,3 +446,27 @@ def test_format_writes_the_canonical_code(client: TestClient) -> None:
 )
 def test_a_new_language_reward_script_reads_texts_out_if_it_calls_tts_say(source: str, reads: bool) -> None:
     assert reads_text_out_v3(source) is reads
+
+
+_LIBRARIES: Final = {
+    "speech": "export function read(text: String) { spawn tts.say(text); }\nexport function quiet() {}\n",
+    "wrapper": "import speech;\nexport function relay(text: String) { speech.read(text); }\n",
+    "ping": "import pong;\nexport function a() { pong.b(); }\n",
+    "pong": "import ping;\nexport function b() { ping.a(); }\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "reads"),
+    [
+        ('import speech;\nfunction main() ~> Decision { speech.read("hi"); Decision::Fulfill }', True),
+        ('import speech as s;\nfunction main() ~> Decision { s.read("hi"); Decision::Fulfill }', True),
+        ('import speech;\nfunction main() ~> Decision { "hi".read(); Decision::Fulfill }', True),
+        ('import wrapper;\nfunction main() ~> Decision { wrapper.relay("hi"); Decision::Fulfill }', True),
+        ("import speech;\nfunction main() ~> Decision { speech.quiet(); Decision::Fulfill }", False),
+        ("import ping;\nfunction main() ~> Decision { ping.a(); Decision::Fulfill }", False),
+        ('import missing;\nfunction main() ~> Decision { missing.read("hi"); Decision::Fulfill }', False),
+    ],
+)
+def test_tts_detection_follows_the_functions_of_imported_libraries(source: str, reads: bool) -> None:
+    assert reads_text_out_v3(source, _LIBRARIES.get) is reads

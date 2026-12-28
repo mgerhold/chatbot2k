@@ -75,7 +75,6 @@ from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.scripting_engine.triggers import TriggerKind
-from chatbot2k.tts.state import is_tts_reward
 from chatbot2k.tts_switch import TtsSwitch
 from chatbot2k.types.template_contexts import CommandScriptCard
 from chatbot2k.types.template_contexts import CommonContext
@@ -141,7 +140,7 @@ def get_reward_script_service(
     return RewardScriptService(database=app_state.database, rewards_api=rewards_api, app_state=app_state)
 
 
-def _card(reward_script: RewardScript, sync: str, differences: list[str]) -> RewardScriptCard:
+def _card(reward_script: RewardScript, sync: str, differences: list[str], *, is_tts: bool) -> RewardScriptCard:
     return RewardScriptCard(
         id=reward_script.id,
         title=reward_script.title,
@@ -150,7 +149,7 @@ def _card(reward_script: RewardScript, sync: str, differences: list[str]) -> Rew
         visibility="hidden" if not reward_script.is_enabled else "paused" if reward_script.is_paused else "visible",
         sync=sync,
         differences=differences,
-        is_tts=is_tts_reward(reward_script),
+        is_tts=is_tts,
         is_paused_for_tts=reward_script.is_paused_for_tts,
         compile_error=reward_script.compile_error,
         is_switched_off=reward_script.is_switched_off,
@@ -169,7 +168,8 @@ def switched_on_first[Card: CommandScriptCard | EventScriptCard | RewardScriptCa
 def reward_cards(overview: RewardScriptsOverview) -> list[RewardScriptCard]:
     """The reward cards for the Scripts page, switched-off scripts last (#496)."""
     return switched_on_first(
-        _card(status.reward_script, status.sync.value, status.differences) for status in overview.reward_scripts
+        _card(status.reward_script, status.sync.value, status.differences, is_tts=status.is_tts)
+        for status in overview.reward_scripts
     )
 
 
