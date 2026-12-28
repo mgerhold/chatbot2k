@@ -29,6 +29,7 @@ import { setNotificationCounts } from "./components/notification-counts.js";
 import { initNotificationsContent } from "./components/notifications.js";
 import { initPlacementEditorContent } from "./components/placement-editor.js";
 import { initReviewQueueContent, initReviewQueues } from "./components/review-queue.js";
+import { initRoleRuleContent } from "./components/role-rule.js";
 import { initRunSettings } from "./components/run-settings.js";
 import { initScriptCheckContent } from "./components/script-check.js";
 import { initSecretToggles } from "./components/secret-field.js";
@@ -133,4 +134,5 @@ htmx.onLoad((root) => {
     initUnsavedChangesContent(root);
     initBlocksEditorContent(root);
     initScriptCheckContent(root);
+    initRoleRuleContent(root);
 });

@@ -224,6 +224,7 @@ class AdminDashboardActivePage(StrEnum):
     MIXER = "mixer"
     STAGE = "stage"
     ASSETS = "assets"
+    ROLES = "roles"
     # The pages shared with the moderator area (#495): the same values as there (`ModerationActivePage`).
     TTS_QUEUE = "tts_queue"
     LANES = "lanes"
@@ -1438,6 +1439,8 @@ class BroadcasterEntriesDeletedContext(BaseModel):
     viewer_display_name: str
     viewer_login: str
     viewer_id: str
+    # The viewer's account: "Twitch", or "Discord" (a hand-picked role membership of a Discord account, #505).
+    viewer_platform: str = "Twitch"
     # E.g. "the entrance sound and the automatic shoutout".
     entries: str
     several_entries: bool
@@ -1453,6 +1456,7 @@ class BroadcasterEntriesDeletedEmailContext(BaseModel):
     viewer_display_name: str
     viewer_login: str
     viewer_id: str
+    viewer_platform: str = "Twitch"
     entries: str
     several_entries: bool
     deleted_everything: bool

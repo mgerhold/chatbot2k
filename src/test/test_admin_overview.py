@@ -124,6 +124,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "/admin/discord-channels",
         "/admin/general-settings",
         "/admin/twitch-channel",
+        "/admin/roles",
     ]
     all_sections: Final = _visible_text(response.text).split("All sections", 1)[1].strip()
     expected: Final = [
@@ -151,6 +152,7 @@ def test_overview_counts_the_entries_of_each_section(app_state: _AppState) -> No
         "Setup",
         "General Settings 12 settings",
         "Twitch Channel not set up",
+        "Roles 0 roles",
     ]
     assert all_sections.startswith(" ".join(expected))
 

@@ -206,6 +206,10 @@ def _user_attributes(
     return UserAttributes(database=database, chat_activity=chat_activity, helix=helix, discord_members=discord_members)
 
 
+# The roles of the fake Discord server (ID, name), for the roles page's Discord role picker.
+E2E_DISCORD_ROLES: Final = (("200000000000000001", "Regulars"), ("200000000000000002", "Artists"))
+
+
 @final
 class E2EAppState:
     """The parts of `AppState` that the web routes use. The tests swap the database for a fresh one per test."""
@@ -250,6 +254,8 @@ class E2EAppState:
         self._is_viewer_a_moderator = False
         # Discord's writable text channels (None: Discord isn't reachable).
         self.discord_text_channels: Optional[list[str]] = ["general", "stream-alerts"]
+        # The roles of Discord's servers, (ID, name) (None: Discord isn't reachable).
+        self.discord_roles: Optional[list[tuple[str, str]]] = list(E2E_DISCORD_ROLES)
         self.monitored_channels_changed: Final = asyncio.Event()
         # Chat messages the routes send (e.g. "New clip suggested!").
         self.command_queue: asyncio.Queue[object] = asyncio.Queue()
@@ -345,6 +351,7 @@ class E2EAppState:
         self._is_viewer_a_moderator = False
         self.command_queue = asyncio.Queue()
         self.discord_text_channels = ["general", "stream-alerts"]
+        self.discord_roles = list(E2E_DISCORD_ROLES)
         self.tts_audio_store = TtsAudioStore()
         self.tts_engine = _SilentTtsEngine()
         self.tts_player = _tts_player(self.tts_engine, self.tts_audio_store)

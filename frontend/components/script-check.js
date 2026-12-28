@@ -11,6 +11,8 @@
 // `data-script-name` (the saved script's name, empty while adding), and the triggers as the block editor reads them:
 // `data-triggers` (trigger kinds, comma-separated) and `data-trigger-inputs` (a selector of the form's trigger
 // checkboxes). The form's `permission` field and `input[data-may-control-obs]` checkbox are the settings.
+// `data-check-fields` (optional, comma-separated): more form fields sent along and checked again when they change
+// (e.g. the role editor's `role_id` and `key`, #505).
 import { showToast } from "./toast.js";
 
 const CHECK_DELAY_MS = 500;
@@ -43,6 +45,7 @@ function initScriptCheck(root) {
         return;
     }
     const obs = () => form.querySelector("input[data-may-control-obs]");
+    const extraFields = (root.dataset.checkFields ?? "").split(",").filter(Boolean);
     let timer = null;
     let controller = null;
 
@@ -68,6 +71,9 @@ function initScriptCheck(root) {
         body.append("permission", form.elements.namedItem("permission")?.value ?? "viewer");
         if (obs()?.checked) {
             body.append("may_control_obs", "on");
+        }
+        for (const name of extraFields) {
+            body.append(name, form.elements.namedItem(name)?.value ?? "");
         }
         try {
             const response = await fetch(root.dataset.checkUrl, { method: "POST", body, signal: controller.signal });
@@ -142,7 +148,12 @@ function initScriptCheck(root) {
             root.dataset.mayControlObs = String(target.checked);
         }
         const selector = root.dataset.triggerInputs;
-        if (target === obs() || target.name === "permission" || (selector && target.matches?.(selector))) {
+        if (
+            target === obs() ||
+            target.name === "permission" ||
+            extraFields.includes(target.name) ||
+            (selector && target.matches?.(selector))
+        ) {
             check();
         }
     });

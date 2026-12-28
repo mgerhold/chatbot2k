@@ -3431,10 +3431,99 @@ class Database:
             s.add(role)
             s.commit()
 
+    def add_role(self, *, key: str, name: str, description: str, rule_source: str, now: datetime) -> Role:
+        """Adds a role (the roles page, R6)."""
+        with self._session() as s:
+            role: Final = Role(
+                key=key, name=name, description=description, rule_source=rule_source, created_at=now, updated_at=now
+            )
+            s.add(role)
+            s.commit()
+            s.refresh(role)
+            return role
+
+    def update_role(  # noqa: PLR0913
+        self, *, role_id: int, key: str, name: str, description: str, rule_source: str, now: datetime
+    ) -> None:
+        """Changes a role (and counts the change)."""
+        with self._session() as s:
+            role: Final = s.get(Role, role_id)
+            if role is None:
+                raise KeyError(f"Role {role_id} not found")
+            role.key = key
+            role.name = name
+            role.description = description
+            role.rule_source = rule_source
+            role.revision += 1
+            role.updated_at = now
+            s.add(role)
+            s.commit()
+
+    def delete_role(self, role_id: int) -> bool:
+        """Deletes a role and its hand-picked members. Returns whether it existed. Raises if an audience or a grant
+        still uses it (foreign keys with `RESTRICT`)."""
+        with self._session() as s:
+            role: Final = s.get(Role, role_id)
+            if role is None:
+                return False
+            s.exec(delete(RoleMember).where(col(RoleMember.role_id) == role_id))
+            s.delete(role)
+            s.commit()
+            return True
+
     def get_role_members(self) -> list[RoleMember]:
         """The hand-picked members of all roles."""
         with self._session() as s:
             return list(s.exec(select(RoleMember)).all())
+
+    def add_role_member(self, *, role_id: int, platform: str, user_id: str, user_name: str, now: datetime) -> bool:
+        """Adds a hand-picked member to a role. Returns whether they weren't one yet."""
+        with self._session() as s:
+            existing: Final = s.exec(
+                select(RoleMember).where(
+                    col(RoleMember.role_id) == role_id,
+                    col(RoleMember.platform) == platform,
+                    col(RoleMember.user_id) == user_id,
+                )
+            ).first()
+            if existing is not None:
+                return False
+            s.add(RoleMember(role_id=role_id, platform=platform, user_id=user_id, user_name=user_name, added_at=now))
+            s.commit()
+            return True
+
+    def remove_role_member(self, *, role_id: int, member_id: int) -> bool:
+        """Removes a hand-picked member of a role. Returns whether there was one."""
+        with self._session() as s:
+            member: Final = s.get(RoleMember, member_id)
+            if member is None or member.role_id != role_id:
+                return False
+            s.delete(member)
+            s.commit()
+            return True
+
+    def get_role_members_by_user(self, *, platform: str, user_id: str) -> list[RoleMember]:
+        """The roles a user is a hand-picked member of (the privacy page)."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(RoleMember)
+                    .where(col(RoleMember.platform) == platform, col(RoleMember.user_id) == user_id)
+                    .order_by(col(RoleMember.id))
+                ).all()
+            )
+
+    def delete_role_members_by_user(self, *, platform: str, user_id: str, role_id: Optional[int] = None) -> int:
+        """Removes a user from the member lists of all roles (or of one). Returns how many memberships there were."""
+        with self._session() as s:
+            statement = delete(RoleMember).where(
+                col(RoleMember.platform) == platform, col(RoleMember.user_id) == user_id
+            )
+            if role_id is not None:
+                statement = statement.where(col(RoleMember.role_id) == role_id)
+            result: Final = s.exec(statement.execution_options(synchronize_session=False))
+            s.commit()
+            return result.rowcount
 
     def get_command_audiences(self) -> list[CommandAudience]:
         with self._session() as s:

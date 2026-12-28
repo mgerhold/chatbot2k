@@ -1,0 +1,75 @@
+{% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/badges.html" import pill %}
+{% from "components/feedback.html" import alert %}
+{% from "components/lists.html" import record %}
+
+{#- The Roles page (#505, R6; `chatbot2k.routes.admin_roles`): every role with its key, whether it is trusted, where it
+    is used and its hand-picked members. The broadcaster is the built-in role. -#}
+
+{% block title %}{{ bot_name }} — Roles{% endblock %}
+
+{% block dashboard_content %}
+<div class="flex flex-col gap-6">
+    <header class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div class="flex flex-col gap-2">
+            <p class="eyebrow">Broadcaster / Setup</p>
+            <h1 class="text-h1 lg:text-display">Roles</h1>
+            <p class="max-w-3xl text-fg-secondary">
+                Who may use what. Each role has a rule that decides who has it, e.g. subscribers with at least 200 chat
+                messages. Commands and permissions are limited to one role each. Only trusted roles, whose rules don't
+                use engagement counters, can hold permissions.
+            </p>
+        </div>
+        {{ button("Add role", variant="primary", icon="plus", href=request.app.url_path_for("new_role")) }}
+    </header>
+
+    {%- for warning in scope_warnings %}
+    {{ alert("A Twitch scope is missing", warning, tone="warning") }}
+    {%- endfor %}
+
+    <section class="flex flex-col gap-4" aria-labelledby="roles-heading">
+        <div class="flex flex-wrap items-center gap-3">
+            <h2 class="text-h2" id="roles-heading">Roles</h2>
+            <span class="pill">{{ roles | length + 1 }} roles</span>
+        </div>
+        <div class="grid gap-3 lg:grid-cols-2" data-testid="role-list">
+            <article class="record" data-testid="role">
+                <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h3 class="text-h3">Broadcaster</h3>
+                        {{ pill("Built in") }}
+                        {{ pill("Trusted", "success", "shield") }}
+                    </div>
+                    <p class="mt-1 text-small text-fg-secondary"><code>Role::Broadcaster</code></p>
+                    <p class="mt-2 text-small text-fg-secondary">
+                        Your Twitch account and the Discord account linked to it. It passes everything that is limited
+                        to a role, and can't be changed.
+                    </p>
+                </div>
+            </article>
+            {%- for role in roles %}
+            {%- set used = usages.get(role.id, []) %}
+            {% call record(request.app.url_path_for("role_editor", role_id=role.id), "Edit the role " ~ role.name,
+                           search=role.name ~ " " ~ role.key, testid="role", edit_page=True) %}
+            <div class="flex flex-wrap items-center gap-2">
+                <h3 class="text-h3">{{ role.name }}</h3>
+                {%- if role.has_errors %}
+                {{ pill("Rule has errors", "danger", "alert") }}
+                {%- elif role.is_trusted %}
+                {{ pill("Trusted", "success", "shield") }}
+                {%- endif %}
+            </div>
+            <p class="mt-1 text-small text-fg-secondary"><code>Role::{{ role.key }}</code>
+                {%- if role.members %} · {{ role.members }} hand-picked member{{ "" if role.members == 1 else "s" }}{% endif %}</p>
+            {%- if role.description %}<p class="mt-2 text-small">{{ role.description }}</p>{% endif %}
+            <p class="mt-2 text-small text-fg-secondary" data-testid="role-usage">
+                {%- if used %}Used by {{ used | join("; ") }}.{% else %}Not used.{% endif %}
+            </p>
+            {% endcall %}
+            {%- endfor %}
+        </div>
+    </section>
+</div>
+{% endblock %}

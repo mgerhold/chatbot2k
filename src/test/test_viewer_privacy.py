@@ -130,6 +130,8 @@ def app_state(database: Database) -> _AppState:
             discord_members=FakeDiscordMembers(),
         ),
         live_stores=LiveStores(database),
+        # The roles (#505) are only reloaded after the hand-picked memberships are deleted.
+        roles=SimpleNamespace(reload=lambda: None),
         config=SimpleNamespace(
             twitch_channel="the_broadcaster",
             smtp_settings=object(),
@@ -456,6 +458,68 @@ def test_deleting_a_broadcaster_entry_tells_the_broadcaster(client: TestClient, 
     [message] = _broadcaster_notifications(database)
     assert "Viewer (viewer, user ID 7) deleted the automatic shoutout you set up for them" in message
     assert "don't set it up again" in message
+
+
+def _helpers_role(database: Database) -> int:
+    role = database.add_role(
+        key="Helpers", name="Helpers", description="", rule_source="users.hand_picked(user)", now=datetime.now(UTC)
+    )
+    assert role.id is not None
+    return role.id
+
+
+def test_leaving_a_hand_picked_role_tells_the_broadcaster(client: TestClient, database: Database) -> None:
+    role_id = _helpers_role(database)
+    database.add_role_member(
+        role_id=role_id, platform="TWITCH", user_id=_VIEWER.id, user_name="Viewer", now=datetime.now(UTC)
+    )
+
+    response = client.post("/viewer/privacy/role-memberships/delete", params={"role_id": role_id, "platform": "twitch"})
+
+    assert response.headers["location"].endswith("?message=role_membership_deleted")
+    assert database.get_role_members() == []
+    [message] = _broadcaster_notifications(database)
+    assert (
+        "The Twitch user Viewer (viewer, user ID 7) deleted their membership in the role Helpers you set up for them"
+        in message
+    )
+    # Gone already: nobody is told again.
+    response = client.post("/viewer/privacy/role-memberships/delete", params={"role_id": role_id, "platform": "twitch"})
+    assert response.headers["location"].endswith("?message=already_gone")
+    assert len(_broadcaster_notifications(database)) == 1
+
+
+def test_a_discord_account_leaving_a_role_is_named_as_discord_user(
+    client: TestClient, database: Database, logged_in: list[Viewer]
+) -> None:
+    discord = DiscordUserInfo(id="123456789012345678", username="disco", display_name="Disco")
+    logged_in[0] = Viewer(logged_in_with=LoginPlatform.DISCORD, twitch=None, discord=discord)
+    role_id = _helpers_role(database)
+    database.add_role_member(
+        role_id=role_id, platform="DISCORD", user_id=discord.id, user_name="Disco", now=datetime.now(UTC)
+    )
+
+    client.post("/viewer/privacy/role-memberships/delete", params={"role_id": role_id, "platform": "discord"})
+
+    [message] = _broadcaster_notifications(database)
+    assert (
+        "The Discord user Disco (disco, user ID 123456789012345678) deleted their membership in the role Helpers"
+        in (message)
+    )
+
+
+def test_delete_everything_tells_the_broadcaster_about_role_memberships(client: TestClient, database: Database) -> None:
+    role_id = _helpers_role(database)
+    database.add_role_member(
+        role_id=role_id, platform="TWITCH", user_id=_VIEWER.id, user_name="Viewer", now=datetime.now(UTC)
+    )
+    database.add_automatic_shoutout(twitch_user_id=_VIEWER.id)
+
+    client.post("/viewer/privacy/delete-everything", data={"confirm_login": "viewer"})
+
+    assert database.get_role_members() == []
+    [message] = _broadcaster_notifications(database)
+    assert "including the automatic shoutout and their membership in the role Helpers you set up" in message
 
 
 def test_the_broadcaster_isnt_told_about_their_own_entries(

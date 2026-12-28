@@ -1,0 +1,171 @@
+{% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/badges.html" import pill %}
+{% from "components/feedback.html" import alert, empty_state %}
+{% from "components/forms.html" import text_field, select_field %}
+{% from "components/lists.html" import list, list_row %}
+{% from "components/overlays.html" import confirm_dialog %}
+
+{#- The editor of a role (#505, R6; `chatbot2k.routes.admin_roles`): name, key, description and the rule with its live
+    check (frontend/components/script-check.js, `role_rule_check`), a Discord role picker (role-rule.js), and for a
+    saved role where it is used, its hand-picked members and "Check a user". -#}
+
+{%- set is_new = role is none %}
+{% block title %}{{ bot_name }} — {{ "New role" if is_new else role.name }}{% endblock %}
+
+{% block dashboard_content %}
+{%- set member_platforms = [("TWITCH", "Twitch"), ("DISCORD", "Discord")] %}
+<div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <a class="link inline-flex items-center gap-1 text-small" href="{{ request.app.url_path_for('admin_roles') }}">
+            {{ icon("chevron", size="sm", class="rotate-90") }}<span>Roles</span></a>
+        <h1 class="text-h1 lg:text-display">{{ "New role" if is_new else role.name }}</h1>
+        {%- if not is_new %}
+        <div class="flex flex-wrap items-center gap-2">
+            <code class="text-small text-fg-secondary">Role::{{ role.key }}</code>
+            {%- if role.has_errors %}{{ pill("Rule has errors", "danger", "alert") }}{% elif role.is_trusted %}{{ pill("Trusted", "success", "shield") }}{% endif %}
+        </div>
+        {%- endif %}
+    </header>
+
+    {%- if errors.form %}
+    {{ alert("Not saved", errors.form, tone="danger", urgent=True) }}
+    {%- endif %}
+
+    <form method="post" class="card flex flex-col gap-4" data-testid="role-form"
+          action="{{ request.app.url_path_for('add_role') if is_new else request.app.url_path_for('update_role', role_id=role.id) }}">
+        <input type="hidden" name="role_id" value="{{ '' if is_new else role.id }}">
+        {%- if not is_new %}<input type="hidden" name="revision" value="{{ form.revision }}">{% endif %}
+        <div class="grid gap-4 sm:grid-cols-2">
+            {{ text_field("name", "Name", form.name, required=True, error=errors.name, help="Shown on the pages, e.g. Regulars.",
+                          attrs={"maxlength": limits.name}) }}
+            {{ text_field("key", "Key", form.key, required=True, error=errors.key, mono=True,
+                          help="Scripts and rules write Role::<key>. Letters and digits, starting with an uppercase letter.",
+                          attrs={"maxlength": limits.key, "autocapitalize": "off", "spellcheck": "false"}) }}
+        </div>
+        {{ text_field("description", "Description", form.description, optional=True, error=errors.description,
+                      attrs={"maxlength": limits.description}) }}
+
+        <div class="field" data-script-check data-source="role-rule" data-check-fields="role_id,key"
+             data-check-url="{{ request.app.url_path_for('role_rule_check') }}" data-testid="role-rule-editor">
+            <label class="field-label" for="role-rule">Rule</label>
+            <p class="field-help" id="role-rule-help">
+                One expression about <code>user</code> that is true for whoever has the role, e.g.
+                <code>users.is_subscriber(user) and users.chat_messages(user) &gt;= 200</code>. The first value that is
+                unknown (e.g. Twitch is down for over a day) ends the check as "doesn't have the role", so put the parts
+                that are most often known first.
+            </p>
+            <textarea class="input input-mono" id="role-rule" name="rule_source" rows="5" required autocomplete="off"
+                      autocapitalize="off" spellcheck="false" maxlength="{{ limits.rule }}"
+                      aria-describedby="role-rule-help role-rule-message"
+                      {%- if errors.rule_source %} aria-invalid="true"{% endif %}>{{ form.rule_source }}</textarea>
+            <div id="role-rule-message" aria-live="polite" data-script-diagnostics data-testid="role-rule-check">
+                {%- if errors.rule_source %}
+                {%- with diagnostics=diagnostics, message=None if diagnostics else errors.rule_source, checked=True %}
+                {% include "admin/partials/script_diagnostics.html" %}
+                {%- endwith %}
+                {%- endif %}
+            </div>
+        </div>
+
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-end" data-rule-insert-group>
+            {%- if discord_roles %}
+            {{ select_field("", "Discord role", discord_roles,
+                            id="role-discord-pick", class="flex-1",
+                            help="Inserts the role by its ID, so renaming it in Discord doesn't break the rule.") }}
+            {%- else %}
+            {{ text_field("", "Discord role ID", id="role-discord-pick", class="flex-1", mono=True,
+                          help="The bot can't reach Discord right now, so enter the role's ID (17 to 20 digits).") }}
+            {%- endif %}
+            {{ button("Insert into the rule", icon="plus", attrs={"data-rule-insert": "role-discord-pick",
+                                                                  "data-rule-target": "role-rule"}) }}
+        </div>
+
+        <details class="text-small text-fg-secondary">
+            <summary class="cursor-pointer">What a rule can ask</summary>
+            <ul class="mt-2 flex list-disc flex-col gap-1 pl-5" data-testid="role-rule-functions">
+                <li><code>users.hand_picked(user)</code>: on this role's member list (below) · trusted</li>
+                <li><code>users.is_twitch_moderator(user)</code>, <code>users.is_vip(user)</code> · trusted</li>
+                <li><code>users.has_discord_role(user, "id")</code>, <code>users.is_discord_admin(user)</code> · trusted</li>
+                <li><code>users.is_linked(user)</code>: linked Twitch and Discord accounts · trusted</li>
+                <li><code>user.is_broadcaster()</code>, <code>user.has_role(Role::Other)</code> · trusted if the other role is</li>
+                <li><code>users.is_subscriber(user)</code>, <code>users.sub_tier(user)</code>, <code>users.sub_months(user)</code>, <code>users.is_founder(user)</code></li>
+                <li><code>users.follow_age(user)</code>, <code>users.account_age(user)</code> (durations, e.g. <code>2160h</code> for 90 days)</li>
+                <li><code>users.chat_messages(user)</code>, <code>users.streams_chatted(user)</code></li>
+                <li><code>users.discord_member_since(user)</code>, <code>users.is_booster(user)</code></li>
+            </ul>
+        </details>
+
+        <div class="flex justify-end">
+            {{ button("Add role" if is_new else "Save role", variant="primary", type="submit") }}
+        </div>
+    </form>
+
+    {%- if not is_new %}
+    <section class="card flex flex-col gap-3" aria-labelledby="role-usage-heading" data-testid="role-usage">
+        <h2 class="text-h2" id="role-usage-heading">Where it's used</h2>
+        {%- if usages %}
+        <ul class="flex list-disc flex-col gap-1 pl-5">
+            {%- for usage in usages %}<li>{{ usage }}</li>{% endfor %}
+        </ul>
+        <p class="text-small text-fg-secondary">
+            While the role is in use, its key can't change and it can't be deleted. The name can always change.
+        </p>
+        {%- else %}
+        <p class="text-fg-secondary">Nothing uses this role.</p>
+        <div>{{ button("Delete role", variant="danger", icon="x", attrs={"data-dialog-open": "delete-role", "aria-haspopup": "dialog"}) }}</div>
+        {%- endif %}
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="role-members-heading" data-testid="role-members">
+        <h2 class="text-h2" id="role-members-heading">Hand-picked members</h2>
+        <p class="text-fg-secondary">The rule asks for them with <code>users.hand_picked(user)</code>. A linked account counts, too.</p>
+        {%- if members %}
+        {% call list(label="Hand-picked members") %}
+            {%- for member in members %}
+            {% call list_row() %}
+            <div class="flex flex-wrap items-center justify-between gap-3" data-testid="role-member">
+                <div class="flex min-w-0 flex-col">
+                    <span class="break-words">{{ member.user_name or "Discord user " ~ member.user_id }}</span>
+                    <span class="text-small text-fg-secondary">{{ member.platform | capitalize }} · ID {{ member.user_id }}</span>
+                </div>
+                <form method="post" action="{{ request.app.url_path_for('remove_role_member', role_id=role.id, member_id=member.id) }}">
+                    {{ button("Remove", variant="ghost", type="submit", icon="x",
+                              attrs={"aria-label": "Remove " ~ (member.user_name or member.user_id)}) }}
+                </form>
+            </div>
+            {% endcall %}
+            {%- endfor %}
+        {% endcall %}
+        {%- else %}
+        <p class="text-fg-secondary">No hand-picked members.</p>
+        {%- endif %}
+        <form method="post" class="flex flex-col gap-3 sm:flex-row sm:items-start"
+              action="{{ request.app.url_path_for('add_role_member', role_id=role.id) }}">
+            {{ select_field("platform", "Platform", member_platforms, selected=errors.member_platform or "TWITCH", id="member-platform") }}
+            {{ text_field("user", "Twitch name or Discord user ID", errors.member_user or "", id="member-user", required=True,
+                          error=errors.member, class="flex-1", attrs={"autocomplete": "off", "autocapitalize": "off"}) }}
+            <div class="sm:pt-7">{{ button("Add member", type="submit", icon="plus") }}</div>
+        </form>
+    </section>
+
+    <section class="card flex flex-col gap-3" aria-labelledby="role-check-heading" data-testid="role-check-user">
+        <h2 class="text-h2" id="role-check-heading">Check a user</h2>
+        <p class="text-fg-secondary">Whether someone has the role with the saved rule, and which values decided it.</p>
+        <form class="flex flex-col gap-3 sm:flex-row sm:items-start"
+              hx-post="{{ request.app.url_path_for('role_check_user', role_id=role.id) }}" hx-target="#role-check-result">
+            {{ select_field("platform", "Platform", member_platforms, selected="TWITCH", id="check-platform") }}
+            {{ text_field("user", "Twitch name or Discord user ID", id="check-user", required=True, class="flex-1",
+                          attrs={"autocomplete": "off", "autocapitalize": "off"}) }}
+            <div class="sm:pt-7">{{ button("Check", type="submit", icon="search") }}</div>
+        </form>
+        <div id="role-check-result" aria-live="polite" data-testid="role-check-result"></div>
+    </section>
+
+    {{ confirm_dialog("delete-role", "Delete " ~ role.name ~ "?",
+                      "Its hand-picked members are removed, too. This can't be undone.",
+                      request.app.url_path_for("delete_role", role_id=role.id), "Delete", htmx=False) }}
+    {%- endif %}
+</div>
+{% endblock %}

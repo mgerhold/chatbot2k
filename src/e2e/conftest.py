@@ -22,9 +22,11 @@ from chatbot2k import constants
 from chatbot2k import main
 from chatbot2k import personal_data
 from chatbot2k.database.engine import Database
+from chatbot2k.discord_messages import DiscordRoleOption
 from chatbot2k.discord_messages import DiscordTextChannelOption
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_discord_channels
+from chatbot2k.routes import admin_roles
 from chatbot2k.routes import privacy
 from chatbot2k.routes import viewer
 from chatbot2k.stage.assets import seed_bundled_assets
@@ -91,6 +93,14 @@ async def _discord_channel_options(app_state: E2EAppState) -> Optional[list[Disc
     ]
 
 
+async def _discord_role_options(app_state: E2EAppState) -> Optional[list[DiscordRoleOption]]:
+    if app_state.discord_roles is None:
+        return None
+    return [
+        DiscordRoleOption(id=role_id, name=name, guild_name="Community") for role_id, name in app_state.discord_roles
+    ]
+
+
 async def _no_broadcaster_id(app_state: object, user_id: str) -> None:
     return None
 
@@ -124,6 +134,8 @@ def e2e_server(e2e_state: E2EAppState, e2e_clips_directory: Path) -> Iterator[Ba
         patch.setattr(admin, "get_twitch_user_by_login", _twitch_user_by_login)
         patch.setattr(admin, "get_available_discord_text_channels", _discord_channels)
         patch.setattr(admin_discord_channels, "get_discord_text_channel_options", _discord_channel_options)
+        patch.setattr(admin_roles, "get_discord_role_options", _discord_role_options)
+        patch.setattr(admin_roles, "get_twitch_user_by_login", _twitch_user_by_login)
         server.start()
         yield server
         e2e_state.is_shutting_down.set()

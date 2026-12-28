@@ -1,0 +1,31 @@
+{% from "components/icons.html" import icon %}
+{#- The result of "Check a user" on a role's page (#505, R6; `chatbot2k.routes.admin_roles.role_check_user`): whether
+    they have the role, and every value the rule used, in order; the unknown one ended the check (N4). -#}
+{%- if error %}
+<p class="field-message field-message-error">{{ icon("alert", size="sm") }}<span>{{ error }}</span></p>
+{%- elif result %}
+<div class="flex flex-col gap-2" data-testid="role-check-outcome">
+    <p class="font-semibold">
+        {%- if result.outcome.name == "GRANTED" %}{{ user_label }} has the role.
+        {%- elif result.outcome.name == "NOT_GRANTED" %}{{ user_label }} doesn't have the role.
+        {%- else %}{{ user_label }} doesn't have the role, because something was unknown: {{ result.reason }}.
+        {%- endif %}
+    </p>
+    {%- if result.is_broadcaster %}
+    <p class="text-small text-fg-secondary">They are the broadcaster, who passes everything limited to a role anyway.</p>
+    {%- endif %}
+    {%- if result.values %}
+    <p class="text-small text-fg-secondary">Values used:</p>
+    <ul class="flex flex-col gap-1 text-small" data-testid="role-check-values">
+        {%- for value in result.values %}
+        <li{% if value.is_unknown %} class="text-danger"{% endif %} data-testid="role-check-value">
+            <code>{{ value.call }}</code> in {{ value.role }}:
+            {% if value.is_unknown %}unknown ({{ value.value }}){% else %}<code>{{ value.value }}</code>{% endif %}
+        </li>
+        {%- endfor %}
+    </ul>
+    {%- else %}
+    <p class="text-small text-fg-secondary">The rule used no values about the user.</p>
+    {%- endif %}
+</div>
+{%- endif %}
