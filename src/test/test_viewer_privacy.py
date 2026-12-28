@@ -38,6 +38,7 @@ from chatbot2k.scripting.compiler.program import CompiledScript
 from chatbot2k.scripting.stores import LiveStores
 from chatbot2k.twitch_events.models import StreamOnlineEvent
 from chatbot2k.twitch_events.models import TwitchUser
+from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import LoginPlatform
@@ -373,11 +374,16 @@ def test_chat_activity_is_listed_and_can_be_deleted(
     section = " ".join(_section(client.get("/viewer/privacy").text, "privacy-chat-activity").split())
     assert "3 messages in 1 stream" in section
     assert "deleted automatically 30 days after your last message" in section
+    assert "Your total of all streams: 3 messages in 1 stream" in section
+    assert "deleted automatically 365 days after your last message" in section
 
     response = client.post("/viewer/privacy/chat-activity/delete")
 
     assert response.headers["location"].endswith("?message=chat_activity_deleted")
     assert database.get_twitch_chatter_counts_by_user(user_id=_VIEWER.id) == []
+    assert database.get_chatter_total(platform="TWITCH", user_id=_VIEWER.id) is None
+    assert app_state.chat_activity.chatter_total(ChatPlatform.TWITCH, _VIEWER.id) is None
+    assert app_state.chat_activity.total_messages(ChatPlatform.TWITCH, "8") == 2
     assert [chatter.user.user_id for chatter in app_state.chat_activity.top_chatters(5)] == ["8"]
     # The anonymous total stays.
     stream = app_state.chat_activity.current_or_last_stream()
@@ -392,6 +398,8 @@ def test_the_export_has_the_chat_activity_up_to_now(client: TestClient, app_stat
     exported = client.get("/viewer/privacy/export").json()
 
     assert [activity["messages"] for activity in exported["data"]["chat_activity"]] == [2]
+    assert exported["data"]["chat_total"]["messages"] == 2
+    assert exported["data"]["chat_total"]["streams"] == 1
 
 
 def test_delete_pending_clip(client: TestClient, database: Database, clips: Path) -> None:
@@ -471,6 +479,7 @@ def test_delete_everything(
     )
     assert data.email is None and data.pending_clips == [] and data.broadcaster_entries == []
     assert app_state.chat_activity.top_chatters(5) == []
+    assert app_state.chat_activity.chatter_total(ChatPlatform.TWITCH, _VIEWER.id) is None
     assert app_state.reloads == 1
     [message] = _broadcaster_notifications(database)
     assert "deleted all of their data, including the automatic shoutout and the raid reaction" in message

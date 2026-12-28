@@ -13,6 +13,7 @@ from sqlmodel import Session
 from sqlmodel import SQLModel
 
 from chatbot2k import personal_data
+from chatbot2k.database.engine import ChatterTotalIncrement
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import TwitchUserVariants
 from chatbot2k.database.tables import RewardRedemption
@@ -25,6 +26,7 @@ from chatbot2k.personal_data import NOT_PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import PERSONAL_DATA_COLUMNS
 from chatbot2k.personal_data import BroadcasterEntry
 from chatbot2k.personal_data import ChatActivityData
+from chatbot2k.personal_data import ChatTotalData
 from chatbot2k.personal_data import EventScriptRunData
 from chatbot2k.personal_data import RedemptionData
 from chatbot2k.personal_data import StoreValueData
@@ -175,6 +177,18 @@ def _add_everything(database: Database, clips: Path, user: UserInfo) -> None:
                 last_message_at=datetime(2026, 12, 20, 14, 30, tzinfo=UTC),
             )
         ],
+        totals=[
+            ChatterTotalIncrement(
+                platform="TWITCH",
+                user_id=user.id,
+                user_login=user.login,
+                user_display_name=user.display_name,
+                messages=5,
+                streams=1,
+                first_message_at=datetime(2026, 12, 20, 12, 10, tzinfo=UTC),
+                last_message_at=datetime(2026, 12, 20, 14, 30, tzinfo=UTC),
+            )
+        ],
     )
 
 
@@ -202,6 +216,7 @@ def test_nothing_stored(database: Database) -> None:
     assert data.redemptions == []
     assert data.twitch_events == []
     assert data.chat_activity == []
+    assert data.chat_total is None
     assert data.broadcaster_entries == []
 
 
@@ -284,6 +299,14 @@ def test_collects_everything_and_only_the_users_data(database: Database, clips: 
             display_name="Viewer",
         )
     ]
+    assert data.chat_total == ChatTotalData(
+        messages=5,
+        streams=1,
+        first_message_at=datetime(2026, 12, 20, 12, 10, tzinfo=UTC),
+        last_message_at=datetime(2026, 12, 20, 14, 30, tzinfo=UTC),
+        login="viewer",
+        display_name="Viewer",
+    )
     assert data.broadcaster_entries == list(BroadcasterEntry)
 
 
@@ -297,6 +320,7 @@ def test_export_leaves_out_the_login_tokens(database: Database, clips: Path) -> 
     assert exported["notes"]
     assert [event["message"] for event in exported["data"]["twitch_events"]] == ["Cheer100 from viewer"]
     assert [activity["messages"] for activity in exported["data"]["chat_activity"]] == [5]
+    assert exported["data"]["chat_total"]["messages"] == 5
     assert exported["data"]["twitch"]["login_expires_at"]
     assert '"access"' not in json.dumps(exported)
     assert '"refresh"' not in json.dumps(exported)
@@ -367,6 +391,8 @@ def test_delete_personal_data_deletes_everything_but_the_tokens(database: Databa
     # The anonymous daily statistics stay.
     assert [statistic.count for statistic in database.get_twitch_event_daily_statistics()] == [2]
     assert data.chat_activity == []
+    assert data.chat_total is None
+    assert database.get_chatter_total(platform="TWITCH", user_id=_OTHER.id) is not None
     # The anonymous total of the stream stays.
     stream = database.get_latest_twitch_stream()
     assert stream is not None and stream.message_count == 10

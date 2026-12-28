@@ -9,6 +9,7 @@ from typing import Final
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.database.engine import ChatterTotalIncrement
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import TwitchChatterCount
 from chatbot2k.types.user_info import DiscordUserInfo
@@ -131,10 +132,25 @@ def test_delete_chat_activity(page: Page, data: E2EData) -> None:
                 last_message_at=datetime(2026, 12, 20, 20, 0, tzinfo=UTC),
             )
         ],
+        totals=[
+            ChatterTotalIncrement(
+                platform="TWITCH",
+                user_id=BROADCASTER.id,
+                user_login=BROADCASTER.login,
+                user_display_name=BROADCASTER.display_name,
+                messages=40,
+                streams=6,
+                first_message_at=datetime(2026, 11, 1, 18, 0, tzinfo=UTC),
+                last_message_at=datetime(2026, 12, 20, 20, 0, tzinfo=UTC),
+            )
+        ],
     )
     page.goto("/viewer/privacy")
     chat_activity = page.get_by_test_id("privacy-chat-activity")
     expect(chat_activity).to_contain_text("7 messages in 1 stream")
+    expect(page.get_by_test_id("privacy-chat-total")).to_contain_text(
+        "Your total of all streams: 40 messages in 6 streams"
+    )
 
     chat_activity.get_by_role("button", name="Delete all").click()
     dialog = page.get_by_role("dialog", name="Delete your chat message counts?")
@@ -146,6 +162,7 @@ def test_delete_chat_activity(page: Page, data: E2EData) -> None:
     expect(chat_activity).to_contain_text("No chat message counts are stored.")
     latest = data.database.get_latest_twitch_stream()
     assert latest is not None and latest.message_count == 12
+    assert data.database.get_chatter_total(platform="TWITCH", user_id=BROADCASTER.id) is None
 
 
 def test_remove_name_from_an_approved_clip(page: Page, data: E2EData) -> None:

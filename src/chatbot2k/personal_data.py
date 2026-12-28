@@ -17,12 +17,14 @@ from pydantic import BaseModel
 from pydantic import ConfigDict
 
 from chatbot2k.chat_activity import CHAT_ACTIVITY_RETENTION_DAYS
+from chatbot2k.chat_activity import CHAT_TOTALS_RETENTION_DAYS
 from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.event_log import EVENT_RETENTION_DAYS
 from chatbot2k.moderator_activity import MODERATOR_ACTIVITY_RETENTION_DAYS
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
+from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.user_info import DiscordUserInfo
 from chatbot2k.types.user_info import Viewer
 
@@ -71,6 +73,9 @@ PERSONAL_DATA_COLUMNS: Final = frozenset(
         "twitchchattercount.user_id",
         "twitchchattercount.user_login",
         "twitchchattercount.user_display_name",
+        "chattertotal.user_id",
+        "chattertotal.user_login",
+        "chattertotal.user_display_name",
         "quote.quoted_platform",
         "quote.quoted_user_id",
         "quote.quoted_login",
@@ -125,7 +130,9 @@ _NOTES: Final = (
     "The texts of chat messages aren't stored (except quoted ones), only how many you sent in the channel's Twitch "
     + "chat per stream. These "
     + f"counts are deleted automatically {CHAT_ACTIVITY_RETENTION_DAYS} days after your last message in the stream. "
-    + "The total of all viewers' messages per stream is kept, without names or IDs.",
+    + "The total of all viewers' messages per stream is kept, without names or IDs. Your total of all streams (how "
+    + "many messages, in how many streams) is deleted automatically "
+    + f"{CHAT_TOTALS_RETENTION_DAYS} days after your last message.",
     "The server log records the Twitch or Discord user ID of every login.",
     "Custom commands can store values that mention your name. Ask the broadcaster if you want them removed.",
     f"Channel point redemptions are deleted automatically after {REDEMPTION_RETENTION_DAYS} days.",
@@ -325,6 +332,21 @@ class ChatActivityData(BaseModel):
 
 
 @final
+class ChatTotalData(BaseModel):
+    """How many messages the user sent in the Twitch chat during all streams of the channel together (#593)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    messages: int
+    streams: int
+    first_message_at: datetime
+    last_message_at: datetime
+    # The user's names as of their last message.
+    login: str
+    display_name: str
+
+
+@final
 class QuoteData(BaseModel):
     """A quote of something the user said (#282)."""
 
@@ -399,6 +421,8 @@ class PersonalData(BaseModel):
     twitch_events: list[TwitchEventData]
     # The newest stream first.
     chat_activity: list[ChatActivityData] = []
+    # The messages of all streams together (#593).
+    chat_total: Optional[ChatTotalData] = None
     # Of both accounts (Twitch and Discord), the oldest first.
     quotes: list[QuoteData] = []
     created_quotes: list[CreatedQuoteData] = []
@@ -562,6 +586,7 @@ def collect_personal_data(database: Database, viewer: Viewer) -> PersonalData:
             )
             for count, stream in database.get_twitch_chatter_counts_by_user(user_id=user_id)
         ],
+        chat_total=_chat_total_of(database, user_id),
         quotes=_quotes_of(database, viewer),
         created_quotes=_quotes_created_by(database, viewer),
         store_values=_store_values_of(database, viewer),
@@ -762,6 +787,7 @@ def delete_personal_data(database: Database, viewer: Viewer) -> list[Broadcaster
     database.delete_twitch_events_by_user(user_id=user_id)
     # The caller also forgets the counts of the current stream in memory (`ChatActivity.forget_viewer`).
     database.delete_twitch_chatter_counts_by_user(user_id=user_id)
+    database.delete_chatter_totals_by_user(platform=ChatPlatform.TWITCH.name, user_id=user_id)
     return [entry for entry in BroadcasterEntry if delete_broadcaster_entry(database, user_id, entry)]
 
 
@@ -786,6 +812,20 @@ def _collect_discord_only(database: Database, viewer: Viewer) -> PersonalData:
         quotes=_quotes_of(database, viewer),
         created_quotes=_quotes_created_by(database, viewer),
         store_values=_store_values_of(database, viewer),
+    )
+
+
+def _chat_total_of(database: Database, twitch_user_id: str) -> Optional[ChatTotalData]:
+    total: Final = database.get_chatter_total(platform=ChatPlatform.TWITCH.name, user_id=twitch_user_id)
+    if total is None:
+        return None
+    return ChatTotalData(
+        messages=total.message_count,
+        streams=total.stream_count,
+        first_message_at=_as_utc(total.first_message_at),
+        last_message_at=_as_utc(total.last_message_at),
+        login=total.user_login,
+        display_name=total.user_display_name,
     )
 
 

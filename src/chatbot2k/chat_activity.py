@@ -16,11 +16,17 @@ channel point redemptions, which Twitch also posts to the chat (see `twitch_chat
   channel is live (`check_live_stream`), so a stream that started while the bot was down is counted from then on, and
   a stream that ended while the bot was down is ended.
   Messages while no stream is live only count for "messages since".
+- **All of time** (#593, for the role rules of the permission system, #505): a `ChatterTotal` per viewer adds up the
+  same messages over all streams, with the number of streams the viewer chatted in (+1 on their first counted message
+  in a stream; a restart during a stream doesn't count it again, because its counts are loaded) and the times of their
+  first and last message. What is added to it is kept in memory and stored together with the counts of the stream, in
+  one transaction. Read by `chatter_total` (the attribute providers of the permission system).
 - **Live badge:** the open stream is also what the web UI's LIVE badge shows (#96, `chatbot2k.live_badge`);
   `stream_changes` tells it when a stream starts or ends.
 - **Personal data:** the counts per viewer are deleted `CHAT_ACTIVITY_RETENTION_DAYS` after the viewer's last message in
   the stream, and listed, exported and deleted on the privacy page (`chatbot2k.personal_data`). Deleting them
-  (`forget_viewer`) also forgets them in memory; the streams' totals stay.
+  (`forget_viewer`) also forgets them in memory; the streams' totals stay. The all-time totals are deleted
+  `CHAT_TOTALS_RETENTION_DAYS` after the viewer's last message, and with the counts on the privacy page.
 """
 
 import asyncio
@@ -37,6 +43,7 @@ from typing import Final
 from typing import Optional
 from typing import final
 
+from chatbot2k.database.engine import ChatterTotalIncrement
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import TwitchChatterCount
 from chatbot2k.database.tables import TwitchStream
@@ -46,12 +53,15 @@ from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
 from chatbot2k.twitch_events.models import StreamOfflineEvent
 from chatbot2k.twitch_events.models import StreamOnlineEvent
 from chatbot2k.types.chat_message import ChatMessage
+from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.utils.changes import ChangeSignal
 
 logger: Final = logging.getLogger(__name__)
 
 # How long the counts per viewer and stream are kept, like the events of the event log. The streams' totals are kept.
 CHAT_ACTIVITY_RETENTION_DAYS: Final = EVENT_RETENTION_DAYS
+# How long a viewer's all-time total is kept after their last message (12 months).
+CHAT_TOTALS_RETENTION_DAYS: Final = 365
 # How far back `messages_since` counts.
 MESSAGES_SINCE_WINDOW: Final = timedelta(hours=24)
 # How often the counts of the current stream are stored.
@@ -83,6 +93,18 @@ class ChatterCount:
 
     user: Chatter
     messages: int
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class ChatterTotal:
+    """A viewer's chat messages of all time (counted only while a stream is live)."""
+
+    messages: int
+    # In how many streams the viewer sent at least one message.
+    streams: int
+    first_message_at: datetime
+    last_message_at: datetime
 
 
 @final
@@ -126,6 +148,17 @@ class _Tally:
 
 
 @dataclass(kw_only=True)
+class _TotalIncrement:
+    """What is added to a viewer's all-time total, since it was stored last."""
+
+    chatter: Chatter
+    messages: int
+    streams: int
+    first_message_at: datetime
+    last_message_at: datetime
+
+
+@dataclass(kw_only=True)
 class _CurrentStream:
     id: int
     twitch_stream_id: str
@@ -137,6 +170,8 @@ class _CurrentStream:
     changed: set[str] = field(default_factory=set[str])
     # Whether `messages` changed since it was stored last.
     is_total_changed: bool = False
+    # What is added to the viewers' all-time totals, by user ID, since they were stored last.
+    total_increments: dict[str, _TotalIncrement] = field(default_factory=dict[str, _TotalIncrement])
 
 
 @final
@@ -200,6 +235,47 @@ class ChatActivity:
         ]
         return max(found, key=lambda tally: tally.last_message_at).chatter if found else None
 
+    def chatter_total(self, platform: ChatPlatform, user_id: str) -> Optional[ChatterTotal]:
+        """A viewer's chat messages of all time, up to now (`None` if they sent none that counted, or their total was
+        deleted). Only the Twitch chat counts, so on other platforms it is always `None`."""
+        if platform != ChatPlatform.TWITCH:
+            return None
+        self._restore()
+        stored: Final = self._database.get_chatter_total(platform=platform.name, user_id=user_id)
+        increment: Final = None if self._stream is None else self._stream.total_increments.get(user_id)
+        parts: Final[list[ChatterTotal]] = []
+        if stored is not None:
+            parts.append(
+                ChatterTotal(
+                    messages=stored.message_count,
+                    streams=stored.stream_count,
+                    first_message_at=_as_utc(stored.first_message_at),
+                    last_message_at=_as_utc(stored.last_message_at),
+                )
+            )
+        if increment is not None:
+            parts.append(
+                ChatterTotal(
+                    messages=increment.messages,
+                    streams=increment.streams,
+                    first_message_at=increment.first_message_at,
+                    last_message_at=increment.last_message_at,
+                )
+            )
+        if not parts:
+            return None
+        return ChatterTotal(
+            messages=sum(part.messages for part in parts),
+            streams=sum(part.streams for part in parts),
+            first_message_at=min(part.first_message_at for part in parts),
+            last_message_at=max(part.last_message_at for part in parts),
+        )
+
+    def total_messages(self, platform: ChatPlatform, user_id: str) -> int:
+        """How many chat messages a viewer sent of all time (0 without any; see `chatter_total`)."""
+        total: Final = self.chatter_total(platform, user_id)
+        return 0 if total is None else total.messages
+
     def current_or_last_stream(self) -> Optional[StreamChatActivity]:
         """The messages in the current stream, or in the last one while no stream is live. `None` before the first
         stream."""
@@ -245,6 +321,7 @@ class ChatActivity:
         stream.last_message_at = now
         stream.is_total_changed = True
         tally: Final = stream.tallies.get(chatter.user_id)
+        is_first_in_stream: Final = tally is None
         if tally is None:
             stream.tallies[chatter.user_id] = _Tally(chatter=chatter, messages=1, last_message_at=now)
         else:
@@ -252,6 +329,20 @@ class ChatActivity:
             tally.messages += 1
             tally.last_message_at = now
         stream.changed.add(chatter.user_id)
+        increment: Final = stream.total_increments.get(chatter.user_id)
+        if increment is None:
+            stream.total_increments[chatter.user_id] = _TotalIncrement(
+                chatter=chatter,
+                messages=1,
+                streams=1 if is_first_in_stream else 0,
+                first_message_at=now,
+                last_message_at=now,
+            )
+        else:
+            increment.chatter = chatter
+            increment.messages += 1
+            increment.streams += 1 if is_first_in_stream else 0
+            increment.last_message_at = now
 
     async def stream_started(self, event: StreamOnlineEvent) -> None:
         """Starts counting the messages of a stream."""
@@ -301,29 +392,41 @@ class ChatActivity:
             message_count=stream.messages,
             last_message_at=stream.last_message_at,
             chatters=[_row_of(stream.id, tally) for tally in changed],
+            totals=[_increment_row_of(increment) for increment in stream.total_increments.values()],
         ):
             logger.warning("The current stream's record is gone; its chat messages aren't stored any longer.")
             self._stream = None
             return
         stream.changed.clear()
         stream.is_total_changed = False
+        stream.total_increments.clear()
 
     def forget_viewer(self, user_id: str) -> bool:
-        """Deletes a viewer's counts, stored and in memory (the streams' totals stay). Returns whether there were
-        any."""
+        """Deletes a Twitch viewer's counts and their all-time total, stored and in memory (the streams' totals stay).
+        Returns whether there were any."""
         self._restore()
         stream: Final = self._stream
         was_counted: Final = stream is not None and stream.tallies.pop(user_id, None) is not None
         if stream is not None:
             stream.changed.discard(user_id)
+            stream.total_increments.pop(user_id, None)
         deleted: Final = self._database.delete_twitch_chatter_counts_by_user(user_id=user_id)
-        return was_counted or deleted > 0
+        deleted_totals: Final = self._database.delete_chatter_totals_by_user(
+            platform=ChatPlatform.TWITCH.name, user_id=user_id
+        )
+        return was_counted or deleted > 0 or deleted_totals > 0
 
     def purge(self) -> int:
-        """Deletes the counts per viewer older than `CHAT_ACTIVITY_RETENTION_DAYS`. Returns how many there were."""
-        return self._database.purge_twitch_chatter_counts(
-            last_message_before=self._now().astimezone(UTC) - timedelta(days=CHAT_ACTIVITY_RETENTION_DAYS)
+        """Deletes the counts per viewer older than `CHAT_ACTIVITY_RETENTION_DAYS` and the all-time totals older than
+        `CHAT_TOTALS_RETENTION_DAYS`. Returns how many there were."""
+        now: Final = self._now().astimezone(UTC)
+        counts: Final = self._database.purge_twitch_chatter_counts(
+            last_message_before=now - timedelta(days=CHAT_ACTIVITY_RETENTION_DAYS)
         )
+        totals: Final = self._database.purge_chatter_totals(
+            last_message_before=now - timedelta(days=CHAT_TOTALS_RETENTION_DAYS)
+        )
+        return counts + totals
 
     async def run(
         self,
@@ -448,6 +551,19 @@ def _row_of(stream_id: int, tally: _Tally) -> TwitchChatterCount:
         user_display_name=tally.chatter.display_name,
         message_count=tally.messages,
         last_message_at=tally.last_message_at.astimezone(UTC),
+    )
+
+
+def _increment_row_of(increment: _TotalIncrement) -> ChatterTotalIncrement:
+    return ChatterTotalIncrement(
+        platform=ChatPlatform.TWITCH.name,
+        user_id=increment.chatter.user_id,
+        user_login=increment.chatter.login,
+        user_display_name=increment.chatter.display_name,
+        messages=increment.messages,
+        streams=increment.streams,
+        first_message_at=increment.first_message_at.astimezone(UTC),
+        last_message_at=increment.last_message_at.astimezone(UTC),
     )
 
 
