@@ -198,6 +198,7 @@ def _filters(app_state: AppState) -> list[ScriptFilterTab]:
                 count=len({trigger.script_name for trigger in triggers if trigger.kind == kind}),
             )
             for kind in TriggerKind
+            if kind is not TriggerKind.CALLED  # Not a list of its own: such scripts are listed by their other triggers.
         ),
     ]
 
@@ -349,7 +350,8 @@ def _form(  # noqa: PLR0913
     lane: str = "",
     *,
     new_language: bool = False,
-    v3_settings: tuple[Optional[str], Optional[bool]] = (None, None),
+    v3_settings: tuple[Optional[str], Optional[bool], Optional[bool]] = (None, None, None),
+    script_name: str = "",
 ) -> CommandScriptForm:
     return CommandScriptForm(
         command=command,
@@ -361,6 +363,8 @@ def _form(  # noqa: PLR0913
         new_language=new_language,
         permission=v3_settings[0],
         may_control_obs=v3_settings[1],
+        called=v3_settings[2],
+        script_name=script_name,
     )
 
 
@@ -438,6 +442,8 @@ async def add_command_script(
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
+    called_by_scripts: _Checkbox = None,
+    script_name: _Text = "",
 ) -> Response:
     """Adds the script; the editor goes on with the new script's page."""
     form: Final = _form(
@@ -447,7 +453,8 @@ async def add_command_script(
         run_mode,
         lane,
         new_language=is_new_language_request(language),
-        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs, called_by_scripts),
+        script_name=script_name,
     )
     try:
         added: Final = await command_scripts.create(app_state, form)
@@ -464,11 +471,11 @@ async def add_command_script(
             blocks_layout=form_blocks_layout(app_state, None, form.source_code, blocks_layout),
         )
     save_blocks_layout(app_state, added, form.source_code, blocks_layout)
-    # The script is named after its command.
+    # The script is named after its command (new-language scripts: their snake_case name).
     url: Final = command_script_editor_url(request, added)
     if not is_htmx_request(request):
         return RedirectResponse(url, status_code=303)
-    return saved_and_redirected(url, f"!{added} added.")
+    return saved_and_redirected(url, f"!{command_scripts.command_of(app_state, added) or added} added.")
 
 
 @router.post("/scripts/command/update", name="update_command_script")
@@ -485,6 +492,7 @@ async def update_command_script(
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
+    called_by_scripts: _Checkbox = None,
 ) -> Response:
     """Saves the script; the page stays as it is."""
     command: Final = _command(app_state, name)
@@ -496,7 +504,7 @@ async def update_command_script(
         run_mode,
         lane,
         new_language=script is not None and is_new_language(script),
-        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs, called_by_scripts),
     )
     try:
         await command_scripts.update(app_state, name, form)
@@ -518,6 +526,15 @@ async def update_command_script(
     return saved(f"!{command} saved.")
 
 
+def _refused(request: Request, message: str) -> Response:
+    """A delete that was refused (e.g. other scripts call the script, §5.8): an error toast, nothing swapped."""
+    if not is_htmx_request(request):
+        raise HTTPException(status_code=409, detail=message)
+    response: Final = Response(status_code=200)
+    response.headers[HX_RESWAP_HEADER] = "none"
+    return trigger_toast(response, Toast(kind=ToastKind.ERROR, message=message))
+
+
 @router.post("/scripts/command/delete", name="delete_command_script")
 async def delete_command_script(
     request: Request,
@@ -526,7 +543,10 @@ async def delete_command_script(
 ) -> Response:
     """Deletes the script and goes back to the list."""
     command: Final = _command(app_state, name)
-    command_scripts.delete(app_state, name)
+    try:
+        command_scripts.delete(app_state, name)
+    except CommandScriptError as e:
+        return _refused(request, str(e))
     if not is_htmx_request(request):
         return RedirectResponse(_command_scripts_url(request), status_code=303)
     return saved_and_redirected(_command_scripts_url(request), f"!{command} deleted.")
@@ -722,7 +742,7 @@ def _event_form(  # noqa: PLR0913
     lane: str = "",
     *,
     new_language: bool = False,
-    v3_settings: tuple[Optional[str], Optional[bool]] = (None, None),
+    v3_settings: tuple[Optional[str], Optional[bool], Optional[bool]] = (None, None, None),
 ) -> EventScriptForm:
     return EventScriptForm(
         name=name,
@@ -734,6 +754,7 @@ def _event_form(  # noqa: PLR0913
         new_language=new_language,
         permission=v3_settings[0],
         may_control_obs=v3_settings[1],
+        called=v3_settings[2],
     )
 
 
@@ -814,6 +835,7 @@ async def add_event_script(
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
+    called_by_scripts: _Checkbox = None,
 ) -> Response:
     """Adds the script; the editor goes on with the new script's page."""
     form: Final = _event_form(
@@ -823,7 +845,7 @@ async def add_event_script(
         run_mode,
         lane,
         new_language=is_new_language_request(language),
-        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs, called_by_scripts),
     )
     try:
         added: Final = await event_script_editing.create(app_state, form)
@@ -859,6 +881,7 @@ async def update_event_script(
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
+    called_by_scripts: _Checkbox = None,
 ) -> Response:
     """Saves the script; the page stays as it is (no swap, so the block editor keeps its view)."""
     _event_kinds(app_state, name)
@@ -870,7 +893,7 @@ async def update_event_script(
         run_mode,
         lane,
         new_language=script is not None and is_new_language(script),
-        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs, called_by_scripts),
     )
     try:
         await event_script_editing.update(app_state, name, form)
@@ -900,7 +923,10 @@ async def delete_event_script(
 ) -> Response:
     """Deletes the script and goes back to the list."""
     _event_kinds(app_state, name)
-    event_script_editing.delete(app_state, name)
+    try:
+        event_script_editing.delete(app_state, name)
+    except EventScriptError as e:
+        return _refused(request, str(e))
     if not is_htmx_request(request):
         return RedirectResponse(_event_scripts_url(request), status_code=303)
     return saved_and_redirected(_event_scripts_url(request), f"{name} deleted.")

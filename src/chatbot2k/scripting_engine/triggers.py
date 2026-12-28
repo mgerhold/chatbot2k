@@ -18,6 +18,8 @@ class TriggerKind(StrEnum):
     # A Twitch event of the channel (#340), e.g. a follow or a cheer. The trigger's argument is the event's kind
     # (`TwitchEventKind`); a script reacts to several kinds with one trigger per kind.
     EVENT = "event"
+    # Called by other scripts (`scripts.<name>(…)`, #491): only new-language scripts have it. No argument.
+    CALLED = "called"
 
     @property
     def label(self) -> str:
@@ -29,3 +31,5 @@ class TriggerKind(StrEnum):
                 return "Rewards"
             case TriggerKind.EVENT:
                 return "Twitch events"
+            case TriggerKind.CALLED:
+                return "Called by scripts"

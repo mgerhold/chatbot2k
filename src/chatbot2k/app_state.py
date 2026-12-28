@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from chatbot2k.moderation.reviews import ReviewBoard
     from chatbot2k.scripting.compiled_scripts import CompiledScripts
     from chatbot2k.scripting.runtime.chat_waits import ChatWaits
+    from chatbot2k.scripting.runtime.signals import Signals
     from chatbot2k.scripting.stores import LiveStores
     from chatbot2k.tts.audio_store import TtsAudioStore
     from chatbot2k.tts.player import TtsPlayer
@@ -173,6 +174,11 @@ class AppState(ABC):
     @abstractmethod
     def chat_waits(self) -> ChatWaits:
         """The runs of new-language scripts that wait for chat messages (`chat.wait`, `chat.collect`)."""
+
+    @property
+    @abstractmethod
+    def script_signals(self) -> Signals:
+        """The signals of new-language scripts (`signal.send`, `signal.wait`) for every live run."""
 
     @property
     @abstractmethod

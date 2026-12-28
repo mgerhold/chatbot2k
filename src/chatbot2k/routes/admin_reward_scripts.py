@@ -222,7 +222,8 @@ def _form(
     lane: str = "",
     *,
     new_language: bool = False,
-    v3_settings: tuple[Optional[str], Optional[bool]] = (None, None),
+    v3_settings: tuple[Optional[str], Optional[bool], Optional[bool]] = (None, None, None),
+    script_name: str = "",
 ) -> RewardScriptForm:
     return RewardScriptForm(
         title=title,
@@ -246,6 +247,8 @@ def _form(
         new_language=new_language,
         permission=v3_settings[0],
         may_control_obs=v3_settings[1],
+        called=v3_settings[2],
+        script_name=script_name,
     )
 
 
@@ -292,12 +295,18 @@ def _editor_context(  # noqa: PLR0913
         **v3_editor_context(
             app_state,
             new_language=form.new_language,
-            script_name=None if reward_script_id is None else reward_script_name(reward_script_id),
+            script_name=_saved_script_name(app_state, reward_script_id),
             edited=TriggerKind.REWARD,
             own_kinds=(V3TriggerKind.REWARD,),
             diagnostics=diagnostics,
         ),
     }
+
+
+def _saved_script_name(app_state: AppState, reward_script_id: Optional[str]) -> Optional[str]:
+    """The name of the saved reward script's script (new-language ones have a snake_case name of their own)."""
+    reward_script: Final = None if reward_script_id is None else app_state.database.get_reward_script(reward_script_id)
+    return None if reward_script is None else reward_script.script_name
 
 
 def _editor_errors(  # noqa: PLR0913
@@ -462,6 +471,8 @@ async def add_reward_script(
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
+    called_by_scripts: _Checkbox = None,
+    script_name: _Text = "",
 ) -> Response:
     """Creates the reward on Twitch (hidden) and saves the reward script, then goes on to its editor page. Problems
     come back in the form (422)."""
@@ -484,7 +495,8 @@ async def add_reward_script(
         run_mode,
         lane,
         new_language=is_new_language_request(language),
-        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs, called_by_scripts),
+        script_name=script_name,
     )
     try:
         reward_script: Final = await service.create(form)
@@ -535,6 +547,7 @@ async def update_reward_script(
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
+    called_by_scripts: _Checkbox = None,
 ) -> Response:
     existing: Final = _get(app_state, reward_script_id)
     script_name: Final = existing.script_name
@@ -557,7 +570,7 @@ async def update_reward_script(
         run_mode,
         lane,
         new_language=is_new_language(existing),
-        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs),
+        v3_settings=v3_form_settings(v3_settings, permission, may_control_obs, called_by_scripts),
     )
     try:
         reward_script: Final = await service.update(reward_script_id, form)

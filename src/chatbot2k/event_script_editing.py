@@ -34,7 +34,10 @@ from chatbot2k.script_versions import check_v3_script
 from chatbot2k.script_versions import forget_deleted_script
 from chatbot2k.script_versions import is_new_language
 from chatbot2k.script_versions import other_v3_trigger_kinds
+from chatbot2k.script_versions import remove_v3_triggers
+from chatbot2k.script_versions import save_called_trigger
 from chatbot2k.script_versions import save_v3_script
+from chatbot2k.script_versions import script_name_problem
 from chatbot2k.script_versions import store_v3_script
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
@@ -50,7 +53,6 @@ MAX_NAME_LENGTH: Final = 50
 # Lowercase, since scripts are called by their name in lowercase.
 _NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]*")
 # The name of a new-language script (#491): a snake_case identifier (spec §2.3).
-_V3_NAME: Final = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
 
 # A starting point for new event scripts.
 NEW_EVENT_SCRIPT_SOURCE: Final = """LET who = event_user();
@@ -79,6 +81,7 @@ class EventScriptForm:
     new_language: bool = False
     permission: Optional[str] = None
     may_control_obs: Optional[bool] = None
+    called: Optional[bool] = None  # "Called by scripts" (`scripts.<name>(…)`, §5.8).
 
     @classmethod
     def of(cls, script: Script, event_kinds: list[str]) -> "EventScriptForm":
@@ -139,9 +142,10 @@ def _validate_name(app_state: AppState, text: str, *, new_language: bool = False
         return {"name": "Enter a name."}
     if len(name) > MAX_NAME_LENGTH:
         return {"name": f"Use at most {MAX_NAME_LENGTH} characters."}
-    if new_language and not _V3_NAME.fullmatch(name):
-        # Spec §2.3: names of new-language scripts appear in code (`scripts.sub_alert`).
-        return {"name": "Use lowercase letters, digits and _ (starting with a letter), e.g. sub_alert."}
+    # Spec §2.3, §5.8: names of new-language scripts appear in code (`scripts.sub_alert`).
+    problem: Final = script_name_problem(name) if new_language else None
+    if problem is not None:
+        return {"name": problem}
     if not _NAME.fullmatch(name):
         return {"name": "Use lowercase letters, digits, - and _ (starting with a letter or digit)."}
     if app_state.database.get_script(name) is not None:
@@ -211,7 +215,7 @@ def _create_v3(  # noqa: PLR0913
                 app_state,
                 name if isinstance(name, str) else "new",
                 form.source_code,
-                [V3TriggerKind(kind) for kind in kinds],
+                [*(V3TriggerKind(kind) for kind in kinds), *((V3TriggerKind.CALLED,) if form.called else ())],
                 permission=form.permission,
                 may_control_obs=form.may_control_obs,
             )
@@ -230,6 +234,7 @@ def _create_v3(  # noqa: PLR0913
         name=name, source_code=form.source_code, script_json="", stores=[], event_kinds=kinds
     )
     store_v3_script(app_state, checked)
+    save_called_trigger(app_state, name, form.called)
     app_state.database.set_script_run_settings(name, run_mode=run_settings.mode.value, lane=run_settings.lane)
     return name
 
@@ -283,7 +288,7 @@ def _save_v3(app_state: AppState, script_name: str, form: EventScriptForm, event
     triggers. Raises `EventScriptError`."""
     kinds: Final = (
         *(V3TriggerKind(kind) for kind in event_kinds),
-        *other_v3_trigger_kinds(app_state, script_name, TriggerKind.EVENT),
+        *other_v3_trigger_kinds(app_state, script_name, TriggerKind.EVENT, called=form.called),
     )
     try:
         save_v3_script(
@@ -296,13 +301,18 @@ def _save_v3(app_state: AppState, script_name: str, form: EventScriptForm, event
         )
     except V3SaveError as e:
         raise EventScriptError({"source": str(e)}, e.diagnostics) from e
+    save_called_trigger(app_state, script_name, form.called)
 
 
 def delete(app_state: AppState, script_name: str) -> None:
     """Deletes the script's Twitch event triggers, and the script with its stores unless it has other triggers. Raises
-    `KeyError`."""
+    `KeyError`, and `EventScriptError` if other scripts call it."""
     script: Final = app_state.database.get_script(script_name)
-    if not app_state.database.remove_triggers(script_name, TriggerKind.EVENT):
+    try:
+        removed = remove_v3_triggers(app_state, script_name, TriggerKind.EVENT)
+    except V3SaveError as e:  # Other scripts call it (§5.8).
+        raise EventScriptError({"source": str(e)}) from e
+    if not removed:
         raise KeyError(script_name)
     forget_deleted_script(app_state, script)
 

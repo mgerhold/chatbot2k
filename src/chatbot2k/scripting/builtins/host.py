@@ -10,6 +10,7 @@ The host decides what a **preview** test run does instead of waiting (§7.7): `w
 for the overlay either.
 """
 
+from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager
@@ -26,7 +27,9 @@ from chatbot2k.moderation.checks import Verdict
 from chatbot2k.script_runs.effects import DiscordMessage
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.scripting.runtime.run import Run
+from chatbot2k.scripting.runtime.values import EnumValue
 from chatbot2k.scripting.runtime.values import RecordValue
+from chatbot2k.scripting.runtime.values import SignalValue
 from chatbot2k.scripting.runtime.values import UserValue
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.assets import Asset
@@ -121,6 +124,26 @@ class Host(Protocol):
     async def wait_for_chat(
         self, matches: Callable[[RecordValue], bool], timeout_ms: int, *, collect: bool, description: str
     ) -> list[RecordValue]: ...
+
+    # --- PR 18: signals, `spawn` and other scripts ---
+
+    def send_signal(self, signal: SignalValue) -> None: ...  # `signal.send`: wakes the runs waiting for it.
+
+    # `signal.wait`: `False` on timeout; a preview returns at once (§7.7).
+    async def wait_signal(self, signal: SignalValue, timeout_ms: int) -> bool: ...
+
+    # Starts `work` as a new run spawned by `run` (`spawn f(…)`, `spawn lib.f(…)`, `spawn tts.say(…)`); the limits are
+    # already counted (`chatbot2k.scripting.runtime.spawn`). `what` names the call for errors.
+    def spawn(self, run: Run, work: Callable[[Run], Awaitable[object]], what: str) -> None: ...
+
+    # `spawn scripts.<name>(…)` (and `spawn scripts.call(…)`): starts a run of the script, without waiting for it; a
+    # result other than `Finished` is only logged.
+    def spawn_script(self, run: Run, name: str, arguments: tuple[object, ...]) -> None: ...
+
+    # `scripts.<name>(…)` and `scripts.call(name)` (`computed`): runs the script and returns its `RunResult` (§5.8).
+    async def call_script(
+        self, run: Run, name: str, arguments: tuple[object, ...], *, computed: bool = False
+    ) -> EnumValue: ...
 
 
 def host_of(run: Run) -> Host:

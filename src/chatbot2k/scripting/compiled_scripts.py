@@ -21,6 +21,7 @@ from typing import final
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting import ast
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
+from chatbot2k.scripting.checker.declarations import ScriptInterface
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.libraries import Imports
 from chatbot2k.scripting.libraries import LibraryCache
@@ -107,8 +108,10 @@ def compile_entry(
     managed_names: Optional[Mapping[str, frozenset[str]]] = None,
     natives_: Optional[Natives] = None,
     session: Optional[LibrarySession] = None,
+    scripts: Optional[Mapping[str, Optional[ScriptInterface]]] = None,
 ) -> CompiledEntry:
-    """`compile_v3`, with the cache key and the imports."""
+    """`compile_v3`, with the cache key and the imports. `scripts`: the scripts it can call, to check its
+    `scripts.<name>(…)` calls (when saving; not part of the key: the cache doesn't check them)."""
     if not settings.kinds:
         raise ValueError("only scripts with triggers can be compiled to run")
     session_: Final = session or LibraryCache(natives_).session(no_libraries)
@@ -128,6 +131,7 @@ def compile_entry(
         managed_names=managed_names,
         natives_=natives_,
         imports=imports,
+        scripts=scripts,
     )
     # A source that doesn't parse has no resolved imports: its key holds what it imports as far as it parses.
     versions: Final = resolved[0].versions if resolved else session_.versions(_imports_of(source))

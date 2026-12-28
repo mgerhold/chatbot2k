@@ -5,7 +5,9 @@ A script added here is named after its command, like one added from chat. The co
 the script's stores are keyed by its name.
 
 A new-language script (#491) is checked and saved with `chatbot2k.script_versions` (only with the developer flag),
-with its permission and "may control OBS" settings from the editor.
+with its permission and "may control OBS" settings from the editor. It has a snake_case script name of its own (other
+scripts call it by it, `scripts.<name>(…)`, §5.8), made from the command unless one is entered, and the setting
+"Called by scripts".
 """
 
 import asyncio
@@ -52,8 +54,12 @@ from chatbot2k.script_versions import check_v3_script
 from chatbot2k.script_versions import forget_deleted_script
 from chatbot2k.script_versions import is_new_language
 from chatbot2k.script_versions import other_v3_trigger_kinds
+from chatbot2k.script_versions import remove_v3_triggers
+from chatbot2k.script_versions import save_called_trigger
 from chatbot2k.script_versions import save_v3_script
+from chatbot2k.script_versions import script_name_problem
 from chatbot2k.script_versions import store_v3_script
+from chatbot2k.script_versions import suggested_script_name
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting_engine.compiler import CompiledScript
@@ -91,6 +97,9 @@ class CommandScriptForm:
     new_language: bool = False
     permission: Optional[str] = None
     may_control_obs: Optional[bool] = None
+    called: Optional[bool] = None  # "Called by scripts" (`scripts.<name>(…)`, §5.8).
+    # A new new-language script's name (snake_case, §5.8); empty: made from the command (`suggested_script_name`).
+    script_name: str = ""
 
     @classmethod
     def of(cls, script: Script, command: str) -> "CommandScriptForm":
@@ -181,8 +190,8 @@ def _validate_new_command(app_state: AppState, text: str) -> str | dict[str, str
 
 
 async def create(app_state: AppState, form: CommandScriptForm) -> str:
-    """Saves a new script with the chat command as its trigger, and loads the commands again. Returns the command.
-    Raises `CommandScriptError`."""
+    """Saves a new script with the chat command as its trigger, and loads the commands again. Returns the script's
+    name: the command, or the snake_case name of a new-language script. Raises `CommandScriptError`."""
     command: Final = _validate_new_command(app_state, form.command)
     errors: Final = {} if isinstance(command, str) else dict(command)
     run_settings: Final = validate_run_settings(form.run_mode, form.lane)
@@ -221,15 +230,23 @@ def _create_v3(
     run_settings: RunSettings | dict[str, str],
     errors: dict[str, str],
 ) -> str:
-    """`create` for a new-language script (#491): checked with `check_v3_script`, then saved as language version 3."""
+    """`create` for a new-language script (#491): named with its snake_case script name (§5.8), checked with
+    `check_v3_script`, then saved as language version 3."""
+    name: Final = form.script_name.strip() or (suggested_script_name(command) if isinstance(command, str) else "")
+    name_problem: Final = script_name_problem(name) if name else None
+    if name_problem is not None:
+        errors["script_name"] = name_problem
+    elif name and app_state.database.get_script(name) is not None:
+        errors["script_name"] = "A script with this name already exists."
     diagnostics: tuple[Diagnostic, ...] = ()
     checked: Optional[CheckedV3Script] = None
+    kinds: Final = (V3TriggerKind.COMMAND, *((V3TriggerKind.CALLED,) if form.called else ()))
     try:
         checked = check_v3_script(
             app_state,
-            command if isinstance(command, str) else "new",
+            name or "new",
             form.source_code,
-            (V3TriggerKind.COMMAND,),
+            kinds,
             permission=form.permission,
             may_control_obs=form.may_control_obs,
         )
@@ -239,12 +256,18 @@ def _create_v3(
     if errors or not isinstance(command, str) or not isinstance(run_settings, RunSettings) or checked is None:
         raise CommandScriptError(errors, diagnostics)
     app_state.database.add_script(
-        command=command, source_code=form.source_code, script_json="", stores=[], is_code_public=form.is_code_public
+        command=command,
+        source_code=form.source_code,
+        script_json="",
+        stores=[],
+        is_code_public=form.is_code_public,
+        name=name,
     )
     store_v3_script(app_state, checked, is_code_public=form.is_code_public)
-    app_state.database.set_script_run_settings(command, run_mode=run_settings.mode.value, lane=run_settings.lane)
+    save_called_trigger(app_state, name, form.called)
+    app_state.database.set_script_run_settings(name, run_mode=run_settings.mode.value, lane=run_settings.lane)
     app_state.reload_command_handlers()
-    return command
+    return name
 
 
 async def update(app_state: AppState, script_name: str, form: CommandScriptForm) -> None:
@@ -258,7 +281,10 @@ async def update(app_state: AppState, script_name: str, form: CommandScriptForm)
     if is_new_language(script):
         if not isinstance(run_settings, RunSettings):
             raise CommandScriptError(errors)
-        kinds: Final = (V3TriggerKind.COMMAND, *other_v3_trigger_kinds(app_state, script_name, TriggerKind.COMMAND))
+        kinds: Final = (
+            V3TriggerKind.COMMAND,
+            *other_v3_trigger_kinds(app_state, script_name, TriggerKind.COMMAND, called=form.called),
+        )
         try:
             save_v3_script(
                 app_state,
@@ -271,6 +297,7 @@ async def update(app_state: AppState, script_name: str, form: CommandScriptForm)
             )
         except V3SaveError as e:
             raise CommandScriptError({"source": str(e)}, e.diagnostics) from e
+        save_called_trigger(app_state, script_name, form.called)
         app_state.database.set_script_run_settings(
             script_name, run_mode=run_settings.mode.value, lane=run_settings.lane
         )
@@ -298,7 +325,11 @@ def delete(app_state: AppState, script_name: str) -> None:
     """Deletes the script's chat command triggers, and the script with its stores unless it has other triggers.
     Raises `KeyError`."""
     script: Final = app_state.database.get_script(script_name)
-    if not app_state.database.remove_triggers(script_name, TriggerKind.COMMAND):
+    try:
+        removed = remove_v3_triggers(app_state, script_name, TriggerKind.COMMAND)
+    except V3SaveError as e:  # Other scripts call it (§5.8).
+        raise CommandScriptError({"source": str(e)}) from e
+    if not removed:
         raise KeyError(script_name)
     forget_deleted_script(app_state, script)
     app_state.reload_command_handlers()

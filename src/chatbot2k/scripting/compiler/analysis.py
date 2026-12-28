@@ -57,10 +57,13 @@ def suspending_functions(
     suspending: Final[set[ast.FunctionDeclaration]] = set()
     for function in functions:
         callees[function] = set()
-        for node in descendants(function.body, skip=is_lambda):
+        nodes = list(descendants(function.body, skip=is_lambda))
+        # `spawn f(…)` doesn't wait for `f` (§5.7): only its arguments run in this function.
+        spawned = {id(node.call) for node in nodes if isinstance(node, ast.SpawnStatement)}
+        for node in nodes:
             if isinstance(node, ast.ForStatement | ast.WhileStatement):
                 suspending.add(function)
-            elif isinstance(node, ast.Call):
+            elif isinstance(node, ast.Call) and id(node) not in spawned:
                 target = calls.target(node)
                 if target.kind is CallKind.FUNCTION and target.function is not None:
                     callees[function].add(target.function)

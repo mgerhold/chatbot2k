@@ -168,11 +168,13 @@ class Run:
         "budget",
         "context",
         "depth",
+        "generation",
         "interval",
         "left",
         "max_depth",
         "max_steps",
         "no_yield",
+        "spawns",
         "stores",
         "yield_at",
     )
@@ -185,13 +187,18 @@ class Run:
         max_call_depth: int = MAX_CALL_DEPTH,
         yield_interval: int = YIELD_INTERVAL_STEPS,
         context: object = None,
+        depth: int = 0,
+        generation: int = 0,
     ) -> None:
         self.budget: Final = budget
         self.max_steps: Final = DEFAULT_MAX_STEPS if budget is None else budget.max_steps
         self.interval: Final = yield_interval
         self.left = self.max_steps
         self.yield_at = self.left - self.interval  # The next yield to the event loop, when `left` reaches it.
-        self.depth = 0
+        # Called runs (`scripts.<name>`) start at their caller's call depth plus one, so call chains count against it.
+        self.depth = depth
+        self.generation: Final = generation  # 0 unless spawned: one more than the run that spawned it (§5.7).
+        self.spawns = 0  # How many runs this run has spawned.
         self.max_depth: Final = max_call_depth
         self.stores: Final[Stores] = NoStores() if stores is None else stores
         self.context: Final = context  # For built-ins: e.g. the effects of the run (PR 13).

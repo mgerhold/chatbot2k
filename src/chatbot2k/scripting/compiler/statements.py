@@ -28,7 +28,6 @@ from chatbot2k.scripting.compiler.code import discard
 from chatbot2k.scripting.compiler.code import has_jump
 from chatbot2k.scripting.compiler.code import indexer
 from chatbot2k.scripting.compiler.code import outside
-from chatbot2k.scripting.compiler.shared import CompileError
 from chatbot2k.scripting.runtime.run import Run
 from chatbot2k.scripting.runtime.run import Stores
 from chatbot2k.scripting.source import Span
@@ -133,7 +132,7 @@ def _statement(compiler: FunctionCompiler, statement: ast.Statement) -> Code:  #
         case ast.ReturnStatement(value=value) if value is not None:
             return _then_signal(compiler.expression(value), lambda frame, value: frame.__setitem__(RETURN_SLOT, value))
         case ast.SpawnStatement():
-            raise CompileError("`spawn` isn't supported yet", statement.span)
+            return compiler.spawn(statement)
         case _:
             raise AssertionError(statement)
 

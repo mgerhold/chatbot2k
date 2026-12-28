@@ -1,7 +1,8 @@
 """The implementations of the built-ins (spec §6), per namespace. `pure_natives()` gives those of PR 12: the methods of
 built-in types, `parse`, `log`, `time.*`, `random.*` and `text.check/clean/language`. `natives()` adds the effects of
 PR 13 (`chat`, `discord`, `tts`, `text.review`, `overlay`, `sound`, `lane`, `stream`, `run`, `users`, and the `obs` and
-`raid` placeholders) and the `store.*` helpers of PR 15. `signal.*` and `scripts.*` come with PR 18."""
+`raid` placeholders), the `store.*` helpers of PR 15 and `signal.*` and `scripts.call` of PR 18 (`scripts.<name>(…)` and
+`spawn` are compiled to calls of the host, see `scripts.call_script` and `chatbot2k.scripting.runtime.spawn`)."""
 
 from typing import Final
 from typing import Optional
@@ -14,6 +15,8 @@ from chatbot2k.scripting.builtins import parse
 from chatbot2k.scripting.builtins import placeholders
 from chatbot2k.scripting.builtins import random
 from chatbot2k.scripting.builtins import run
+from chatbot2k.scripting.builtins import scripts
+from chatbot2k.scripting.builtins import signal
 from chatbot2k.scripting.builtins import sound
 from chatbot2k.scripting.builtins import store
 from chatbot2k.scripting.builtins import stream
@@ -44,6 +47,8 @@ EFFECT_FUNCTIONS: Final[dict[str, Native]] = {
     **users.FUNCTIONS,
     **placeholders.FUNCTIONS,
     **store.FUNCTIONS,  # Not effects, but they write state the runs share.
+    **signal.FUNCTIONS,
+    **scripts.FUNCTIONS,
 }
 
 

@@ -604,13 +604,6 @@ def test_errors_inside_lambdas_belong_to_their_function() -> None:
     assert str(error) == "division by zero (script `test`, line 3, column 22, in `main`)"
 
 
-def test_not_yet_supported_constructs_are_reported() -> None:
-    result: Final = compiled("function main() { spawn helper(); }\nfunction helper() {}\n")
-    assert [(d.code, d.message) for d in result.diagnostics] == [
-        (DiagnosticCode.NOT_SUPPORTED_YET, "`spawn` isn't supported yet")
-    ]
-
-
 # The sync/async split (§7.2).
 
 

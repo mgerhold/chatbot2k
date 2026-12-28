@@ -36,6 +36,7 @@ from chatbot2k.scripting.checker.types import RecordType
 from chatbot2k.scripting.checker.types import Type
 
 SCRIPTS_NAMESPACE: Final = "scripts"
+SCRIPTS_CALL: Final = "call"  # `scripts.call(name)`: the built-in; every other `scripts.<name>` is a script.
 
 
 def descendants(node: object, skip: Optional[Callable[[object], bool]] = None) -> Iterator[object]:

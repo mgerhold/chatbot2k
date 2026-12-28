@@ -2,11 +2,13 @@
 
 It brings the run's shared effects (`LiveEffects`, `PreviewEffects` or the recording ones of on-stream tests) together
 with the bot's lookups (moderation terms, Discord channels, templates, layers, assets, soundboard clips, lanes, the
-live stream, Twitch users) and the facts of the run tree (origin, caller, the trigger's platform). The run entry points
-(PR 14 and later) create one per run tree.
+live stream, Twitch users) and the facts of the run tree (`RunTree`: origin, caller, the trigger's platform, signals).
+`run_v3_script` creates one for the first run of a tree; spawned and called runs (PR 18) get one of their own with
+`child`, in the same tree.
 
-A preview test run (`Origin.TEST_PREVIEW`, §7.7) doesn't wait: `time.wait` returns at once and `chat.wait`/
-`chat.collect` find nothing; both are noted in `notes` for the timeline.
+A preview test run (`Origin.TEST_PREVIEW`, §7.7) doesn't wait: `time.wait` returns at once, `chat.wait`/
+`chat.collect` find nothing, and `signal.wait` only finds signals sent earlier in the same test; these are noted in
+`notes` for the timeline.
 """
 
 import asyncio
@@ -27,14 +29,22 @@ from chatbot2k.live_badge import live_since
 from chatbot2k.moderation.checks import CheckResult
 from chatbot2k.moderation.checks import Verdict
 from chatbot2k.moderation.text_moderation import check_texts
+from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.effects import DiscordMessage
 from chatbot2k.script_runs.effects import Effects
+from chatbot2k.script_runs.runs import ScriptTimeoutError
+from chatbot2k.script_runs.runs import supervise_run
 from chatbot2k.scripting.builtins.host import Origin
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.builtins.users import user_value
 from chatbot2k.scripting.runtime.chat_waits import Matcher
 from chatbot2k.scripting.runtime.errors import ScriptFailure
+from chatbot2k.scripting.runtime.run import Run
+from chatbot2k.scripting.runtime.signals import Signals
+from chatbot2k.scripting.runtime.spawn import RunTree
+from chatbot2k.scripting.runtime.values import EnumValue
 from chatbot2k.scripting.runtime.values import RecordValue
+from chatbot2k.scripting.runtime.values import SignalValue
 from chatbot2k.scripting.runtime.values import UserValue
 from chatbot2k.scripting.runtime.values import duration_text
 from chatbot2k.stage.animations import Animation
@@ -87,24 +97,58 @@ class BotHost:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         # Texts a moderator already allowed (e.g. a reward's text input that waited for a review).
         approved_texts: Sequence[str] = (),
+        # The run tree it belongs to (PR 18: spawned and called runs); `None`: a new one with these settings.
+        tree: Optional[RunTree] = None,
+        # The script that runs (for the runs it calls, and errors of the runs it spawns).
+        script_name: str = "",
     ) -> None:
         self._app_state: Final = app_state
         self._effects: Final = effects
-        self._origin: Final = origin
-        self._platform: Final = platform
-        self._caller: Final = caller
+        self._tree: Final = tree or RunTree(
+            caller=caller,
+            platform=platform,
+            origin=origin,
+            effects=effects,
+            signals=Signals(preview=True) if origin is Origin.TEST_PREVIEW else app_state.script_signals,
+        )
         self._may_control_obs: Final = may_control_obs
         self._known_users: Final = known_users
         self._twitch_lookup: Final = twitch_lookup or self._ask_twitch
         self._sleep: Final = sleep
         self._random: Final = Random()  # noqa: S311 (not for security)
         self._approved: Final[list[str]] = list(approved_texts)  # Texts a moderator allowed (also `text.review`).
-        self.logged: Final[list[str]] = []  # The run's `log` lines.
-        self.notes: Final[list[str]] = []  # Waits a preview run skipped, for the timeline.
+        self.script_name: Final = script_name
+        self.logged: Final[list[str]] = self._tree.logged  # The `log` lines of the run tree.
+        self.notes: Final[list[str]] = self._tree.notes  # Waits a preview run skipped, for the timeline.
+        self._external_twitch_lookup: Final = twitch_lookup
+        self._sleep_function: Final = sleep
+
+    @property
+    def tree(self) -> RunTree:
+        return self._tree
+
+    def child(
+        self, effects: Effects, *, script_name: Optional[str] = None, may_control_obs: Optional[bool] = None
+    ) -> "BotHost":
+        """The host of another run of the same run tree (spawned: the same script; called: `script_name`)."""
+        return BotHost(
+            self._app_state,
+            effects,
+            origin=self._tree.origin,
+            platform=self._tree.platform,
+            caller=self._tree.caller,
+            may_control_obs=self._may_control_obs if may_control_obs is None else may_control_obs,
+            known_users=self._known_users,
+            twitch_lookup=self._external_twitch_lookup,
+            sleep=self._sleep_function,
+            approved_texts=self._approved if script_name is None else (),
+            tree=self._tree,
+            script_name=self.script_name if script_name is None else script_name,
+        )
 
     @property
     def preview(self) -> bool:
-        return self._origin is Origin.TEST_PREVIEW
+        return self._tree.origin is Origin.TEST_PREVIEW
 
     # --- PR 12 ---
 
@@ -155,15 +199,15 @@ class BotHost:
 
     @property
     def origin(self) -> Origin:
-        return self._origin
+        return self._tree.origin
 
     @property
     def caller(self) -> Optional[UserValue]:
-        return self._caller
+        return self._tree.caller
 
     @property
     def platform(self) -> Platform:
-        return self._platform
+        return self._tree.platform
 
     @property
     def may_control_obs(self) -> bool:
@@ -220,3 +264,59 @@ class BotHost:
             self.notes.append(f"{description}: not waited in this test; no message arrives.")
             return []
         return await self._app_state.chat_waits.wait(matches, timeout_ms, collect=collect)
+
+    # --- PR 18 ---
+
+    def send_signal(self, signal: SignalValue) -> None:
+        self._tree.signals.send(signal)
+
+    async def wait_signal(self, signal: SignalValue, timeout_ms: int) -> bool:
+        received: Final = await self._tree.signals.wait(signal, timeout_ms)
+        if self._tree.signals.preview and not received:
+            self.notes.append(
+                f"`signal.wait` for `{signal.name}`: not waited in this test; it wasn't sent before in this test."
+            )
+        return received
+
+    def spawn(self, run: Run, work: Callable[[Run], Awaitable[object]], what: str) -> None:
+        """Starts `work` as a run of its own (§5.7): its own budgets, the stores and effects of the run tree, an overlay
+        of its own (live), no lane. Its error is logged."""
+        tree: Final = self._tree
+        effects: Final = tree.run_effects()
+        budget: Final = ExecutionBudget(max_steps=run.max_steps)
+        child: Final = Run(budget=budget, stores=run.stores, context=self.child(effects), generation=run.generation + 1)
+
+        async def execute() -> Optional[str]:
+            await work(child)
+            return None
+
+        async def spawned() -> None:
+            try:
+                await supervise_run(
+                    execute,
+                    budget=budget,
+                    effects=effects,
+                    timeout_seconds=tree.timeout_seconds,
+                    max_waiting_seconds=tree.max_waiting_seconds,
+                )
+            except ScriptTimeoutError as timeout:
+                tree.spawned.failed(self.script_name, f"`spawn {what}` timed out: {timeout}")
+            except ScriptFailure as failure:
+                tree.spawned.failed(self.script_name, str(failure))
+            except Exception as unexpected:  # A bug of the engine or the bot, not of the script.
+                logger.exception(f"A spawned run of the script {self.script_name!r} failed.")
+                tree.spawned.failed(self.script_name, str(unexpected))
+
+        tree.spawned.start(spawned())
+
+    def spawn_script(self, run: Run, name: str, arguments: tuple[object, ...]) -> None:
+        from chatbot2k.scripting.runtime.scripts_calls import spawn_script  # noqa: PLC0415 (cycle)
+
+        spawn_script(self._app_state, self, run, name, arguments)
+
+    async def call_script(
+        self, run: Run, name: str, arguments: tuple[object, ...], *, computed: bool = False
+    ) -> EnumValue:
+        from chatbot2k.scripting.runtime.scripts_calls import call_script  # noqa: PLC0415 (cycle)
+
+        return await call_script(self._app_state, self, run, name, arguments, computed=computed)

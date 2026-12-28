@@ -49,7 +49,7 @@
             </div>
 
             {%- if v3 %}
-            {{ v3_settings("event-script", form, v3) }}
+            {{ v3_settings("event-script", form, v3, errors) }}
             {%- endif %}
 
             {{ run_settings("event-script", form, errors, run_mode_choices, known_lanes) }}

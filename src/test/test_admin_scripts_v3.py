@@ -188,7 +188,7 @@ def test_the_editor_of_a_saved_script_has_its_settings_and_other_triggers(
     assert 'data-script-name="greet"' in html
     event_editor: Final = client.get("/admin/scripts/event/edit?name=greet").text
     assert 'data-triggers="command"' in event_editor
-    assert 'data-trigger-inputs="input[name=&#34;event_kinds&#34;]"' in event_editor
+    assert 'data-trigger-inputs="input[name=&#34;event_kinds&#34;], input[data-called-trigger]"' in event_editor
 
 
 # --- Saving ---
@@ -294,7 +294,7 @@ function main(trigger: Trigger) {
 
     dashed: Final = client.post("/admin/scripts/event/add", data=fields | {"name": "follow-alert"}, headers=_HTMX)
     assert dashed.status_code == 422
-    assert "Use lowercase letters, digits and _ (starting with a letter), e.g. sub_alert." in unescape(dashed.text)
+    assert "A script name is snake_case" in unescape(dashed.text)
 
     wrong_events: Final = client.post(
         "/admin/scripts/event/add",
@@ -470,3 +470,141 @@ _LIBRARIES: Final = {
 )
 def test_tts_detection_follows_the_functions_of_imported_libraries(source: str, reads: bool) -> None:
     assert reads_text_out_v3(source, _LIBRARIES.get) is reads
+
+
+# --- Script names and "Called by scripts" (PR 18, §5.8) ---
+
+# `chat.reply` needs a chat message: called runs have none, so a called script sends instead.
+SEND_GREETING: Final = 'function main(name: String) {\n    chat.send("Hello, {name}!");\n}\n'
+_COMMAND_FIELDS: Final = {"source_code": SEND_GREETING, "language": "3", "v3_settings": "1", "permission": "viewer"}
+
+
+def _kinds(app_state: _AppState, name: str) -> set[str]:
+    return {str(trigger.kind) for trigger in app_state.database.get_script_triggers(name)}
+
+
+def test_a_new_command_script_gets_a_snake_case_name_made_from_its_command(
+    client: TestClient, app_state: _AppState
+) -> None:
+    response: Final = client.post(
+        "/admin/scripts/command/add", data=_COMMAND_FIELDS | {"command": "give-points"}, headers=_HTMX
+    )
+    assert response.status_code == 204, response.text
+    assert app_state.database.get_script("give_points") is not None
+    assert app_state.database.get_script("give-points") is None
+    assert "/admin/scripts/command/edit?name=give_points" in response.headers["HX-Redirect"]
+    assert "!give-points added." in unescape(response.headers["HX-Trigger"])
+    assert [handler.name for handler in app_state.command_handlers] == ["give-points"]
+
+
+def test_a_new_command_scripts_name_can_be_entered_and_is_checked(client: TestClient, app_state: _AppState) -> None:
+    for name, message in [
+        ("Give-Points", "A script name is snake_case"),
+        ("call", "The name call is taken"),
+    ]:
+        refused = client.post(
+            "/admin/scripts/command/add", data=_COMMAND_FIELDS | {"command": "gp", "script_name": name}, headers=_HTMX
+        )
+        assert refused.status_code == 422
+        assert message in unescape(refused.text)
+    added: Final = client.post(
+        "/admin/scripts/command/add", data=_COMMAND_FIELDS | {"command": "gp", "script_name": "points"}, headers=_HTMX
+    )
+    assert added.status_code == 204, added.text
+    assert app_state.database.get_script("points") is not None
+    taken: Final = client.post(
+        "/admin/scripts/command/add", data=_COMMAND_FIELDS | {"command": "gp2", "script_name": "points"}, headers=_HTMX
+    )
+    assert taken.status_code == 422
+    assert "A script with this name already exists." in unescape(taken.text)
+
+
+def test_the_new_command_editor_offers_the_script_name_and_called_by_scripts(client: TestClient) -> None:
+    html: Final = client.get("/admin/scripts/command/new?language=3").text
+    assert 'name="script_name"' in html
+    assert re.search(r'name="called_by_scripts"[^>]*value="called"', html) or re.search(
+        r'value="called"[^>]*name="called_by_scripts"', html
+    )
+    assert "input[data-called-trigger]" in html
+
+
+def test_called_by_scripts_is_set_in_the_editors(client: TestClient, app_state: _AppState) -> None:
+    added: Final = client.post(
+        "/admin/scripts/command/add",
+        data=_COMMAND_FIELDS | {"command": "greet", "called_by_scripts": "called"},
+        headers=_HTMX,
+    )
+    assert added.status_code == 204, added.text
+    assert _kinds(app_state, "greet") == {"command", "called"}
+    editor: Final = client.get("/admin/scripts/command/edit?name=greet").text
+    assert re.search(r'id="command-script-called"[^>]*checked', editor)
+    assert 'data-triggers="command"' in editor  # "Called by scripts" comes from the checkbox.
+
+    caller_source: Final = 'function main() {\n    let _ = scripts.greet("Ann");\n}\n'
+    caller: Final = client.post(
+        "/admin/scripts/command/add",
+        data=_COMMAND_FIELDS | {"command": "caller", "source_code": caller_source},
+        headers=_HTMX,
+    )
+    assert caller.status_code == 204, caller.text
+
+    # Switching it off would break the caller.
+    refused: Final = client.post(
+        "/admin/scripts/command/update", data=_COMMAND_FIELDS | {"name": "greet", "command": "greet"}, headers=_HTMX
+    )
+    assert refused.status_code == 422
+    assert "Saving would break this script, which calls it:" in unescape(refused.text)
+    assert _kinds(app_state, "greet") == {"command", "called"}
+    # Deleting it too.
+    deleted: Final = client.post("/admin/scripts/command/delete", data={"name": "greet"}, headers=_HTMX)
+    assert deleted.status_code == 200
+    assert "The script &#39;greet&#39; can&#39;t be deleted" in deleted.headers["HX-Trigger"] or (
+        "can't be deleted" in unescape(deleted.headers["HX-Trigger"])
+    )
+    assert app_state.database.get_script("greet") is not None
+
+    client.post("/admin/scripts/command/delete", data={"name": "caller"}, headers=_HTMX)
+    switched_off: Final = client.post(
+        "/admin/scripts/command/update", data=_COMMAND_FIELDS | {"name": "greet", "command": "greet"}, headers=_HTMX
+    )
+    assert switched_off.status_code == 204, switched_off.text
+    assert _kinds(app_state, "greet") == {"command"}
+
+
+def test_an_event_script_can_be_called_by_scripts(client: TestClient, app_state: _AppState) -> None:
+    source: Final = 'function main(trigger: Trigger) {\n    log("{trigger:?}");\n}\n'
+    fields: Final = {"source_code": source, "language": "3", "v3_settings": "1", "permission": "viewer"}
+    added: Final = client.post(
+        "/admin/scripts/event/add",
+        data=fields | {"name": "alert", "event_kinds": ["follow"], "called_by_scripts": "called"},
+        headers=_HTMX,
+    )
+    assert added.status_code == 204, added.text
+    assert _kinds(app_state, "alert") == {"event", "called"}
+    saved: Final = client.post(
+        "/admin/scripts/event/update", data=fields | {"name": "alert", "event_kinds": ["follow"]}, headers=_HTMX
+    )
+    assert saved.status_code == 204, saved.text
+    assert _kinds(app_state, "alert") == {"event"}
+
+
+def test_a_new_reward_script_gets_a_snake_case_name_made_from_its_title(
+    client: TestClient, app_state: _AppState
+) -> None:
+    response: Final = client.post(
+        "/admin/reward-scripts/add",
+        data=_REWARD_FIELDS
+        | {
+            "source_code": admin_reward_scripts.NEW_V3_REWARD_SCRIPT_SOURCE,
+            "language": "3",
+            "v3_settings": "1",
+            "permission": "viewer",
+        },
+        headers=_HTMX,
+    )
+    assert response.status_code == 204, response.text
+    (reward_script,) = app_state.database.get_reward_scripts()
+    assert reward_script.script_name == "read_my_message"
+    assert _kinds(app_state, "read_my_message") == {"reward"}
+    editor: Final = client.get(f"/admin/reward-scripts/{reward_script.id}/edit").text
+    assert 'data-script-name="read_my_message"' in editor

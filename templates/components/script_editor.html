@@ -107,15 +107,28 @@
 {#- The settings of a new-language script (#491, spec §5.1) next to its triggers: who may run it (one permission
     field, fed by `v3.permission_choices`, so #505's roles can take the levels' place) and "may control OBS". The hidden
     `v3_settings` field tells the server that the form has them. -#}
-{% macro v3_settings(id_prefix, form, v3) -%}
-{%- from "components/forms.html" import checkbox -%}
+{#- The settings of a new-language script (#491). "Called by scripts" (§5.8) is a trigger input (its value is the
+    trigger kind, see `CALLED_TRIGGER_INPUT`), so the live check and the block editor follow it. With `name_field`,
+    a script being added gets its snake_case script name here (`suggested_from`: what an empty name is made from). -#}
+{% macro v3_settings(id_prefix, form, v3, errors={}, name_field=False, suggested_from="the command") -%}
+{%- from "components/forms.html" import checkbox, text_field -%}
 <fieldset class="flex flex-col gap-4" data-testid="script-v3-settings">
     <legend class="mb-2 text-h3">Permission</legend>
     <input type="hidden" name="v3_settings" value="1">
+    {%- if name_field and v3.adding %}
+    {{ text_field("script_name", "Script name", value=form.script_name, id=id_prefix ~ "-script-name", optional=True,
+                  error=errors.get("script_name"), placeholder="e.g. give_points", mono=True,
+                  help="Other scripts call it by this name (scripts.give_points()). Lowercase letters, digits and _. Empty: made from " ~ suggested_from ~ ". It can't be changed later.",
+                  attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
+    {%- endif %}
     {{ permission_field(id_prefix ~ "-permission", form.permission or "viewer", v3.permission_choices) }}
     {{ checkbox("may_control_obs", "May control OBS", checked=form.may_control_obs, id=id_prefix ~ "-obs",
                 help="Lets the script call obs.* functions (scenes, sources, recording).",
                 attrs={"data-may-control-obs": ""}) }}
+    {{ checkbox("called_by_scripts", "Called by scripts", value="called",
+                checked=form.called if form.called is not none else v3.called, id=id_prefix ~ "-called",
+                help="Other scripts may run it with scripts." ~ (v3.script_name or "name") ~ "(…). Who may run it (above) also counts then.",
+                attrs={"data-called-trigger": ""}) }}
 </fieldset>
 {%- endmacro %}
 

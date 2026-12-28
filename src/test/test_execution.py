@@ -35,6 +35,7 @@ from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_runs.stores import StoreKey
 from chatbot2k.scripting.compiled_scripts import CompiledScripts
 from chatbot2k.scripting.runtime.chat_waits import ChatWaits
+from chatbot2k.scripting.runtime.signals import Signals
 from chatbot2k.scripting.stores import LiveStores
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.lexer import Lexer
@@ -110,6 +111,7 @@ class _MockAppState(AppState):
         self._review_board: Final = ReviewBoard()
         self._lanes: Final = LaneManager()
         self._chat_waits: Final = ChatWaits()
+        self._script_signals: Final = Signals()
         self._live_stores: Optional[LiveStores] = None
         self._v3_scripts: Final = CompiledScripts()
         self._stage: Final = StageHub()
@@ -143,6 +145,11 @@ class _MockAppState(AppState):
     @override
     def chat_waits(self) -> ChatWaits:
         return self._chat_waits
+
+    @property
+    @override
+    def script_signals(self) -> Signals:
+        return self._script_signals
 
     @property
     @override

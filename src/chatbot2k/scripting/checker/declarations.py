@@ -104,6 +104,24 @@ def ufcs_library_function(
 
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CalledParameter:
+    """A parameter of a callable script's `main` (§5.8): a command argument, as callers pass it."""
+
+    name: str
+    type: Type  # `T?` for an optional parameter, `List<T>` for the last one taking the remaining words.
+    bounds: Optional[tuple[int | float, int | float, bool]] = None  # `Int(1..=100)`: low, high, inclusive.
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ScriptInterface:
+    """What other scripts see of a script with the trigger "called by scripts": `scripts.<name>(…)` (§5.8)."""
+
+    parameters: tuple[CalledParameter, ...] = ()
+
+
+@final
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CheckContext:
     """What the checker needs besides the source."""
 
@@ -123,6 +141,10 @@ class CheckContext:
     managed_names: Optional[Mapping[str, frozenset[str]]] = None
     # The script setting "may control OBS" (§5.1): needed to call `obs.*` (§6.5).
     may_control_obs: bool = False
+    # The scripts that can be called (`scripts.<name>`, §5.8: those with the trigger "called by scripts"), by name;
+    # `None` for one whose parameters aren't known (the script being saved, calling itself). `None`: calls aren't
+    # checked (e.g. at startup and in the run cache; the call checks its arguments when it runs).
+    scripts: Optional[Mapping[str, Optional[ScriptInterface]]] = None
 
     @staticmethod
     def for_triggers(
@@ -132,6 +154,7 @@ class CheckContext:
         may_control_obs: bool = False,
         import_errors: Optional[Mapping[str, str]] = None,
         managed_names: Optional[Mapping[str, frozenset[str]]] = None,
+        scripts: Optional[Mapping[str, Optional[ScriptInterface]]] = None,
     ) -> "CheckContext":
         """The context of a script with these trigger kinds (none: a library), with the synthesized `Trigger`. The one
         place that builds a script's context from its settings (the save path, the live check and the block editor
@@ -142,6 +165,7 @@ class CheckContext:
             import_errors={} if import_errors is None else import_errors,
             may_control_obs=may_control_obs,
             managed_names=managed_names,
+            scripts=scripts,
         )
 
 

@@ -3,6 +3,7 @@ recorded output, the shared preview effects (`PreviewEffects`, PR 0) for the eff
 messages, stores in a dict, and helpers that parse, check, compile and run a source."""
 
 import asyncio
+from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -23,6 +24,7 @@ from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.scripting.builtins import natives
 from chatbot2k.scripting.builtins.host import Origin
 from chatbot2k.scripting.builtins.host import Platform
+from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.script import check_script
@@ -34,9 +36,14 @@ from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Native
 from chatbot2k.scripting.runtime.run import Natives
 from chatbot2k.scripting.runtime.run import Run
+from chatbot2k.scripting.runtime.signals import Signals
+from chatbot2k.scripting.runtime.spawn import Spawned
+from chatbot2k.scripting.runtime.values import EnumValue
 from chatbot2k.scripting.runtime.values import RecordValue
+from chatbot2k.scripting.runtime.values import SignalValue
 from chatbot2k.scripting.runtime.values import Timestamp
 from chatbot2k.scripting.runtime.values import UserValue
+from chatbot2k.scripting.runtime.values import variant_value
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.animations import AnimationPhase
 from chatbot2k.stage.animations import parse_animation
@@ -176,6 +183,13 @@ class FakeHost:
         # The chat messages that arrive while a run waits for chat, in order (`ChatMessage` records).
         self.chat_messages: Final[list[RecordValue]] = []
         self.chat_waits: Final[list[tuple[int, bool, str]]] = []  # Timeout, whether collecting, description.
+        # PR 18.
+        self.signals: Final = Signals(preview=origin is Origin.TEST_PREVIEW)
+        self.spawned: Final = Spawned()
+        self.spawned_calls: Final[list[str]] = []  # What `spawn` started (not scripts), in order.
+        # Stand-ins for other scripts (`scripts.<name>`), by name: the run and the arguments give the `RunResult`.
+        self.scripts: Final[dict[str, Callable[[Run, tuple[object, ...]], Awaitable[EnumValue]]]] = {}
+        self.script_calls: Final[list[tuple[str, tuple[object, ...]]]] = []
 
     def now_ms(self) -> int:
         return self.now
@@ -272,6 +286,47 @@ class FakeHost:
         await asyncio.sleep(0)
         return found
 
+    # PR 18.
+
+    def send_signal(self, signal: SignalValue) -> None:
+        self.signals.send(signal)
+
+    async def wait_signal(self, signal: SignalValue, timeout_ms: int) -> bool:
+        return await self.signals.wait(signal, timeout_ms)
+
+    def spawn(self, run: Run, work: Callable[[Run], Awaitable[object]], what: str) -> None:
+        """Starts the spawned run at once, with the spawning run's stores; its error is noted in `spawned.errors`."""
+        child: Final = Run(context=self, stores=run.stores, generation=run.generation + 1)
+        self.spawned_calls.append(what)
+
+        async def spawned() -> None:
+            try:
+                await work(child)
+            except ScriptFailure as failure:
+                self.spawned.failed("test", str(failure))
+
+        self.spawned.start(spawned())
+
+    def spawn_script(self, run: Run, name: str, arguments: tuple[object, ...]) -> None:
+        async def spawned() -> None:
+            await self.call_script(run, name, arguments)
+
+        self.spawned.start(spawned())
+
+    async def call_script(
+        self, run: Run, name: str, arguments: tuple[object, ...], *, computed: bool = False
+    ) -> EnumValue:
+        """The stand-in of `scripts`, by name (`Finished` without one); the calls are noted in `script_calls`."""
+        self.script_calls.append((name, arguments))
+        stand_in: Final = self.scripts.get(name)
+        if stand_in is None:
+            return variant_value(BUILTIN_ENUMS["RunResult"], "Finished")
+        return await stand_in(run, arguments)
+
+    async def finish(self) -> None:
+        """Waits for the spawned runs."""
+        await self.spawned.finish()
+
     def natives(self, extra: Optional[dict[str, Native]] = None) -> Natives:
         """The real built-ins, plus `extra` stand-ins."""
         return natives(extra)
@@ -321,7 +376,13 @@ def run(  # noqa: PLR0913
     host_: Final = host or FakeHost()
     script: Final = compiled_script(source, host_, extra=extra)
     state: Final = run_state or host_.run(stores=stores or FakeStores(dict(script.store_initial_values)))
-    return asyncio.run(script.run(state, arguments, function))
+
+    async def run_and_finish() -> object:
+        value: Final = await script.run(state, arguments, function)
+        await host_.finish()  # The runs it spawned.
+        return value
+
+    return asyncio.run(run_and_finish())
 
 
 def output(source: str, arguments: Sequence[object] = (), **kwargs: Any) -> list[str]:  # noqa: ANN401

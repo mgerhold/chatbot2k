@@ -101,7 +101,7 @@ def compile_script(  # noqa: PLR0913
     if check.diagnostics:
         raise ValueError("only a script without errors can be compiled")
     own: Final = LibraryRef() if library else None
-    shared: Final = Shared(script, check, natives, libraries, own)
+    shared: Final = Shared(script, check, natives, libraries, own, name)
     diagnostics: Final[list[Diagnostic]] = []
     constants: Final[dict[str, object]] = {}
     initial_values: Final[dict[str, object]] = {}
