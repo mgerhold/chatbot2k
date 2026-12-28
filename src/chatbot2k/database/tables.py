@@ -13,6 +13,7 @@ from sqlalchemy import ForeignKey
 from sqlalchemy import Index
 from sqlalchemy import Integer
 from sqlalchemy import String
+from sqlalchemy import Text
 from sqlalchemy import text
 from sqlmodel import Field
 from sqlmodel import Relationship
@@ -633,6 +634,8 @@ class MixerGroup(SQLModel, table=True):
     volume: float = 1.0
     is_muted: bool = False
     is_soloed: bool = False
+    # Where it goes (#398): "master", "none" (silent) or a side-chain target, the key of a compressor ("<strip>/<id>").
+    output: str = Field(default="master", sa_column=Column(String, nullable=False, server_default=text("'master'")))
 
 
 @final
@@ -782,6 +785,8 @@ class StageLayer(SQLModel, table=True):
     # Whether its sounds stay audible while it's hidden (#433): a hidden layer mutes its sounds, unless the broadcaster
     # unmuted it while it was hidden. Muting it while it's hidden sets this back.
     plays_while_hidden: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=text("0")))
+    # Its strip's sends into groups (#398): the JSON of the list of `chatbot2k.mixer.SendSettings`.
+    sends_json: str = Field(default="[]", sa_column=Column(Text, nullable=False, server_default=text("'[]'")))
 
 
 @final

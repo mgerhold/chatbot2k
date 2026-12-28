@@ -87,7 +87,14 @@
       //   media element -> clip gain -> layer strip -> (group strip) -> master strip -> speakers
       // The Stage layers are the input channels; the kinds of sound (soundboard, entrance_sound, tts, overlay) go to the
       // layer they're routed to (`sound_routes`), or without a route straight to the master (through `directBus`).
-      // Elements' videos go to their element's layer. A layer feeds the master or a group; a group feeds the master.
+      // Elements' videos go to their element's layer. A layer feeds the master or a group; a group feeds the master,
+      // a side-chain target or nothing (#398).
+      //
+      // Sends (#398): a layer's sends take its sound after its effects into groups, each at its level (after the
+      // fader: times the fader's volume, but never its mute, hiding or solo). A group routed to a side-chain target (a
+      // compressor with its side-chain on, `output` "<strip>/<id>") feeds that compressor's key input instead of the
+      // master, so its level drives the compressor (ducking); several groups may feed one key. Such a group isn't
+      // heard, and a solo doesn't silence it. The server refuses routes that would loop.
       // A strip is: input gain -> effect chain (#398) -> fader (volume, mute, solo; a layer's also off while it's
       // hidden, unless it plays while hidden, #433) -> level meter. The master strip has no input gain. The admin pages
       // change the strips live (`mixer` events, also sent when the overlay connects); the test tone of the mixer plays
@@ -106,7 +113,8 @@
       const DEFAULT_STRIP = { input_gain_db: 0.0, volume: 1.0, is_muted: false, is_soloed: false, effects: [] };
       const mixerState = { master: { ...DEFAULT_STRIP }, layers: [], groups: [], sound_routes: {} };
       let audioContext = null;
-      // key -> { name, input: GainNode, fader: GainNode, effects: [effect], wiring, meter, to } (see "Effects" below)
+      // key -> { name, input: GainNode, fader: GainNode, effects: [effect], wiring, meter, to, sends } (see "Effects"
+      // below; `to`: the node it feeds, null for nothing; `sends`: a layer's, send ID -> { node: GainNode, groupId })
       const strips = new Map();
       // Sounds without a layer -> the master (off while something is soloed).
       let directBus = null;
@@ -174,6 +182,8 @@
         const state = stripState(key);
         if (state.is_muted) return 0.0;
         const { kind, item } = stripOf(key);
+        // (A group that isn't heard, e.g. a side-chain key, isn't silenced by a solo.)
+        if (kind === "group" && item && !isGroupHeard(item)) return Math.max(0.0, state.volume);
         // Hidden means muted, unless it was unmuted while hidden (#433).
         if (kind === "layer" && item && !item.is_visible && !item.plays_while_hidden) return 0.0;
         if (!isHeardInSolo(key)) return 0.0;
@@ -188,12 +198,73 @@
         return isAnySoloed() ? 0.0 : 1.0;
       }
 
-      // Where a strip goes: a layer to its group (if it still exists) or the master, a group to the master.
+      function isGroupHeard(group) {
+        return (group.output || "master") === "master";
+      }
+
+      // The strip a strip goes to: a layer to its group (if it still exists) or the master, a group to the master
+      // (null: the master goes to the speakers; a group that goes to a side-chain target or nothing).
       function outputKey(key) {
         if (key === "master") return null;
         const { kind, item } = stripOf(key);
         if (kind === "layer" && item && groupById(item.group_id)) return groupKey(item.group_id);
+        if (kind === "group" && item && !isGroupHeard(item)) return null;
         return "master";
+      }
+
+      // The side-chain target of a group as { strip, id } (null: none).
+      function sideChainOf(key) {
+        const { kind, item } = stripOf(key);
+        if (kind !== "group" || !item) return null;
+        const match = /^(master|(?:layer|group)-\d+)\/(\d+)$/.exec(item.output || "");
+        if (!match || (match[1] !== "master" && !stripOf(match[1]).item)) return null;
+        return { strip: match[1], id: Number(match[2]) };
+      }
+
+      // The node a strip feeds: the input of the strip it goes to, a compressor's key input, or null (nothing).
+      function stripTarget(key) {
+        const next = outputKey(key);
+        if (next) return ensureStrip(next).input;
+        const target = sideChainOf(key);
+        if (!target) return null;
+        const effect = ensureStrip(target.strip).effects.find((other) => other.id === target.id);
+        return (effect && effect.keyInput) || null;
+      }
+
+      // A send's gain: its level when it's on, after the fader also times the fader's volume (not its mute).
+      function sendGain(key, send) {
+        if (!send.is_on) return 0.0;
+        const level = 10 ** ((send.level_db || 0) / 20);
+        return send.tap === "post_fader" ? level * Math.max(0.0, stripState(key).volume) : level;
+      }
+
+      function sendsOf(key) {
+        const { kind, item } = stripOf(key);
+        return kind === "layer" && item ? (item.sends || []).filter((send) => groupById(send.group_id)) : [];
+      }
+
+      // Builds the layer's send nodes that are new (by ID and group), drops those that are gone.
+      function syncSends(strip) {
+        const wanted = sendsOf(strip.name);
+        const next = new Map();
+        for (const send of wanted) {
+          let entry = strip.sends.get(send.id);
+          if (entry && entry.groupId !== send.group_id) entry = null;
+          if (!entry) {
+            const node = audioContext.createGain();
+            node.gain.value = sendGain(strip.name, send);
+            gainTargets.set(node, node.gain.value);
+            node.connect(ensureStrip(groupKey(send.group_id)).input);
+            entry = { node, groupId: send.group_id };
+          }
+          next.set(send.id, entry);
+        }
+        for (const [id, entry] of strip.sends) {
+          if (next.get(id) !== entry) {
+            try { entry.node.disconnect(); } catch {}
+          }
+        }
+        strip.sends = next;
       }
 
       function getAudioContext() {
@@ -215,7 +286,9 @@
       }
 
       function createStrip(key, to) {
-        const strip = { name: key, input: audioContext.createGain(), fader: audioContext.createGain(), effects: [], to };
+        const strip = {
+          name: key, input: audioContext.createGain(), fader: audioContext.createGain(), effects: [], to, sends: new Map(),
+        };
         strip.input.gain.value = inputGain(key);
         strip.fader.gain.value = faderGain(key);
         gainTargets.set(strip.input, strip.input.gain.value);
@@ -229,17 +302,21 @@
       function ensureStrip(key) {
         const existing = strips.get(key);
         if (existing) return existing;
-        return createStrip(key, ensureStrip(outputKey(key)).input);
+        const next = outputKey(key);
+        // (A group to a side-chain target gets connected by syncOutputs, once the target's effects exist.)
+        return createStrip(key, next ? ensureStrip(next).input : null);
       }
 
       // Connects input -> effects -> fader -> (meter) -> next: the effects that process (not bypassed; a limiter
-      // always, it bypasses itself without a delay), and the meter once the worklet is loaded. Only rewired when that
-      // changes (a rewire may click, a changed setting doesn't).
+      // always, it bypasses itself without a delay), and the meter once the worklet is loaded; a layer's sends after
+      // its effects. Only rewired when that changes (a rewire may click, a changed setting doesn't).
       function wireStrip(strip, force = true) {
         syncEffects(strip);
+        syncSends(strip);
         if (metersReady && !strip.meter) addMeter(strip);
         const active = strip.effects.filter((effect) => effect.processes());
-        const wiring = active.map((effect) => effect.key).join(",");
+        const sendWiring = [...strip.sends].map(([id, entry]) => `${id}>${entry.groupId}`).join(",");
+        const wiring = active.map((effect) => effect.key).join(",") + (sendWiring ? `|${sendWiring}` : "");
         if (!force && wiring === strip.wiring) return;
         strip.wiring = wiring;
         strip.input.disconnect();
@@ -252,21 +329,20 @@
           previous = effect.output;
         }
         previous.connect(strip.fader);
-        if (strip.meter) {
-          strip.fader.connect(strip.meter);
-          strip.meter.connect(strip.to);
-        } else {
-          strip.fader.connect(strip.to);
-        }
+        for (const entry of strip.sends.values()) previous.connect(entry.node);
+        const last = strip.meter || strip.fader;
+        if (strip.meter) strip.fader.connect(strip.meter);
+        if (strip.to) last.connect(strip.to);
       }
 
       function removeStrip(key) {
         const strip = strips.get(key);
         if (!strip) return;
         strips.delete(key);
-        for (const node of [strip.input, strip.fader, strip.meter]) {
+        for (const node of [strip.input, strip.fader, strip.meter, ...[...strip.sends.values()].map((e) => e.node)]) {
           try { node && node.disconnect(); } catch {}
         }
+        strip.sends = new Map();
         for (const effect of strip.effects) effect.dispose();
         strip.effects = [];
         if (strip.meter) strip.meter.port.onmessage = null;
@@ -287,9 +363,14 @@
           if (!wanted.has(key)) removeStrip(key);
         }
         for (const key of wanted) ensureStrip(key);
+        syncOutputs();
+      }
+
+      // Connects every strip to what it feeds now (also after effects were built: a side-chain target's key input).
+      function syncOutputs() {
         for (const [key, strip] of strips) {
           if (key === "master") continue;
-          const to = strips.get(outputKey(key)).input;
+          const to = stripTarget(key);
           if (strip.to !== to) {
             strip.to = to;
             wireStrip(strip);
@@ -339,8 +420,13 @@
       // The gain of a strip and what it feeds, down to the master (without the graph: no effects).
       function pathGain(key) {
         let gain = 1.0;
-        for (let current = key; current; current = outputKey(current)) gain *= inputGain(current) * faderGain(current);
-        return gain;
+        let last = key;
+        for (let current = key; current; current = outputKey(current)) {
+          gain *= inputGain(current) * faderGain(current);
+          last = current;
+        }
+        // (A sound that doesn't reach the master, e.g. through a side-chain group, isn't heard.)
+        return last === "master" ? gain : 0.0;
       }
 
       // (Without the graph there are no effects, and nothing plays louder than at full volume.)
@@ -420,7 +506,12 @@
             setGain(strip.input, inputGain(key));
             setGain(strip.fader, faderGain(key));
             wireStrip(strip, false);
+            for (const send of sendsOf(key)) {
+              const entry = strip.sends.get(send.id);
+              if (entry) setGain(entry.node, sendGain(key, send));
+            }
           }
+          syncOutputs();
           setGain(directBus, directGain());
         }
         for (const entry of unroutedMedia) applyMediaVolume(entry);
@@ -503,6 +594,7 @@
             metersReady = true;
             // Put the limiters and meters into the strips that exist by now.
             for (const strip of strips.values()) wireStrip(strip);
+            syncOutputs();
             connectMeterSocket();
           },
           (error) => {
@@ -666,11 +758,15 @@
 
       // A limiter or compressor: an AudioWorklet that bypasses itself (so it stays wired) and reports its meters while
       // it's on (in `limiterReadings`). `toWorklet`: its settings as the worklet takes them.
-      function dynamicsEffect(key, processor, settings, toWorklet) {
+      // `sideChain`: it has a key input (`keyInput`, the worklet's second input) that groups can feed (#398).
+      function dynamicsEffect(key, processor, settings, toWorklet, sideChain = false) {
         if (!metersReady) return null;
         const node = new AudioWorkletNode(audioContext, processor, {
+          numberOfInputs: sideChain ? 2 : 1,
           processorOptions: { settings: toWorklet(settings) },
         });
+        const keyInput = sideChain ? audioContext.createGain() : null;
+        if (keyInput) keyInput.connect(node, 0, 1);
         node.port.onmessage = (event) => {
           const report = event.data;
           if (!report) {
@@ -690,12 +786,14 @@
           key,
           input: node,
           output: node,
+          keyInput,
           processes: () => true,
           configure: (next) => node.port.postMessage(toWorklet(next)),
           dispose() {
             node.port.onmessage = null;
             node.port.postMessage({ dispose: true });
             try { node.disconnect(); } catch {}
+            try { keyInput && keyInput.disconnect(); } catch {}
             limiterReadings.delete(key);
           },
         };
@@ -704,7 +802,7 @@
       const EFFECT_BUILDERS = {
         limiter: (key, settings) => dynamicsEffect(key, "limiter", settings, limiterSettings),
 
-        compressor: (key, settings) => dynamicsEffect(key, "compressor", settings, compressorSettings),
+        compressor: (key, settings) => dynamicsEffect(key, "compressor", settings, compressorSettings, true),
 
         // An AudioWorklet that is wired only while it isn't bypassed (it passes the sound unchanged meanwhile).
         bitcrusher(key, settings) {
@@ -985,6 +1083,8 @@
           attackMs: settings.attack_ms,
           releaseMs: settings.release_ms,
           makeupGainDb: settings.makeup_gain_db,
+          holdMs: settings.hold_ms || 0,
+          sideChain: settings.is_side_chain_on === true,
         };
       }
 
@@ -1075,6 +1175,24 @@
           const strip = strips.get(key);
           if (!strip) return null;
           return [...strips].find(([, other]) => other.input === strip.to)?.[0] ?? null;
+        },
+        // Where a group's fader goes now: a strip's key, a side-chain target's effect key, or null (nothing).
+        groupOutput: (key) => {
+          const strip = strips.get(key);
+          if (!strip || !strip.to) return null;
+          for (const [other, candidate] of strips) {
+            if (candidate.input === strip.to) return other;
+            const effect = candidate.effects.find((e) => e.keyInput && e.keyInput === strip.to);
+            if (effect) return effect.key;
+          }
+          return null;
+        },
+        // A layer's sends in the graph, as `{ id, group, gain }` (gain: what it heads for; null: no such strip).
+        sends: (key) => {
+          const strip = strips.get(key);
+          return strip
+            ? [...strip.sends].map(([id, entry]) => ({ id, group: groupKey(entry.groupId), gain: targetOf(entry.node) }))
+            : null;
         },
         // The gain of sounds without a layer (off while something is soloed).
         directGain: () => (directBus ? targetOf(directBus) : null),

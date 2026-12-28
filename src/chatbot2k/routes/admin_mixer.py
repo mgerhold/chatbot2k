@@ -49,8 +49,12 @@ from chatbot2k.mixer import MASTER_LABEL
 from chatbot2k.mixer import MAX_EFFECTS
 from chatbot2k.mixer import MAX_GROUP_NAME_LENGTH
 from chatbot2k.mixer import MAX_GROUPS
+from chatbot2k.mixer import MAX_SENDS
+from chatbot2k.mixer import OUTPUT_MASTER
+from chatbot2k.mixer import OUTPUT_NONE
 from chatbot2k.mixer import STRIP_ICONS
 from chatbot2k.mixer import EffectType
+from chatbot2k.mixer import LayerStrip
 from chatbot2k.mixer import MixerChannelState
 from chatbot2k.mixer import MixerError
 from chatbot2k.mixer import MixerState
@@ -59,18 +63,23 @@ from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import StripKind
 from chatbot2k.mixer import add_effect
 from chatbot2k.mixer import add_group
+from chatbot2k.mixer import add_send
 from chatbot2k.mixer import delete_group
 from chatbot2k.mixer import kind_icon
 from chatbot2k.mixer import kind_label
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.mixer import parse_strip_key
 from chatbot2k.mixer import remove_effect
+from chatbot2k.mixer import remove_send
 from chatbot2k.mixer import rename_group
 from chatbot2k.mixer import reorder_effects
 from chatbot2k.mixer import set_group_icon
+from chatbot2k.mixer import set_group_output
+from chatbot2k.mixer import set_send_target
 from chatbot2k.mixer import update_effect
 from chatbot2k.mixer import update_group
 from chatbot2k.mixer import update_master
+from chatbot2k.mixer import update_send
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.models.tts_event import TtsEvent
@@ -87,9 +96,11 @@ from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminMixerContext
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import MixerChannelControl
+from chatbot2k.types.template_contexts import MixerChoice
 from chatbot2k.types.template_contexts import MixerGroupRow
 from chatbot2k.types.template_contexts import MixerLayerOutputRow
 from chatbot2k.types.template_contexts import MixerRouteRow
+from chatbot2k.types.template_contexts import MixerSendControl
 from chatbot2k.utils.desk_fader import SCALE
 from chatbot2k.utils.desk_fader import db_position
 from chatbot2k.utils.desk_fader import format_db
@@ -136,6 +147,47 @@ def _control(
     )
 
 
+def _group_choices(state: MixerState, layer_id: int) -> list[MixerChoice]:
+    """The groups a layer can go or send into, grayed out where that would loop (#398)."""
+    return [
+        MixerChoice(value=str(group.id), label=group.name, is_disabled=not state.can_feed(layer_id, group.id))
+        for group in state.groups
+    ]
+
+
+def _output_choices(state: MixerState, group_id: int) -> list[MixerChoice]:
+    """Where a group can go (#398): the master, none, or a side-chain target (grayed out where it would loop)."""
+    return [
+        MixerChoice(value=OUTPUT_MASTER, label="Master"),
+        MixerChoice(value=OUTPUT_NONE, label="None"),
+        *(
+            MixerChoice(
+                value=target.key,
+                label=target.label,
+                is_disabled=not state.can_output_to(group_id, target.key),
+            )
+            for target in state.side_chain_targets()
+        ),
+    ]
+
+
+def _send_controls(state: MixerState, layer: LayerStrip) -> list[MixerSendControl]:
+    group_names: Final = {group.id: group.name for group in state.groups}
+    choices: Final = _group_choices(state, layer.id)
+    return [
+        MixerSendControl(
+            id=send.id,
+            group_id=send.group_id,
+            group_name=group_names.get(send.group_id, "?"),
+            level_db=send.level_db,
+            is_on=send.is_on,
+            tap=send.tap.value,
+            target_choices=choices,
+        )
+        for send in layer.sends
+    ]
+
+
 def mixer_channel_controls(database: Database) -> list[MixerChannelControl]:
     """The strips in the order the mixer page shows them: the layers (the top one first), the groups, the master."""
     state: Final = load_mixer_state(database)
@@ -151,11 +203,23 @@ def mixer_channel_controls(database: Database) -> list[MixerChannelControl]:
             is_muted_while_hidden=layer.is_muted_while_hidden,
             group_id=layer.group_id,
             sources=[kind_label(kind) for kind in SoundKind if state.sound_routes.get(kind) == layer.id],
+            group_choices=_group_choices(state, layer.id),
+            sends=_send_controls(state, layer),
+            send_choices=_group_choices(state, layer.id),
         )
         for layer in reversed(state.layers)
     ]
     groups: Final = [
-        _control(group.key, StripKind.GROUP, group.name, group.icon, group.strip) for group in state.groups
+        _control(
+            group.key,
+            StripKind.GROUP,
+            group.name,
+            group.icon,
+            group.strip,
+            output=group.output,
+            output_choices=_output_choices(state, group.id),
+        )
+        for group in state.groups
     ]
     return [*layers, *groups, _control(MASTER, StripKind.MASTER, MASTER_LABEL, MASTER_ICON, state.master)]
 
@@ -218,6 +282,7 @@ def _render_page(
         effect_menu=[(kind.value, label, EFFECT_DESCRIPTIONS[kind]) for kind, label in EFFECT_LABELS.items()],
         effect_labels={kind.value: label for kind, label in EFFECT_LABELS.items()},
         max_effects=MAX_EFFECTS,
+        max_sends=MAX_SENDS,
     )
     return templates.TemplateResponse(request=request, name="admin/mixer.html", context=context.model_dump())
 
@@ -508,21 +573,162 @@ async def set_mixer_channel_output(
     channel: str,
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
     group_id: Annotated[str, Form()] = "",
+    output: Annotated[str, Form()] = "",
 ) -> Response:
-    """Where a layer's strip goes: a group, or (empty) the master."""
+    """Where a strip goes: a layer into a group, or (an empty `group_id`) the master; a group (#398) to the master,
+    nothing ("none") or a side-chain target (`output`: a compressor's effect key). Refused if it would loop. The page
+    swaps the desk (the choices that would loop change)."""
     kind, number = _require_strip(app_state.database, channel)
     try:
-        if kind != StripKind.LAYER:
-            raise MixerError("Only a layer can feed a group.")
-        await set_layer_output(app_state, number or 0, int(group_id) if group_id.strip() else None)
+        match kind:
+            case StripKind.LAYER:
+                await set_layer_output(app_state, number or 0, int(group_id) if group_id.strip() else None)
+            case StripKind.GROUP:
+                await set_group_output(app_state, number or 0, output.strip())
+            case StripKind.MASTER:
+                raise MixerError("The master always goes to the stream.")
     except ValueError as error:
         return _mixer_error(
             request, error if isinstance(error, (LayerError, MixerError)) else MixerError("Choose a group.")
         )
-    if not is_htmx_request(request):
-        return RedirectResponse(request.url_for("admin_mixer"), status_code=303)
-    return Response(status_code=204)
+    return _updated_page(request, app_state, templates, common_context, "Changed the routing.")
+
+
+def _require_layer_key(database: Database, channel: str) -> int:
+    kind, number = _require_strip(database, channel)
+    if kind != StripKind.LAYER or number is None:
+        raise HTTPException(status_code=404, detail="Only layers have sends.")
+    return number
+
+
+def _send_key(channel: str, send_id: int) -> str:
+    """The key of a send's settings popover (mixer-desk.js opens it after the desk is swapped)."""
+    return f"{channel}/send-{send_id}"
+
+
+def _with_open_popover(request: Request, response: Response, key: str) -> Response:
+    if is_htmx_request(request):
+        # (mixer-desk.js opens the popover once the desk is swapped.)
+        response.headers["HX-Trigger-After-Settle"] = json.dumps({"mixer-effect-added": {"key": key}})
+    return response
+
+
+def _group_id(value: str) -> int:
+    try:
+        return int(value)
+    except ValueError:
+        raise MixerError("Choose a group.") from None
+
+
+@router.post("/{channel}/sends", name="add_mixer_send")
+async def add_mixer_send(
+    channel: str,
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    group_id: Annotated[str, Form()] = "",
+) -> Response:
+    """Adds a send of a layer into a group (#398; the "Add send" menu): off, at 0 dB, before the fader. The page swaps
+    the desk and opens the send's settings."""
+    layer_id: Final = _require_layer_key(app_state.database, channel)
+    try:
+        state, send = await add_send(app_state, layer_id, _group_id(group_id))
+    except MixerError as error:
+        return _mixer_error(request, error)
+    group: Final = state.group(send.group_id)
+    response: Final = _updated_page(
+        request, app_state, templates, common_context, f"Added a send to {group.name if group else 'the group'} (off)."
+    )
+    return _with_open_popover(request, response, _send_key(channel, send.id))
+
+
+@router.post("/{channel}/sends/{send_id}", name="set_mixer_send")
+async def set_mixer_send(
+    channel: str,
+    send_id: int,
+    request_data: dict[str, bool | float | str],
+    app_state: Annotated[AppState, Depends(get_app_state)],
+) -> Response:
+    """Changes a send's level, on/off switch or tap (#398; JSON, sent by `frontend/components/effects.js`)."""
+    layer_id: Final = _require_layer_key(app_state.database, channel)
+    layer: Final = load_mixer_state(app_state.database).layer(layer_id)
+    if layer is None or layer.send(send_id) is None:
+        raise HTTPException(status_code=404, detail="This send doesn't exist (any more).")
+    try:
+        await update_send(app_state, layer_id, send_id, request_data)
+    except (ValidationError, MixerError) as error:
+        raise _unprocessable(error) from error
+    return Response(status_code=200)
+
+
+@router.post("/{channel}/sends/{send_id}/target", name="set_mixer_send_target")
+async def set_mixer_send_target(
+    channel: str,
+    send_id: int,
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    group_id: Annotated[str, Form()] = "",
+) -> Response:
+    """The group a send goes into (#398; refused if it would loop). The page swaps the desk."""
+    layer_id: Final = _require_layer_key(app_state.database, channel)
+    try:
+        await set_send_target(app_state, layer_id, send_id, _group_id(group_id))
+    except MixerError as error:
+        return _mixer_error(request, error)
+    response: Final = _updated_page(request, app_state, templates, common_context, "Changed the send.")
+    return _with_open_popover(request, response, _send_key(channel, send_id))
+
+
+@router.post("/{channel}/sends/{send_id}/delete", name="remove_mixer_send")
+async def remove_mixer_send(
+    channel: str,
+    send_id: int,
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+) -> Response:
+    """Removes a send (#398); the page swaps the desk."""
+    layer_id: Final = _require_layer_key(app_state.database, channel)
+    try:
+        await remove_send(app_state, layer_id, send_id)
+    except MixerError as error:
+        return _mixer_error(request, error)
+    return _updated_page(request, app_state, templates, common_context, "Removed the send.")
+
+
+@router.post("/{channel}/effects/{effect_id}/side-chain", name="set_mixer_effect_side_chain")
+async def set_mixer_effect_side_chain(
+    channel: str,
+    effect_id: int,
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    is_side_chain_on: Annotated[str, Form()] = "",
+) -> Response:
+    """Switches a compressor's side-chain (#398): on, groups can be routed to it; off, the groups routed to it go to
+    "none". The page swaps the desk (the groups' choices change) and opens the compressor's settings again."""
+    _require_strip(app_state.database, channel)
+    strip: Final = load_mixer_state(app_state.database).strip(channel)
+    effect: Final = strip.effect(effect_id) if strip is not None else None
+    if effect is None or effect.type != EffectType.COMPRESSOR:
+        raise HTTPException(status_code=404, detail="This compressor doesn't exist (any more).")
+    is_on: Final = is_side_chain_on.strip().lower() in ("on", "true", "1")
+    try:
+        await update_effect(app_state, channel, effect_id, {"is_side_chain_on": is_on})
+    except (ValidationError, MixerError) as error:
+        return _mixer_error(request, MixerError(str(error)))
+    response: Final = _updated_page(
+        request, app_state, templates, common_context, f"Side-chain {'on' if is_on else 'off'}."
+    )
+    return _with_open_popover(request, response, f"{channel}/{effect_id}")
 
 
 @final

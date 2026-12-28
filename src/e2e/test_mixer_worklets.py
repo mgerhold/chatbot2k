@@ -16,9 +16,10 @@ from chatbot2k.utils.assets import asset_url
 _SAMPLE_RATE: Final = 48_000
 
 # Renders `signal(channel, i)` (`channels` channels, `seconds` long) through a processor with `settings` and returns
-# the input and output samples. Runs in the page.
+# the input and output samples; `keySignal` (if not null) goes into the processor's second input (the compressor's
+# side-chain key). Runs in the page.
 _RENDER: Final = """
-async ({ workletUrl, sampleRate, channels, seconds, processor, settings, signal }) => {
+async ({ workletUrl, sampleRate, channels, seconds, processor, settings, signal, keySignal }) => {
   const frames = Math.round(sampleRate * seconds);
   const context = new OfflineAudioContext(channels, frames, sampleRate);
   await context.audioWorklet.addModule(workletUrl);
@@ -31,12 +32,23 @@ async ({ workletUrl, sampleRate, channels, seconds, processor, settings, signal 
   const source = context.createBufferSource();
   source.buffer = input;
   const limiter = new AudioWorkletNode(context, processor, {
+    numberOfInputs: keySignal === null ? 1 : 2,
     processorOptions: { settings },
     outputChannelCount: [channels],
   });
   source.connect(limiter);
   limiter.connect(context.destination);
   source.start();
+  if (keySignal !== null) {
+    const keyBuffer = context.createBuffer(1, frames, sampleRate);
+    const generateKey = new Function("channel", "i", "sampleRate", `return ${keySignal};`);
+    const keyData = keyBuffer.getChannelData(0);
+    for (let i = 0; i < frames; i++) keyData[i] = generateKey(0, i, sampleRate);
+    const keySource = context.createBufferSource();
+    keySource.buffer = keyBuffer;
+    keySource.connect(limiter, 0, 1);
+    keySource.start();
+  }
   const output = await context.startRendering();
   const result = { input: [], output: [] };
   for (let channel = 0; channel < channels; channel++) {
@@ -56,6 +68,7 @@ def _render(
     channels: int = 1,
     seconds: float = 0.5,
     processor: str = "limiter",
+    key_signal: str | None = None,
 ) -> tuple[list[list[float]], list[list[float]]]:
     # Any page of the server: the worklet needs a secure context (localhost is one) and the same origin.
     page.goto("/static/css/app.css")
@@ -69,6 +82,7 @@ def _render(
             "processor": processor,
             "settings": settings,
             "signal": signal,
+            "keySignal": key_signal,
         },
     )
     return result["input"], result["output"]
@@ -299,3 +313,67 @@ def test_the_bitcrushers_mix_and_off(page: Page) -> None:
         seconds=0.05,
     )
     assert output == signal
+
+
+# A 1 kHz sine at −6 dBFS (below the threshold below) as the compressor's input.
+_QUIET_SINE: Final = "0.5 * Math.sin(2 * Math.PI * 1000 * i / sampleRate)"
+_SIDE_CHAIN: Final = {"enabled": True, "thresholdDb": -30.0, "ratio": 20.0, "kneeDb": 0.0, "attackMs": 1.0}
+
+
+def test_a_side_chained_compressor_follows_its_key_not_its_input(page: Page) -> None:
+    # The key: a loud sine for the first 0.25 s, then silence. The input stays below the threshold.
+    _, output = _render(
+        page,
+        signal=_QUIET_SINE,
+        settings={**_SIDE_CHAIN, "sideChain": True, "releaseMs": 10.0},
+        processor="compressor",
+        key_signal="i < 0.25 * sampleRate ? Math.sin(2 * Math.PI * 500 * i / sampleRate) : 0",
+        seconds=0.5,
+    )
+
+    ducked: Final = output[0][int(0.1 * _SAMPLE_RATE) : int(0.2 * _SAMPLE_RATE)]
+    released: Final = output[0][int(0.4 * _SAMPLE_RATE) : int(0.5 * _SAMPLE_RATE)]
+    # 0 dBFS key, threshold −30 dB at 20:1: about 28.5 dB of reduction.
+    assert _peak_db(ducked) < -6.0 - 25.0
+    assert abs(_peak_db(released) + 6.02) < 0.1
+
+
+def test_without_its_side_chain_the_compressor_ignores_the_key(page: Page) -> None:
+    _, output = _render(
+        page,
+        signal=_QUIET_SINE,
+        settings=_SIDE_CHAIN,
+        processor="compressor",
+        key_signal="Math.sin(2 * Math.PI * 500 * i / sampleRate)",
+        seconds=0.2,
+    )
+
+    # Its own input (−6 dBFS) is above −30 dBFS: reduced by its own level to about −28.8 dBFS (the peak detector lets
+    # a little more through), not by the key's (0 dBFS: −34.5 dBFS).
+    assert abs(_peak_db(output[0][int(0.1 * _SAMPLE_RATE) :]) - (-30.0 + 24.0 / 20.0)) < 1.0
+
+
+def test_a_side_chain_without_a_key_changes_nothing(page: Page) -> None:
+    signal, output = _render(
+        page, signal=_QUIET_SINE, settings={**_SIDE_CHAIN, "sideChain": True}, processor="compressor", seconds=0.1
+    )
+
+    assert max(abs(a - b) for a, b in zip(signal[0], output[0], strict=True)) < 1e-6
+
+
+def test_the_compressor_holds_the_reduction_before_the_release(page: Page) -> None:
+    # The key stops at 0.1 s; with a 200 ms hold, the reduction stays until 0.3 s, then a fast release.
+    key: Final = "i < 0.1 * sampleRate ? Math.sin(2 * Math.PI * 500 * i / sampleRate) : 0"
+    settings: Final = {**_SIDE_CHAIN, "sideChain": True, "releaseMs": 10.0, "holdMs": 200.0}
+    _, output = _render(page, signal=_QUIET_SINE, settings=settings, processor="compressor", key_signal=key)
+
+    def peak(start: float, end: float) -> float:
+        return _peak_db(output[0][int(start * _SAMPLE_RATE) : int(end * _SAMPLE_RATE)])
+
+    assert peak(0.15, 0.28) < -30.0
+    assert peak(0.40, 0.50) > -6.2
+    # Without the hold, it's back long before.
+    _, unheld = _render(
+        page, signal=_QUIET_SINE, settings={**settings, "holdMs": 0.0}, processor="compressor", key_signal=key
+    )
+    assert _peak_db(unheld[0][int(0.15 * _SAMPLE_RATE) : int(0.28 * _SAMPLE_RATE)]) > -6.2

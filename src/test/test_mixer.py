@@ -30,7 +30,9 @@ from chatbot2k.entrance_sounds import EntranceSoundHandler
 from chatbot2k.mixer import MASTER_ICON
 from chatbot2k.mixer import MAX_EFFECTS
 from chatbot2k.mixer import MAX_GROUPS
+from chatbot2k.mixer import MAX_SENDS
 from chatbot2k.mixer import MAX_VOLUME
+from chatbot2k.mixer import OUTPUT_NONE
 from chatbot2k.mixer import STRIP_ICONS
 from chatbot2k.mixer import BitcrusherSettings
 from chatbot2k.mixer import CompressorSettings
@@ -46,6 +48,8 @@ from chatbot2k.mixer import MixerState
 from chatbot2k.mixer import MixerTestEvent
 from chatbot2k.mixer import ReverbSettings
 from chatbot2k.mixer import RobotSettings
+from chatbot2k.mixer import SendSettings
+from chatbot2k.mixer import SendTap
 from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import effects_to_json
 from chatbot2k.mixer import kind_icon
@@ -358,9 +362,19 @@ def test_the_mixer_event_is_what_the_overlay_reads() -> None:
                     "is_visible": False,
                     "plays_while_hidden": True,
                     "strip": strip(input_gain_db=-6.0, volume=0.25, is_soloed=True),
+                    "sends": [],
                 }
             ],
-            "groups": [{"id": 1, "name": "Effects", "icon": "queue", "position": 0, "strip": strip(is_muted=True)}],
+            "groups": [
+                {
+                    "id": 1,
+                    "name": "Effects",
+                    "icon": "queue",
+                    "position": 0,
+                    "strip": strip(is_muted=True),
+                    "output": "master",
+                }
+            ],
             "sound_routes": {"tts": 3},
         }
     }
@@ -1114,3 +1128,232 @@ def test_every_icon_is_in_the_sprite() -> None:
     sprite: Final = (Path(__file__).parents[2] / "static" / "icons.svg").read_text()
     for icon in (*STRIP_ICONS, MASTER_ICON, *(kind_icon(kind) for kind in SoundKind)):
         assert f'<symbol id="{icon}"' in sprite
+
+
+# --- Sends and side-chains (#398) -----------------------------------------------------------------------------------
+
+
+def _with_side_chain(app_state: _AppState, channel: str) -> int:
+    """Adds a compressor with its side-chain on to a strip; its effect ID."""
+    client: Final = _make_client(app_state)
+    client.post(f"/admin/mixer/{channel}/effects", data={"type": "compressor"}, headers=_HTMX)
+    strip: Final = load_mixer_state(app_state.database).strip(channel)
+    assert strip is not None
+    effect_id: Final = next(effect.id for effect in strip.effects if effect.type == EffectType.COMPRESSOR)
+    response: Final = client.post(
+        f"/admin/mixer/{channel}/effects/{effect_id}/side-chain", data={"is_side_chain_on": "on"}, headers=_HTMX
+    )
+    assert response.status_code == 200
+    return effect_id
+
+
+def test_the_compressor_has_hold_and_a_side_chain_switch() -> None:
+    assert CompressorSettings() == CompressorSettings(hold_ms=0.0, is_side_chain_on=False)
+    CompressorSettings(hold_ms=2_000.0)
+    with pytest.raises(ValidationError):
+        CompressorSettings(hold_ms=2_001.0)
+    with pytest.raises(ValidationError):
+        CompressorSettings(hold_ms=-1.0)
+
+
+def test_sends_are_validated() -> None:
+    assert SendSettings(group_id=1) == SendSettings(id=1, group_id=1, level_db=0.0, is_on=False, tap=SendTap.PRE_FADER)
+    for bad in ({"level_db": 6.5}, {"level_db": -61.0}, {"tap": "sideways"}, {"group_id": 0}, {"extra": 1}):
+        with pytest.raises(ValidationError):
+            SendSettings.model_validate({"group_id": 1, **bad})
+    with pytest.raises(ValidationError):
+        LayerStrip(id=1, name="A", sends=tuple(SendSettings(id=i, group_id=1) for i in range(1, MAX_SENDS + 2)))
+    with pytest.raises(ValidationError, match="different IDs"):
+        LayerStrip(id=1, name="A", sends=(SendSettings(id=1, group_id=1), SendSettings(id=1, group_id=2)))
+
+
+def test_routing_loops_are_found() -> None:
+    """A group keying a compressor on a strip whose sound flows into the group loops: the group itself, a layer that
+    goes into it, a layer that sends into it, and through another side-chain group too."""
+    compressor: Final = CompressorSettings(id=7, is_side_chain_on=True)
+
+    def strip() -> MixerChannelState:
+        return MixerChannelState(effects=(compressor,))
+
+    state: Final = MixerState(
+        layers=(
+            LayerStrip(id=1, name="TTS", strip=strip(), sends=(SendSettings(id=1, group_id=1),)),
+            LayerStrip(id=2, name="Music", strip=strip(), group_id=2),
+            LayerStrip(id=3, name="Sfx", strip=strip(), sends=(SendSettings(id=1, group_id=3),)),
+        ),
+        groups=(
+            GroupStrip(id=1, name="Duck", strip=strip()),
+            GroupStrip(id=2, name="Bus", strip=strip()),
+            GroupStrip(id=3, name="Duck 2", strip=strip(), output="layer-1/7"),
+        ),
+    )
+
+    assert [target.key for target in state.side_chain_targets()] == [
+        "layer-3/7",
+        "layer-2/7",
+        "layer-1/7",
+        "group-1/7",
+        "group-2/7",
+        "group-3/7",
+    ]
+    assert state.side_chain_targets()[0].label == "Sfx · Compressor"
+    # Group 1 is fed by layer 1 (send), and through group 3 (keying layer 1) by layer 3.
+    assert not state.can_output_to(1, "group-1/7")
+    assert not state.can_output_to(1, "layer-1/7")
+    assert not state.can_output_to(1, "layer-3/7")
+    assert state.can_output_to(1, "layer-2/7")
+    assert state.can_output_to(1, "group-2/7")
+    assert not state.can_output_to(2, "layer-2/7")
+    assert state.can_output_to(1, "master") and state.can_output_to(1, "none")
+    assert not state.can_output_to(1, "layer-9/7")
+    # Group 3 keys layer 1: layer 1 can't go or send into group 3 (nor can anything that reaches it).
+    assert not state.can_feed(1, 3)
+    assert state.can_feed(2, 3)
+
+
+def test_a_side_chain_group_isnt_heard() -> None:
+    state: Final = MixerState(
+        layers=(_layer(1).model_copy(update={"group_id": 1}),),
+        groups=(_group(1).model_copy(update={"output": "none"}),),
+    )
+
+    assert state.is_silenced("group-1")
+    assert state.is_silenced("layer-1")
+
+
+def test_sends_can_be_added_changed_retargeted_and_removed(app_state: _AppState) -> None:
+    layer_id: Final = _add_layer(app_state, "TTS")
+    first: Final = app_state.database.add_mixer_group("Duck", icon="queue").id
+    second: Final = app_state.database.add_mixer_group("Reverb", icon="queue").id
+    client: Final = _make_client(app_state)
+    queue: Final = app_state.connect_overlay()
+    base: Final = f"/admin/mixer/layer-{layer_id}/sends"
+
+    response = client.post(base, data={"group_id": str(first)}, headers=_HTMX)
+    assert response.status_code == 200
+    assert json.loads(response.headers["HX-Trigger-After-Settle"]) == {
+        "mixer-effect-added": {"key": f"layer-{layer_id}/send-1"}
+    }
+    assert _toast(response.headers)["message"] == "Added a send to Duck (off)."
+    client.post(base, data={"group_id": str(first)}, headers=_HTMX)
+    layer = load_mixer_state(app_state.database).layers[0]
+    assert layer.sends == (SendSettings(id=1, group_id=first or 0), SendSettings(id=2, group_id=first or 0))
+
+    assert client.post(f"{base}/1", json={"level_db": -6.0, "is_on": True, "tap": "post_fader"}).is_success
+    assert client.post(f"{base}/2/target", data={"group_id": str(second)}, headers=_HTMX).is_success
+    layer = load_mixer_state(app_state.database).layers[0]
+    assert layer.sends == (
+        SendSettings(id=1, group_id=first or 0, level_db=-6.0, is_on=True, tap=SendTap.POST_FADER),
+        SendSettings(id=2, group_id=second or 0),
+    )
+    events: Final = _drain(queue)
+    assert isinstance(events[-1], MixerEvent)
+    assert events[-1].mixer.layers[0].sends == layer.sends
+
+    assert client.post(f"{base}/1", json={"level_db": 7.0}).status_code == 422
+    assert client.post(f"{base}/1", json={"group_id": second}).status_code == 422
+    assert client.post(f"{base}/9", json={"is_on": True}).status_code == 404
+    assert client.post(base, data={"group_id": "99"}, headers=_HTMX).status_code == 422
+    # Only layers have sends.
+    assert client.post(f"/admin/mixer/group-{first}/sends", data={"group_id": str(second)}).status_code == 404
+    assert client.post("/admin/mixer/master/sends", data={"group_id": str(second)}).status_code == 404
+
+    assert client.post(f"{base}/1/delete", headers=_HTMX).is_success
+    assert [send.id for send in load_mixer_state(app_state.database).layers[0].sends] == [2]
+    # Deleting a group removes the sends into it.
+    client.post(f"/admin/mixer/groups/{second}/delete", headers=_HTMX)
+    assert load_mixer_state(app_state.database).layers[0].sends == ()
+    assert app_state.database.get_stage_layer(layer_id).sends_json == "[]"  # type: ignore[union-attr]
+
+
+def test_a_layer_has_at_most_eight_sends(app_state: _AppState) -> None:
+    layer_id: Final = _add_layer(app_state, "TTS")
+    group_id: Final = app_state.database.add_mixer_group("Duck", icon="queue").id
+    client: Final = _make_client(app_state)
+    for _ in range(MAX_SENDS):
+        assert client.post(f"/admin/mixer/layer-{layer_id}/sends", data={"group_id": str(group_id)}).status_code < 400
+    response: Final = client.post(
+        f"/admin/mixer/layer-{layer_id}/sends", data={"group_id": str(group_id)}, headers=_HTMX
+    )
+    assert response.status_code == 422
+    assert len(load_mixer_state(app_state.database).layers[0].sends) == MAX_SENDS
+
+
+def test_a_group_can_go_to_a_side_chain_target_and_loops_are_refused(app_state: _AppState) -> None:
+    tts: Final = _add_layer(app_state, "TTS")
+    music: Final = _add_layer(app_state, "Music")
+    duck: Final = app_state.database.add_mixer_group("Duck", icon="queue").id or 0
+    client: Final = _make_client(app_state)
+    compressor: Final = _with_side_chain(app_state, f"layer-{music}")
+    client.post(f"/admin/mixer/layer-{tts}/sends", data={"group_id": str(duck)}, headers=_HTMX)
+    target: Final = f"layer-{music}/{compressor}"
+
+    response = client.post(f"/admin/mixer/group-{duck}/output", data={"output": target}, headers=_HTMX)
+    assert response.status_code == 200
+    assert 'id="mixer-desk-area"' in response.text
+    assert load_mixer_state(app_state.database).groups[0].output == target
+
+    # Music can't go or send into Duck now: Duck keys Music's compressor.
+    response = client.post(f"/admin/mixer/layer-{music}/sends", data={"group_id": str(duck)}, headers=_HTMX)
+    assert response.status_code == 422
+    assert "loop" in response.headers["HX-Trigger"]
+    assert (
+        client.post(f"/admin/mixer/layer-{music}/output", data={"group_id": str(duck)}, headers=_HTMX).status_code
+        == 422
+    )
+    # A compressor on TTS (which sends into Duck) or on Duck itself can't be its target.
+    tts_compressor: Final = _with_side_chain(app_state, f"layer-{tts}")
+    duck_compressor: Final = _with_side_chain(app_state, f"group-{duck}")
+    for output in (f"layer-{tts}/{tts_compressor}", f"group-{duck}/{duck_compressor}", "layer-1/99", "elsewhere"):
+        assert (
+            client.post(f"/admin/mixer/group-{duck}/output", data={"output": output}, headers=_HTMX).status_code == 422
+        )
+    assert load_mixer_state(app_state.database).groups[0].output == target
+
+    # The page grays them out.
+    page: Final = client.get("/admin/mixer").text
+    options: Final = re.findall(r'<option value="([^"]+)"[^>]*?( disabled)?>', page)
+    assert (f"layer-{tts}/{tts_compressor}", " disabled") in options
+    assert (f"group-{duck}/{duck_compressor}", " disabled") in options
+    assert (target, "") in options
+    assert (str(duck), " disabled") in options  # (Music's output.)
+    assert len(find_all_by_test_id(page, "group-output")) == 1
+    assert len(find_all_by_test_id(page, "send")) == 1
+
+
+@pytest.mark.parametrize("how", ["remove", "side-chain off", "delete strip"])
+def test_a_lost_side_chain_target_sets_the_group_to_none(app_state: _AppState, how: str) -> None:
+    music: Final = _add_layer(app_state, "Music")
+    duck: Final = app_state.database.add_mixer_group("Duck", icon="queue").id or 0
+    client: Final = _make_client(app_state)
+    compressor: Final = _with_side_chain(app_state, f"layer-{music}")
+    client.post(f"/admin/mixer/group-{duck}/output", data={"output": f"layer-{music}/{compressor}"}, headers=_HTMX)
+    queue: Final = app_state.connect_overlay()
+
+    match how:
+        case "remove":
+            client.post(f"/admin/mixer/layer-{music}/effects/{compressor}/delete", headers=_HTMX)
+        case "side-chain off":
+            client.post(f"/admin/mixer/layer-{music}/effects/{compressor}/side-chain", data={}, headers=_HTMX)
+        case _:
+            client.post(f"/admin/stage/layers/{music}/delete", headers=_HTMX)
+
+    assert load_mixer_state(app_state.database).groups[0].output == OUTPUT_NONE
+    # Saved, so a new compressor with the same ID doesn't take over.
+    assert app_state.database.get_mixer_groups()[0].output == OUTPUT_NONE
+    events: Final = [event for event in _drain(queue) if isinstance(event, MixerEvent)]
+    assert events[-1].mixer.groups[0].output == OUTPUT_NONE
+
+
+def test_saved_routing_that_points_nowhere_is_cleaned_up_on_load(app_state: _AppState) -> None:
+    layer_id: Final = _add_layer(app_state, "TTS")
+    group_id: Final = app_state.database.add_mixer_group("Duck", icon="queue").id or 0
+    app_state.database.update_mixer_group(group_id, output="layer-1/5")
+    app_state.database.update_stage_layer(layer_id, sends_json='[{"id": 1, "group_id": 42}, {"id": 2, "group_id": 1}]')
+
+    state: Final = load_mixer_state(app_state.database)
+
+    assert state.groups[0].output == OUTPUT_NONE
+    assert state.layers[0].sends == (SendSettings(id=2, group_id=group_id),)
+    app_state.database.update_stage_layer(layer_id, sends_json="not json")
+    assert load_mixer_state(app_state.database).layers[0].sends == ()

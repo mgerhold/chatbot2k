@@ -4,6 +4,7 @@
 // the last one saved is always where the slider stopped. A slider's read-out lets you type the value (value-entry.js).
 // Frequencies have a logarithmic slider: its range input goes from 0 to 1000, converted here.
 // The limiters' meters are drawn by mixer-meters.js; adding, removing and reordering effects is in mixer-desk.js.
+// A layer's sends (#398) work the same way: their slot has an on switch (`data-effect-on`) instead of a bypass.
 import { saveMerged } from "./save-queue.js";
 import { showToast } from "./toast.js";
 import { initValueEntry, parseValue, snapValue } from "./value-entry.js";
@@ -95,7 +96,7 @@ function renderState(slot, enabled) {
     const state = slot.querySelector("[data-effect-state]");
     if (state) {
         state.dataset.state = enabled ? "on" : "off";
-        state.textContent = enabled ? "On" : "Bypassed";
+        state.textContent = enabled ? (state.dataset.onText ?? "On") : (state.dataset.offText ?? "Bypassed");
     }
 }
 
@@ -126,11 +127,17 @@ function initEffect(slot) {
         renderState(slot, !bypass.checked);
         save(slot, { is_bypassed: bypass.checked });
     });
-    // The power light of the slot switches the bypass as well.
+    const on = slot.querySelector("[data-effect-on]");
+    on?.addEventListener("change", () => {
+        renderState(slot, on.checked);
+        save(slot, { is_on: on.checked });
+    });
+    // The power light of the slot switches the bypass (or a send's on switch) as well.
     slot.querySelector("[data-effect-power]")?.addEventListener("click", () => {
-        if (bypass) {
-            bypass.checked = !bypass.checked;
-            bypass.dispatchEvent(new Event("change", { bubbles: true }));
+        const toggle = bypass ?? on;
+        if (toggle) {
+            toggle.checked = !toggle.checked;
+            toggle.dispatchEvent(new Event("change", { bubbles: true }));
         }
     });
     for (const slider of slot.querySelectorAll("[data-setting-slider]")) {

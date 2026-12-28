@@ -564,7 +564,7 @@ function initDeskSwaps() {
         if (popover) {
             focused = null;
             popover.showPopover();
-            popover.querySelector("[data-effect-bypass]")?.focus({ preventScroll: true });
+            popover.querySelector("[data-effect-bypass], [data-effect-on]")?.focus({ preventScroll: true });
         }
     });
     document.body.addEventListener("htmx:afterSettle", (event) => {

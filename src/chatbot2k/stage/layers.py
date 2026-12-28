@@ -256,8 +256,12 @@ async def set_layer_output(app_state: "AppState", layer_id: int, group_id: Optio
     if group_id is None:
         app_state.database.update_stage_layer(layer_id, clear_group=True)
     else:
-        if load_mixer_state(app_state.database).group(group_id) is None:
+        state = load_mixer_state(app_state.database)
+        group = state.group(group_id)
+        if group is None:
             raise LayerError("This group doesn't exist (any more).")
+        if not state.can_feed(layer_id, group_id):
+            raise LayerError(f"Going into {group.name} would make a loop: its sound already comes back to this layer.")
         app_state.database.update_stage_layer(layer_id, group_id=group_id)
     return await _publish(app_state)
 

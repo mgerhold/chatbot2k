@@ -211,26 +211,36 @@ class LimiterCore {
 // A compressor (#398): above the threshold, the level rises only 1/ratio as fast; the knee (dB wide, centred on the
 // threshold) makes the bend gradual. Feed-forward and stereo-linked like the limiter: the gain is computed from the
 // loudest channel's sample, in dB, and smoothed with the attack (more reduction) and release (less) time constants.
-// No lookahead, so no delay. The makeup gain applies after the reduction.
+// No lookahead, so no delay. The makeup gain applies after the reduction. After the level falls, the reduction is held
+// for `holdMs` before the release starts.
+// With the side-chain on (#398, ducking), the gain is computed from the key (the processor's second input: the groups
+// routed to it) instead of the input; silence (or nothing connected) at the key means no reduction.
 class CompressorCore {
   constructor() {
     this.reductionDb = 0;
     this.gain = 1;
+    this.holdLeft = 0;
     this.configure({});
   }
 
-  configure({ thresholdDb = -18, ratio = 4, kneeDb = 6, attackMs = 10, releaseMs = 150, makeupGainDb = 0 }) {
+  configure({
+    thresholdDb = -18, ratio = 4, kneeDb = 6, attackMs = 10, releaseMs = 150, makeupGainDb = 0, holdMs = 0,
+    sideChain = false,
+  }) {
     this.threshold = thresholdDb;
     this.slope = 1 / Math.max(1, ratio) - 1;
     this.knee = Math.max(0, kneeDb);
     this.attack = Math.exp(-1 / (Math.max(0.01, attackMs) / 1000 * sampleRate));
     this.release = Math.exp(-1 / (Math.max(1, releaseMs) / 1000 * sampleRate));
     this.makeupGain = 10 ** (makeupGainDb / 20);
+    this.holdFrames = Math.round((Math.max(0, holdMs) / 1000) * sampleRate);
+    this.sideChain = !!sideChain;
   }
 
   reset() {
     this.reductionDb = 0;
     this.gain = 1;
+    this.holdLeft = 0;
   }
 
   // The gain change (dB, 0 or less) the gain computer asks for at a level (dBFS).
@@ -244,20 +254,37 @@ class CompressorCore {
     return this.slope * over;
   }
 
-  // Same interface as LimiterCore.process.
-  process(input, output, inputCopy, frames) {
+  // Same interface as LimiterCore.process (`key`: the side-chain input's channels).
+  process(input, output, inputCopy, frames, key) {
     const channels = Math.min(output.length, input.length, MAX_CHANNELS);
+    const keyChannels = this.sideChain ? Math.min(key.length, MAX_CHANNELS) : 0;
     let lowestGain = 1;
     for (let i = 0; i < frames; i++) {
       let peak = 0;
       for (let channel = 0; channel < channels; channel++) {
         const sample = input[channel][i];
         inputCopy[channel][i] = sample;
+        if (this.sideChain) continue;
+        const magnitude = sample < 0 ? -sample : sample;
+        if (magnitude > peak) peak = magnitude;
+      }
+      for (let channel = 0; channel < keyChannels; channel++) {
+        const sample = key[channel][i];
         const magnitude = sample < 0 ? -sample : sample;
         if (magnitude > peak) peak = magnitude;
       }
       const target = peak > 1e-6 ? this.targetReduction(20 * Math.log10(peak)) : 0;
-      const coefficient = target < this.reductionDb ? this.attack : this.release;
+      let coefficient;
+      if (target <= this.reductionDb) {
+        // As much reduction as now, or more: the hold starts again once the level falls.
+        coefficient = target < this.reductionDb ? this.attack : 1;
+        this.holdLeft = this.holdFrames;
+      } else if (this.holdLeft > 0) {
+        this.holdLeft--;
+        coefficient = 1;
+      } else {
+        coefficient = this.release;
+      }
       this.reductionDb = target + (this.reductionDb - target) * coefficient;
       this.gain = 10 ** (this.reductionDb / 20);
       if (this.gain < lowestGain) lowestGain = this.gain;
@@ -328,7 +355,10 @@ class DynamicsProcessor extends AudioWorkletProcessor {
       // Nothing connected: silence goes in (and the limiter's delay line runs empty).
       for (let channel = 0; channel < this.inputCopy.length; channel++) this.inputCopy[channel].fill(0, 0, frames);
     }
-    const lowestGain = this.core.process(channels === 0 ? this.inputCopy : input, output, this.inputCopy, frames);
+    const key = inputs[1] || [];
+    const lowestGain = this.core.process(
+      channels === 0 ? this.inputCopy : input, output, this.inputCopy, frames, key
+    );
     if (lowestGain < this.lowestGainSinceReport) this.lowestGainSinceReport = lowestGain;
     this.inputMeter.addBlock(this.inputCopy, frames, channels);
     this.outputMeter.addBlock(output, frames);

@@ -382,6 +382,34 @@ class AdminAssetsContext(AdminContext):
 
 
 @final
+class MixerChoice(BaseModel):
+    """An option of a routing choice on the mixer page (#398): grayed out (`is_disabled`) if it would make a loop."""
+
+    model_config = ConfigDict(frozen=True)
+
+    value: str
+    label: str
+    is_disabled: bool = False
+
+
+@final
+class MixerSendControl(BaseModel):
+    """A send of a layer's strip (#398, see `chatbot2k.mixer.SendSettings`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int
+    group_id: int
+    group_name: str
+    level_db: float
+    is_on: bool
+    # "pre_fader" or "post_fader".
+    tap: str
+    # The groups it can go into (its own included), grayed out where it would loop.
+    target_choices: list[MixerChoice]
+
+
+@final
 class MixerChannelControl(BaseModel):
     """A strip of the audio mixer (#435: a layer, a group or the master; see `chatbot2k.mixer`), on the mixer page and
     the admin overview."""
@@ -415,6 +443,14 @@ class MixerChannelControl(BaseModel):
     group_id: Optional[int] = None
     # A layer: the kinds of sound routed to it (their names).
     sources: list[str] = []
+    # A layer: the groups it can go into, grayed out where it would loop (#398).
+    group_choices: list[MixerChoice] = []
+    # A layer: its sends, and the groups a new send can go into (#398).
+    sends: list[MixerSendControl] = []
+    send_choices: list[MixerChoice] = []
+    # A group: where it goes ("master", "none" or a side-chain target's effect key), and the choices (#398).
+    output: str = "master"
+    output_choices: list[MixerChoice] = []
 
 
 @final
@@ -1072,6 +1108,8 @@ class AdminMixerContext(AdminContext):
     # The name of each type of effect.
     effect_labels: dict[str, str]
     max_effects: int
+    # How many sends a layer can have (#398).
+    max_sends: int
 
 
 @final
