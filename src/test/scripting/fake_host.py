@@ -56,6 +56,7 @@ class FakeStores:
         self.values: Final[dict[str, object]] = dict(initial)
         self.per_user: Final[dict[tuple[str, object], object]] = {}
         self.initial: Final = initial
+        self.libraries: Final[dict[str, FakeStores]] = {}
 
     def get(self, name: str, user: Optional[object]) -> object:
         if user is None:
@@ -79,6 +80,15 @@ class FakeStores:
 
     def version(self, name: str) -> int:
         return 0
+
+    def library(self, script: CompiledScript) -> "FakeStores":
+        """A library's stores: one `FakeStores` per library, with its initial values."""
+        found: Final = self.libraries.get(script.name)
+        if found is not None:
+            return found
+        created: Final = FakeStores(dict(script.store_initial_values))
+        self.libraries[script.name] = created
+        return created
 
 
 class FakeEffects(Effects):
@@ -267,11 +277,13 @@ def compiled(
     host: Optional[FakeHost] = None,
     extra: Optional[dict[str, Native]] = None,
 ) -> CompileResult:
-    """Parses, checks (both must succeed) and compiles `source`, by default as a command script."""
+    """Parses, checks (both must succeed) and compiles `source`, by default as a command script (as a library if it
+    has no `main`)."""
     parsed: Final = parse(source)
     if parsed.diagnostics:
         raise AssertionError(parsed.diagnostics)
-    context: Final = CheckContext.for_triggers([TriggerKind.COMMAND] if kinds is None else kinds)
+    default: Final = [TriggerKind.COMMAND] if "function main(" in source else []
+    context: Final = CheckContext.for_triggers(default if kinds is None else kinds)
     check: Final = check_script(parsed.script, context)
     if check.diagnostics:
         raise AssertionError(check.diagnostics)

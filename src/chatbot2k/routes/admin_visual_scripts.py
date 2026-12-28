@@ -23,6 +23,7 @@ from starlette.responses import Response
 from chatbot2k.app_state import AppState
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.script_versions import library_lookup
 from chatbot2k.scripting.blocks.arms import missing_arm_blocks
 from chatbot2k.scripting.blocks.arms import regenerate_when_triggered
 from chatbot2k.scripting.blocks.from_blocks import blocks_to_code as v3_blocks_to_code_
@@ -32,6 +33,7 @@ from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.main import trigger_kinds
 from chatbot2k.scripting.diagnostics import Diagnostic
+from chatbot2k.scripting.libraries import imported_names
 from chatbot2k.scripting.parser import parse as parse_v3
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.types.user_info import UserInfo
@@ -141,15 +143,21 @@ def _source(body: dict[str, object]) -> str:
 
 
 @v3_router.post("/scripts/v3/blocks/palette", name="v3_blocks_palette")
-async def v3_blocks_palette(request: Request) -> JSONResponse:
-    """The palette and toolbox for a script (`source`, may be empty) with its `triggers`. If the source doesn't parse,
-    the palette has no declarations of the script."""
+async def v3_blocks_palette(request: Request, app_state: Annotated[AppState, Depends(get_app_state)]) -> JSONResponse:
+    """The palette and toolbox for a script (`source`, may be empty) with its `triggers` and the saved libraries it
+    imports. If the source doesn't parse, the palette has no declarations of the script."""
     body: Final = await _json_body(request)
     context: Final = None if body is None else _v3_context(body)
     if body is None or context is None:
         return _bad_request("The request couldn't be read.")
     parsed: Final = parse_v3(_source(body))
-    return JSONResponse(palette(None if parsed.diagnostics else parsed.script, context))
+    if parsed.diagnostics:
+        return JSONResponse(palette(None, context))
+    if not imported_names(parsed.script):
+        return JSONResponse(palette(parsed.script, context))
+    imports: Final = app_state.v3_scripts.session(library_lookup(app_state)).imports(parsed.script)
+    with_libraries: Final = imports.context(trigger_kinds(context), may_control_obs=context.may_control_obs)
+    return JSONResponse(palette(parsed.script, with_libraries))
 
 
 def _diagnostic_json(diagnostic: Diagnostic) -> dict[str, object]:

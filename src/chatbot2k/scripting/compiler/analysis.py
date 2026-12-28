@@ -5,12 +5,14 @@
   next, in order. Lambdas use the frame of their function (they run only while it runs).
 - **May suspend:** a function compiles to an `async` closure only if it can reach a waiting built-in, `scripts.*` or
   a yield point: a loop, a higher-order method (`map`, `filter`, …, which pause every so many elements), or a call
-  of a function that contains loops or recursion (so a recursive function suspends too). Everything else is plain
+  of a function that contains loops or recursion (so a recursive function suspends too), or of a library function
+  that may suspend. Everything else is plain
   synchronous Python. Lambdas are always synchronous (they're pure, so they can't wait): loops in them and the
   functions they call count steps without yielding.
 """
 
 import inspect
+from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from typing import Final
@@ -44,9 +46,13 @@ def slots(node: object, parameters: Sequence[ast.Name], bindings: Mapping[ast.Na
 
 
 def suspending_functions(
-    functions: Sequence[ast.FunctionDeclaration], calls: Calls, natives: Natives
+    functions: Sequence[ast.FunctionDeclaration],
+    calls: Calls,
+    natives: Natives,
+    library_suspends: Callable[[str, str], bool] = lambda _library, _function: False,
 ) -> set[ast.FunctionDeclaration]:
-    """The functions that may suspend (outside lambdas)."""
+    """The functions that may suspend (outside lambdas); `library_suspends(library, function)` tells whether a
+    function of a compiled library may suspend."""
     callees: Final[dict[ast.FunctionDeclaration, set[ast.FunctionDeclaration]]] = {}
     suspending: Final[set[ast.FunctionDeclaration]] = set()
     for function in functions:
@@ -59,6 +65,10 @@ def suspending_functions(
                 if target.kind is CallKind.FUNCTION and target.function is not None:
                     callees[function].add(target.function)
                 elif (
+                    target.library is not None
+                    and target.library_function is not None
+                    and library_suspends(target.library, target.library_function.name)
+                ) or (
                     target.kind is CallKind.SCRIPT
                     or (
                         target.kind is CallKind.BUILTIN

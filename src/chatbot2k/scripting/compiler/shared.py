@@ -1,6 +1,15 @@
-"""What the compilation of one script shares: the checker's results, the built-ins, the compiled functions and the
-values of constants (computed when saving, spec §5.1)."""
+"""What the compilation of one script shares: the checker's results, the built-ins, the compiled functions, the
+values of constants (computed when saving, spec §5.1) and the compiled libraries it uses (§5.5).
 
+**Libraries:** a script is compiled against the compiled forms of the libraries it imports (and the ones they import,
+for UFCS). Their functions are called directly, their constants and signals are their values, and their stores are
+reached through the run's stores (`Stores.library`). So a run uses the library versions its script was compiled with
+(§5.5 "run snapshots"), while the stores are always live. A library's own code reaches its stores the same way: the
+`LibraryRef` names the library being compiled, and is filled in once its compiled form exists.
+"""
+
+from collections.abc import Callable
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 from typing import Final
 from typing import Optional
@@ -17,11 +26,27 @@ from chatbot2k.scripting.compiler.analysis import suspending_functions
 from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Natives
 from chatbot2k.scripting.runtime.run import Run
+from chatbot2k.scripting.runtime.run import Stores
 from chatbot2k.scripting.runtime.values import SignalValue
 from chatbot2k.scripting.source import Span
 
 if TYPE_CHECKING:
     from chatbot2k.scripting.compiler.code import Fn
+    from chatbot2k.scripting.compiler.program import CompiledScript
+
+
+@final
+class LibraryRef:
+    """The library being compiled; `script` is set once it's compiled (its code reaches its stores through it)."""
+
+    __slots__ = ("script",)
+
+    def __init__(self) -> None:
+        self.script: Optional[CompiledScript] = None
+
+
+def _run_stores(run: Run) -> Stores:
+    return run.stores
 
 
 @final
@@ -67,7 +92,16 @@ def _not_compiled(_frame: list[object]) -> object:
 
 @final
 class Shared:
-    def __init__(self, script: ast.Script, check: ScriptCheck, natives: Natives) -> None:
+    def __init__(
+        self,
+        script: ast.Script,
+        check: ScriptCheck,
+        natives: Natives,
+        libraries: Optional[Mapping[str, "CompiledScript"]] = None,
+        own: Optional[LibraryRef] = None,
+    ) -> None:
+        self.libraries: Final[Mapping[str, CompiledScript]] = {} if libraries is None else libraries
+        self.own: Final = own  # Set when compiling a library.
         self.types: Final[dict[int, Type]] = {id(e): t for e, t in check.expressions.types.items()}
         self.wrapped: Final = {id(e) for e in check.expressions.wrapped}
         self.references: Final = check.declarations.references
@@ -76,7 +110,9 @@ class Shared:
         self.natives: Final = natives
         self.pure_store_assignments: Final = check.pure_store_assignments
         self.functions: Final = [item for item in script.items if isinstance(item, ast.FunctionDeclaration)]
-        self._suspending: Final = {id(f) for f in suspending_functions(self.functions, self.calls, natives)}
+        self._suspending: Final = {
+            id(f) for f in suspending_functions(self.functions, self.calls, natives, self._library_suspends)
+        }
         self._cells: Final[dict[tuple[int, bool], FunctionCell]] = {}
         self._initializers: Final[dict[Symbol, ast.ConstDeclaration]] = {}
         for item in script.items:
@@ -103,6 +139,29 @@ class Shared:
         cell.body = compiler.function_body(function.body)
         cell.padding = [None] * (layout.size - FIRST_SLOT - len(function.parameters))
         return cell
+
+    def _library_suspends(self, library: str, function: str) -> bool:
+        return self.libraries[library].cell(function, sync=False).suspends
+
+    def library_cell(self, library: str, function: str, *, sync: bool) -> FunctionCell:
+        """A function of a compiled library; with `sync`, its synchronous variant."""
+        return self.libraries[library].cell(function, sync=sync)
+
+    def stores(self, library: Optional[str]) -> Callable[[Run], Stores]:
+        """How code reaches the stores of a library (`None`: the script's own stores)."""
+        if library is None:
+            own: Final = self.own
+            if own is None:
+                return _run_stores
+
+            def own_stores(run: Run) -> Stores:
+                if own.script is None:
+                    raise AssertionError("a library's store used before the library was compiled")
+                return run.stores.library(own.script)
+
+            return own_stores
+        compiled: Final = self.libraries[library]
+        return lambda run: run.stores.library(compiled)
 
     def evaluate(self, expression: ast.Expression, what: str) -> object:
         """Computes an initializer (a constant's or a store's initial value) now, when saving."""

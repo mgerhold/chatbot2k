@@ -171,9 +171,15 @@ def _uses(
                 if symbol is not None and symbol.declaration is not None and symbol.declaration in by_declaration:
                     found.append(by_declaration[symbol.declaration])
             case ast.Call() if isinstance(node.callee, ast.FieldAccess):  # UFCS.
-                function = calls.target(node).function
-                if function is not None and function.name in by_declaration:
-                    found.append(by_declaration[function.name])
+                target = calls.target(node)
+                if target.function is not None and target.function.name in by_declaration:
+                    found.append(by_declaration[target.function.name])
+                if target.library is not None:  # UFCS on a library's type uses the import of that library.
+                    found.extend(
+                        item
+                        for item in by_declaration.values()
+                        if isinstance(item, ast.ImportDeclaration) and item.library.text == target.library
+                    )
             case ast.NamedType(library=None, name=name) | ast.RecordLiteral(library=None, name=name):
                 if name.text in types:
                     found.append(types[name.text])

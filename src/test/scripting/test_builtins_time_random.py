@@ -29,7 +29,7 @@ from test.scripting.fake_host import run
 
 
 def value_of(expression: str, type_: str = "Int", host: Optional[FakeHost] = None, prelude: str = "") -> Any:  # noqa: ANN401
-    source: Final = f"{prelude}function main() {{}}\nexport function f() ~> {type_} {{ {expression} }}\n"
+    source: Final = f"{prelude}export function f() ~> {type_} {{ {expression} }}\n"
     return run(source, function="f", host=host)
 
 
@@ -103,7 +103,7 @@ def test_random_int_is_inclusive() -> None:
 
 
 def test_random_int_with_min_above_max_fails_the_run() -> None:
-    message: Final = failure("function main() {}\nexport function f() ~> Int { random.int(3, 1) }\n", function="f")
+    message: Final = failure("export function f() ~> Int { random.int(3, 1) }\n", function="f")
     assert message.message == "`random.int` needs `min` ≤ `max`, got 3 and 1"
 
 
@@ -264,7 +264,7 @@ def test_parse_duration(text: str, expected_ms: Optional[int]) -> None:
     assert result == (NONE if expected_ms is None else Duration(expected_ms))
 
 
-_KIND: Final = "enum Kind { Follow, GiftSubs }\n"
+_KIND: Final = "export enum Kind { Follow, GiftSubs }\n"
 
 
 @pytest.mark.parametrize(
@@ -340,9 +340,7 @@ def test_as(expression: str, type_: str, expected: object) -> None:
 
 
 def test_as_beyond_the_float_range_fails_the_run() -> None:
-    found: Final = failure(
-        "function main() {}\nexport function f() ~> Float { as<Float>(2.pow(2000)) }\n", function="f"
-    )
+    found: Final = failure("export function f() ~> Float { as<Float>(2.pow(2000)) }\n", function="f")
     assert found.message == "the result isn't a finite number (it's NaN or infinite)"
 
 

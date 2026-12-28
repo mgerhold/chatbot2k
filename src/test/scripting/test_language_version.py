@@ -230,7 +230,7 @@ def test_the_cache_compiles_a_script_once_per_source_and_settings() -> None:
     first: Final = cache.get("greet", GREET, settings)
     assert isinstance(first, V3Script)
     assert cache.get("greet", GREET, settings) is first
-    # Another source, other settings, another library version: compiled again.
+    # Another source, other settings: compiled again (other library versions: `test_libraries.py`).
     changed_source: Final = cache.get("greet", GREET.replace("Hello", "Hi"), settings)
     assert changed_source is not first
     moderator: Final = ScriptSettings.of(
@@ -238,7 +238,6 @@ def test_the_cache_compiles_a_script_once_per_source_and_settings() -> None:
     )
     by_moderators: Final = cache.get("greet", GREET, moderator)
     assert isinstance(by_moderators, V3Script) and by_moderators.permission is Permission.MODERATOR
-    assert cache.get("greet", GREET, moderator, [("lib", "2")]) is not by_moderators
     cache.forget("greet")
     assert cache.cached("greet") is None
 

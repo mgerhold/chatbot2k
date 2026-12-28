@@ -15,6 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from chatbot2k.dependencies import get_app_state
 from chatbot2k.routes.admin_visual_scripts import v3_router
 from chatbot2k.scripting import ast
 from chatbot2k.scripting.blocks.arms import DroppedArm
@@ -827,6 +828,7 @@ def test_the_toolbox_categories_follow_the_spec_order() -> None:
 def client() -> TestClient:
     app: Final = FastAPI()
     app.include_router(v3_router)
+    app.dependency_overrides[get_app_state] = lambda: None  # Only scripts with imports need it.
     return TestClient(app)
 
 

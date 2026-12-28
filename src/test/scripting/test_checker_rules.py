@@ -11,6 +11,7 @@ from chatbot2k.scripting.diagnostics import DiagnosticCode
 from test.scripting import spec_examples
 from test.scripting.checker_helpers import script_error
 from test.scripting.checker_helpers import script_errors
+from test.scripting.checker_helpers import with_libraries
 
 C: Final = DiagnosticCode
 K: Final = TriggerKind
@@ -56,6 +57,7 @@ def ok(body: str) -> None:
         (spec_examples.TTS_REWARD, [K.REWARD]),
         (spec_examples.EVENT_ALERTS, [K.FOLLOW, K.CHEER, K.RESUB_MESSAGE]),
         (spec_examples.EVENT_HISTORY_LIBRARY, []),
+        (spec_examples.HISTORY_EVENTS, [K.FOLLOW, K.GIFT_SUBS, K.CHEER, K.RAID]),
         (spec_examples.LAST_EVENT, [K.COMMAND]),
         (spec_examples.RAID_ALERT, [K.RAID]),
         (spec_examples.SHOUTOUT, [K.COMMAND, K.CALLED]),
@@ -74,7 +76,13 @@ def ok(body: str) -> None:
     ],
 )
 def test_spec_examples_check_cleanly(example: str, kinds: list[TriggerKind]) -> None:
-    assert script_errors(example, kinds, unused=True) == []
+    libraries: Final = {
+        "event_history": spec_examples.EVENT_HISTORY_LIBRARY,
+        "alerts": spec_examples.ALERTS_LIBRARY,
+        "timers": spec_examples.TIMERS_LIBRARY,
+    }
+    context: Final = with_libraries(example, libraries, kinds)
+    assert script_errors(example, kinds, context, unused=True) == []
 
 
 # Lambdas must be pure (§4.7 rule 8).

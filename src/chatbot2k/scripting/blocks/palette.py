@@ -7,8 +7,10 @@
 - `types`: the names for the type picker, and the records and enums (built-in, the script's own, its libraries') with
   their fields and variants, for the dropdowns of record, variant and pattern blocks;
 - `declarations`: the script's own functions, constants, stores, signals and imports;
+- `libraries`: per import, the exported functions, constants, stores and signals of the library (§5.5);
 - `trigger`: the variants of the script's `Trigger` enum with their payloads;
-- `toolbox`: the toolbox in Blockly's JSON, in the categories of §8.3. It is **trigger-aware**: it offers only the
+- `toolbox`: the toolbox in Blockly's JSON, in the categories of §8.3 (plus "Libraries": the calls of the imported
+  libraries' functions and their constants and stores). It is **trigger-aware**: it offers only the
   built-ins that every trigger kind of the script allows (§6.5), `obs.*` only with "may control OBS", `text.review`
   not in libraries, and only built-ins the bot provides already. Code that uses other built-ins still opens: their
   blocks are described in `functions`.
@@ -35,6 +37,8 @@ from chatbot2k.scripting.catalogue.signatures import Signature
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.catalogue.triggers import trigger_classes
 from chatbot2k.scripting.checker.declarations import CheckContext
+from chatbot2k.scripting.checker.declarations import LibraryFunction
+from chatbot2k.scripting.checker.declarations import LibraryInterface
 from chatbot2k.scripting.checker.declarations import check_declarations
 from chatbot2k.scripting.checker.main import trigger_kinds
 from chatbot2k.scripting.checker.types import BUILTIN_TYPES
@@ -164,6 +168,51 @@ def _declarations_json(script: ast.Script) -> BlockJson:
     return {"functions": functions, "constants": constants, "stores": stores, "signals": signals, "imports": imports}
 
 
+def _imports(script: ast.Script, context: CheckContext) -> list[tuple[str, str, LibraryInterface]]:
+    """The script's imports that resolved: the name it uses (the alias or the library's name), the library's name and
+    its interface."""
+    return [
+        (item.library.text if item.alias is None else item.alias.text, item.library.text, interface)
+        for item in script.items
+        if isinstance(item, ast.ImportDeclaration) and (interface := context.libraries.get(item.library.text))
+    ]
+
+
+def _library_function_json(name: str, function: LibraryFunction) -> Json:
+    parameters: Final[list[Json]] = [
+        {"name": parameter, "type": None if type_ is None else describe(type_)}
+        for parameter, type_ in function.parameters
+    ]
+    return {
+        "name": name,
+        "parameters": parameters,
+        "result": None if function.return_type is None else describe(function.return_type),
+    }
+
+
+def _libraries_json(script: ast.Script, context: CheckContext) -> list[Json]:
+    result: Final[list[Json]] = []
+    for alias, library, interface in _imports(script, context):
+        functions: list[Json] = [_library_function_json(name, f) for name, f in interface.functions.items()]
+        constants: list[Json] = [{"name": name, "type": describe(type_)} for name, type_ in interface.constants.items()]
+        stores: list[Json] = [
+            {"name": name, "type": describe(store.type), "perUser": store.per_user}
+            for name, store in interface.stores.items()
+        ]
+        signals: list[Json] = [*sorted(interface.signals)]
+        result.append(
+            {
+                "alias": alias,
+                "library": library,
+                "functions": functions,
+                "constants": constants,
+                "stores": stores,
+                "signals": signals,
+            }
+        )
+    return result
+
+
 def palette(script: Optional[ast.Script], context: CheckContext) -> BlockJson:
     """The palette for `script` (`None`: a new, empty script) with the trigger kinds and libraries of `context`."""
     script_: Final = script or ast.Script(items=(), span=NO_SPAN)
@@ -199,6 +248,7 @@ def palette(script: Optional[ast.Script], context: CheckContext) -> BlockJson:
             "declared": [found for type_ in all_types if (found := _type_json(type_)) is not None],
         },
         "declarations": _declarations_json(script_),
+        "libraries": _libraries_json(script_, context),
         "trigger": None if context.trigger is None else _type_json(context.trigger),
         "toolbox": toolbox(script_, context, own_types=[*own_types, *library_types]),
     }
@@ -432,15 +482,30 @@ def toolbox(script: ast.Script, context: CheckContext, *, own_types: Iterable[Ty
             case _:
                 pass
     categories["Functions"] = [*functions, _tool("v3_return"), _tool("v3_spawn")]
+    categories["Libraries"] = _libraries_category(script, context)
     categories["Code"] = [_tool("v3_raw_statement", {"CODE": ""}), _tool("v3_raw_expression", {"CODE": ""})]
     order: Final = [
         *(name for name, _ in _fixed_categories(kinds, has_main)),
         "Triggers",
         *NAMESPACE_CATEGORIES.values(),
         "Functions",
+        "Libraries",
         "Code",
     ]
     return {
         "kind": "categoryToolbox",
         "contents": [_category_json(name, categories[name]) for name in order if categories.get(name)],
     }
+
+
+def _libraries_category(script: ast.Script, context: CheckContext) -> list[Json]:
+    """Per import: the calls of the library's functions, then its constants and stores (as `alias.name`)."""
+    contents: Final[list[Json]] = []
+    for alias, _, interface in _imports(script, context):
+        for name, function in interface.functions.items():
+            contents.append(_call(alias, name, len(function.parameters), statement=function.return_type is None))
+        for name in [*interface.constants, *interface.stores]:
+            item = block("v3_field", {"FIELD": name, "OPTIONAL": False}, {"TARGET": _get(alias)})
+            per_user = name in interface.stores and interface.stores[name].per_user
+            contents.append(_tool("v3_item_at", inputs={"TARGET": item}) if per_user else {"kind": "block", **item})
+    return contents

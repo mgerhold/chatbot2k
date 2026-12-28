@@ -2,10 +2,11 @@
 
 The source is the truth: the database keeps the source, the settings and the language version, never a compiled
 form. A script is compiled when it is saved, at startup and when its cache entry no longer fits. An entry is keyed
-by the hash of the source, the language version, the versions of the libraries the script imports (always none until
-libraries come, PR 17) and the settings that the checker or a run depends on (the trigger kinds, the permission
-setting, "may control OBS"). A script whose source doesn't compile is cached with its diagnostics, so it isn't
-compiled again for every trigger.
+by the hash of the source, the language version, the versions of the libraries the script imports
+(`chatbot2k.scripting.libraries`: a library's version changes with it and with the libraries it imports) and the
+settings that the checker or a run depends on (the trigger kinds, the permission setting, "may control OBS"). A script
+whose source doesn't compile is cached with its diagnostics, so it isn't compiled again for every trigger. The
+compiled libraries are cached too (`CompiledScripts.libraries`).
 """
 
 from collections.abc import Iterable
@@ -17,8 +18,16 @@ from typing import Optional
 from typing import final
 
 from chatbot2k.scripting import LANGUAGE_VERSION
+from chatbot2k.scripting import ast
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
+from chatbot2k.scripting.libraries import Imports
+from chatbot2k.scripting.libraries import LibraryCache
+from chatbot2k.scripting.libraries import LibrarySession
+from chatbot2k.scripting.libraries import Lookup
+from chatbot2k.scripting.libraries import imported_names
+from chatbot2k.scripting.libraries import no_libraries
+from chatbot2k.scripting.parser import parse
 from chatbot2k.scripting.runtime.run import Natives
 from chatbot2k.scripting.runtime.runs import Permission
 from chatbot2k.scripting.runtime.runs import V3Script
@@ -62,18 +71,66 @@ def cache_key(source: str, settings: ScriptSettings, library_versions: Sequence[
     )
 
 
-def compile_v3(name: str, source: str, settings: ScriptSettings, *, natives_: Optional[Natives] = None) -> Compiled:
-    """Parses, checks and compiles the script; its diagnostics if it has errors. It must have a trigger."""
+@final
+@dataclass(frozen=True, kw_only=True)
+class CompiledEntry:
+    """A compiled script with its cache key and the libraries it imports."""
+
+    key: CacheKey
+    imports: tuple[str, ...]
+    compiled: Compiled
+
+
+def compile_v3(
+    name: str,
+    source: str,
+    settings: ScriptSettings,
+    *,
+    natives_: Optional[Natives] = None,
+    session: Optional[LibrarySession] = None,
+) -> Compiled:
+    """Parses, checks and compiles the script against its libraries (from `session`; none without it); its diagnostics
+    if it has errors. It must have a trigger (libraries are compiled by `chatbot2k.scripting.libraries`)."""
+    return compile_entry(name, source, settings, natives_=natives_, session=session).compiled
+
+
+def compile_entry(
+    name: str,
+    source: str,
+    settings: ScriptSettings,
+    *,
+    natives_: Optional[Natives] = None,
+    session: Optional[LibrarySession] = None,
+) -> CompiledEntry:
+    """`compile_v3`, with the cache key and the imports."""
     if not settings.kinds:
-        raise ValueError("only scripts with triggers can be compiled to run (libraries come with PR 17)")
-    return prepare_v3_script(
+        raise ValueError("only scripts with triggers can be compiled to run")
+    session_: Final = session or LibraryCache(natives_).session(no_libraries)
+    resolved: Final[list[Imports]] = []
+
+    def imports(script: ast.Script) -> Imports:
+        found = session_.imports(script)
+        resolved.append(found)
+        return found
+
+    compiled: Final = prepare_v3_script(
         name,
         source,
         settings.kinds,
         permission=settings.permission,
         may_control_obs=settings.may_control_obs,
         natives_=natives_,
+        imports=imports,
     )
+    # A source that doesn't parse has no resolved imports: its key holds what it imports as far as it parses.
+    versions: Final = resolved[0].versions if resolved else session_.versions(_imports_of(source))
+    names: Final = tuple(library for library, _ in versions)
+    return CompiledEntry(key=cache_key(source, settings, versions), imports=names, compiled=compiled)
+
+
+def _imports_of(source: str) -> tuple[str, ...]:
+    """The libraries a source imports (also when it doesn't parse cleanly: as far as it parses)."""
+    return imported_names(parse(source).script)
 
 
 @final
@@ -82,28 +139,39 @@ class CompiledScripts:
 
     def __init__(self, natives_: Optional[Natives] = None) -> None:
         self._natives: Final = natives_
-        self._entries: Final[dict[str, tuple[CacheKey, Compiled]]] = {}
+        self._entries: Final[dict[str, CompiledEntry]] = {}
+        self.libraries: Final = LibraryCache(natives_)
 
-    def get(
-        self, name: str, source: str, settings: ScriptSettings, library_versions: Sequence[tuple[str, str]] = ()
-    ) -> Compiled:
-        """The compiled script, from the cache if its entry fits; otherwise compiled now and cached."""
-        key: Final = cache_key(source, settings, library_versions)
+    def session(self, lookup: Lookup = no_libraries) -> LibrarySession:
+        return self.libraries.session(lookup)
+
+    def get(self, name: str, source: str, settings: ScriptSettings, lookup: Lookup = no_libraries) -> Compiled:
+        """The compiled script, from the cache if its entry fits (the same source and settings, and the libraries it
+        imports, found with `lookup`, have the same versions); otherwise compiled now and cached."""
+        session: Final = self.session(lookup)
         entry: Final = self._entries.get(name)
-        if entry is not None and entry[0] == key:
-            return entry[1]
-        compiled: Final = compile_v3(name, source, settings, natives_=self._natives)
-        self._entries[name] = (key, compiled)
-        return compiled
+        if entry is not None:
+            key = cache_key(source, settings, session.versions(entry.imports))
+            if entry.key == key:
+                return entry.compiled
+        compiled: Final = compile_entry(name, source, settings, natives_=self._natives, session=session)
+        session.commit()
+        self._entries[name] = compiled
+        return compiled.compiled
 
-    def put(self, name: str, key: CacheKey, compiled: Compiled) -> None:
+    def put(self, name: str, entry: CompiledEntry) -> None:
         """Caches a script compiled elsewhere (e.g. when it was saved)."""
-        self._entries[name] = (key, compiled)
+        self._entries[name] = entry
 
     def cached(self, name: str) -> Optional[Compiled]:
         entry: Final = self._entries.get(name)
-        return None if entry is None else entry[1]
+        return None if entry is None else entry.compiled
+
+    def forget_entry(self, name: str) -> None:
+        """Only the compiled form of the script with triggers called `name` (it became a library)."""
+        self._entries.pop(name, None)
 
     def forget(self, name: str) -> None:
-        """The script was deleted (or a library it imports changed)."""
+        """The script was deleted (a library also leaves the library cache)."""
         self._entries.pop(name, None)
+        self.libraries.forget(name)

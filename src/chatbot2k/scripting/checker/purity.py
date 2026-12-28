@@ -4,7 +4,8 @@
 effect, no `scripts.*`, no call that writes state (the store-writing `store.*` helpers and `signal.send`, #491
 2026-12-27), no assignment to a store, no `spawn`, and only functions of the script that are pure themselves (computed
 transitively, also through recursion). Methods of built-in types are pure; so are `time.*`, `random.*` (except
-`time.wait`) and `log`. Library functions are checked with libraries (PR 17) and count as pure until then.
+`time.wait`) and `log`. A library function is pure if its library's check found it pure (`LibraryFunction.impure`), and
+reads the stores its library's check found (`LibraryFunction.reads`).
 
 - **Lambdas** must be pure.
 - **Constant and store initializers** are computed when saving: they may use literals, constants, operators,
@@ -18,7 +19,9 @@ transitively, also through recursion). Methods of built-in types are pure; so ar
 """
 
 from collections.abc import Iterable
+from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import field
 from typing import Final
 from typing import Optional
 from typing import final
@@ -38,7 +41,7 @@ from chatbot2k.scripting.source import Span
 C: Final = DiagnosticCode
 
 # A store: its symbol, or (library, name) for an imported library's store.
-type _Store = Symbol | tuple[str, str]
+type Store = Symbol | tuple[str, str]
 
 _INITIALIZER_RULE: Final = (
     "it's computed when saving, so it can only use literals, constants, operators, `as`/`parse` and methods of "
@@ -52,12 +55,21 @@ class PurityCheck:
     diagnostics: list[Diagnostic]
     # The spans of the store assignments whose right-hand side and indices are pure.
     pure_store_assignments: frozenset[Span]
+    # Why each impure function of the script isn't pure, and the stores each function reads (transitively), by name:
+    # what a library's interface tells importers (`LibraryFunction`).
+    impure: Mapping[str, str] = field(default_factory=dict[str, str])
+    reads: Mapping[str, frozenset[Store]] = field(default_factory=dict[str, frozenset[Store]])
 
 
 def check_purity(script: ast.Script, declarations: DeclarationCheck, calls: Calls) -> PurityCheck:
     purity: Final = _Purity(script, declarations, calls)
     diagnostics: Final = purity.check()
-    return PurityCheck(diagnostics, frozenset(purity.pure_store_assignments))
+    return PurityCheck(
+        diagnostics,
+        frozenset(purity.pure_store_assignments),
+        impure={function.name.text: reason for function, reason in purity.impure.items()},
+        reads={function.name.text: frozenset(stores) for function, stores in purity.reads.items()},
+    )
 
 
 @final
@@ -65,29 +77,30 @@ class _Purity:
     def __init__(self, script: ast.Script, declarations: DeclarationCheck, calls: Calls) -> None:
         self._script: Final = script
         self._references: Final = declarations.references
+        self._libraries: Final = declarations.libraries
         self._calls: Final = calls
         self._diagnostics: Final[list[Diagnostic]] = []
         self.pure_store_assignments: Final[set[Span]] = set()
         functions: Final = [item for item in script.items if isinstance(item, ast.FunctionDeclaration)]
         # Why each impure function isn't pure; the stores each function reads (both transitively).
-        self._impure: Final[dict[ast.FunctionDeclaration, str]] = {}
-        self._reads: Final[dict[ast.FunctionDeclaration, set[_Store]]] = {f: set() for f in functions}
+        self.impure: Final[dict[ast.FunctionDeclaration, str]] = {}
+        self.reads: Final[dict[ast.FunctionDeclaration, set[Store]]] = {f: set() for f in functions}
         callees: Final = {f: self._callees(f.body) for f in functions}
         for function in functions:
             reason = self._direct_impurity(function.body)
             if reason is not None:
-                self._impure[function] = reason[1]
-            self._reads[function] = self._stores_read(function.body)
+                self.impure[function] = reason[1]
+            self.reads[function] = self._stores_read(function.body)
         changed = True
         while changed:  # To a fixpoint: impurity and store reads spread to callers.
             changed = False
             for function in functions:
                 for callee in callees[function]:
-                    if function not in self._impure and callee in self._impure:
-                        self._impure[function] = f"`{callee.name.text}` isn't pure ({self._impure[callee]})"
+                    if function not in self.impure and callee in self.impure:
+                        self.impure[function] = f"`{callee.name.text}` isn't pure ({self.impure[callee]})"
                         changed = True
-                    if not self._reads[callee] <= self._reads[function]:
-                        self._reads[function] |= self._reads[callee]
+                    if not self.reads[callee] <= self.reads[function]:
+                        self.reads[function] |= self.reads[callee]
                         changed = True
 
     def check(self) -> list[Diagnostic]:
@@ -151,6 +164,9 @@ class _Purity:
                 builtin = target.builtin
                 what = "waits" if builtin.waits else "has an effect" if builtin.effect else "writes state"
                 return f"`{builtin.qualified_name}` {what}"
+            case CallKind.LIBRARY if target.library_function is not None and target.library_function.impure:
+                function = target.library_function
+                return f"`{target.library}.{function.name}` isn't pure ({function.impure})"
             case _:
                 return None
 
@@ -162,32 +178,37 @@ class _Purity:
                 break
             if isinstance(node, ast.Call):
                 function = self._calls.target(node).function
-                if function is not None and function in self._impure:
-                    return node.callee.span, f"`{function.name.text}` isn't pure ({self._impure[function]})"
+                if function is not None and function in self.impure:
+                    return node.callee.span, f"`{function.name.text}` isn't pure ({self.impure[function]})"
         return direct
 
-    def _stores_read(self, root: object) -> set[_Store]:
-        stores: Final[set[_Store]] = set()
+    def _stores_read(self, root: object) -> set[Store]:
+        stores: set[Store] = set()
         for node in descendants(root):
             store = self._read_store(node)
             if store is not None:
                 stores.add(store)
+            if isinstance(node, ast.Call):
+                function = self._calls.target(node).library_function
+                if function is not None:
+                    stores |= function.reads
         return stores
 
-    def _read_store(self, node: object) -> Optional[_Store]:
+    def _read_store(self, node: object) -> Optional[Store]:
         match node:
             case ast.NameReference(name=name):
                 symbol = self._references.get(name)
                 return symbol if symbol is not None and symbol.kind is SymbolKind.STORE else None
             case ast.FieldAccess(target=ast.NameReference(name=alias), field=field, optional=False):
                 owner = self._references.get(alias)
-                if owner is not None and owner.kind is SymbolKind.IMPORT and owner.library is not None:
-                    return (owner.library, field.text)
-                return None
+                if owner is None or owner.kind is not SymbolKind.IMPORT or owner.library is None:
+                    return None
+                interface = self._libraries.get(owner.library)
+                return (owner.library, field.text) if interface is not None and field.text in interface.stores else None
             case _:
                 return None
 
-    def _target_store(self, place: ast.Place) -> Optional[_Store]:
+    def _target_store(self, place: ast.Place) -> Optional[Store]:
         if place.library is not None:
             owner = self._references.get(place.library)
             if owner is not None and owner.kind is SymbolKind.IMPORT and owner.library is not None:
@@ -206,6 +227,8 @@ class _Purity:
                 case ast.NameReference(name=name) if (symbol := self._references.get(name)) is not None:
                     if symbol.kind is SymbolKind.STORE:
                         reason, span = f"it reads the store `{name.text}`", name.span
+                case ast.FieldAccess() if isinstance(store := self._read_store(node), tuple):
+                    reason, span = f"it reads the store `{_store_name(store)}`", node.span
                 case ast.Call():
                     target = self._calls.target(node)
                     if target.kind in (CallKind.FUNCTION, CallKind.LIBRARY, CallKind.BUILTIN, CallKind.SCRIPT):
@@ -230,7 +253,7 @@ class _Purity:
             impurity = impurity or self._impurity(part)
             if not reads:
                 reads = store in self._stores_read(part) or any(
-                    store in self._reads.get(function, set()) for function in self._callees(part)
+                    store in self.reads.get(function, set()) for function in self._callees(part)
                 )
         if impurity is None:
             self.pure_store_assignments.add(statement.span)
@@ -247,5 +270,5 @@ class _Purity:
         )
 
 
-def _store_name(store: _Store) -> str:
+def _store_name(store: Store) -> str:
     return store.name if isinstance(store, Symbol) else f"{store[0]}.{store[1]}"

@@ -10,8 +10,10 @@ assignment checks its value against the place, a loop gives its variables their 
 statement rules themselves (mutability, loops, unreachable code, every path returns, calls only as statements, …) are
 the statement checker's (PR 8); purity, exhaustiveness and unused names come with PR 9.
 
-A type of `None` means "unknown": an error was already reported (or the item comes from a library, whose values are
-checked with PR 17), and nothing else is reported about it.
+A type of `None` means "unknown": an error was already reported, and nothing else is reported about it.
+
+Items of an imported library (§5.5) are typed from its interface (`LibraryInterface`): `lib.CONST`, `lib.store`,
+`lib.points[user]`, `lib.signal`, calls `lib.f(…)`, and UFCS on the library's types (`entry.describe()`, §4.11).
 """
 
 from collections.abc import Sequence
@@ -30,6 +32,10 @@ from chatbot2k.scripting.catalogue.signatures import ParameterMode
 from chatbot2k.scripting.catalogue.signatures import Signature
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.declarations import DeclarationCheck
+from chatbot2k.scripting.checker.declarations import LibraryFunction
+from chatbot2k.scripting.checker.declarations import LibraryInterface
+from chatbot2k.scripting.checker.declarations import LibraryStore
+from chatbot2k.scripting.checker.declarations import ufcs_library_function
 from chatbot2k.scripting.checker.inference import NEVER
 from chatbot2k.scripting.checker.inference import NONE_LITERAL
 from chatbot2k.scripting.checker.inference import NOTHING
@@ -500,6 +506,10 @@ class _ExpressionChecker:
                 if store is not None:
                     self.check_against(index, USER)
                     return store.type, False
+                library_store = self._library_store(target)
+                if library_store is not None and library_store.per_user:
+                    self.check_against(index, USER)
+                    return library_store.type, False
                 base, chained = self._link_target(target)
                 return (None if base is None else self._index(base, target, index, expression.span)), chained
             case ast.Call(callee=ast.FieldAccess() as callee, arguments=arguments):
@@ -518,8 +528,82 @@ class _ExpressionChecker:
                 return symbol
         return None
 
+    def _library(self, symbol: Symbol, span: Span) -> Optional[LibraryInterface]:
+        """The interface of the library that an import alias names; reported if there is none (unless the import
+        failed, which is reported at the import)."""
+        interface: Final = self._context.libraries.get(symbol.library or "")
+        if interface is None and symbol.library not in self._context.import_errors:
+            self._report(C.UNKNOWN_LIBRARY, f"there is no library `{symbol.library}`", span)
+        return interface
+
+    def _library_store(self, target: ast.Expression) -> Optional[LibraryStore]:
+        """The library store that `target` names (`lib.points`), if it does."""
+        if not isinstance(target, ast.FieldAccess) or target.optional:
+            return None
+        special: Final = self._special_target(target.target)
+        if special is None or special.kind is not SymbolKind.IMPORT:
+            return None
+        interface: Final = self._context.libraries.get(special.library or "")
+        return None if interface is None else interface.stores.get(target.field.text)
+
+    def _library_value(self, alias: str, interface: LibraryInterface, access: ast.FieldAccess) -> Optional[Type]:
+        """`lib.CONST`, `lib.store`, `lib.signal` (§5.5)."""
+        name: Final = access.field.text
+        written: Final = f"{alias}.{name}"
+        if name in interface.constants:
+            return interface.constants[name]
+        store: Final = interface.stores.get(name)
+        if store is not None:
+            if store.per_user:
+                self._report(
+                    C.NOT_A_VALUE,
+                    f"`{written}` is a per-user store: index it with a `User`, e.g. `{written}[user]`",
+                    access.span,
+                )
+                return None
+            return store.type
+        if name in interface.signals:
+            return SIGNAL
+        if name in interface.functions:
+            self._report(
+                C.NOT_A_VALUE,
+                f"`{written}` is a library function, not a value: call it, e.g. `{written}(…)`",
+                access.span,
+            )
+            return None
+        if name in interface.types:
+            self._report(C.NOT_A_VALUE, f"`{written}` is a type, not a value", access.span)
+            return None
+        self._unknown_library_item(alias, interface, access.field)
+        return None
+
+    def _unknown_library_item(self, alias: str, interface: LibraryInterface, name: ast.Name) -> None:
+        suggestion: Final = closest(name.text, interface.item_names())
+        message: Final = f"the library `{alias}` has no exported `{name.text}`" + (
+            "" if suggestion is None else f": did you mean `{suggestion}`?"
+        )
+        self._report(C.UNKNOWN_NAME, message, name.span, suggestion)
+
+    def _library_function(self, symbol: Symbol, callee: ast.FieldAccess) -> Optional[LibraryFunction]:
+        """The exported function that `lib.f` names; reported if it isn't one."""
+        interface: Final = self._library(symbol, callee.target.span)
+        if interface is None:
+            return None
+        function: Final = interface.functions.get(callee.field.text)
+        if function is not None:
+            return function
+        written: Final = f"{symbol.name}.{callee.field.text}"
+        if callee.field.text in interface.item_names() | set(interface.types):
+            self._report(C.NOT_CALLABLE, f"`{written}` isn't a function", callee.span)
+        else:
+            self._unknown_library_item(symbol.name, interface, callee.field)
+        return None
+
     def _special_item(self, symbol: Symbol, access: ast.FieldAccess) -> Optional[Type]:
-        """`chat.send` or `lib.item` not called: library values come with PR 17."""
+        """`chat.send` not called (an error), or an item of a library (`lib.item`)."""
+        if symbol.kind is SymbolKind.IMPORT:
+            interface = self._library(symbol, access.target.span)
+            return None if interface is None else self._library_value(symbol.name, interface, access)
         if symbol.kind is SymbolKind.NAMESPACE:
             self._namespace_function(symbol.name, access)  # Reports an unknown member.
             if symbol.name in NAMESPACE_FUNCTIONS and access.field.text in NAMESPACE_FUNCTIONS[symbol.name]:
@@ -594,10 +678,14 @@ class _ExpressionChecker:
             case ast.VariantReference():
                 return self._variant_call(call, callee, expected)
             case ast.FieldAccess(target=target) if (special := self._special_target(target)) is not None:
-                signature = None
-                if special.kind is SymbolKind.NAMESPACE:
-                    signature = self._namespace_function(special.name, callee)
-                if signature is None:  # Library functions (PR 17), `scripts.<name>` (PR 18).
+                if special.kind is SymbolKind.IMPORT:
+                    function = self._library_function(special, callee)
+                    if function is None:
+                        self._skip(call.arguments)
+                        return None
+                    return self._library_call(function, call.arguments, call, f"`{_text(callee)}`")
+                signature = self._namespace_function(special.name, callee)
+                if signature is None:  # `scripts.<name>` (PR 18).
                     self._skip(call.arguments)
                     return None
                 return self._builtin_call(signature, call.arguments, {}, call, f"`{_text(callee)}`")
@@ -651,7 +739,8 @@ class _ExpressionChecker:
                 self._skip(arguments)
                 return None
             return self._builtin_call(method.signature, arguments, bindings, call, f"`{name}`")
-        # UFCS (§4.11): a function of the script whose first parameter accepts the receiver (libraries: PR 17).
+        # UFCS (§4.11): a function of the script whose first parameter accepts the receiver, then an exported function
+        # of the library that declares the receiver's type.
         symbol: Final = self._declarations.scope.lookup_here(name)
         function: Final = (
             self._functions.get(symbol.declaration)
@@ -662,9 +751,9 @@ class _ExpressionChecker:
             first = self._parameter_types(function)[0]
             if first is None or accepts(receiver, first):
                 return self._user_call(function, arguments, call, receiver=receiver)
-        if isinstance(receiver, RecordType | EnumType) and receiver.library is not None:
-            self._skip(arguments)  # UFCS through the library's exported functions (PR 17).
-            return None
+        library_function: Final = ufcs_library_function(receiver, name, self._context.libraries)
+        if library_function is not None:
+            return self._library_call(library_function, arguments, call, f"`{name}`", receiver=receiver)
         candidates: Final = METHODS.get(receiver_name(receiver) or "", {})
         suggestion: Final = None if function is not None else closest(name, candidates)
         message: Final = (
@@ -711,14 +800,18 @@ class _ExpressionChecker:
         for parameter, argument in zip(parameters, arguments, strict=False):
             if parameter.mode is ParameterMode.PER_USER_STORE:
                 store = self._per_user_store(argument)
-                if store is None:
+                library_store = self._library_store(argument)
+                store_type = store.type if store is not None else None
+                if library_store is not None and library_store.per_user:
+                    store_type = library_store.type
+                elif store is None:
                     self._report(
                         C.TYPE_MISMATCH,
                         f"{what} takes a whole per-user store here, e.g. `points`",
                         argument.span,
                     )
-                elif store.type is not None:
-                    unify(parameter.type, store.type, bindings)
+                if store_type is not None:
+                    unify(parameter.type, store_type, bindings)
                 continue
             expected = substitute(parameter.type, bindings)
             if isinstance(expected, FunctionType):
@@ -784,15 +877,44 @@ class _ExpressionChecker:
         receiver: Optional[Type] = None,
     ) -> Optional[Type]:
         """A call of the script's own function; trailing parameters of an optional type may be left out (§4.11)."""
-        types: Final = self._parameter_types(function)
-        if receiver is not None:
-            types.pop(0)
+        names: Final = [parameter.name.text for parameter in function.parameters]
+        result: Final = NOTHING if function.return_type is None else self._return_type(function)
         what: Final = f"`{function.name.text}`"
+        return self._function_call(
+            what, "a function of the script", names, self._parameter_types(function), result, arguments, call, receiver
+        )
+
+    def _library_call(
+        self,
+        function: LibraryFunction,
+        arguments: Sequence[ast.Expression],
+        call: ast.Call,
+        what: str,
+        receiver: Optional[Type] = None,
+    ) -> Optional[Type]:
+        """A call of a library's exported function (§5.5), with the same rules as the script's own functions."""
+        names: Final = [name for name, _ in function.parameters]
+        types: Final = [type_ for _, type_ in function.parameters]
+        result: Final = NOTHING if function.return_type is None else function.return_type
+        return self._function_call(what, "a library function", names, types, result, arguments, call, receiver)
+
+    def _function_call(  # noqa: PLR0913
+        self,
+        what: str,
+        kind: str,
+        names: list[str],
+        types: list[Optional[Type]],
+        result: Optional[Type],
+        arguments: Sequence[ast.Expression],
+        call: ast.Call,
+        receiver: Optional[Type],
+    ) -> Optional[Type]:
+        offset: Final = 0 if receiver is None else 1
+        types = types[offset:]
         required: Final = len(types) - next(
             (i for i, type_ in enumerate(reversed(types)) if not isinstance(type_, OptionType)), len(types)
         )
-        offset: Final = 0 if receiver is None else 1
-        missing: Final = function.parameters[len(arguments) + offset].name.text if len(arguments) < len(types) else None
+        missing: Final = names[len(arguments) + offset] if len(arguments) < len(types) else None
         if not self._arity(what, len(arguments), len(types), required, call.span, missing):
             self._skip(arguments)
             return None
@@ -800,12 +922,12 @@ class _ExpressionChecker:
             if isinstance(argument, ast.Lambda):
                 self._report(
                     C.MISPLACED_LAMBDA,
-                    f"lambdas can only be passed to built-ins; {what} is a function of the script",
+                    f"lambdas can only be passed to built-ins; {what} is {kind}",
                     argument.span,
                 )
             else:
                 self.check_against(argument, type_)
-        return NOTHING if function.return_type is None else self._return_type(function)
+        return result
 
     # Variants and records.
 
@@ -823,9 +945,8 @@ class _ExpressionChecker:
                     library.span,
                 )
                 return None
-            interface = self._context.libraries.get(symbol.library or "")
+            interface = self._library(symbol, library.span)
             if interface is None:
-                self._report(C.UNKNOWN_LIBRARY, f"there is no library `{symbol.library}`", library.span)
                 return None
             found = interface.types.get(name.text)
             candidates = set(interface.types)
@@ -1481,13 +1602,28 @@ class _ExpressionChecker:
             )
 
     def _place(self, place: ast.Place) -> Optional[Type]:
-        symbol: Final = None if place.library is not None else self._references.get(place.name)
-        if symbol is None or symbol.kind not in (SymbolKind.VARIABLE, SymbolKind.PARAMETER, SymbolKind.STORE):
-            self._skip(place.indices)  # Library stores (PR 17); other targets are the statement checker's.
-            return None
-        type_: Optional[Type] = symbol.type
+        type_: Optional[Type] = None
+        per_user = False
+        if place.library is not None:  # A library store (§5.6): `lib.s = …`.
+            owner = self._references.get(place.library)
+            interface = (
+                None
+                if owner is None or owner.kind is not SymbolKind.IMPORT
+                else self._library(owner, place.library.span)
+            )
+            store = None if interface is None else interface.stores.get(place.name.text)
+            if store is None:
+                self._skip(place.indices)  # Not a store: the statement checker's.
+                return None
+            type_, per_user = store.type, store.per_user
+        else:
+            symbol = self._references.get(place.name)
+            if symbol is None or symbol.kind not in (SymbolKind.VARIABLE, SymbolKind.PARAMETER, SymbolKind.STORE):
+                self._skip(place.indices)  # Other targets are the statement checker's.
+                return None
+            type_, per_user = symbol.type, symbol.per_user
         indices: Final = list(place.indices)
-        if symbol.per_user:
+        if per_user:
             if not indices:
                 return None  # The statement checker reports assigning a whole per-user store.
             self.check_against(indices.pop(0), USER)

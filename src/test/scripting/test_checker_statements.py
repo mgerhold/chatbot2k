@@ -10,6 +10,7 @@ from chatbot2k.scripting.diagnostics import DiagnosticCode
 from test.scripting import spec_examples
 from test.scripting.checker_helpers import script_error
 from test.scripting.checker_helpers import script_errors
+from test.scripting.checker_helpers import with_libraries
 
 C: Final = DiagnosticCode
 
@@ -191,10 +192,9 @@ def test_records_are_immutable() -> None:
 
 
 def test_library_stores_are_places() -> None:
-    assert (
-        script_errors("import lib;\nfunction main() {\n    lib.count = 1;\n    lib.points[run.caller()] += 1;\n}\n")
-        == []
-    )
+    source: Final = "import lib;\nfunction main(u: User) {\n    lib.count = 1;\n    lib.points[u] += 1;\n}\n"
+    library: Final = "export store count: Int = 0;\nexport store points: per User Int = 0;\n"
+    assert script_errors(source, context=with_libraries(source, {"lib": library})) == []
 
 
 # Statement-level rules (§3.7).

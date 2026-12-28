@@ -50,6 +50,7 @@ from chatbot2k.script_runs.runs import DEFAULT_MAX_WAITING_SECONDS
 from chatbot2k.script_runs.runs import RewardScriptResult
 from chatbot2k.script_runs.runs import ScriptTimeoutError
 from chatbot2k.script_runs.runs import supervise_run
+from chatbot2k.scripting import ast
 from chatbot2k.scripting.arguments import ArgumentError
 from chatbot2k.scripting.arguments import CommandSignature
 from chatbot2k.scripting.arguments import command_signature
@@ -63,12 +64,12 @@ from chatbot2k.scripting.builtins.users import chat_user_value
 from chatbot2k.scripting.builtins.users import sender_value
 from chatbot2k.scripting.builtins.users import user_value
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
-from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.script import check_script
 from chatbot2k.scripting.checker.types import EnumType
 from chatbot2k.scripting.compiler.program import CompiledScript
 from chatbot2k.scripting.compiler.program import compile_script
 from chatbot2k.scripting.diagnostics import Diagnostic
+from chatbot2k.scripting.libraries import Imports
 from chatbot2k.scripting.parser import parse
 from chatbot2k.scripting.runtime.bot_host import BotHost
 from chatbot2k.scripting.runtime.bot_host import KnownUsers
@@ -236,16 +237,19 @@ def prepare_v3_script(  # noqa: PLR0913
     permission: Permission = Permission.VIEWER,
     may_control_obs: bool = False,
     natives_: Optional[Natives] = None,
+    imports: Optional[Callable[[ast.Script], Imports]] = None,
 ) -> V3Script | tuple[Diagnostic, ...]:
-    """Parses, checks and compiles a script with these trigger kinds; its diagnostics if it has errors."""
+    """Parses, checks and compiles a script with these trigger kinds; its diagnostics if it has errors. `imports`
+    resolves the libraries it imports (none without it)."""
     parsed: Final = parse(source)
     if parsed.diagnostics:
         return tuple(parsed.diagnostics)
-    context: Final = CheckContext.for_triggers(kinds, may_control_obs=may_control_obs)
+    found: Final = Imports() if imports is None else imports(parsed.script)
+    context: Final = found.context(kinds, may_control_obs=may_control_obs)
     check: Final = check_script(parsed.script, context)
     if check.diagnostics:
         return check.diagnostics
-    compiled: Final = compile_script(name, parsed.script, check, natives_ or natives())
+    compiled: Final = compile_script(name, parsed.script, check, natives_ or natives(), found.compiled())
     if compiled.script is None:
         return compiled.diagnostics
     if context.trigger is None:

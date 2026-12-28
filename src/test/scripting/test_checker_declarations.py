@@ -442,6 +442,7 @@ _BUILT_IN_LISTINGS: Final = (
     "source", [example for example in spec_examples.ALL_EXAMPLES if example not in _BUILT_IN_LISTINGS]
 )
 def test_spec_examples_pass_the_declaration_checks(source: str) -> None:
-    found = diagnostics(source, SCRIPT)
+    libraries: Final = (spec_examples.EVENT_HISTORY_LIBRARY, spec_examples.ALERTS_LIBRARY, spec_examples.TIMERS_LIBRARY)
+    found = diagnostics(source, LIBRARY if source in libraries else SCRIPT)
     expected = _SNIPPET_GAPS.get(id(source), [])
     assert [(d.code, d.message.split("`")[1]) for d in found] == expected

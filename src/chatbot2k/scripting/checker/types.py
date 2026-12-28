@@ -73,7 +73,9 @@ class RecordType:
 
     def __init__(self, name: str, *, library: Optional[str] = None, builtin: bool = False) -> None:
         self.name: Final = name
-        self.library: Final = library  # The library that declares it, for `lib.Entry`; `None` in its own script.
+        # The library that declares it, for `lib.Entry`; `None` in its own script. A library's types get their library's
+        # name once the library has checked cleanly (`chatbot2k.scripting.libraries`), so importers describe them so.
+        self.library = library
         self.builtin: Final = builtin  # Built-in records can be read but not constructed (§4.3).
         self.fields: tuple[Field, ...] = ()
 
@@ -100,7 +102,7 @@ class EnumType:
         self, name: str, *, library: Optional[str] = None, builtin: bool = False, constructible: bool = True
     ) -> None:
         self.name: Final = name
-        self.library: Final = library
+        self.library = library  # As for records.
         self.builtin: Final = builtin
         self.constructible: Final = constructible  # `Trigger` can't be constructed in code (§5.2).
         self.variants: tuple[Variant, ...] = ()

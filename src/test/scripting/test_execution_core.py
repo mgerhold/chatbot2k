@@ -21,7 +21,7 @@ from test.scripting.fake_host import run
 
 def value_of(expression: str, type_: str = "Int", prelude: str = "") -> object:
     """The value of `expression` (of type `type_`), returned by a function."""
-    return run(f"{prelude}function main() {{}}\nexport function f() ~> {type_} {{ {expression} }}\n", function="f")
+    return run(f"{prelude}export function f() ~> {type_} {{ {expression} }}\n", function="f")
 
 
 def logged(body: str, prelude: str = "") -> list[str]:
@@ -117,7 +117,6 @@ export function power(times: Int) ~> Int {
     for _ in 0..<times { x *= 2; }
     x
 }
-function main() {}
 """
     assert run(source, [4096], function="power") == 2**4096
     assert run(source.replace("x *= 2", "x = -(x * 2)"), [4096], function="power") == 2**4096
@@ -132,7 +131,6 @@ export function big(times: Int) ~> Float {
     for _ in 0..<times { x *= 2; }
     as<Float>(x)
 }
-function main() {}
 """
     assert run(source, [10], function="big") == 1024.0
     assert failure(source, [2000], function="big").message.startswith("the result isn't a finite number")
@@ -168,7 +166,6 @@ export function first_square_above(limit: Int) ~> Int {
     }
     -1
 }
-function main() {}
 """
     assert run(source, [50], function="first_square_above") == 9
 
@@ -224,7 +221,6 @@ export function loop_value() ~> Int {
     }
     i
 }
-function main() {}
 """
     assert run(source, [5], function="classify") == "small positive"
     assert run(source, [50], function="classify") == "big positive"
