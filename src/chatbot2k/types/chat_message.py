@@ -5,7 +5,6 @@ from typing import Optional
 from typing import final
 
 from chatbot2k.types.chat_platform import ChatPlatform
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.sender_facts import SenderFacts
 
 if TYPE_CHECKING:
@@ -38,16 +37,11 @@ class ChatMessage(NamedTuple):
     text: str
     sender_name: str
     sender_chat: "Chat"
-    sender_permission_level: PermissionLevel
     meta_data: Any  # Platform-specific metadata.
     # Who sent it (`None` if the chat doesn't tell, e.g. the mock chat).
     sender: Optional[ChatUser] = None
     # The message it replies to, if any.
     replied_to: Optional[RepliedToMessage] = None
-    # Whether the sender subscribes to the Twitch channel (always `False` on other platforms).
-    sender_is_subscriber: bool = False
-    # Whether the sender is a VIP of the Twitch channel (always `False` on other platforms).
-    sender_is_vip: bool = False
-    # What the message tells about its sender, for the permission system (#505): the badges on Twitch, the member on
-    # Discord. `None` if the chat doesn't tell (e.g. the mock chat, or a Discord direct message).
+    # What the message tells about its sender, for the permission system (#505, `chatbot2k.roles`): the badges on
+    # Twitch, the member on Discord. `None` if the chat doesn't tell (e.g. the mock chat, or a Discord direct message).
     sender_facts: Optional[SenderFacts] = None

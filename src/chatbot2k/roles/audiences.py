@@ -1,0 +1,71 @@
+"""Audiences (#505, R4): who may use something, e.g. a chat command.
+
+An audience is **no restriction**, **one role** (decision 4: combinations go into the role's rule) or **the
+broadcaster** (the hard-coded role). "No restriction" isn't the Everyone role: deleting Everyone must not lock
+anything. The broadcaster passes every audience (decision 5); `chatbot2k.roles.service.RoleService.permits` checks
+them.
+
+The built-in roles are created by the migration as if the broadcaster had made them by hand (decision 3), so they can
+be edited and deleted (R6). Code that needs one of them (the old scripting language's `PERMISSION moderator;`, the
+quote submitters setting) finds it by its key and falls back to the broadcaster if it's gone (fail closed).
+"""
+
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final
+from typing import Optional
+from typing import final
+
+
+@final
+class AudienceKind(StrEnum):
+    NONE = "none"  # No restriction.
+    ROLE = "role"
+    BROADCASTER = "broadcaster"
+
+
+@final
+@dataclass(frozen=True, slots=True)
+class Audience:
+    kind: AudienceKind
+    role_id: Optional[int] = None  # Only for `AudienceKind.ROLE`.
+
+    def __post_init__(self) -> None:
+        if (self.role_id is not None) != (self.kind is AudienceKind.ROLE):
+            raise ValueError("only an audience of the kind `role` has a role ID")
+
+    @property
+    def is_unrestricted(self) -> bool:
+        return self.kind is AudienceKind.NONE
+
+
+NO_RESTRICTION: Final = Audience(AudienceKind.NONE)
+BROADCASTER_ONLY: Final = Audience(AudienceKind.BROADCASTER)
+
+
+def role_audience(role_id: int) -> Audience:
+    return Audience(AudienceKind.ROLE, role_id)
+
+
+@final
+class BuiltinRole(StrEnum):
+    """The keys of the roles the migration creates (`Role.key`)."""
+
+    EVERYONE = "Everyone"
+    SUBSCRIBERS = "Subscribers"
+    VIPS = "VIPs"
+    MODERATORS = "Moderators"
+
+
+@final
+class BuiltinCommand(StrEnum):
+    """The keys of the built-in chat commands' audiences (`CommandAudience.command_key`). Stable: they don't change
+    with the command's name."""
+
+    COMMAND = "builtin.command"  # `!command add/update/remove/…`
+    DICTIONARY = "builtin.dict"
+    GIVEAWAY = "builtin.giveaway"
+    GIVEAWAY_ENTER = "builtin.giveaway_enter"
+    QUOTE = "builtin.quote"
+    SOUNDBOARD = "builtin.soundboard"  # `!soundboard on/off`
+    TTS = "builtin.tts"

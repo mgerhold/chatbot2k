@@ -23,7 +23,6 @@ from chatbot2k.types.chat_response import ChatAttachment
 from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.types.feature_flags import FeatureFlags
 from chatbot2k.types.feature_flags import FormattingSupport
-from chatbot2k.types.permission_level import PermissionLevel
 
 
 def _make_discord_chat() -> DiscordChat:
@@ -47,7 +46,6 @@ def _make_chat_message(chat: DiscordChat, discord_message: MagicMock) -> ChatMes
         text="!clip",
         sender_name="some_user",
         sender_chat=chat,
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=DiscordChatMessageMetadata(message=discord_message),
     )
 
@@ -115,7 +113,6 @@ async def test_clip_handler_still_triggers_soundboard_and_posts_nothing_on_twitc
         text="!clip",
         sender_name="user",
         sender_chat=twitch_like_chat,
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=None,
     )
     handler: Final = ClipHandler(app_state, name="clip", filename="abc.mp4", volume=0.5)

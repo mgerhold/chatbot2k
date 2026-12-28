@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from chatbot2k.models.overlay_event import OverlayEvent
     from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
     from chatbot2k.moderation.reviews import ReviewBoard
+    from chatbot2k.roles.service import RoleService
     from chatbot2k.scripting.compiled_scripts import CompiledScripts
     from chatbot2k.scripting.runtime.chat_waits import ChatWaits
     from chatbot2k.scripting.runtime.signals import Signals
@@ -224,6 +225,11 @@ class AppState(ABC):
     @abstractmethod
     def user_attributes(self) -> UserAttributes:
         """What the permission system can ask about a user (#505): Twitch and Discord attributes, with their caches."""
+
+    @property
+    @abstractmethod
+    def roles(self) -> RoleService:
+        """The roles of the permission system (#505): who may use which command, and who holds which permission."""
 
     @property
     @abstractmethod

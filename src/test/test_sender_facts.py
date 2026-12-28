@@ -1,5 +1,5 @@
 """Tests for `chatbot2k.types.sender_facts` and the Discord member facts (#505, R2): what a chat message tells about
-its sender, and that the permission levels are derived from it exactly as before."""
+its sender."""
 
 from datetime import UTC
 from datetime import datetime
@@ -11,12 +11,9 @@ import pytest
 
 from chatbot2k.chats.discord_chat import combined_member_facts
 from chatbot2k.chats.discord_chat import discord_member_facts_of
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.sender_facts import DiscordMemberFacts
 from chatbot2k.types.sender_facts import TwitchBadgeFacts
-from chatbot2k.types.sender_facts import discord_permission_level
 from chatbot2k.types.sender_facts import twitch_badge_facts_of
-from chatbot2k.types.sender_facts import twitch_permission_level
 
 _CHANNEL: Final = "the_channel"
 
@@ -74,34 +71,6 @@ def test_months_without_a_subscription_dont_count() -> None:
     facts: Final = _twitch(badge_info={"subscriber": "5"})
 
     assert (facts.is_subscriber, facts.sub_months) == (False, None)
-
-
-def test_the_twitch_permission_level_is_derived_as_before() -> None:
-    assert twitch_permission_level(_twitch(login=_CHANNEL)) == PermissionLevel.ADMIN
-    assert twitch_permission_level(_twitch(is_moderator=True)) == PermissionLevel.MODERATOR
-    assert twitch_permission_level(_twitch(is_vip=True, is_subscriber=True)) == PermissionLevel.VIEWER
-    # The broadcaster is the channel's login, also with the moderator flag.
-    facts: Final = _twitch(login=_CHANNEL, is_moderator=True)
-    assert facts.is_broadcaster and twitch_permission_level(facts) == PermissionLevel.ADMIN
-
-
-def _member_facts(*, roles: frozenset[str] = frozenset(), is_administrator: bool = False) -> DiscordMemberFacts:
-    return DiscordMemberFacts(role_ids=roles, is_administrator=is_administrator, member_since=None, is_booster=False)
-
-
-def test_the_discord_permission_level_is_derived_as_before() -> None:
-    assert discord_permission_level(None, moderator_role_id=5) == PermissionLevel.VIEWER
-    assert discord_permission_level(_member_facts(is_administrator=True), moderator_role_id=5) == PermissionLevel.ADMIN
-    assert (
-        discord_permission_level(_member_facts(roles=frozenset({"5"})), moderator_role_id=5)
-        == PermissionLevel.MODERATOR
-    )
-    assert discord_permission_level(_member_facts(roles=frozenset({"5"})), moderator_role_id=None) == (
-        PermissionLevel.VIEWER
-    )
-    assert discord_permission_level(_member_facts(roles=frozenset({"6"})), moderator_role_id=5) == (
-        PermissionLevel.VIEWER
-    )
 
 
 def _role(role_id: int, *, is_default: bool = False) -> MagicMock:

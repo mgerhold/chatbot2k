@@ -17,26 +17,14 @@ from typing import override
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.lanes import lane_ticket
+from chatbot2k.roles.audiences import Audience
 from chatbot2k.script_versions import compiled_v3_script
 from chatbot2k.script_versions import disabled_message
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.utils.command_aliases import get_aliases
 
 logger: Final = logging.getLogger(__name__)
-
-
-def permission_level_of(permission: str) -> PermissionLevel:
-    """The lowest level the script's permission setting admits, for listing the command (e.g. on the Commands page).
-    An unknown setting admits only the broadcaster."""
-    match permission:  # `chatbot2k.scripting.runtime.runs.Permission`
-        case "viewer":
-            return PermissionLevel.VIEWER
-        case "moderator":
-            return PermissionLevel.MODERATOR
-        case _:
-            return PermissionLevel.ADMIN
 
 
 @final
@@ -86,15 +74,16 @@ class V3ScriptCommandHandler(CommandHandler):
         return []
 
     @property
-    @override
-    def min_required_permission_level(self) -> PermissionLevel:
-        """Everyone: the run checks the script's permission setting (see the module's documentation)."""
-        return PermissionLevel.VIEWER
+    def permission(self) -> str:
+        """The script's permission setting (`chatbot2k.scripting.runtime.runs.Permission`). The handler's audience
+        admits everyone: the run checks the setting (see the module's documentation)."""
+        return self._permission
 
     @property
-    def permission_level(self) -> PermissionLevel:
-        """The lowest level the script's permission setting admits (for listing the command)."""
-        return permission_level_of(self._permission)
+    def listed_audience(self) -> Audience:
+        """Who the permission setting admits, for listing the command (e.g. on the Commands page). An unknown setting
+        admits only the broadcaster."""
+        return self._app_state.roles.level_audience(self._permission)
 
     @property
     @override

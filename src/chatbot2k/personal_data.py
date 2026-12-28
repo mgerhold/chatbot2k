@@ -102,10 +102,16 @@ _MODERATOR_ACTIVITY_REASON: Final = (
     + f"did what. Kept for {MODERATOR_ACTIVITY_RETENTION_DAYS} days, also after the moderator deletes their data (see "
     + "`KEPT_AFTER_DELETION`)."
 )
+_ROLE_MEMBER_REASON: Final = (
+    "The hand-picked members of a role (#505). Always empty for now: nothing adds members until the roles page (R6), "
+    + "which handles them on the privacy page."
+)
 NOT_PERSONAL_DATA_COLUMNS: Final[dict[str, str]] = {
     "twitchchannelconnection.twitch_user_id": _CHANNEL_CONNECTION_REASON,
     "twitchchannelconnection.twitch_login": _CHANNEL_CONNECTION_REASON,
     "moderatoractivity.moderator_twitch_user_id": _MODERATOR_ACTIVITY_REASON,
+    # TODO(#505, R6): list, export and delete the hand-picked members on the privacy page once they can be added.
+    "rolemember.user_id": _ROLE_MEMBER_REASON,
     "quote.decided_by": (
         "The name of the moderator who approved or rejected a quote, in their role. Kept with the quote, also after "
         + "the moderator deletes their data (see `KEPT_AFTER_DELETION`)."

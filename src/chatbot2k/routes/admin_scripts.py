@@ -30,8 +30,6 @@ from chatbot2k import script_switch
 from chatbot2k.app_state import AppState
 from chatbot2k.channel_rewards import MAX_CUSTOM_REWARDS
 from chatbot2k.channel_rewards import TwitchRewardsApi
-from chatbot2k.command_handlers.script_command_handler import permission_level_of
-from chatbot2k.command_handlers.v3_script_command_handler import permission_level_of as v3_permission_level_of
 from chatbot2k.command_scripts import MAX_COMMAND_LENGTH
 from chatbot2k.command_scripts import CommandScriptError
 from chatbot2k.command_scripts import CommandScriptForm
@@ -88,7 +86,6 @@ from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script as ScriptAst
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.twitch_events.models import TwitchEventKind
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminScriptsContext
 from chatbot2k.types.template_contexts import CommandScriptCard
@@ -120,19 +117,21 @@ type _Choices = Annotated[list[str], Form()]
 
 
 def _permission_badge(script: Script) -> Optional[str]:
+    """The badge of a script that not everyone may run: its permission ("viewer", "moderator" or "broadcaster"; an
+    unknown one admits only the broadcaster)."""
     if is_new_language(script):
-        level = v3_permission_level_of(script.permission)
+        permission = script.permission
     else:
         try:
-            level = permission_level_of(ScriptAst.model_validate_json(script.script_json).permission)
+            permission = ScriptAst.model_validate_json(script.script_json).permission.value
         except ValidationError:
             return None
-    match level:
-        case PermissionLevel.VIEWER:
+    match permission:
+        case "viewer":
             return None
-        case PermissionLevel.MODERATOR:
+        case "moderator":
             return "Mods"
-        case PermissionLevel.ADMIN:
+        case _:
             return "Broadcaster"
 
 

@@ -7,9 +7,10 @@ from typing import final
 from greenery import Pattern  # type: ignore[reportMissingTypeStubs]
 
 from chatbot2k.app_state import AppState
+from chatbot2k.roles.audiences import NO_RESTRICTION
+from chatbot2k.roles.audiences import Audience
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.utils.regular_expressions import is_regex_pattern
 from chatbot2k.utils.regular_expressions import parse_regular_expression
 
@@ -56,9 +57,16 @@ class CommandHandler(ABC):
         pass
 
     @property
-    @abstractmethod
-    def min_required_permission_level(self) -> PermissionLevel:
-        pass
+    def audience_key(self) -> Optional[str]:
+        """The key of the command's audience setting (`CommandAudience`, see `chatbot2k.roles.audiences`); `None` if
+        it has none, so everyone may use it."""
+        return None
+
+    @property
+    def audience(self) -> Audience:
+        """Who may use the command (#505): `chatbot2k.core` checks it before handling the command."""
+        key: Final = self.audience_key
+        return NO_RESTRICTION if key is None else self._app_state.roles.command_audience(key)
 
     @property
     @abstractmethod

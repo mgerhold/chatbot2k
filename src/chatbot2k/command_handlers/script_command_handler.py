@@ -11,6 +11,7 @@ from chatbot2k.database.engine import Database
 from chatbot2k.discord_messages import discord_sender
 from chatbot2k.lanes import LaneDroppedError
 from chatbot2k.lanes import lane_ticket
+from chatbot2k.roles.audiences import Audience
 from chatbot2k.script_runs.budget import DEFAULT_MAX_STEPS
 from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.live_effects import LiveEffects
@@ -26,7 +27,6 @@ from chatbot2k.stage.script_effects import LiveStageEffects
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.utils.command_aliases import get_aliases
 
 logger: Final = logging.getLogger(__name__)
@@ -46,16 +46,6 @@ def script_max_steps(database: Database) -> int:
     if steps_string is None or not steps_string.isdigit() or int(steps_string) < 1:
         return DEFAULT_MAX_STEPS
     return int(steps_string)
-
-
-def permission_level_of(permission: ScriptPermission) -> PermissionLevel:
-    match permission:
-        case ScriptPermission.VIEWER:
-            return PermissionLevel.VIEWER
-        case ScriptPermission.MODERATOR:
-            return PermissionLevel.MODERATOR
-        case ScriptPermission.BROADCASTER:
-            return PermissionLevel.ADMIN
 
 
 @final
@@ -139,10 +129,16 @@ class ScriptCommandHandler(CommandHandler):
         return responses or None
 
     @property
-    @override
-    def min_required_permission_level(self) -> PermissionLevel:
+    def permission(self) -> ScriptPermission:
         """The script's declaration (`PERMISSION moderator;`). Only runs from chat check it."""
-        return permission_level_of(self._script.permission)
+        return self._script.permission
+
+    @property
+    @override
+    def audience(self) -> Audience:
+        """The script's declaration as an audience: viewer → no restriction, moderator → the Moderators role,
+        broadcaster → the broadcaster."""
+        return self._app_state.roles.level_audience(self._script.permission.value)
 
     @property
     @override

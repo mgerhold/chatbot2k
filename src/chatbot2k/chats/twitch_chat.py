@@ -40,7 +40,6 @@ from chatbot2k.types.feature_flags import FeatureFlags
 from chatbot2k.types.feature_flags import FormattingSupport
 from chatbot2k.types.live_notification import LiveNotification
 from chatbot2k.types.sender_facts import twitch_badge_facts_of
-from chatbot2k.types.sender_facts import twitch_permission_level
 from chatbot2k.types.shoutout_command import ShoutoutCommand
 from chatbot2k.types.stream_context import StreamContext
 
@@ -264,7 +263,6 @@ class TwitchChat(Chat):
                 text=message.text,
                 sender_name=message.user.name,
                 sender_chat=self,
-                sender_permission_level=twitch_permission_level(facts),
                 meta_data=TwitchChatMessageMetadata(message=message),
                 sender=ChatUser(
                     platform=ChatPlatform.TWITCH,
@@ -273,8 +271,6 @@ class TwitchChat(Chat):
                     display_name=message.user.display_name or message.user.name,
                 ),
                 replied_to=replied_to_of(message),
-                sender_is_subscriber=message.user.subscriber,
-                sender_is_vip=message.user.vip,
                 sender_facts=facts,
             ),
         )

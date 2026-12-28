@@ -16,6 +16,9 @@ class ConfigurationSettingKind(Enum):
     # Who may add quotes (#282): a `QuoteSubmitters` value ("everyone", "subscribers" or "moderators"). Everyone if
     # not set.
     QUOTE_SUBMITTERS = "quote_submitters"
+    # The Discord role ID of `DISCORD_MODERATOR_ROLE_ID` once it was added to the rule of the Moderators role (#505,
+    # `chatbot2k.roles.setup`). Not set before that.
+    DISCORD_MODERATOR_ROLE_APPLIED = "discord_moderator_role_applied"
     # How many seconds viewers (not moderators) have to wait after a quote was shown before `!quote` shows the next
     # one (`chatbot2k.quotes.DEFAULT_QUOTE_COOLDOWN_SECONDS` if not set).
     QUOTE_COOLDOWN_SECONDS = "quote_cooldown_seconds"

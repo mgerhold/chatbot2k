@@ -46,6 +46,7 @@ from e2e.server import BackgroundServer
 from e2e.server import E2EAppState
 from e2e.server import common_context
 from e2e.server import create_app
+from test.roles_fakes import seed_builtin_roles
 
 
 @pytest.fixture(scope="session")
@@ -132,6 +133,7 @@ def e2e_server(e2e_state: E2EAppState, e2e_clips_directory: Path) -> Iterator[Ba
 def _create_database(path: Path) -> Database:
     database: Final = Database(path)
     SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    seed_builtin_roles(database)
     database.store_configuration_setting(ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS, "10")
     database.store_configuration_setting(ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER, "3")
     return database

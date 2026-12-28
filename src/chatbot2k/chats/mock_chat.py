@@ -13,7 +13,6 @@ from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.types.live_notification import LiveNotification
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.shoutout_command import ShoutoutCommand
 
 logger: Final = logging.getLogger(__name__)
@@ -29,7 +28,6 @@ class MockChat(Chat):
                 text=f"Mock message {i + 1}",
                 sender_name="mock_user",
                 sender_chat=self,
-                sender_permission_level=PermissionLevel.VIEWER,
                 meta_data=None,
             )
 

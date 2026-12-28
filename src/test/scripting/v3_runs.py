@@ -37,8 +37,10 @@ from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.chat_response import ChatResponse
-from chatbot2k.types.permission_level import PermissionLevel
+from chatbot2k.types.sender_facts import SenderFacts
 from chatbot2k.user_attributes.attributes import UserAttributes
+from test.roles_fakes import discord_member
+from test.roles_fakes import twitch_badges
 from test.test_execution import _MockAppState  # pyright: ignore[reportPrivateUsage]
 
 CHANNEL: Final = "streamer"
@@ -92,7 +94,7 @@ class MessageOptions(TypedDict, total=False):
     user_id: str
     login: str
     name: str
-    level: PermissionLevel
+    level: str
     vip: bool
     meta_data: object
 
@@ -104,19 +106,25 @@ def chat_message(  # noqa: PLR0913
     user_id: str = "1",
     login: str = "ann",
     name: str = "Ann",
-    level: PermissionLevel = PermissionLevel.VIEWER,
+    level: str = "Regular",
     vip: bool = False,
     meta_data: object = None,
 ) -> ChatMessage:
+    """A chat message whose facts give the sender the `Level` `level` (a variant name): on Twitch the badges, on
+    Discord a server administrator for "Moderator" and "Broadcaster" (administrators are moderators since #505)."""
     chat_: Final = chat or FakeChat()
+    facts: Final[SenderFacts] = (
+        discord_member(administrator=level != "Regular")
+        if chat_.platform == ChatPlatform.DISCORD
+        else twitch_badges(broadcaster=level == "Broadcaster", moderator=level == "Moderator", vip=vip)
+    )
     return ChatMessage(
         text=text,
         sender_name=login,
         sender_chat=cast(Chat, chat_),
-        sender_permission_level=level,
         meta_data=meta_data,
         sender=ChatUser(platform=chat_.platform, user_id=user_id, login=login, display_name=name),
-        sender_is_vip=vip,
+        sender_facts=facts,
     )
 
 

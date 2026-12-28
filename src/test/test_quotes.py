@@ -37,9 +37,11 @@ from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.live_notification import LiveNotification
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.shoutout_command import ShoutoutCommand
 from chatbot2k.types.stream_context import StreamContext
+from test.roles_fakes import fake_roles
+from test.roles_fakes import seed_builtin_roles
+from test.roles_fakes import twitch_badges
 
 _BROADCASTER: Final = ChatUser(platform=ChatPlatform.TWITCH, user_id="1", login="streamer", display_name="Streamer")
 _VIEWER: Final = ChatUser(platform=ChatPlatform.TWITCH, user_id="7", login="viewer", display_name="Viewer")
@@ -104,11 +106,16 @@ class _FakeChat(Chat):
 def database(tmp_path: Path) -> Iterator[Database]:
     database = Database(tmp_path / "test.db")
     SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    seed_builtin_roles(database)
     yield database
 
 
 def _handler(database: Database, *, display_state: Optional[QuoteDisplayState] = None) -> QuoteHandler:
-    app_state: Final = SimpleNamespace(database=database, config=SimpleNamespace(twitch_channel="Streamer"))
+    app_state: Final = SimpleNamespace(
+        database=database,
+        config=SimpleNamespace(twitch_channel="Streamer"),
+        roles=fake_roles(database, channel="streamer").roles,
+    )
     return QuoteHandler(cast(AppState, app_state), display_state=display_state)
 
 
@@ -117,7 +124,7 @@ def _message(
     *,
     chat: Optional[Chat] = None,
     sender: ChatUser = _VIEWER,
-    level: PermissionLevel = PermissionLevel.VIEWER,
+    moderator: bool = False,
     replied_to: Optional[RepliedToMessage] = None,
     subscriber: bool = False,
 ) -> ChatMessage:
@@ -125,16 +132,15 @@ def _message(
         text=text,
         sender_name=sender.login,
         sender_chat=chat or _FakeChat(),
-        sender_permission_level=level,
         meta_data=None,
         sender=sender,
         replied_to=replied_to,
-        sender_is_subscriber=subscriber,
+        sender_facts=twitch_badges(broadcaster=sender == _BROADCASTER, moderator=moderator, subscriber=subscriber),
     )
 
 
 def _mod_message(text: str) -> ChatMessage:
-    return _message(text, sender=_MOD, level=PermissionLevel.MODERATOR)
+    return _message(text, sender=_MOD, moderator=True)
 
 
 def _reply(text: str = "that's not a bug, that's a feature", *, message_id: str = "msg-1") -> RepliedToMessage:
@@ -192,7 +198,7 @@ async def test_a_moderator_approves_in_chat_and_then_everyone_sees_the_quote(dat
     handler: Final = _handler(database)
     await _say(handler, _message("!quote add", replied_to=_reply()))
 
-    approved: Final = await _say(handler, _message("!quote approve 1", sender=_MOD, level=PermissionLevel.MODERATOR))
+    approved: Final = await _say(handler, _message("!quote approve 1", sender=_MOD, moderator=True))
 
     assert approved == "Quote #1 approved."
     quote: Final = database.get_quote(id_=1)
@@ -232,9 +238,7 @@ async def test_a_rejected_quote_is_gone(database: Database) -> None:
 async def test_a_moderators_quote_is_approved_right_away(database: Database) -> None:
     handler: Final = _handler(database)
 
-    answer: Final = await _say(
-        handler, _message("!quote add", sender=_MOD, level=PermissionLevel.MODERATOR, replied_to=_reply())
-    )
+    answer: Final = await _say(handler, _message("!quote add", sender=_MOD, moderator=True, replied_to=_reply()))
 
     assert answer == "Quote #1 added."
     quote: Final = database.get_quote(id_=1)
@@ -346,7 +350,7 @@ async def test_who_may_add_quotes_is_a_setting(
             _message(
                 "!quote add",
                 sender=_MOD,
-                level=PermissionLevel.MODERATOR,
+                moderator=True,
                 replied_to=_reply(message_id="msg-2"),
             ),
         )
@@ -403,7 +407,7 @@ async def test_viewers_wait_for_the_cooldown_but_moderators_dont(database: Datab
 
     assert (await _say(handler, _message("!quote"))).startswith("#1")
     assert await _run(handler, _message("!quote 1")) == []
-    assert (await _say(handler, _message("!quote", sender=_MOD, level=PermissionLevel.MODERATOR))).startswith("#1")
+    assert (await _say(handler, _message("!quote", sender=_MOD, moderator=True))).startswith("#1")
 
 
 @pytest.mark.asyncio
@@ -436,7 +440,7 @@ async def test_unknown_subcommands_show_the_usage(database: Database) -> None:
     handler: Final = _handler(database)
 
     assert await _run(handler, _message("!quote frobnicate")) is None
-    assert await _run(handler, _message("!quote approve", sender=_MOD, level=PermissionLevel.MODERATOR)) is None
+    assert await _run(handler, _message("!quote approve", sender=_MOD, moderator=True)) is None
 
 
 def test_quote_ids() -> None:

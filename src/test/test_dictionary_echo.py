@@ -3,6 +3,7 @@ echo the entry's explanation, since the command message itself contains the word
 
 from typing import Final
 from typing import cast
+from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,9 +12,10 @@ from chatbot2k.app_state import AppState
 from chatbot2k.chats.chat import Chat
 from chatbot2k.command_handlers.dictionary_handler import DictionaryHandler
 from chatbot2k.core import _process_chat_message  # type: ignore[reportPrivateUsage]
+from chatbot2k.roles.audiences import role_audience
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_response import ChatResponse
-from chatbot2k.types.permission_level import PermissionLevel
+from test.roles_fakes import MODERATORS_ID
 
 
 def _make_app_state(dictionary_entries: dict[str, str]) -> MagicMock:
@@ -32,6 +34,9 @@ def _make_app_state(dictionary_entries: dict[str, str]) -> MagicMock:
     app_state_mock: Final = MagicMock()
     app_state_mock.dictionary = dictionary
 
+    # The sender is a moderator: the dictionary command's audience (the Moderators role) admits them.
+    app_state_mock.roles.command_audience.return_value = role_audience(MODERATORS_ID)
+    app_state_mock.roles.permits_message = AsyncMock(return_value=True)
     handler: Final = DictionaryHandler(cast(AppState, app_state_mock))
     app_state_mock.lookup_command.return_value = handler
     return app_state_mock
@@ -44,7 +49,6 @@ async def test_dict_add_does_not_echo_the_new_entry() -> None:
         text='!dict add FOO "some explanation"',
         sender_name="moderator",
         sender_chat=cast(Chat, MagicMock()),
-        sender_permission_level=PermissionLevel.MODERATOR,
         meta_data=None,
     )
     responses: list[ChatResponse] = []
@@ -73,7 +77,6 @@ async def test_dict_update_does_not_echo_the_entry() -> None:
         text='!dict update FOO "a new explanation"',
         sender_name="moderator",
         sender_chat=cast(Chat, MagicMock()),
-        sender_permission_level=PermissionLevel.MODERATOR,
         meta_data=None,
     )
     responses: list[ChatResponse] = []

@@ -16,7 +16,6 @@ from chatbot2k.chats.chat import Chat
 from chatbot2k.database.tables import AutomaticShoutout
 from chatbot2k.models.twitch_chat_message_metadata import TwitchChatMessageMetadata
 from chatbot2k.types.chat_message import ChatMessage
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.shoutout_command import ShoutoutCommand
 from chatbot2k.utils.twitch import TwitchUserInfo
 
@@ -28,7 +27,6 @@ def _make_twitch_chat_message(sender_twitch_user_id: str) -> ChatMessage:
         text="hello!",
         sender_name="some_user",
         sender_chat=cast(Chat, MagicMock()),
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=TwitchChatMessageMetadata(message=twitch_message),
     )
 
@@ -52,7 +50,6 @@ async def test_returns_none_for_non_twitch_messages() -> None:
         text="hello!",
         sender_name="some_user",
         sender_chat=cast(Chat, MagicMock()),
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=None,
     )
 

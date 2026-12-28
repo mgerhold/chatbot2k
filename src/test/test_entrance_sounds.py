@@ -19,7 +19,6 @@ from chatbot2k.entrance_sounds import EntranceSoundHandler
 from chatbot2k.models.twitch_chat_message_metadata import TwitchChatMessageMetadata
 from chatbot2k.models.twitch_chat_message_metadata import custom_reward_id_of
 from chatbot2k.types.chat_message import ChatMessage
-from chatbot2k.types.permission_level import PermissionLevel
 
 _USER_ID: Final = "123"
 _REWARD_ID: Final = "0b9e7a4c-1111-2222-3333-444455556666"
@@ -50,7 +49,6 @@ def _make_chat_message(twitch_message: TwitchChatMessage) -> ChatMessage:
         text=twitch_message.text,
         sender_name=twitch_message.user.name,
         sender_chat=cast(Chat, MagicMock()),
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=TwitchChatMessageMetadata(message=twitch_message),
     )
 

@@ -40,7 +40,6 @@ from chatbot2k.twitch_events.models import StreamOnlineEvent
 from chatbot2k.twitch_events.models import TwitchUser
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_platform import ChatPlatform
-from chatbot2k.types.permission_level import PermissionLevel
 
 _START: Final = datetime(2026, 12, 26, 18, 0, tzinfo=UTC)
 _BROADCASTER: Final = TwitchUser(user_id="1", login="broadcaster", display_name="Broadcaster")
@@ -124,7 +123,6 @@ def _twitch_message(
         text=message.text,
         sender_name=login,
         sender_chat=cast(Chat, MagicMock()),
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=TwitchChatMessageMetadata(message=message),
     )
 

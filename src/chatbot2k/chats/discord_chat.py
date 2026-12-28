@@ -31,10 +31,8 @@ from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.feature_flags import FeatureFlags
 from chatbot2k.types.feature_flags import FormattingSupport
 from chatbot2k.types.live_notification import LiveNotification
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.sender_facts import DiscordMemberFacts
 from chatbot2k.types.sender_facts import as_utc
-from chatbot2k.types.sender_facts import discord_permission_level
 from chatbot2k.types.shoutout_command import ShoutoutCommand
 from chatbot2k.utils.discord_markup import strip_discord_hidden_text
 
@@ -58,7 +56,6 @@ _DEFAULT_FILESIZE_LIMIT: Final = 10 * 1024 * 1024
 class DiscordChatMessage(NamedTuple):
     text: str
     sender_name: str
-    sender_permission_level: PermissionLevel
     meta_data: Any  # Platform-specific metadata.
     sender: Optional[ChatUser] = None
     replied_to: Optional[RepliedToMessage] = None
@@ -69,7 +66,6 @@ class DiscordChatMessage(NamedTuple):
             text=self.text,
             sender_name=self.sender_name,
             sender_chat=sender_chat,
-            sender_permission_level=self.sender_permission_level,
             meta_data=self.meta_data,
             sender=self.sender,
             replied_to=self.replied_to,
@@ -167,11 +163,9 @@ class _DiscordClient(Client):
         *,
         intents: discord.Intents,
         chat_message_queue: asyncio.Queue[DiscordChatMessage],
-        moderator_role_id: Optional[int],
     ) -> None:
         super().__init__(intents=intents)
         self._chat_message_queue: Final = chat_message_queue
-        self._moderator_role_id: Final = moderator_role_id
 
     async def on_ready(self) -> None:
         logging.info(f"Connected to Discord as user {self.user}.")
@@ -184,7 +178,6 @@ class _DiscordClient(Client):
             DiscordChatMessage(
                 text=message.content,
                 sender_name=message.author.name,
-                sender_permission_level=discord_permission_level(facts, moderator_role_id=self._moderator_role_id),
                 meta_data=DiscordChatMessageMetadata(message=message),
                 sender=discord_user_of(message.author),
                 replied_to=await replied_to_of(message),
@@ -241,7 +234,6 @@ class DiscordChat(Chat):
         client: Final = _DiscordClient(
             intents=intents,
             chat_message_queue=chat_message_queue,
-            moderator_role_id=app_state.config.discord_moderator_role_id,
         )
         instance: Final = cls(
             client,

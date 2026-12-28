@@ -9,12 +9,14 @@ from playwright.sync_api import Page
 from playwright.sync_api import expect
 
 from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
+from chatbot2k.roles.audiences import NO_RESTRICTION
+from chatbot2k.roles.audiences import role_audience
 from chatbot2k.routes import commands as commands_routes
-from chatbot2k.types.permission_level import PermissionLevel
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.helpers import assert_video_plays_in_row
 from e2e.server import E2EAppState
+from test.roles_fakes import MODERATORS_ID
 
 _SCRIPT_URL = "https://gist.example.com/giveaway.js"
 
@@ -25,19 +27,19 @@ def _add_commands(state: E2EAppState) -> None:
             name="discord",
             usages=["!discord"],
             description="Get the invite link to our [Discord](https://discord.example) server.",
-            min_required_permission_level=PermissionLevel.VIEWER,
+            audience=NO_RESTRICTION,
         ),
         SimpleNamespace(
             name="giveaway",
             usages=["!giveaway enter"],
             description="Join the current giveaway.",
-            min_required_permission_level=PermissionLevel.VIEWER,
+            audience=NO_RESTRICTION,
         ),
         SimpleNamespace(
             name="command",
             usages=["!command add <name> <text>"],
             description="Manage custom commands (moderators only).",
-            min_required_permission_level=PermissionLevel.MODERATOR,
+            audience=role_audience(MODERATORS_ID),
         ),
     ]
 
@@ -49,7 +51,7 @@ def _add_script(state: E2EAppState, data: E2EData) -> None:
     handler.name = "giveaway"
     handler.script_name = "giveaway"
     handler.usages = ["!giveaway", "!gw"]
-    handler.min_required_permission_level = PermissionLevel.VIEWER
+    handler.audience = NO_RESTRICTION
     state.extra_command_handlers.append(handler)
 
 

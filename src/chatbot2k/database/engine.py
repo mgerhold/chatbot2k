@@ -35,6 +35,7 @@ from chatbot2k.database.tables import AutomaticShoutout
 from chatbot2k.database.tables import Broadcast
 from chatbot2k.database.tables import CachedSourceCode
 from chatbot2k.database.tables import ChatterTotal
+from chatbot2k.database.tables import CommandAudience
 from chatbot2k.database.tables import ConfigurationSetting
 from chatbot2k.database.tables import Constant
 from chatbot2k.database.tables import DictionaryEntry
@@ -53,12 +54,15 @@ from chatbot2k.database.tables import Notification
 from chatbot2k.database.tables import Parameter
 from chatbot2k.database.tables import ParameterizedCommand
 from chatbot2k.database.tables import PendingSoundboardClip
+from chatbot2k.database.tables import PermissionGrant
 from chatbot2k.database.tables import Quote
 from chatbot2k.database.tables import RaidEventAction
 from chatbot2k.database.tables import ReceivedTwitchMessage
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.database.tables import RewardTrigger
+from chatbot2k.database.tables import Role
+from chatbot2k.database.tables import RoleMember
 from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import ScriptStore
 from chatbot2k.database.tables import ScriptTrigger
@@ -3298,3 +3302,37 @@ class Database:
             s.exec(delete(StoredTemplate).where(col(StoredTemplate.managed_by_alert_id) == alert_id))
             s.delete(alert)
             s.commit()
+
+    # region Roles (#505)
+
+    def get_roles(self) -> list[Role]:
+        """All roles, ordered by ID."""
+        with self._session() as s:
+            return list(s.exec(select(Role).order_by(col(Role.id))).all())
+
+    def update_role_rule(self, *, role_id: int, rule_source: str, now: datetime) -> None:
+        """Replaces a role's rule (and counts the change)."""
+        with self._session() as s:
+            role: Final = s.get(Role, role_id)
+            if role is None:
+                raise KeyError(f"Role {role_id} not found")
+            role.rule_source = rule_source
+            role.revision += 1
+            role.updated_at = now
+            s.add(role)
+            s.commit()
+
+    def get_role_members(self) -> list[RoleMember]:
+        """The hand-picked members of all roles."""
+        with self._session() as s:
+            return list(s.exec(select(RoleMember)).all())
+
+    def get_command_audiences(self) -> list[CommandAudience]:
+        with self._session() as s:
+            return list(s.exec(select(CommandAudience)).all())
+
+    def get_permission_grants(self) -> list[PermissionGrant]:
+        with self._session() as s:
+            return list(s.exec(select(PermissionGrant)).all())
+
+    # endregion

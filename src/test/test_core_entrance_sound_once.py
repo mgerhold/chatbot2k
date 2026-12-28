@@ -23,9 +23,9 @@ from chatbot2k.lanes import LaneManager
 from chatbot2k.lanes import RunMode
 from chatbot2k.lanes import RunOrigin
 from chatbot2k.lanes import RunSettings
+from chatbot2k.roles.audiences import NO_RESTRICTION
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
-from chatbot2k.types.permission_level import PermissionLevel
 from test.test_entrance_sounds import _make_app_state  # type: ignore[reportPrivateUsage]
 from test.test_entrance_sounds import _make_chat_message  # type: ignore[reportPrivateUsage]
 from test.test_entrance_sounds import _make_twitch_message  # type: ignore[reportPrivateUsage]
@@ -40,7 +40,7 @@ class _LaneCommand:
         self._settings: Final = RunSettings(mode=mode, lane="sounds")
         self._release: Final = release
         self._log: Final = log
-        self.min_required_permission_level: Final = PermissionLevel.VIEWER
+        self.audience: Final = NO_RESTRICTION
         self.usages: Final[list[str]] = []
 
     async def handle_command(self, chat_command: ChatCommand) -> Optional[list[ChatResponse]]:
@@ -182,7 +182,7 @@ async def test_each_claimed_greeting_plays_at_most_once_per_session() -> None:
 @pytest.mark.usefixtures("broadcaster_lookup")
 async def test_soundboard_command_first_still_leaves_the_entrance_sound_for_the_next_message() -> None:
     clip_command: Final = MagicMock(spec=ClipHandler)
-    clip_command.min_required_permission_level = PermissionLevel.VIEWER
+    clip_command.audience = NO_RESTRICTION
     clip_command.handle_command = AsyncMock(return_value=[])
     app_state: Final = _make_app_state_with_commands({"clip": clip_command})
     chat: Final = MagicMock()

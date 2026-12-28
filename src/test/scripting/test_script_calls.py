@@ -46,7 +46,6 @@ from chatbot2k.scripting.runtime.runs import run_v3_script
 from chatbot2k.scripting.runtime.values import UserValue
 from chatbot2k.scripting_engine.triggers import TriggerKind as StoredTriggerKind
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
-from chatbot2k.types.permission_level import PermissionLevel
 from test.scripting import spec_examples
 from test.scripting.fake_host import FakeHost
 from test.scripting.fake_host import run as run_with_fake_host
@@ -89,7 +88,7 @@ def _add(app_state: _AppState, name: str, source: str, *, called: bool = True, p
     save_v3_script(app_state, name, source, kinds, permission=permission)
 
 
-def _start(level: PermissionLevel = PermissionLevel.VIEWER) -> CommandStart:
+def _start(level: str = "Regular") -> CommandStart:
     return CommandStart(command=command("!caller", level=level), time_ms=0)
 
 
@@ -162,7 +161,7 @@ def test_scripts_without_the_trigger_called_by_scripts_cant_be_called(app_state:
 def test_the_called_script_checks_its_permission_against_the_user_who_started_the_tree(app_state: _AppState) -> None:
     _add(app_state, "greet", GREET, permission="moderator")
     viewer: Final = _run(app_state, CALLER)
-    moderator: Final = _run(app_state, CALLER, _start(PermissionLevel.MODERATOR))
+    moderator: Final = _run(app_state, CALLER, _start("Moderator"))
     assert viewer.log == ("RunResult::Rejected(\"Only moderators and above may run the script 'greet'.\")",)
     assert moderator.log == ("greeted 3", "RunResult::Finished")
 

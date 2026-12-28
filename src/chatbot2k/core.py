@@ -20,6 +20,7 @@ from chatbot2k.chats.chat import Chat
 from chatbot2k.chats.discord_chat import DiscordChat
 from chatbot2k.chats.twitch_chat import TwitchChat
 from chatbot2k.command_handlers.clip_handler import ClipHandler
+from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.dictionary_handler import DictionaryHandler
 from chatbot2k.constants import RELATIVE_SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.entrance_sounds import EntranceSoundHandler
@@ -398,6 +399,17 @@ def _deliver_to_waiting_scripts(app_state: AppState, chat_message: ChatMessage, 
         logger.exception("Handing a chat message to waiting scripts failed.")
 
 
+async def _may_use(app_state: AppState, command_handler: CommandHandler, chat_message: ChatMessage) -> bool:
+    """Whether the sender may use the command: they belong to its audience (#505). A failing check refuses (fail
+    closed)."""
+    try:
+        audience: Final = command_handler.audience
+        return audience.is_unrestricted or await app_state.roles.permits_message(audience, chat_message)
+    except Exception:
+        logger.exception("Checking whether a chat command may be used failed.")
+        return False
+
+
 async def _process_chat_message(
     chat_message: ChatMessage,
     app_state: AppState,
@@ -443,11 +455,8 @@ async def _process_chat_message(
         if command_handler is None:
             return None  # No known command.
 
-        if command_handler.min_required_permission_level > chat_message.sender_permission_level:
-            logging.info(
-                f"User {chat_message.sender_name} does not have permission to use command {command.name}. "
-                + f"Their permission level is {chat_message.sender_permission_level}"
-            )
+        if not await _may_use(app_state, command_handler, chat_message):
+            logging.info(f"User {chat_message.sender_name} does not have permission to use command {command.name}.")
             return None
 
         is_soundboard_command: Final = isinstance(command_handler, ClipHandler)
@@ -456,11 +465,7 @@ async def _process_chat_message(
             # multiple sounds being triggered at the same time.
             can_trigger_entrance_sound = False
 
-        logging.info(
-            f"Processing command {command.name} from user {chat_message.sender_name} "
-            + f"with permission level {chat_message.sender_permission_level} "
-            + f"({chat_message.sender_permission_level.name})"
-        )
+        logging.info(f"Processing command {command.name} from user {chat_message.sender_name}.")
         await _greet()
         responses: Final = await asyncio.create_task(command_handler.handle_command(command))
         # Dictionary management commands carry the affected word as a literal argument, so

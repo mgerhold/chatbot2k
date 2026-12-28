@@ -23,6 +23,7 @@ from chatbot2k.moderator_activity import Moderator
 from chatbot2k.redemptions import REASON_TTS_OFF
 from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.reward_scripts import RewardScriptForm
+from chatbot2k.roles.audiences import BuiltinCommand
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.tts.audio_store import TtsAudioStore
 from chatbot2k.tts.engine import TtsEngine
@@ -37,7 +38,6 @@ from chatbot2k.tts_switch import TtsSwitch
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
-from chatbot2k.types.permission_level import PermissionLevel
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 from test.test_redemptions import _TTS_SCRIPT  # type: ignore[reportPrivateUsage]
 from test.test_redemptions import _Setup  # type: ignore[reportPrivateUsage]
@@ -279,7 +279,6 @@ class _Command:
             text=" ".join(("!tts", *arguments)),
             sender_name="a_mod",
             sender_chat=MagicMock(),
-            sender_permission_level=PermissionLevel.MODERATOR,
             meta_data=None,
         )
         responses: Final = await self.handler.handle_command(
@@ -291,7 +290,7 @@ class _Command:
 @pytest.mark.asyncio
 async def test_the_chat_command(switched: _Switched) -> None:
     command: Final = _Command(switched)
-    assert command.handler.min_required_permission_level == PermissionLevel.MODERATOR
+    assert command.handler.audience_key == BuiltinCommand.TTS
 
     # Moderators hear the stream with a delay: skipping isn't a chat command.
     assert await command.run("skip") is None

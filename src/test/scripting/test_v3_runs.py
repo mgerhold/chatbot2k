@@ -16,7 +16,6 @@ from chatbot2k.scripting.runtime.runs import CommandStart
 from chatbot2k.scripting.runtime.runs import Permission
 from chatbot2k.scripting.runtime.runs import permits
 from chatbot2k.types.chat_platform import ChatPlatform
-from chatbot2k.types.permission_level import PermissionLevel
 from test.scripting.v3_runs import NOW_MS
 from test.scripting.v3_runs import FakeChat
 from test.scripting.v3_runs import chat_message
@@ -31,17 +30,17 @@ SAY: Final = 'function main(words: List<String>) { chat.reply(words.join(" ")); 
 @pytest.mark.parametrize(
     ("permission", "level", "vip", "allowed"),
     [
-        (Permission.VIEWER, PermissionLevel.VIEWER, False, True),
-        (Permission.MODERATOR, PermissionLevel.VIEWER, False, False),
-        (Permission.MODERATOR, PermissionLevel.VIEWER, True, False),  # VIPs aren't moderators.
-        (Permission.MODERATOR, PermissionLevel.MODERATOR, False, True),
-        (Permission.MODERATOR, PermissionLevel.ADMIN, False, True),
-        (Permission.BROADCASTER, PermissionLevel.MODERATOR, False, False),
-        (Permission.BROADCASTER, PermissionLevel.ADMIN, False, True),
+        (Permission.VIEWER, "Regular", False, True),
+        (Permission.MODERATOR, "Regular", False, False),
+        (Permission.MODERATOR, "Regular", True, False),  # VIPs aren't moderators.
+        (Permission.MODERATOR, "Moderator", False, True),
+        (Permission.MODERATOR, "Broadcaster", False, True),
+        (Permission.BROADCASTER, "Moderator", False, False),
+        (Permission.BROADCASTER, "Broadcaster", False, True),
     ],
 )
 def test_the_permission_setting_decides_who_may_run_a_command(
-    permission: Permission, level: PermissionLevel, vip: bool, allowed: bool
+    permission: Permission, level: str, vip: bool, allowed: bool
 ) -> None:
     chat: Final = FakeChat()
     say: Final = command("!say hello there", chat=chat, level=level, vip=vip)
@@ -66,9 +65,7 @@ def test_the_permission_setting_applies_to_chat_patterns_too() -> None:
         'function main() { chat.reply("pattern"); }', [TriggerKind.CHAT_PATTERN], permission=Permission.MODERATOR
     )
     viewer: Final = run(script, ChatPatternStart(message=chat_message("gg"), time_ms=NOW_MS))
-    moderator: Final = run(
-        script, ChatPatternStart(message=chat_message("gg", level=PermissionLevel.MODERATOR), time_ms=NOW_MS)
-    )
+    moderator: Final = run(script, ChatPatternStart(message=chat_message("gg", level="Moderator"), time_ms=NOW_MS))
     assert not viewer.ran
     assert moderator.ran and moderator.error is None
 

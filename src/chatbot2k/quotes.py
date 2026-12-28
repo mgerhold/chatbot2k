@@ -3,8 +3,9 @@
 - **Creating:** reply to a chat message with `!quote add` (Twitch's reply feature, Discord's replies): the replied-to
   message is quoted as it was written, with its author and message ID. Or `!quote add [@user] <text>` for something
   said on stream (the broadcaster if no `@user`). Who may create quotes is a setting (`QuoteSubmitters`).
-- **Approval:** quotes of moderators and the broadcaster are approved right away; the others wait (`QuoteStatus`) until
-  a moderator approves or rejects them, in chat (`!quote approve <id>`, `!quote reject <id>`) or on the web.
+- **Approval:** quotes of those who review quotes (the permission `quotes.review`: moderators) and of the broadcaster
+  are approved right away; the others wait (`QuoteStatus`) until a reviewer approves or rejects them, in chat
+  (`!quote approve <id>`, `!quote reject <id>`) or on the web.
 - **Showing:** `!quote` shows a random approved quote, `!quote <id>` a particular one. IDs are never used again (see
   `Quote`), so `!quote 12` always means the same quote.
 - **Personal data:** the quoted person's and the creator's IDs and names, and the text (see
@@ -22,6 +23,7 @@ from dataclasses import field
 from datetime import UTC
 from datetime import datetime
 from enum import StrEnum
+from typing import TYPE_CHECKING
 from typing import Final
 from typing import Optional
 from typing import final
@@ -33,12 +35,19 @@ from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import Quote
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
+from chatbot2k.roles.audiences import BROADCASTER_ONLY
+from chatbot2k.roles.audiences import NO_RESTRICTION
+from chatbot2k.roles.audiences import Audience
+from chatbot2k.roles.audiences import BuiltinRole
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.stream_context import StreamContext
+
+if TYPE_CHECKING:
+    from chatbot2k.roles.service import RoleService
 
 logger: Final = logging.getLogger(__name__)
 
@@ -56,10 +65,11 @@ class QuoteStatus(StrEnum):
 
 @final
 class QuoteSubmitters(StrEnum):
-    """Who may create quotes. Moderators and the broadcaster always may."""
+    """Who may create quotes (an audience, see `submitters_audience`). Those who review quotes (moderators) and the
+    broadcaster always may."""
 
     EVERYONE = "everyone"
-    # Subscribers of the Twitch channel. Discord doesn't tell who subscribes, so there only moderators may.
+    # The Subscribers role. On Discord, only users who linked a subscribed Twitch account are subscribers.
     SUBSCRIBERS = "subscribers"
     MODERATORS = "moderators"
 
@@ -95,21 +105,27 @@ def quote_cooldown_seconds(database: Database) -> int:
         return DEFAULT_QUOTE_COOLDOWN_SECONDS
 
 
-def is_moderator(chat_message: ChatMessage) -> bool:
-    """Whether the sender is a moderator or the broadcaster."""
-    return chat_message.sender_permission_level >= PermissionLevel.MODERATOR
-
-
-def may_create_quotes(chat_message: ChatMessage, submitters: QuoteSubmitters) -> bool:
-    if is_moderator(chat_message):
-        return True
+def submitters_audience(roles: "RoleService", submitters: QuoteSubmitters) -> Audience:
+    """The audience of the quote submitters setting (#505): everyone → no restriction, subscribers → the Subscribers
+    role, moderators → nobody but the broadcaster. Holders of `quotes.review` may always add quotes (see
+    `may_create_quotes`)."""
     match submitters:
         case QuoteSubmitters.EVERYONE:
-            return True
+            return NO_RESTRICTION
         case QuoteSubmitters.SUBSCRIBERS:
-            return chat_message.sender_is_subscriber
+            return roles.builtin_role_audience(BuiltinRole.SUBSCRIBERS)
         case QuoteSubmitters.MODERATORS:
-            return False
+            return BROADCASTER_ONLY
+
+
+async def may_create_quotes(roles: "RoleService", chat_message: ChatMessage, submitters: QuoteSubmitters) -> bool:
+    """Whether the sender may add quotes: they are among the submitters, or they review quotes (moderators)."""
+    audience: Final = submitters_audience(roles, submitters)
+    if audience.is_unrestricted:
+        return True
+    return await roles.holds_for_message(Permission.QUOTES_REVIEW, chat_message) or await roles.permits_message(
+        audience, chat_message
+    )
 
 
 def shown_text(quote: Quote) -> str:
@@ -182,12 +198,13 @@ def create_quote(
     text: str,
     message_id: Optional[str],
     stream: Optional[StreamContext],
+    approved: bool,
     now: Optional[datetime] = None,
 ) -> Quote:
-    """Stores a new quote: approved right away if a moderator or the broadcaster created it, pending otherwise."""
+    """Stores a new quote: approved right away if `approved` (its creator reviews quotes: a moderator or the
+    broadcaster), pending otherwise."""
     created_at: Final = now or datetime.now(UTC)
     creator: Final = chat_message.sender
-    approved: Final = is_moderator(chat_message)
     return database.add_quote(
         Quote(
             status=(QuoteStatus.APPROVED if approved else QuoteStatus.PENDING).value,

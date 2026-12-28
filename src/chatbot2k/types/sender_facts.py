@@ -4,8 +4,7 @@
 - **Discord:** the member the message comes from (roles, administrator, member since, booster), in the server of the
   message.
 
-The bot's permission levels (`PermissionLevel`) are derived from these facts, exactly as before
-(`twitch_permission_level`, `discord_permission_level`).
+The role rules (`chatbot2k.roles`) read them through the user attributes (`chatbot2k.user_attributes`).
 """
 
 from dataclasses import dataclass
@@ -14,8 +13,6 @@ from datetime import datetime
 from typing import Final
 from typing import Optional
 from typing import final
-
-from chatbot2k.types.permission_level import PermissionLevel
 
 # Twitch's subscriber badge versions: tier 1 badges are numbered by months (0, 3, 6, ...), tier 2 badges from 2000 on,
 # tier 3 badges from 3000 on.
@@ -85,28 +82,6 @@ def twitch_badge_facts_of(
         sub_months=months if is_subscriber or is_founder else None,
         is_founder=is_founder,
     )
-
-
-def twitch_permission_level(facts: TwitchBadgeFacts) -> PermissionLevel:
-    """The bot's permission level of a Twitch chat message's sender (unchanged by #505 R2)."""
-    if facts.is_broadcaster:
-        return PermissionLevel.ADMIN
-    return PermissionLevel.MODERATOR if facts.is_moderator else PermissionLevel.VIEWER
-
-
-def discord_permission_level(
-    facts: Optional[DiscordMemberFacts], *, moderator_role_id: Optional[int]
-) -> PermissionLevel:
-    """The bot's permission level of a Discord message's sender (unchanged by #505 R2): server administrators are
-    broadcasters, members with the moderator role (`DISCORD_MODERATOR_ROLE_ID`) moderators. Without a member (e.g. a
-    direct message), a viewer."""
-    if facts is None:
-        return PermissionLevel.VIEWER
-    if facts.is_administrator:
-        return PermissionLevel.ADMIN
-    if moderator_role_id is not None and str(moderator_role_id) in facts.role_ids:
-        return PermissionLevel.MODERATOR
-    return PermissionLevel.VIEWER
 
 
 def as_utc(timestamp: Optional[datetime]) -> Optional[datetime]:

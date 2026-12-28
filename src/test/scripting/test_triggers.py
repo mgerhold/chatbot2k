@@ -46,7 +46,6 @@ from chatbot2k.twitch_events.models import SubscribeEvent
 from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.twitch_events.models import TwitchUser
 from chatbot2k.types.chat_platform import ChatPlatform
-from chatbot2k.types.permission_level import PermissionLevel
 from test.scripting.v3_runs import NOW
 from test.scripting.v3_runs import NOW_MS
 from test.scripting.v3_runs import FakeChat
@@ -82,13 +81,13 @@ def variant(value: object) -> str:
 @pytest.mark.parametrize(
     ("level", "vip", "expected"),
     [
-        (PermissionLevel.VIEWER, False, "Regular"),
-        (PermissionLevel.VIEWER, True, "Vip"),
-        (PermissionLevel.MODERATOR, False, "Moderator"),
-        (PermissionLevel.ADMIN, False, "Broadcaster"),
+        ("Regular", False, "Regular"),
+        ("Regular", True, "Vip"),
+        ("Moderator", False, "Moderator"),
+        ("Broadcaster", False, "Broadcaster"),
     ],
 )
-def test_users_from_twitch_chat_have_their_badges_level(level: PermissionLevel, vip: bool, expected: str) -> None:
+def test_users_from_twitch_chat_have_their_badges_level(level: str, vip: bool, expected: str) -> None:
     record: Final = chat_message_value(chat_message("hi", level=level, vip=vip), NOW_MS)
     assert record is not None
     assert user_fields(record[0]) == ("twitch:1", "Twitch", "1", "ann", "Ann", expected)
@@ -96,11 +95,12 @@ def test_users_from_twitch_chat_have_their_badges_level(level: PermissionLevel, 
 
 def test_users_from_discord() -> None:
     message: Final = chat_message(
-        "hi", chat=FakeChat(ChatPlatform.DISCORD), user_id="987", login="dora", name="Dora", level=PermissionLevel.ADMIN
+        "hi", chat=FakeChat(ChatPlatform.DISCORD), user_id="987", login="dora", name="Dora", level="Moderator"
     )
     record: Final = chat_message_value(message, NOW_MS)
     assert record is not None
-    assert user_fields(record[0]) == ("discord:987", "Discord", "987", "dora", "Dora", "Broadcaster")
+    # A server administrator is a moderator, not the broadcaster (#505).
+    assert user_fields(record[0]) == ("discord:987", "Discord", "987", "dora", "Dora", "Moderator")
     assert fields(record)["text"] == "hi"
     assert fields(record)["time"] == Timestamp(NOW_MS)
 

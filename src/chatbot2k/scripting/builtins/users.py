@@ -19,7 +19,9 @@ from chatbot2k.scripting.runtime.values import variant_value
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
-from chatbot2k.types.permission_level import PermissionLevel
+from chatbot2k.types.sender_facts import DiscordMemberFacts
+from chatbot2k.types.sender_facts import SenderFacts
+from chatbot2k.types.sender_facts import TwitchBadgeFacts
 
 
 def user_value(platform: Platform, user_id: str, login: str, name: str, level: str = "Regular") -> UserValue:
@@ -36,29 +38,37 @@ def user_value(platform: Platform, user_id: str, login: str, name: str, level: s
     return cast(UserValue, record_class(USER)(fields))
 
 
-_LEVELS: Final = {
-    PermissionLevel.VIEWER: "Regular",
-    PermissionLevel.MODERATOR: "Moderator",
-    PermissionLevel.ADMIN: "Broadcaster",
-}
 _PLATFORMS: Final = {ChatPlatform.TWITCH: Platform.TWITCH, ChatPlatform.DISCORD: Platform.DISCORD}
 
 
-def chat_user_value(user: ChatUser, level: PermissionLevel, *, is_vip: bool = False) -> Optional[UserValue]:
-    """The `User` of someone in a chat (`None` on the mock chat), with the level the chat tells: the broadcaster, a
-    moderator, a VIP (Twitch badges) or `Level::Regular`."""
+def chat_user_value(user: ChatUser, level: str = "Regular") -> Optional[UserValue]:
+    """The `User` of someone in a chat (`None` on the mock chat), with a variant name of `Level`."""
     platform: Final = _PLATFORMS.get(user.platform)
     if platform is None:
         return None
-    name: Final = "Vip" if is_vip and level is PermissionLevel.VIEWER else _LEVELS[level]
-    return user_value(platform, user.user_id, user.login, user.display_name, name)
+    return user_value(platform, user.user_id, user.login, user.display_name, level)
+
+
+def level_of(facts: Optional[SenderFacts]) -> str:
+    """The `Level` a chat message tells (until roles replace `Level`, #505 R8): on Twitch the broadcaster, a moderator
+    or a VIP from the badges; on Discord, server administrators are moderators (not the broadcaster any more, #505).
+    Everyone else is `Level::Regular`."""
+    if isinstance(facts, TwitchBadgeFacts):
+        if facts.is_broadcaster:
+            return "Broadcaster"
+        if facts.is_moderator:
+            return "Moderator"
+        return "Vip" if facts.is_vip else "Regular"
+    if isinstance(facts, DiscordMemberFacts) and facts.is_administrator:
+        return "Moderator"
+    return "Regular"
 
 
 def sender_value(message: ChatMessage) -> Optional[UserValue]:
     """The `User` who sent a chat message (`None` if the chat doesn't say, e.g. the mock chat)."""
     if message.sender is None:
         return None
-    return chat_user_value(message.sender, message.sender_permission_level, is_vip=message.sender_is_vip)
+    return chat_user_value(message.sender, level_of(message.sender_facts))
 
 
 def platform_of(value: EnumValue) -> Platform:

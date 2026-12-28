@@ -15,7 +15,6 @@ from chatbot2k.core import _process_chat_message  # type: ignore[reportPrivateUs
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.types.live_notification import StreamLiveEvent
-from chatbot2k.types.permission_level import PermissionLevel
 
 
 @pytest.mark.asyncio
@@ -29,7 +28,6 @@ async def test_shoutout_is_triggered_after_processing_a_regular_message() -> Non
         text="hello!",
         sender_name="some_user",
         sender_chat=cast(Chat, MagicMock()),
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=None,
     )
 

@@ -58,7 +58,6 @@ from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.tts.state import is_tts_reward
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
-from chatbot2k.types.permission_level import PermissionLevel
 from test.scripting.v3_runs import FakeChat
 from test.scripting.v3_runs import RunAppState
 from test.scripting.v3_runs import command
@@ -128,12 +127,11 @@ def _store_value(database: Database, script: str, store: str) -> Optional[str]:
 
 
 async def _send(app_state: _AppState, text: str, **options: object) -> FakeChat:
-    """Sends a command to its handler like the bot does (after its permission check) and returns the chat."""
+    """Sends a command to its handler like the bot does (the scripts here admit everyone) and returns the chat."""
     chat: Final = FakeChat()
     chat_command: Final = command(text, chat=chat, **options)  # type: ignore[arg-type]
     handler: Final = app_state.lookup_command(chat_command.name)
     assert handler is not None
-    assert handler.min_required_permission_level <= chat_command.source_message.sender_permission_level
     responses: Final = await handler.handle_command(chat_command)
     chat.sent.extend((response.text, response.is_reply) for response in responses or [])
     return chat
@@ -380,12 +378,12 @@ async def test_the_permission_setting_is_checked_by_the_run(app_state: _AppState
     app_state.reload_command_handlers()
     handler: Final = app_state.lookup_command("greet")
     assert isinstance(handler, V3ScriptCommandHandler)
-    # The handler admits everyone; the run decides (`permits`), so the Commands page needs the setting's level.
-    assert handler.min_required_permission_level == PermissionLevel.VIEWER
-    assert handler.permission_level == PermissionLevel.MODERATOR
+    # The handler admits everyone; the run decides (`permits`), so the Commands page needs the setting.
+    assert handler.audience.is_unrestricted
+    assert handler.permission == "moderator"
 
     viewer: Final = await _send(app_state, "!greet Bob")
-    moderator: Final = await _send(app_state, "!greet Bob", level=PermissionLevel.MODERATOR)
+    moderator: Final = await _send(app_state, "!greet Bob", level="Moderator")
 
     assert viewer.sent == []  # Silent, like every command without permission.
     assert moderator.sent == [("Hello, Bob!", True)]

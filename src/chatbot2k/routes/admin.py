@@ -512,8 +512,8 @@ _SETTINGS_GROUPS: Final[tuple[tuple[str, str, tuple[_SettingSpec, ...]], ...]] =
                 ConfigurationSettingKind.QUOTE_SUBMITTERS,
                 "quote_submitters",
                 "Who can add quotes",
-                "Quotes of viewers wait for a moderator's approval. Discord doesn't know who subscribes, so with "
-                + "“Subscribers and moderators” only moderators can add quotes there.",
+                "Quotes of viewers wait for a moderator's approval. On Discord, only viewers who linked a subscribed "
+                + "Twitch account count as subscribers.",
                 input="select",
                 default=QuoteSubmitters.EVERYONE.value,
                 options=tuple((submitters.value, submitters.label) for submitters in QuoteSubmitters),

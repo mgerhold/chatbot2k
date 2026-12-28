@@ -18,7 +18,6 @@ from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.types.live_notification import LiveNotification
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.shoutout_command import ShoutoutCommand
 
 
@@ -70,7 +69,6 @@ def _make_message(text: str, chat: Chat) -> ChatMessage:
         text=text,
         sender_name="some_user",
         sender_chat=chat,
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=None,
     )
 
