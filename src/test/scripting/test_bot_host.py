@@ -204,5 +204,5 @@ async def test_recorded_soundboard_clips() -> None:
     preview: Final = PreviewEffects()
     stage: Final = RecordingStageEffects(preview.stage, recorded.append)
     await stage.play_clip("airhorn", "/static/soundboard/airhorn.mp3", 0.5)
-    assert recorded == [SoundEffect(asset="airhorn", url="/static/soundboard/airhorn.mp3")]
-    assert preview.recorded == [SoundEffect(asset="airhorn", url="/static/soundboard/airhorn.mp3")]
+    assert recorded == [SoundEffect(asset="airhorn", url="/static/soundboard/airhorn.mp3", volume=0.5)]
+    assert preview.recorded == [SoundEffect(asset="airhorn", url="/static/soundboard/airhorn.mp3", volume=0.5)]

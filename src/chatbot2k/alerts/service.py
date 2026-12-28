@@ -13,6 +13,8 @@
 - Every operation on an alert carries the revision it was made from (`base_revision`). If the draft is at another
   revision (another tab, or the assistant and a person editing at once), it's refused with `RevisionConflict`, which
   names the current revision.
+- The operation `preview` runs a script, so it is asynchronous: `preview` (not `execute`) runs it, with a previewer
+  (`alerts.preview.AlertPreviewer`, A6).
 """
 
 import json
@@ -44,6 +46,7 @@ from chatbot2k.alerts.operations import GetAlertArguments
 from chatbot2k.alerts.operations import Operation
 from chatbot2k.alerts.operations import OperationError
 from chatbot2k.alerts.operations import OperationKind
+from chatbot2k.alerts.operations import PreviewArguments
 from chatbot2k.alerts.operations import RestoreRevisionArguments
 from chatbot2k.alerts.operations import SetEnabledArguments
 from chatbot2k.alerts.operations import document_warnings
@@ -60,6 +63,7 @@ from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import StageAlert
 
 if TYPE_CHECKING:
+    from chatbot2k.alerts.preview import AlertPreviewer
     from chatbot2k.alerts.publish import AlertPublisher
 
 # How many draft revisions are kept (published ones are kept in addition).
@@ -128,7 +132,8 @@ def _dump(document: AlertDocument) -> str:
 class AlertService:
     """The one place that changes alerts. `context` gives what apply functions may look at (assets, layers, the ID
     source); `now` the time for the rows; `publisher` writes the alerts' scripts and templates (`None`: publishing
-    only stores the published document, and converting is refused; for tests of the documents and the history)."""
+    only stores the published document, and converting is refused; for tests of the documents and the history);
+    `previewer` runs previews (`None`: they are refused)."""
 
     def __init__(
         self,
@@ -137,15 +142,16 @@ class AlertService:
         context: Callable[[], EditContext] = EditContext,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         publisher: Optional["AlertPublisher"] = None,
+        previewer: Optional["AlertPreviewer"] = None,
     ) -> None:
         self._database: Final = database
         self._context: Final = context
         self._now: Final = now
         self._publisher: Final = publisher
+        self._previewer: Final = previewer
 
-    def execute(self, actor: Actor, request: OperationRequest) -> OperationResult:
-        """Runs one operation. Raises `OperationError` (`PermissionDenied`, `UnknownAlert`, `RevisionConflict`, or
-        the operation's own refusal)."""
+    def _checked(self, actor: Actor, request: OperationRequest) -> tuple[Operation[Any], Arguments]:
+        """The operation and its arguments, after the permission check and the checks of the envelope."""
         operation: Final = find_operation(request.op)
         if not permits(operation.permission, actor):
             raise PermissionDenied(f"You don't have the permission '{operation.permission.value}'.")
@@ -156,11 +162,19 @@ class AlertService:
             raise OperationError(f"'{operation.name}' takes no alert.")
         if operation.takes_revision and request.base_revision is None:
             raise OperationError(f"'{operation.name}' needs the revision it was made from ('base_revision').")
+        return operation, args
+
+    def execute(self, actor: Actor, request: OperationRequest) -> OperationResult:
+        """Runs one operation (but `preview`, see `preview`). Raises `OperationError` (`PermissionDenied`,
+        `UnknownAlert`, `RevisionConflict`, or the operation's own refusal)."""
+        operation, args = self._checked(actor, request)
         match operation.kind:
             case OperationKind.QUERY:
                 return self._query(operation, request.alert, args)
             case OperationKind.CREATE:
                 return self._create(actor, operation, request.alert, args)
+            case OperationKind.PREVIEW:
+                raise OperationError(f"'{operation.name}' runs a script: it goes through `AlertService.preview`.")
             case _:
                 if request.alert is None or request.base_revision is None:
                     raise AssertionError("checked above")
@@ -168,6 +182,34 @@ class AlertService:
                 if row.draft_revision != request.base_revision:
                     raise RevisionConflict(row.draft_revision)
                 return self._change(actor, operation, row, request.base_revision, args)
+
+    async def preview(self, actor: Actor, request: OperationRequest) -> OperationResult:
+        """Runs the operation `preview` (A6): the alert's draft, or its published version, as a preview for a fake
+        event. `data` is the timed scene (`AlertPreview.to_json`, with the draft's revision it ran, or `None` for the
+        published version). Raises `OperationError`."""
+        operation, args = self._checked(actor, request)
+        if operation.kind is not OperationKind.PREVIEW or not isinstance(args, PreviewArguments):
+            raise OperationError(f"'{operation.name}' isn't a preview: it goes through `AlertService.execute`.")
+        if request.alert is None:
+            raise AssertionError("checked above")
+        row: Final = self._row(request.alert)
+        if self._previewer is None:
+            raise OperationError("Previews need code generation.")
+        if args.source == "published":
+            if row.published_json is None:
+                raise OperationError("The alert has never been published: preview its draft.")
+            document, revision = load_document(row.published_json), None
+        else:
+            document, revision = load_document(row.draft_json), row.draft_revision
+        preview: Final = await self._previewer.preview(row, document, revision, args)
+        what: Final = "the published version" if revision is None else f"revision {revision}"
+        return OperationResult(
+            alert=row.id,
+            revision=row.draft_revision,
+            summary=f"Previewed {what} of '{row.name}'",
+            warnings=tuple(event["warning"] for event in preview.scene.events if "warning" in event),
+            data=preview.to_json(),
+        )
 
     # --- Reading ---
 

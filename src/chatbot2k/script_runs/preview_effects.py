@@ -1,5 +1,5 @@
 """`PreviewEffects`: the effects of a script run, recorded instead of executed (e.g. for a test run in the admin
-interface)."""
+interface), each with its time on the run's virtual clock (`chatbot2k.script_runs.virtual_time`, #349)."""
 
 from dataclasses import dataclass
 from typing import Final
@@ -13,6 +13,8 @@ from chatbot2k.script_runs.effects import DiscordSendOutcome
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.effects import TtsSayOutcome
 from chatbot2k.script_runs.effects import check_chat_message_limit
+from chatbot2k.script_runs.virtual_time import advance
+from chatbot2k.script_runs.virtual_time import virtual_now_ms
 from chatbot2k.stage.script_effects import PreviewStageEffects
 from chatbot2k.stage.script_effects import StageEffect
 from chatbot2k.stage.script_effects import StageEffects
@@ -77,6 +79,10 @@ class PreviewEffects(Effects):
 
     `discord_send()` returns 'sent' for a configured channel without posting anything (or 'unknown_channel', or
     'failed' for an empty text).
+
+    Every effect is recorded with the time it happened at on the run's virtual clock (`times`, ms; 0 without a clock,
+    see `chatbot2k.script_runs.virtual_time`), and a synthesized text advances the clock by its length, as a live
+    `tts.say` waits until it's read out. `seed` gives the elements' seeds (`None`: new ones each time).
     """
 
     def __init__(
@@ -86,15 +92,22 @@ class PreviewEffects(Effects):
         review_decision: ReviewDecision = ReviewDecision.ALLOWED,
         tts_player: Optional[TtsPlayer] = None,
         is_overlay_connected: bool = True,
+        seed: Optional[int] = None,
     ) -> None:
         self._tts_outcome: Final = tts_outcome
         self._review_decision: Final = review_decision
         self._tts_player: Final = tts_player
         self.recorded: Final[list[RecordedEffect]] = []
-        self._stage: Final = PreviewStageEffects(self._record_stage_effect, is_overlay_connected=is_overlay_connected)
+        self.times: Final[list[int]] = []  # When each of `recorded` happened (virtual time, ms).
+        self._stage: Final = PreviewStageEffects(self._record, is_overlay_connected=is_overlay_connected, seed=seed)
 
-    def _record_stage_effect(self, effect: StageEffect) -> None:
+    def _record(self, effect: RecordedEffect) -> None:
         self.recorded.append(effect)
+        self.times.append(virtual_now_ms())
+
+    def timed(self) -> list[tuple[int, RecordedEffect]]:
+        """The recorded effects with their times, in the order they were recorded."""
+        return list(zip(self.times, self.recorded, strict=True))
 
     @property
     @override
@@ -107,39 +120,41 @@ class PreviewEffects(Effects):
     @override
     async def send_chat_message(self, text: str) -> None:
         check_chat_message_limit(self._messages_sent())
-        self.recorded.append(ChatMessageEffect(text=text))
+        self._record(ChatMessageEffect(text=text))
 
     @override
     async def send_chat_reply(self, text: str) -> None:
         check_chat_message_limit(self._messages_sent())
-        self.recorded.append(ChatMessageEffect(text=text, is_reply=True))
+        self._record(ChatMessageEffect(text=text, is_reply=True))
 
     @override
     async def send_discord_message(self, message: DiscordMessage) -> DiscordSendOutcome:
         check_chat_message_limit(self._messages_sent())
         outcome: Final = message.problem() or DiscordSendOutcome.SENT
-        self.recorded.append(DiscordMessageEffect(message=message, outcome=outcome))
+        self._record(DiscordMessageEffect(message=message, outcome=outcome))
         return outcome
 
     @override
     async def say(self, text: str, language: Optional[TtsLanguage]) -> TtsSayOutcome:
         if self._tts_player is None:
-            self.recorded.append(TtsEffect(text=text, language=language, outcome=self._tts_outcome))
+            self._record(TtsEffect(text=text, language=language, outcome=self._tts_outcome))
             return self._tts_outcome
         try:
             preview: Final = await self._tts_player.preview(text, language=language)
         except TtsError as e:
-            self.recorded.append(TtsEffect(text=text, language=language, outcome=TtsSayOutcome.REJECTED, reason=str(e)))
+            self._record(TtsEffect(text=text, language=language, outcome=TtsSayOutcome.REJECTED, reason=str(e)))
             return TtsSayOutcome.REJECTED
         outcome: Final = TtsSayOutcome.FAILED if preview.failed else TtsSayOutcome.PLAYED
-        self.recorded.append(TtsEffect(text=text, language=language, outcome=outcome, preview=preview))
+        self._record(TtsEffect(text=text, language=language, outcome=outcome, preview=preview))
+        # A live run waits until it has been read out.
+        advance(sum(chunk.duration_seconds for chunk in preview.chunks) * 1000)
         return outcome
 
     @override
     async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
-        self.recorded.append(TtsEffect(text=text, language=language, outcome=outcome, reason=reason))
+        self._record(TtsEffect(text=text, language=language, outcome=outcome, reason=reason))
 
     @override
     async def request_review(self, text: str) -> ReviewDecision:
-        self.recorded.append(ReviewEffect(text=text, decision=self._review_decision))
+        self._record(ReviewEffect(text=text, decision=self._review_decision))
         return self._review_decision

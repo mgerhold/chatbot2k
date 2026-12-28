@@ -23,6 +23,7 @@ import logging
 from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Coroutine
+from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 from enum import StrEnum
@@ -38,6 +39,7 @@ from chatbot2k.script_runs.effects import DiscordMessage
 from chatbot2k.script_runs.effects import DiscordSendOutcome
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.effects import TtsSayOutcome
+from chatbot2k.script_runs.virtual_time import forked_context
 from chatbot2k.scripting.builtins.host import Origin
 
 if TYPE_CHECKING:
@@ -48,6 +50,7 @@ from chatbot2k.scripting.runtime.run import Run
 from chatbot2k.scripting.runtime.signals import Signals
 from chatbot2k.scripting.runtime.values import UserValue
 from chatbot2k.stage.script_effects import StageEffects
+from chatbot2k.stage.templates import StageTemplate
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.sender_facts import SenderFacts
 
@@ -133,7 +136,9 @@ class Spawned:
         self.errors: Final[list[str]] = []  # The errors of spawned runs, as logged.
 
     def start(self, work: Coroutine[Any, Any, None]) -> None:
-        task: Final = asyncio.create_task(work)
+        """Starts `work` alongside the run that started it (in a preview: on a virtual clock of its own from the
+        current time on, `chatbot2k.script_runs.virtual_time`)."""
+        task: Final = asyncio.create_task(work, context=forked_context())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -208,6 +213,9 @@ class RunTree:
     called_store_changes: list[tuple[str, tuple["StoreValueChange", ...]]] = field(
         default_factory=list[tuple[str, tuple["StoreValueChange", ...]]]
     )
+    # Templates that exist only for this run tree, by name, in front of the stored and built-in ones (an alert's
+    # preview runs the code generated from its draft, whose templates aren't stored, #349).
+    templates: Mapping[str, StageTemplate] = field(default_factory=dict[str, StageTemplate])
 
     def record(self, kind: JournalKind, text: str, script: str) -> None:
         """Adds an entry to the journal (also to `logged` or `notes` for `log` lines and skipped waits)."""

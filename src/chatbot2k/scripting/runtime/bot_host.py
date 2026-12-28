@@ -8,8 +8,9 @@ live stream, Twitch users) and the facts of the run tree (`RunTree`: origin, cal
 
 A preview test run (`Origin.TEST_PREVIEW`, §7.7) doesn't wait: `time.wait` returns at once, `chat.wait`/
 `chat.collect` find nothing, and `signal.wait` only finds signals sent earlier in the same test; these are noted in
-`notes` for the timeline. `log` lines, skipped waits, spawned runs and signals go into the run tree's journal
-(`RunTree.record`), which a test run's timeline shows.
+`notes` for the timeline. On a virtual clock (`chatbot2k.script_runs.virtual_time`, #349), these waits advance it
+instead, and `time.now()` follows it. `log` lines, skipped waits, spawned runs and signals go into the run tree's
+journal (`RunTree.record`), which a test run's timeline shows.
 """
 
 import asyncio
@@ -39,6 +40,8 @@ from chatbot2k.script_runs.effects import DiscordMessage
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.runs import ScriptTimeoutError
 from chatbot2k.script_runs.runs import supervise_run
+from chatbot2k.script_runs.virtual_time import advance
+from chatbot2k.script_runs.virtual_time import current_clock
 from chatbot2k.scripting.builtins.attributes import AttributeUnavailableError
 from chatbot2k.scripting.builtins.host import Origin
 from chatbot2k.scripting.builtins.host import Platform
@@ -179,6 +182,9 @@ class BotHost:
         return self._random
 
     def now_ms(self) -> int:
+        clock: Final = current_clock() if self.preview else None
+        if clock is not None:
+            return clock.started_at_ms + clock.ms
         return int(time.time() * 1000)
 
     def log(self, text: str) -> None:
@@ -200,7 +206,7 @@ class BotHost:
             case "Clip":
                 return self.find_clip(name) is not None
             case "Template":
-                return find_template(name, self._app_state.database) is not None
+                return name in self._tree.templates or find_template(name, self._app_state.database) is not None
             case "Layer":
                 try:
                     resolve_layer(self._app_state, name)
@@ -213,6 +219,7 @@ class BotHost:
     async def wait(self, ms: int) -> None:
         if self.preview:
             self._note(f"`time.wait` for {duration_text(ms)}: not waited in this test.")
+            advance(ms)
             return
         await self._sleep(ms / 1000)
 
@@ -313,7 +320,7 @@ class BotHost:
         layer: Optional[str],
         texts: Optional[Mapping[str, str]] = None,
     ) -> tuple[ElementRequest, list[str]]:
-        return element_request(self._app_state, template, text, enter, layer, texts)
+        return element_request(self._app_state, template, text, enter, layer, texts, templates=self._tree.templates)
 
     def find_asset(self, name: str) -> Optional[Asset]:
         return asset_resolver(self._app_state.database).find(name)
@@ -345,6 +352,7 @@ class BotHost:
     ) -> list[RecordValue]:
         if self.preview:
             self._note(f"{description}: not waited in this test; no message arrives.")
+            advance(timeout_ms)
             return []
         return await self._app_state.chat_waits.wait(matches, timeout_ms, collect=collect)
 
@@ -366,6 +374,7 @@ class BotHost:
             self._note(
                 f"`signal.wait` for `{signal.name}`: not waited in this test; it wasn't sent before in this test."
             )
+            advance(timeout_ms)
         return received
 
     def spawn(self, run: Run, work: Callable[[Run], Awaitable[object]], what: str) -> None:

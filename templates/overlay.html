@@ -1541,6 +1541,10 @@
         get clock() {
           return (stage && stage.clock) || null;
         },
+        // The scene player on the manual clock (#349; frontend/overlay/main.js, player.js), or null.
+        get player() {
+          return (stage && stage.player) || null;
+        },
       };
 
       // ---- SSE hookup with auto-reconnect ----

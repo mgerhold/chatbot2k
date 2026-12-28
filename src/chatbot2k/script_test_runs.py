@@ -12,11 +12,12 @@ The editor's **Test** section picks the trigger kind and fills its payload (`V3T
   text checks of a real redemption, then the script, then its `Decision`);
 - a **Twitch event** with its fields (`chatbot2k.fake_events.make_fake_event`).
 
-It runs as a **preview** (`Origin.TEST_PREVIEW`: effects are recorded, not executed; waits return at once) or **on
-stream** (`Origin.TEST_ON_STREAM`: real effects, recorded as they happen). Either way, stored values don't change (a
-private copy, whose changes are listed), nothing is recorded in the Event Log, and Twitch isn't involved. The timeline
-puts the recorded effects and the run tree's journal (`log` lines, skipped waits, spawned runs, called scripts,
-signals) in the order they happened, followed by the store changes, the error and the redemption's decision.
+It runs as a **preview** (`Origin.TEST_PREVIEW`: effects are recorded, not executed; waits return at once and advance a
+virtual clock instead, `chatbot2k.script_runs.virtual_time`) or **on stream** (`Origin.TEST_ON_STREAM`: real effects,
+recorded as they happen). Either way, stored values don't change (a private copy, whose changes are listed), nothing is
+recorded in the Event Log, and Twitch isn't involved. The timeline puts the recorded effects and the run tree's journal
+(`log` lines, skipped waits, spawned runs, called scripts, signals) in the order they happened, followed by the store
+changes, the error and the redemption's decision.
 
 The sender's level is one seam (`sender_choices`, `sender_user`, `sender_facts`): the roles of #505 replace the fixed
 levels there (R9). Until then, the level becomes made-up facts of the sender's chat message (badges, a Discord
@@ -24,9 +25,12 @@ administrator), which `users.*` and `has_role` read, and the permission setting 
 """
 
 import asyncio
+from collections.abc import AsyncGenerator
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextlib import asynccontextmanager
+from contextlib import nullcontext
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import UTC
@@ -59,6 +63,7 @@ from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.script_runs.preview_effects import RecordedEffect
 from chatbot2k.script_runs.redemptions import Redemption
+from chatbot2k.script_runs.virtual_time import virtual_time
 from chatbot2k.script_versions import callable_v3_scripts
 from chatbot2k.script_versions import diagnostics_message
 from chatbot2k.script_versions import library_lookup
@@ -117,6 +122,16 @@ _running: Final = asyncio.Lock()
 @final
 class TestRunBusyError(Exception):
     pass
+
+
+@asynccontextmanager
+async def exclusive_test_run() -> AsyncGenerator[None]:
+    """Holds the one slot for test runs (also an alert's preview, #349). Raises `TestRunBusyError` if another test run
+    holds it."""
+    if _running.locked():
+        raise TestRunBusyError("Another test is running. Try again in a moment.")
+    async with _running:
+        yield
 
 
 # --- The sender (one seam: #505's roles replace the levels here) ---
@@ -270,9 +285,7 @@ async def run_v3_test(
     """Runs the compiled script for the test and returns its timeline, or the problems that keep it from running. With
     `live_effects` (the bot's real effects, for where the texts read out come from), it runs on stream. Raises
     `TestRunBusyError` if another test run is running."""
-    if _running.locked():
-        raise TestRunBusyError("Another test is running. Try again in a moment.")
-    async with _running:
+    async with exclusive_test_run():
         return await _run(app_state, script, test, live_effects)
 
 
@@ -500,17 +513,18 @@ async def _run(
             review_decision=started.review_decision,
         )
     )
-    result: Final = await run_v3_script(
-        app_state,
-        script,
-        start,
-        targets=ChatTargets(send=effects.send_chat_message, reply=effects.send_chat_reply),
-        effects=effects,
-        origin=Origin.TEST_ON_STREAM if test.on_stream else Origin.TEST_PREVIEW,
-        approved_texts=started.approved_texts,
-        max_waiting_seconds=FAKE_REDEEM_MAX_WAITING_SECONDS if test.on_stream else _PREVIEW_MAX_WAITING_SECONDS,
-        count_effects=lambda: len(effects.recorded),
-    )
+    with nullcontext() if test.on_stream else virtual_time():
+        result: Final = await run_v3_script(
+            app_state,
+            script,
+            start,
+            targets=ChatTargets(send=effects.send_chat_message, reply=effects.send_chat_reply),
+            effects=effects,
+            origin=Origin.TEST_ON_STREAM if test.on_stream else Origin.TEST_PREVIEW,
+            approved_texts=started.approved_texts,
+            max_waiting_seconds=FAKE_REDEEM_MAX_WAITING_SECONDS if test.on_stream else _PREVIEW_MAX_WAITING_SECONDS,
+            count_effects=lambda: len(effects.recorded),
+        )
     if not result.ran:
         timeline.append(
             TimelineEntry(EntryKind.REFUSED, "The script doesn't run", text=result.refused, tone=Tone.WARNING)

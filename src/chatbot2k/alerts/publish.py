@@ -61,17 +61,21 @@ class AlertPublisher:
     def __init__(self, app_state: AppState) -> None:
         self._app_state: Final = app_state
 
-    def generated(self, row: StageAlert, document: AlertDocument, *, managed: bool = True) -> GeneratedAlert:
-        """The script and templates of `document` with the names they get (the templates' names avoid all templates
-        but the alert's own)."""
+    def template_names(self, row: StageAlert, document: AlertDocument) -> dict[str, str]:
+        """The names the templates of `document` get, by variant ID (they avoid all templates but the alert's own)."""
         database: Final = self._app_state.database
         own: Final = {
             template.name for template in database.get_stored_templates() if template.managed_by_alert_id == row.id
         }
         taken: Final = {name for name in all_template_names(database) if name not in own}
-        return generate(document, template_names(document, taken), managed=managed)
+        return template_names(document, taken)
 
-    def _script_name(self, row: StageAlert, document: AlertDocument) -> str:
+    def generated(self, row: StageAlert, document: AlertDocument, *, managed: bool = True) -> GeneratedAlert:
+        """The script and templates of `document` with the names they get (`template_names`)."""
+        return generate(document, self.template_names(row, document), managed=managed)
+
+    def script_name(self, row: StageAlert, document: AlertDocument) -> str:
+        """The name of the alert's script: the one it has, or a new one for its first publish."""
         database: Final = self._app_state.database
         if row.script_name is not None:
             return row.script_name
@@ -81,7 +85,7 @@ class AlertPublisher:
         """Publishes `document` (the draft at `base_revision`) and returns the script's name. Raises `PublishError`,
         and `ValueError`/`KeyError`/`StageAlertConflict` from the database."""
         generated: Final = self.generated(row, document)
-        name: Final = self._script_name(row, document)
+        name: Final = self.script_name(row, document)
         for template in generated.templates:
             if is_builtin_template(template.name):
                 raise AssertionError("generated template names avoid the built-in ones")
