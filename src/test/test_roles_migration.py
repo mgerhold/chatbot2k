@@ -58,8 +58,11 @@ def _tables(connection: sqlite3.Connection) -> set[str]:
     return {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
-def test_it_is_the_only_head(config: Config) -> None:
-    assert ScriptDirectory.from_config(config).get_heads() == [_REVISION]
+def test_there_is_one_head_and_it_comes_after_this_migration(config: Config) -> None:
+    scripts: Final = ScriptDirectory.from_config(config)
+    heads: Final = scripts.get_heads()
+    assert len(heads) == 1
+    assert _REVISION in {revision.revision for revision in scripts.walk_revisions(_REVISION, heads[0])}
 
 
 def test_the_upgrade_creates_the_built_in_roles_audiences_and_grants(

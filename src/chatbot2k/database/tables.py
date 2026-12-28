@@ -161,6 +161,18 @@ class Script(SQLModel, table=True):
     # script from chat and call it ("viewer", "moderator" or "broadcaster"; a string, so that a role fits later, #505).
     permission: str = Field(default="viewer", sa_column_kwargs={"server_default": text("'viewer'")})
     may_control_obs: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+    # The alert (#349, `chatbot2k.alerts`) whose code generation wrote the script (`None`: written by hand, or by an
+    # alert converted to a script). Such a script is read-only: saving it in an editor is refused; publishing the alert
+    # writes it.
+    managed_by_alert_id: Optional[str] = Field(
+        default=None,
+        sa_column=Column(
+            "managed_by_alert_id",
+            String,
+            ForeignKey("stage_alert.id", ondelete="SET NULL", use_alter=True),
+            nullable=True,
+        ),
+    )
 
     stores: list["ScriptStore"] = Relationship(
         back_populates="script",
