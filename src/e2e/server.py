@@ -71,6 +71,7 @@ from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
 from chatbot2k.scripting.compiled_scripts import CompiledScripts
+from chatbot2k.scripting.runtime.signals import Signals
 from chatbot2k.scripting.stores import LiveStores
 from chatbot2k.stage.hub import StageHub
 from chatbot2k.stage.overlay_key import get_overlay_key
@@ -271,6 +272,8 @@ class E2EAppState:
         self._live_stores: Optional[LiveStores] = None
         # The compiled new-language scripts (`chatbot2k.script_versions`).
         self._v3_scripts = CompiledScripts()
+        # The signals of new-language scripts' live runs (test runs on stream use them, #491).
+        self.script_signals: Final = Signals()
         # The level meters of the mixer, from the overlays to the admin pages.
         self.meter_relay = MeterRelay()
         # Runs the event scripts for replays and test runs on stream (#343); `None`: the bot isn't running. Tests set

@@ -56,7 +56,9 @@ from chatbot2k.reward_scripts import SaveError
 from chatbot2k.reward_scripts import keep_store_values
 from chatbot2k.reward_scripts import validate_text_checks
 from chatbot2k.routes.admin_event_log import get_event_script_handler
+from chatbot2k.routes.script_editor_page import DEFAULT_FAKE_USER
 from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
+from chatbot2k.routes.script_editor_page import REVIEW_DECISION_CHOICES
 from chatbot2k.routes.script_editor_page import TEST_MODES
 from chatbot2k.routes.script_editor_page import form_blocks_layout
 from chatbot2k.routes.script_editor_page import is_new_language_request
@@ -114,8 +116,6 @@ NEW_V3_REWARD_SCRIPT_SOURCE: Final = """function main(trigger: Trigger) ~> Decis
     }
 }
 """
-# Who redeems in a fake redeem, unless the broadcaster enters someone.
-DEFAULT_FAKE_USER: Final = "TestViewer"
 # The description of new rewards: viewers should know that a computer voice reads their text.
 NEW_REWARD_PROMPT: Final = "Your text is read out by a computer voice."
 
@@ -286,11 +286,7 @@ def _editor_context(  # noqa: PLR0913
         "default_fake_user": DEFAULT_FAKE_USER,
         "max_fake_user_length": MAX_FAKE_USER_LENGTH,
         "test_modes": TEST_MODES,
-        "review_decisions": [
-            (ReviewDecision.ALLOWED.value, "Allows the text"),
-            (ReviewDecision.REFUSED.value, "Refuses the text"),
-            (ReviewDecision.TIMEOUT.value, "Doesn't decide in time"),
-        ],
+        "review_decisions": REVIEW_DECISION_CHOICES,
         "language_switch": language_switch,
         **v3_editor_context(
             app_state,

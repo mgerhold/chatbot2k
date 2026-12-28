@@ -2,7 +2,7 @@
 {% from "components/feedback.html" import alert %}
 {% from "components/forms.html" import text_field, textarea_field, checkbox, select_field, radio_group %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings, v3_settings, language_switch_link with context %}
+{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings, v3_settings, v3_test_section, language_switch_link with context %}
 {#- The reward script editor on its page (#436, admin/script_editor.html): adding (`reward_script_id` is none) or
     editing. The layout is the one of the other script editors: the header, the code editor ("Blocks | Code") and the
     side panel (the reward's settings, the test, help). Saving creates or updates the reward on Twitch and keeps the
@@ -114,6 +114,10 @@
             </fieldset>
             {%- endif %}
 
+            {%- if v3 %}
+            {%- if editing %}<input type="hidden" name="reward_script_id" value="{{ reward_script_id }}">{% endif %}
+            {{ v3_test_section(v3, test_modes) }}
+            {%- else %}
             <fieldset class="flex flex-col gap-4" data-testid="fake-redeem" data-unsaved-ignore>
                 <legend class="mb-2 text-h3">Test</legend>
                 <p class="text-small text-fg-secondary">Redeem the reward with the script above, saved or not. Nothing
@@ -138,6 +142,7 @@
                 </div>
                 <div id="fake-redeem-result" aria-live="polite"></div>
             </fieldset>
+            {%- endif %}
 
 
             <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="reward-script-help-heading">

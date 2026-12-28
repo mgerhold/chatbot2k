@@ -66,6 +66,7 @@ from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.builtins.users import chat_user_value
 from chatbot2k.scripting.builtins.users import sender_value
 from chatbot2k.scripting.builtins.users import user_value
+from chatbot2k.scripting.catalogue.records import BUILTIN_RECORDS
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.checker.declarations import ScriptInterface
 from chatbot2k.scripting.checker.script import check_script
@@ -87,7 +88,9 @@ from chatbot2k.scripting.runtime.signals import Signals
 from chatbot2k.scripting.runtime.spawn import RunTree
 from chatbot2k.scripting.runtime.values import EnumValue
 from chatbot2k.scripting.runtime.values import RecordValue
+from chatbot2k.scripting.runtime.values import Timestamp
 from chatbot2k.scripting.runtime.values import UserValue
+from chatbot2k.scripting.runtime.values import record_class
 from chatbot2k.scripting.stores import StoreValueChange
 from chatbot2k.scripting.triggers import command_call_value
 from chatbot2k.scripting.triggers import event_value
@@ -321,6 +324,8 @@ class CalledStart:
     caller: Optional[UserValue]
     platform: Platform
     arguments: tuple[object, ...] = ()
+    # A test run's arguments as typed (§7.7): parsed like chat arguments, on `platform`, instead of `arguments`.
+    words: Optional[tuple[str, ...]] = None
 
 
 @final
@@ -331,7 +336,38 @@ class DaemonStart:
     broadcaster: UserValue
 
 
-type RunStart = CommandStart | ChatPatternStart | RewardStart | EventStart | CalledStart | DaemonStart
+@final
+@dataclass(frozen=True, kw_only=True)
+class TestCommandStart:
+    """A test run's fake chat command (§7.7): typed in the editor, sent by a chosen user (platform and level)."""
+
+    name: str  # Without "!".
+    words: tuple[str, ...]  # The command arguments, split like in chat.
+    arguments: str  # The text after the command name, as typed.
+    user: UserValue
+    time_ms: int
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class TestChatPatternStart:
+    """A test run's fake chat message for a chat pattern trigger (§7.7), sent by a chosen user."""
+
+    text: str
+    user: UserValue
+    time_ms: int
+
+
+type RunStart = (
+    CommandStart
+    | ChatPatternStart
+    | RewardStart
+    | EventStart
+    | CalledStart
+    | DaemonStart
+    | TestCommandStart
+    | TestChatPatternStart
+)
 
 
 # --- The result ---
@@ -397,7 +433,9 @@ class _Prepared:
     caller: Optional[UserValue]
     platform: Platform
     message: Optional[ChatMessage] = None
-    command: Optional[ChatCommand] = None
+    command: Optional[str] = None  # The command's name (for the usage line).
+    # The words parsed into the arguments of `main` (a command's; a test run's called run's).
+    words: Optional[Sequence[str]] = None
     arguments: tuple[object, ...] = ()
 
 
@@ -424,7 +462,26 @@ def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: 
                 caller=user,
                 platform=_platform_of(user),
                 message=message,
-                command=command,
+                command=command.name,
+                words=command.arguments,
+            )
+        case TestCommandStart(name=name, words=words, arguments=arguments, user=user, time_ms=time_ms):
+            text = f"!{name} {arguments}".rstrip()
+            call = command_call_value(name=name, user=user, text=text, arguments=arguments, time_ms=time_ms)
+            return _Prepared(
+                trigger=call,
+                kind=TriggerKind.COMMAND,
+                caller=user,
+                platform=_platform_of(user),
+                command=name,
+                words=words,
+            )
+        case TestChatPatternStart(text=text, user=user, time_ms=time_ms):
+            return _Prepared(
+                trigger=record_class(BUILTIN_RECORDS["ChatMessage"])((user, text, Timestamp(time_ms))),
+                kind=TriggerKind.CHAT_PATTERN,
+                caller=user,
+                platform=_platform_of(user),
             )
         case ChatPatternStart(message=message, time_ms=time_ms):
             record = chat_message_value(message, time_ms)
@@ -456,13 +513,14 @@ def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: 
                 caller=user if isinstance(user, UserValue) else None,
                 platform=Platform.TWITCH,
             )
-        case CalledStart(script=script, caller=caller, platform=platform, arguments=arguments):
+        case CalledStart(script=script, caller=caller, platform=platform, arguments=arguments, words=words):
             return _Prepared(
                 trigger=script_call_value(script=script, caller=caller),
                 kind=TriggerKind.CALLED,
                 caller=caller,
                 platform=platform,
                 arguments=arguments,
+                words=words,
             )
         case DaemonStart(broadcaster=broadcaster):
             return _Prepared(trigger=None, kind=TriggerKind.DAEMON, caller=broadcaster, platform=Platform.TWITCH)
@@ -494,13 +552,16 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     parent: Optional[BotHost] = None,
     depth: int = 0,
     generation: int = 0,
+    count_effects: Optional[Callable[[], int]] = None,
 ) -> V3RunResult:
     """Runs the script for `start` (see the module's description). `effects`: the run's effects (`None`: the live
     ones, with `targets`); `lane`: the script's lane (`None`: it starts at once, e.g. test runs); `stores`: the run's
     stores (`None`: the live ones, or for test runs a private copy of them, whose changes the result lists);
     `approved_texts`: texts a moderator already allowed, which text moderation lets through. A called run (PR 18,
     `chatbot2k.scripting.runtime.scripts_calls`) belongs to the run tree of its caller (`tree`, `parent`: the
-    caller's host), at the call depth `depth` and spawn generation `generation`. Errors are returned, not raised."""
+    caller's host), at the call depth `depth` and spawn generation `generation`. `count_effects`: how many effects the
+    test run's recording effects hold (for the run tree's journal, `RunTree.count_effects`). Errors are returned, not
+    raised."""
     trigger_enum: Final = script.trigger
     if trigger_enum is None:
         raise ValueError("a library can't run")
@@ -515,6 +576,7 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     if root:  # The limits of each run of the tree.
         tree_.timeout_seconds = timeout_seconds or script_timeout_seconds(app_state.database)
         tree_.max_waiting_seconds = max_waiting_seconds
+        tree_.count_effects = count_effects
 
     # 1. Who may run it (§5.9): from chat, and when called by a script in a tree started from chat or by a daemon
     # (against the user who started the tree, §5.8).
@@ -546,15 +608,15 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
 
     # 2. Command arguments (§5.4), before the run.
     arguments: list[object] = list(prepared.arguments)
-    if command is not None:
+    if prepared.words is not None:
         parsed = await parse_arguments(
-            command.arguments,
+            prepared.words,
             script.signature,
             find_user=_user_lookup(app_state, prepared, users, twitch_lookup),
             name_exists=host.name_exists,
         )
         if isinstance(parsed, ArgumentError):
-            message = f"{parsed.message} {usage_line(command.name, script.signature)}"
+            message = f"{parsed.message} {usage_line(command or script.name, script.signature)}"
             if live and targets.reply is not None:
                 await targets.reply(message)
             return V3RunResult(ran=False, refused=message)
@@ -615,7 +677,7 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
 
     # 4. Errors (§7.5).
     if error is not None and dropped is None and live and from_chat and targets.reply is not None:
-        name = command.name if command is not None else script.name
+        name = command if command is not None else script.name
         await targets.reply(error_reply(name, str(error).removeprefix("Timed out: "), timed_out=timed_out))
 
     # A preview test run shows what its spawned runs did too (they don't wait in a preview, §7.7).

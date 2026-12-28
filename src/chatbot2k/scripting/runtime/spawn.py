@@ -12,6 +12,10 @@ A **run tree** (`RunTree`) is the run a trigger started together with the runs i
 they share `run.caller()`, `run.origin()`, the platform, real or preview effects with the chat message limit (5 for the
 whole tree), and the signals (one live set; a preview tree has its own, §7.7). Every run of the tree has its own
 overlay elements, which leave when that run ends (`RunEffects`).
+
+A run tree keeps a **journal** (`JournalEntry`) of what its runs did besides their effects: `log` lines, waits a
+preview skipped, spawned runs and their errors, called scripts and their results, and signals. Each entry says how many
+effects had been recorded before it, so a test run's timeline can put both in order (§7.7).
 """
 
 import asyncio
@@ -21,6 +25,7 @@ from collections.abc import Callable
 from collections.abc import Coroutine
 from dataclasses import dataclass
 from dataclasses import field
+from enum import StrEnum
 from typing import Any
 from typing import Final
 from typing import Optional
@@ -146,6 +151,26 @@ class Spawned:
 
 
 @final
+class JournalKind(StrEnum):
+    LOG = "log"  # A `log` line.
+    WAIT = "wait"  # A wait of a preview (§7.7): skipped, or a signal it found.
+    SPAWNED = "spawned"  # `spawn …` started a run.
+    SPAWN_FAILED = "spawn_failed"  # A spawned run (or a spawned script's run) ended with an error.
+    CALLED = "called"  # `scripts.<name>(…)` started a run of the script.
+    CALL_RESULT = "call_result"  # What a waited-for call returned (`RunResult`).
+    SIGNAL = "signal"  # `signal.send`.
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class JournalEntry:
+    kind: JournalKind
+    text: str
+    script: str  # The script whose run it was.
+    effects_before: int  # How many effects had been recorded before it (`RunTree.count_effects`).
+
+
+@final
 @dataclass(kw_only=True)
 class RunTree:
     """What the runs of one run tree share (see the module's description)."""
@@ -165,6 +190,26 @@ class RunTree:
     spawned: Spawned = field(default_factory=Spawned)
     logged: list[str] = field(default_factory=list[str])  # The `log` lines of all its runs.
     notes: list[str] = field(default_factory=list[str])  # Waits its preview runs skipped, for the timeline.
+    journal: list[JournalEntry] = field(default_factory=list[JournalEntry])
+    # How many effects the tree's effects have recorded so far (test runs, for the journal); `None`: not recorded.
+    count_effects: Optional[Callable[[], int]] = None
+
+    def record(self, kind: JournalKind, text: str, script: str) -> None:
+        """Adds an entry to the journal (also to `logged` or `notes` for `log` lines and skipped waits)."""
+        match kind:
+            case JournalKind.LOG:
+                self.logged.append(text)
+            case JournalKind.WAIT:
+                self.notes.append(text)
+            case _:
+                pass
+        before: Final = 0 if self.count_effects is None else self.count_effects()
+        self.journal.append(JournalEntry(kind=kind, text=text, script=script, effects_before=before))
+
+    def spawn_failed(self, script: str, error: str) -> None:
+        """A spawned run of `script` ended with `error`: logged, and in the journal."""
+        self.spawned.failed(script, error)
+        self.record(JournalKind.SPAWN_FAILED, error, script)
 
     def run_effects(self) -> RunEffects:
         """The effects of a further run of the tree (spawned or called)."""

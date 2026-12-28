@@ -132,6 +132,37 @@
 </fieldset>
 {%- endmacro %}
 
+{#- The Test section of a new-language script (#491, spec §7.7, `chatbot2k.script_test_runs`): one of the script's
+    trigger kinds (`v3.test.choices`) with its fields (admin/partials/v3_test_fields.html, replaced when another kind
+    is chosen), preview or on stream, and the timeline of the run (admin/partials/fake_redeem_result.html). The run
+    uses the form's code and settings, saved or not; `v3_test_triggers` are the trigger kinds the form doesn't show
+    as inputs (the editor's own and the saved ones). -#}
+{% macro v3_test_section(v3, test_modes) -%}
+{%- from "components/forms.html" import select_field, radio_group -%}
+<fieldset class="flex flex-col gap-4" data-testid="script-v3-test" data-unsaved-ignore>
+    <legend class="mb-2 text-h3">Test</legend>
+    <p class="text-small text-fg-secondary">Run the script, saved or not, for a fake trigger. Stored values stay as
+        they are, nothing is added to the Event Log, and nothing happens on Twitch.</p>
+    <input type="hidden" name="v3_test_triggers" value="{{ v3.triggers }}">
+    <input type="hidden" name="v3_test_script" value="{{ v3.script_name }}">
+    {{ select_field("test_trigger", "Trigger", v3.test.choices, selected=v3.test.fields.test_kind, id="v3-test-trigger",
+                    help="The trigger must be on (above).",
+                    attrs={"hx-get": request.app.url_path_for("v3_script_test_fields"), "hx-trigger": "change",
+                           "hx-target": "#v3-test-fields", "hx-swap": "outerHTML", "hx-disabled-elt": "this"}) }}
+    {%- with v3_test = v3.test.fields %}
+    {% include "admin/partials/v3_test_fields.html" %}
+    {%- endwith %}
+    {{ radio_group("test_mode", "Where", test_modes, selected="preview",
+                   help="In a preview, effects are only listed (texts are synthesized for you to listen to) and waits return at once. On stream, chat messages are sent, Discord messages are posted, texts are read out and the overlay shows and plays for real.") }}
+    <div>
+        {{ button("Run test", icon="play",
+                  attrs={"hx-post": request.app.url_path_for("v3_script_test"), "hx-target": "#v3-test-result",
+                         "hx-swap": "innerHTML", "hx-disabled-elt": "this", "data-testid": "v3-test-button"}) }}
+    </div>
+    <div id="v3-test-result" aria-live="polite"></div>
+</fieldset>
+{%- endmacro %}
+
 {#- The permission setting of a script: one select fed by `choices` ((value, label) pairs). -#}
 {% macro permission_field(id, selected, choices) -%}
 {%- from "components/forms.html" import select_field -%}

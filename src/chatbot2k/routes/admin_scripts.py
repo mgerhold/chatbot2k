@@ -630,6 +630,7 @@ def _event_editor_context(  # noqa: PLR0913
             edited=TriggerKind.EVENT,
             trigger_inputs='input[name="event_kinds"]',
             diagnostics=diagnostics,
+            test_kinds=tuple(V3TriggerKind(kind.value) for kind in TwitchEventKind),
         ),
     }
 

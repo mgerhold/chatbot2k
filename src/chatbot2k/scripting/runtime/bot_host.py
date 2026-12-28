@@ -8,7 +8,8 @@ live stream, Twitch users) and the facts of the run tree (`RunTree`: origin, cal
 
 A preview test run (`Origin.TEST_PREVIEW`, §7.7) doesn't wait: `time.wait` returns at once, `chat.wait`/
 `chat.collect` find nothing, and `signal.wait` only finds signals sent earlier in the same test; these are noted in
-`notes` for the timeline.
+`notes` for the timeline. `log` lines, skipped waits, spawned runs and signals go into the run tree's journal
+(`RunTree.record`), which a test run's timeline shows.
 """
 
 import asyncio
@@ -41,6 +42,7 @@ from chatbot2k.scripting.runtime.chat_waits import Matcher
 from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Run
 from chatbot2k.scripting.runtime.signals import Signals
+from chatbot2k.scripting.runtime.spawn import JournalKind
 from chatbot2k.scripting.runtime.spawn import RunTree
 from chatbot2k.scripting.runtime.values import EnumValue
 from chatbot2k.scripting.runtime.values import RecordValue
@@ -160,7 +162,10 @@ class BotHost:
         return int(time.time() * 1000)
 
     def log(self, text: str) -> None:
-        self.logged.append(text)
+        self._tree.record(JournalKind.LOG, text, self.script_name)
+
+    def _note(self, text: str) -> None:
+        self._tree.record(JournalKind.WAIT, text, self.script_name)
 
     def check_text(self, text: str) -> Verdict:
         return self.moderate(text).verdict
@@ -187,7 +192,7 @@ class BotHost:
 
     async def wait(self, ms: int) -> None:
         if self.preview:
-            self.notes.append(f"`time.wait` for {duration_text(ms)}: not waited in this test.")
+            self._note(f"`time.wait` for {duration_text(ms)}: not waited in this test.")
             return
         await self._sleep(ms / 1000)
 
@@ -261,19 +266,26 @@ class BotHost:
         self, matches: Matcher, timeout_ms: int, *, collect: bool, description: str
     ) -> list[RecordValue]:
         if self.preview:
-            self.notes.append(f"{description}: not waited in this test; no message arrives.")
+            self._note(f"{description}: not waited in this test; no message arrives.")
             return []
         return await self._app_state.chat_waits.wait(matches, timeout_ms, collect=collect)
 
     # --- PR 18 ---
 
     def send_signal(self, signal: SignalValue) -> None:
+        self._tree.record(JournalKind.SIGNAL, f"`signal.send` of `{signal.name}`", self.script_name)
         self._tree.signals.send(signal)
 
     async def wait_signal(self, signal: SignalValue, timeout_ms: int) -> bool:
         received: Final = await self._tree.signals.wait(signal, timeout_ms)
-        if self._tree.signals.preview and not received:
-            self.notes.append(
+        if self._tree.signals.preview and received:
+            self._tree.record(
+                JournalKind.SIGNAL,
+                f"`signal.wait` for `{signal.name}`: sent before in this test, so it returns true at once.",
+                self.script_name,
+            )
+        elif self._tree.signals.preview:
+            self._note(
                 f"`signal.wait` for `{signal.name}`: not waited in this test; it wasn't sent before in this test."
             )
         return received
@@ -285,6 +297,7 @@ class BotHost:
         effects: Final = tree.run_effects()
         budget: Final = ExecutionBudget(max_steps=run.max_steps)
         child: Final = Run(budget=budget, stores=run.stores, context=self.child(effects), generation=run.generation + 1)
+        tree.record(JournalKind.SPAWNED, f"`spawn {what}`", self.script_name)
 
         async def execute() -> Optional[str]:
             await work(child)
@@ -300,12 +313,12 @@ class BotHost:
                     max_waiting_seconds=tree.max_waiting_seconds,
                 )
             except ScriptTimeoutError as timeout:
-                tree.spawned.failed(self.script_name, f"`spawn {what}` timed out: {timeout}")
+                tree.spawn_failed(self.script_name, f"`spawn {what}` timed out: {timeout}")
             except ScriptFailure as failure:
-                tree.spawned.failed(self.script_name, str(failure))
+                tree.spawn_failed(self.script_name, str(failure))
             except Exception as unexpected:  # A bug of the engine or the bot, not of the script.
                 logger.exception(f"A spawned run of the script {self.script_name!r} failed.")
-                tree.spawned.failed(self.script_name, str(unexpected))
+                tree.spawn_failed(self.script_name, str(unexpected))
 
         tree.spawned.start(spawned())
 
