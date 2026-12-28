@@ -3444,4 +3444,24 @@ class Database:
         with self._session() as s:
             return list(s.exec(select(PermissionGrant)).all())
 
+    def grant_permission_once(self, *, permission_key: str, role_id: int, setting: ConfigurationSettingKind) -> bool:
+        """Grants a named permission to a role, unless it is granted already, and deletes the configuration setting
+        it replaces, in one transaction (a startup step, see `chatbot2k.roles.setup`). Whether it was granted."""
+        with self._session() as s:
+            granted: Final = s.get(PermissionGrant, permission_key) is None
+            if granted:
+                s.add(PermissionGrant(permission_key=permission_key, role_id=role_id))
+            old_setting: Final = s.get(ConfigurationSetting, setting.value)
+            if old_setting is not None:
+                s.delete(old_setting)
+            s.commit()
+            return granted
+
+    def delete_configuration_setting(self, kind: ConfigurationSettingKind) -> None:
+        with self._session() as s:
+            setting: Final = s.get(ConfigurationSetting, kind.value)
+            if setting is not None:
+                s.delete(setting)
+                s.commit()
+
     # endregion

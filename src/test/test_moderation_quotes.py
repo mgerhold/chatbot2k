@@ -21,7 +21,7 @@ from chatbot2k.database.tables import Quote
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
+from chatbot2k.dependencies import get_web_access
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
@@ -31,6 +31,7 @@ from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
+from test.web_access_fakes import moderator_access
 
 _MODERATOR: Final = UserInfo(id="2", login="a_mod", display_name="A_Mod")
 
@@ -56,7 +57,7 @@ def client(database: Database) -> TestClient:
     app.include_router(viewer.router)
     app.include_router(commands_routes.router)
     app.dependency_overrides[get_app_state] = lambda: _AppState(database)
-    app.dependency_overrides[get_moderator_user] = lambda: _MODERATOR
+    app.dependency_overrides[get_web_access] = moderator_access(_MODERATOR)
     app.dependency_overrides[get_broadcaster_user] = lambda: _MODERATOR
     app.dependency_overrides[admin_reward_scripts.get_rewards_api] = FakeTwitchRewardsApi
     app.dependency_overrides[get_common_context] = lambda: CommonContext(

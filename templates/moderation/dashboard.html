@@ -28,8 +28,11 @@
     <section class="flex flex-col gap-3" aria-labelledby="live-controls-heading">
         <h2 class="text-h2" id="live-controls-heading">Live controls</h2>
         <div class="grid gap-3 md:grid-cols-2">
+            {#- Each control only for whoever holds its permission (chatbot2k.roles.permissions). -#}
+            {%- if "soundboard.toggle_web" in permissions or "tts.control" in permissions %}
             <section class="card flex flex-col gap-3 md:self-start" aria-labelledby="playback-heading">
                 <h3 class="text-h3" id="playback-heading">On-stream playback</h3>
+                {%- if "soundboard.toggle_web" in permissions %}
                 <div class="card flex items-center gap-3 bg-background py-2" data-testid="soundboard-status">
                     {{ icon("wave", class="flex-none text-fg-secondary") }}
                     <div class="min-w-0 flex-1">
@@ -40,12 +43,17 @@
                                          "data-events-url": request.app.url_path_for("soundboard_events")}) }}
                     </div>
                 </div>
+                {%- endif %}
+                {%- if "tts.control" in permissions %}
                 <div class="card flex items-center gap-3 bg-background py-2" id="dashboard-tts-switch">
                     {% include "moderation/partials/tts_switch.html" %}
                 </div>
+                {%- endif %}
             </section>
+            {%- endif %}
 
             <div class="flex flex-col gap-3">
+                {%- if "clips.review" in permissions %}
                 <section class="card flex flex-col items-start gap-3" data-testid="moderation-pending-clips">
                     <h3 class="flex items-center gap-2 text-h3">
                         {{ icon("queue", class="flex-none text-accent") }}
@@ -55,6 +63,8 @@
                     <p class="text-fg-secondary">Preview viewer submissions before they go on the soundboard.</p>
                     {{ button("Review clips", variant="primary", href=request.app.url_path_for("moderation_pending_clips")) }}
                 </section>
+                {%- endif %}
+                {%- if "tts.control" in permissions %}
                 <section class="card flex flex-col items-start gap-3" data-testid="moderation-held-texts">
                     <h3 class="flex items-center gap-2 text-h3">
                         {{ icon("volume", class="flex-none text-accent") }}
@@ -65,10 +75,12 @@
                     {{ button("Open the TTS queue", variant=("primary" if held_texts_count else "secondary"),
                               href=request.app.url_path_for("moderation_tts")) }}
                 </section>
+                {%- endif %}
             </div>
         </div>
     </section>
 
+    {%- if "sessions.reset" in permissions %}
     <section class="flex flex-col gap-3" aria-labelledby="session-resets-heading">
         <h2 class="text-h2" id="session-resets-heading">Session resets</h2>
         <div class="grid gap-3 md:grid-cols-2">
@@ -82,8 +94,10 @@
             {% endcall %}
         </div>
     </section>
+    {%- endif %}
 
     <div class="grid gap-6 xl:grid-cols-2">
+        {%- if "redemptions.view" in permissions %}
         <section class="flex min-w-0 flex-col gap-3" aria-labelledby="redemptions-heading">
             <div class="flex flex-col gap-1">
                 <h2 class="text-h2" id="redemptions-heading">Recent redemptions</h2>
@@ -99,6 +113,7 @@
                 {% include "partials/redemption_list.html" %}
             </div>
         </section>
+        {%- endif %}
 
         <section class="flex min-w-0 flex-col gap-3" aria-labelledby="activity-heading">
             <div class="flex flex-col gap-1">
@@ -123,6 +138,7 @@
     </div>
 </div>
 
+{%- if "sessions.reset" in permissions %}
 {{ confirm_dialog("reset-entrance-sounds-dialog", "Reset session?",
                   "Anyone with an entrance sound can trigger it again this session. The saved sounds won't change.",
                   request.app.url_path_for("reset_entry_sounds_session") ~ "?return_to=moderation", "Reset session",
@@ -131,4 +147,5 @@
                   "Everyone with an automatic shoutout can get it again this session. The saved shoutouts won't change.",
                   request.app.url_path_for("reset_automatic_shoutouts_session") ~ "?return_to=moderation", "Reset session",
                   hx_attrs={"hx-swap": "none"}) }}
+{%- endif %}
 {% endblock %}

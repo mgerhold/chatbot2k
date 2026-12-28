@@ -106,7 +106,7 @@ def e2e_state(tmp_path_factory: pytest.TempPathFactory) -> E2EAppState:
 
 @pytest.fixture(scope="session")
 def e2e_server(e2e_state: E2EAppState, e2e_clips_directory: Path) -> Iterator[BackgroundServer]:
-    async def _common_context(current_user: object, app_state: object) -> CommonContext:
+    async def _common_context(current_user: object, app_state: object, access: object) -> CommonContext:
         return common_context(e2e_state)
 
     def _signed_out(request: object, app_state: object) -> None:

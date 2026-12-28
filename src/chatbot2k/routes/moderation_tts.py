@@ -30,12 +30,13 @@ from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.channel_rewards import TwitchRewardsApi
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.dependencies import get_templates
+from chatbot2k.dependencies import require
 from chatbot2k.moderation.reviews import REVIEWS_PATH
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.redemptions import RedemptionStatus
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.routes.admin_reward_scripts import get_rewards_api
 from chatbot2k.routes.admin_reward_scripts import held_texts_count
 from chatbot2k.routes.workspace_pages import ADMIN_LAYOUT
@@ -49,14 +50,14 @@ from chatbot2k.types.template_contexts import ModerationTtsContext
 from chatbot2k.types.template_contexts import ReviewCard
 from chatbot2k.types.template_contexts import TtsQueueCard
 from chatbot2k.types.template_contexts import TtsQueueView
-from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
 from chatbot2k.utils.htmx import is_htmx_request
 from chatbot2k.utils.htmx import trigger_toast
 from chatbot2k.utils.server_sent_events import change_events
 
-router: Final = APIRouter(dependencies=[Depends(get_moderator_user)])
+router: Final = APIRouter(dependencies=[Depends(require(Permission.TTS_CONTROL))])
 # The broadcaster's page (#495): its router checks the permission.
 admin_router: Final = APIRouter()
 
@@ -202,7 +203,7 @@ async def skip_tts_request(
     request_id: UUID,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.TTS_CONTROL))],
 ) -> Response:
     """Skips this text, whether it is read out or waits. If it has ended meanwhile, nothing is skipped."""
     state: Final = app_state.tts_player.queue_state()
@@ -214,11 +215,11 @@ async def skip_tts_request(
         ),
         None,
     )
-    skipped: Final = await app_state.tts_player.skip(request_id, by=moderator.display_name)
+    skipped: Final = await app_state.tts_player.skip(request_id, by=Moderator.of_viewer(moderator).name)
     if skipped and target is not None:
         record_moderator_activity(
             app_state.database,
-            Moderator.on_the_web(moderator),
+            Moderator.of_viewer(moderator),
             "skipped a TTS text" + ("" if target.info is None else f" of “{target.info.reward_title}”"),
         )
         whose = "the" if target.info is None else f"{target.info.user_display_name}'s"
@@ -236,14 +237,14 @@ async def set_tts_enabled_by_moderator(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     rewards_api: Annotated[TwitchRewardsApi, Depends(get_rewards_api)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.TTS_CONTROL))],
     is_enabled: Annotated[Optional[str], Form()] = None,
     view: Optional[str] = None,
 ) -> Response:
     """Turns TTS on or off, like `!tts on` / `!tts off`. Answers with the TTS queue, or with the switch for the
     dashboard (`view=dashboard`)."""
     enabled: Final = is_enabled is not None
-    result: Final = await TtsSwitch.of(app_state, rewards_api).set_enabled(enabled, by=Moderator.on_the_web(moderator))
+    result: Final = await TtsSwitch.of(app_state, rewards_api).set_enabled(enabled, by=Moderator.of_viewer(moderator))
     if not is_htmx_request(request):
         if view == "dashboard":
             return RedirectResponse(request.url_for("moderation_dashboard"), status_code=303)
@@ -284,14 +285,14 @@ async def _decide(
     allow: bool,
     app_state: AppState,
     templates: Jinja2Templates,
-    moderator: UserInfo,
+    moderator: Viewer,
 ) -> Response:
     record: Final = app_state.database.get_reward_redemption(redemption_id)
-    decided: Final = app_state.review_board.decide(redemption_id, allow=allow, by=moderator.display_name)
+    decided: Final = app_state.review_board.decide(redemption_id, allow=allow, by=Moderator.of_viewer(moderator).name)
     if decided:
         record_moderator_activity(
             app_state.database,
-            Moderator.on_the_web(moderator),
+            Moderator.of_viewer(moderator),
             f"{'allowed' if allow else 'refused'} a held text"
             + ("" if record is None else f" of “{record.reward_title}”"),
         )
@@ -312,7 +313,7 @@ async def allow_review(
     redemption_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.TTS_CONTROL))],
 ) -> Response:
     return await _decide(
         request, redemption_id, allow=True, app_state=app_state, templates=templates, moderator=moderator
@@ -325,7 +326,7 @@ async def refuse_review(
     redemption_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.TTS_CONTROL))],
 ) -> Response:
     return await _decide(
         request, redemption_id, allow=False, app_state=app_state, templates=templates, moderator=moderator

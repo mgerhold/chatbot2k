@@ -1,9 +1,15 @@
+"""The public reference page: commands, dictionary, constants, scripts and the soundboard.
+
+Which commands it lists (#505, decision 15): commands without a restriction to everyone, also without a login;
+role-limited ones (built-in, script and soundboard commands alike) only to logged-in visitors who have the role, and
+broadcaster-only ones only to the broadcaster (`chatbot2k.roles.web.permits_visitor`).
+"""
+
 import asyncio
 import logging
 from collections.abc import AsyncIterator
 from datetime import UTC
 from datetime import datetime
-from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 from typing import Final
@@ -32,9 +38,12 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.dependencies import get_web_access
 from chatbot2k.roles.audiences import Audience
 from chatbot2k.roles.audiences import AudienceKind
 from chatbot2k.roles.audiences import BuiltinRole
+from chatbot2k.roles.web import WebAccess
+from chatbot2k.roles.web import permits_visitor
 from chatbot2k.types.template_contexts import Command
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import Constant
@@ -60,15 +69,6 @@ from chatbot2k.utils.sse import sse_encode
 router: Final = APIRouter()
 
 logger: Final = logging.getLogger(__name__)
-
-
-@final
-class _Visitor(StrEnum):
-    """Which script commands the visitor of the public page sees (see `_visitor_of`)."""
-
-    EVERYONE = "everyone"
-    MODERATOR = "moderator"
-    BROADCASTER = "broadcaster"
 
 
 def _is_moderators(app_state: AppState, audience: Audience) -> bool:
@@ -118,19 +118,22 @@ async def _fetch_script_source(
         return None
 
 
-def _commands(app_state: AppState) -> list[Command]:
-    return sorted(
-        (
+async def _commands(app_state: AppState, access: WebAccess) -> list[Command]:
+    """The commands besides scripts and soundboard clips that the visitor may use."""
+    commands: Final[list[Command]] = []
+    for handler in app_state.command_handlers:
+        if isinstance(handler, ClipHandler) or _script_audience(handler) is not None:
+            continue
+        if not await permits_visitor(app_state.roles, access, handler.audience):
+            continue
+        commands.append(
             Command(
                 aliases=handler.usages,
                 description=markdown_to_sanitized_html(handler.description),
                 required_permission_level=_permission_label(app_state, handler.audience),
             )
-            for handler in app_state.command_handlers
-            if not isinstance(handler, ClipHandler) and _script_audience(handler) is None
-        ),
-        key=lambda x: x.aliases[0],
-    )
+        )
+    return sorted(commands, key=lambda x: x.aliases[0])
 
 
 def _permission_badge(app_state: AppState, audience: Audience) -> Optional[str]:
@@ -153,26 +156,6 @@ def _script_audience(handler: CommandHandler) -> Optional[Audience]:
     if isinstance(handler, V3ScriptCommandHandler):
         return handler.listed_audience  # The run checks it, so the handler admits everyone.
     return None
-
-
-def _visitor_of(common_context: CommonContext) -> _Visitor:
-    """Which script commands the visitor of the public page may run (and so sees): the broadcaster all, logged-in
-    moderators also the moderators' ones, everyone else the viewers' ones."""
-    if common_context.is_broadcaster:
-        return _Visitor.BROADCASTER
-    if common_context.is_moderator:
-        return _Visitor.MODERATOR
-    return _Visitor.EVERYONE
-
-
-def _is_listed_for(app_state: AppState, audience: Audience, visitor: _Visitor) -> bool:
-    match visitor:
-        case _Visitor.BROADCASTER:
-            return True
-        case _Visitor.MODERATOR:
-            return audience.is_unrestricted or _is_moderators(app_state, audience)
-        case _Visitor.EVERYONE:
-            return audience.is_unrestricted
 
 
 async def _script_command_data(
@@ -200,15 +183,15 @@ async def _script_command_data(
     )
 
 
-async def _script_commands(app_state: AppState, visitor: _Visitor) -> list[ScriptCommandData]:
-    """The script commands the visitor may run (see `_visitor_of`)."""
+async def _script_commands(app_state: AppState, access: WebAccess) -> list[ScriptCommandData]:
+    """The script commands the visitor may run."""
     script_commands: Final[list[ScriptCommandData]] = []
     for handler in app_state.command_handlers:
         audience = _script_audience(handler)
         if (
             isinstance(handler, ScriptCommandHandler | V3ScriptCommandHandler)
             and audience is not None
-            and _is_listed_for(app_state, audience, visitor)
+            and await permits_visitor(app_state.roles, access, audience)
         ):
             data = await _script_command_data(app_state, handler, audience)
             if data is not None:
@@ -233,11 +216,13 @@ def _dictionary_entries(app_state: AppState) -> list[DictionaryEntry]:
     )
 
 
-def _soundboard_commands(app_state: AppState, sort_by: SoundboardSortBy, order: SortOrder) -> list[SoundboardCommand]:
+async def _soundboard_commands(
+    app_state: AppState, access: WebAccess, sort_by: SoundboardSortBy, order: SortOrder
+) -> list[SoundboardCommand]:
     timezone, locale = get_timezone_and_locale(app_state)
     unsorted_soundboard_commands: Final[list[SoundboardCommand]] = []
     for handler in app_state.command_handlers:
-        if not isinstance(handler, ClipHandler):
+        if not isinstance(handler, ClipHandler) or not await permits_visitor(app_state.roles, access, handler.audience):
             continue
         filename = Path(handler.clip_url).name
         uploaded_at = get_soundboard_clip_uploaded_at(filename)
@@ -276,6 +261,7 @@ async def show_main_page(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
+    access: Annotated[WebAccess, Depends(get_web_access)],
     section: MainPageSection = MainPageSection.COMMANDS,
     sort_by: SoundboardSortBy = SoundboardSortBy.NAME,
     order: SortOrder = SortOrder.ASC,
@@ -283,14 +269,14 @@ async def show_main_page(
     """The public reference page. Each section is its own page (`?section=`); only the shown one is loaded."""
     context: Final = MainPageContext(
         **common_context.model_dump(),
-        commands=_commands(app_state) if section == MainPageSection.COMMANDS else [],
+        commands=await _commands(app_state, access) if section == MainPageSection.COMMANDS else [],
         dictionary_entries=_dictionary_entries(app_state) if section == MainPageSection.DICTIONARY else [],
         constants=_constants(app_state) if section == MainPageSection.CONSTANTS else [],
-        script_commands=(
-            await _script_commands(app_state, _visitor_of(common_context)) if section == MainPageSection.SCRIPTS else []
-        ),
+        script_commands=(await _script_commands(app_state, access) if section == MainPageSection.SCRIPTS else []),
         soundboard_commands=(
-            _soundboard_commands(app_state, sort_by, order) if section == MainPageSection.SOUNDBOARD else []
+            await _soundboard_commands(app_state, access, sort_by, order)
+            if section == MainPageSection.SOUNDBOARD
+            else []
         ),
         active_section=section,
         sort_by=sort_by,

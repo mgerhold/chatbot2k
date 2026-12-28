@@ -13,9 +13,9 @@ who calls them:
   `alerts.publish`) and the queries.
 
 Named permissions (#505): `alerts.view`, `alerts.edit`, `alerts.preview`, `alerts.publish`, `alerts.test_on_stream`
-and `alerts.convert`. Until the permission system's named web permissions exist (#505, R5), all of them are granted to
-the broadcaster only (`permits`). `alerts.preview` and `alerts.test_on_stream` have no operations yet: preview and
-test on stream come later (A6, A9).
+and `alerts.convert`, in the permission system's registry (`chatbot2k.roles.permissions`). Without a grant only the
+broadcaster holds them; the caller puts the permissions the user holds into the `Actor` (`permits`).
+`alerts.preview` and `alerts.test_on_stream` have no operations yet: preview and test on stream come later (A6, A9).
 """
 
 import secrets
@@ -110,13 +110,14 @@ class Actor:
     user_id: str
     is_broadcaster: bool
     author: Author = Author.UI
+    # The named permissions the user holds (`chatbot2k.roles.web.WebAccess.permissions`); an MCP token will carry a
+    # subset of its creator's (decision 17).
+    permissions: AbstractSet[str] = frozenset()
 
 
 def permits(permission: AlertPermission, actor: Actor) -> bool:
-    """Whether `actor` holds `permission`. Until named web permissions exist (#505, R5): only the broadcaster, for all
-    of them. R5 replaces this function (an MCP token will hold a subset of its creator's permissions)."""
-    del permission
-    return actor.is_broadcaster
+    """Whether `actor` holds `permission`: the broadcaster holds all of them (#505)."""
+    return actor.is_broadcaster or permission.value in actor.permissions
 
 
 # --- Results and errors ---

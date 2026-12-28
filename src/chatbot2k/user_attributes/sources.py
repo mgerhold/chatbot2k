@@ -6,7 +6,7 @@ job. A source raises `ScopeMissingError` when the broadcaster's channel connecti
 unavailable). The tests use fakes of `HelixSource` and `DiscordMemberSource`.
 
 - Moderators: `GET /moderation/moderators` with the channel connection's `moderation:read`; without it, the user's own
-  Twitch login (`GET /moderation/channels`, `user:read:moderated_channels`), as `chatbot2k.moderators` does.
+  Twitch login (`GET /moderation/channels`, `user:read:moderated_channels`), for connections made before that scope.
 - VIPs: `GET /channels/vips` with `channel:read:vips` (optional, added for this).
 - Subscriptions: `GET /subscriptions` with `channel:read:subscriptions` (only the tier, no months).
 - Followers: `GET /channels/followers` with `moderator:read:followers`.
@@ -81,7 +81,7 @@ class LiveHelix:
         return self._app_state.channel_connection.has_scope(scope)
 
     async def is_moderator(self, user_id: str) -> bool:
-        # Imported here: `chatbot2k.moderators` imports the app state at runtime.
+        # Imported here: `chatbot2k.utils.auth` imports the app state at runtime.
         from chatbot2k.channel_connection import ChannelConnectionState
         from chatbot2k.moderators import is_listed_moderator
         from chatbot2k.utils.auth import get_authenticated_twitch_client
@@ -94,7 +94,7 @@ class LiveHelix:
             return True
         if connection.has_scope(AuthScope.MODERATION_READ) and status.user_id is not None:
             return await is_listed_moderator(await connection.get_twitch(), status.user_id, user_id)
-        # The fallback of `chatbot2k.moderators`: the user's own Twitch login. Without one, nobody can tell.
+        # The fallback: the user's own Twitch login. Without one, nobody can tell.
         if self._app_state.database.get_twitch_token_set(user_id=user_id) is None:
             raise ScopeMissingError(AuthScope.MODERATION_READ.value)
         twitch: Final = await get_authenticated_twitch_client(self._app_state, user_id)

@@ -10,8 +10,9 @@ class ConfigurationSettingKind(Enum):
     LOCALE = "locale"
     MAX_PENDING_SOUNDBOARD_CLIPS = "max_pending_soundboard_clips"
     MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER = "max_pending_soundboard_clips_per_user"
-    # "true" or "false": whether clips uploaded by the channel's moderators are approved right away instead of waiting
-    # for review (#134). Off if not set.
+    # "true" or "false": whether clips uploaded by the channel's moderators were approved right away (#134). Replaced
+    # by the named permission `clips.upload_without_review` (#505): read and deleted once at startup
+    # (`chatbot2k.roles.setup.apply_clip_review_setting`).
     MODERATORS_SKIP_CLIP_APPROVAL = "moderators_skip_clip_approval"
     # Who may add quotes (#282): a `QuoteSubmitters` value ("everyone", "subscribers" or "moderators"). Everyone if
     # not set.

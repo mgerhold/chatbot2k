@@ -17,7 +17,6 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
@@ -26,6 +25,7 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from test.html_helpers import find_all_by_test_id
 from test.html_helpers import find_by_test_id
+from test.web_access_fakes import grant_all_to_broadcaster
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _HTMX: Final = {"HX-Request": "true"}
@@ -68,7 +68,7 @@ def _make_client(app_state: _AppState, *, pending_clips_count: int = 4) -> TestC
     app.include_router(commands_routes.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
-    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
+    grant_all_to_broadcaster(app)
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",

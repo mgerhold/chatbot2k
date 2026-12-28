@@ -27,7 +27,6 @@ from chatbot2k.database.engine import placement_of
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.mixer import SoundKind
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_event import ClipPreview
@@ -50,6 +49,7 @@ from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils import soundboard as soundboard_utils
 from chatbot2k.utils.twitch import TwitchUserInfo
 from test.html_helpers import find_all_by_test_id
+from test.web_access_fakes import grant_all_to_broadcaster
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _HTMX: Final = {"HX-Request": "true"}
@@ -131,7 +131,7 @@ def _make_client(app_state: _AppState) -> TestClient:
     app.include_router(commands_routes.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
-    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
+    grant_all_to_broadcaster(app)
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",

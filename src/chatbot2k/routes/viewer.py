@@ -39,6 +39,7 @@ from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.routes import accounts
 from chatbot2k.routes import privacy
 from chatbot2k.translation_key import TranslationKey
@@ -517,13 +518,12 @@ class _ClipsConfigurationLimits(NamedTuple):
         )
 
 
-def _skips_review(app_state: AppState, common_context: CommonContext) -> bool:
-    """Whether the signed-in user's clip uploads are added to the soundboard right away (#134): the channel's
-    moderators', if the broadcaster turned it on. The broadcaster's own uploads wait for review, as before."""
+def _skips_review(common_context: CommonContext) -> bool:
+    """Whether the signed-in user's clip uploads are added to the soundboard right away (#134): with the permission
+    `clips.upload_without_review` (#505). The broadcaster's own uploads wait for review, as before, although the
+    broadcaster holds every permission."""
     return (
-        app_state.database.retrieve_configuration_setting(ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL)
-        == "true"
-        and common_context.is_moderator
+        Permission.CLIPS_UPLOAD_WITHOUT_REVIEW in common_context.permissions
         and not common_context.is_broadcaster
         # The broadcaster, logged in with Discord.
         and not common_context.admin_needs_twitch_login
@@ -536,7 +536,7 @@ def _viewer_soundboard_context(
     current_user: UserInfo,
 ) -> ViewerSoundboardContext:
     limits: Final = _ClipsConfigurationLimits.get(app_state)
-    skips_review: Final = _skips_review(app_state, common_context)
+    skips_review: Final = _skips_review(common_context)
     total_pending_count: Final = app_state.database.get_number_of_pending_soundboard_clips()
     user_pending_clips: Final = app_state.database.get_pending_soundboard_clips_by_twitch_user_id(
         twitch_user_id=current_user.id

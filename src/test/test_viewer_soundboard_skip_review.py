@@ -1,5 +1,6 @@
-"""Tests for moderators' clip uploads skipping the review (#134): with the setting on, a moderator's clip is added to
-the soundboard right away; with it off, and for the broadcaster's own uploads, it waits for review as before."""
+"""Tests for moderators' clip uploads skipping the review (#134): with the permission `clips.upload_without_review`
+(#505; it replaced the setting "Moderators skip review"), a moderator's clip is added to the soundboard right away;
+without it, and for the broadcaster's own uploads, it waits for review as before."""
 
 import asyncio
 from collections.abc import Iterator
@@ -18,6 +19,7 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_common_context
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands
 from chatbot2k.routes import moderation
@@ -27,6 +29,9 @@ from chatbot2k.types.commands import Command
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
+from test.roles_fakes import MODERATORS_ID
+from test.roles_fakes import seed_builtin_roles
+from test.web_access_fakes import MODERATOR_PERMISSIONS
 
 _MODERATOR: Final = UserInfo(id="7", login="mod", display_name="<b>Mod</b>")
 _BROADCASTER_ID: Final = "1000"
@@ -60,6 +65,7 @@ class _AppState:
 def database(tmp_path: Path) -> Iterator[Database]:
     database = Database(tmp_path / "test.db")
     SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    seed_builtin_roles(database)
     database.store_configuration_setting(ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS, "1")
     database.store_configuration_setting(ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER, "1")
     yield database
@@ -96,6 +102,16 @@ def _client(
     app.include_router(viewer.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_authenticated_user] = lambda: _MODERATOR
+
+    def _permissions() -> frozenset[Permission]:
+        """The broadcaster holds every permission; a moderator what the Moderators role holds (see `_turn_on`)."""
+        if is_broadcaster or admin_needs_twitch_login:
+            return frozenset(Permission)
+        if not is_moderator:
+            return frozenset()
+        grants: Final = {grant.permission_key for grant in app_state.database.get_permission_grants()}
+        return frozenset(permission for permission in Permission if permission.value in grants)
+
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",
@@ -103,7 +119,7 @@ def _client(
         current_user=_MODERATOR,
         profile_image_url=None,
         is_broadcaster=is_broadcaster,
-        is_moderator=is_moderator,
+        permissions=_permissions(),
         admin_needs_twitch_login=admin_needs_twitch_login,
         pending_clips_count=0,
         unread_notifications_count=0,
@@ -113,7 +129,13 @@ def _client(
 
 
 def _turn_on(database: Database) -> None:
-    database.store_configuration_setting(ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL, "true")
+    """The setting was on: the startup step granted the permission to the Moderators role."""
+    assert database.grant_permission_once(
+        permission_key=Permission.CLIPS_UPLOAD_WITHOUT_REVIEW.value,
+        role_id=MODERATORS_ID,
+        setting=ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL,
+    )
+    assert Permission.CLIPS_UPLOAD_WITHOUT_REVIEW not in MODERATOR_PERMISSIONS  # Not by default.
 
 
 def _upload(client: TestClient, name: str = "boom", *, visible: bool = False, htmx: bool = True) -> httpx2.Response:

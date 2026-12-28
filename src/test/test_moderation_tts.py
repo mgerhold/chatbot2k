@@ -15,7 +15,7 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
+from chatbot2k.dependencies import get_web_access
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
@@ -35,6 +35,7 @@ from chatbot2k.utils.changes import wait_for_any
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.html_helpers import find_all_by_test_id
 from test.tts_fakes import RecordingPlayer
+from test.web_access_fakes import moderator_access
 
 _MODERATOR: Final = UserInfo(id="2", login="a_mod", display_name="A_Mod")
 _HTMX: Final = {"HX-Request": "true"}
@@ -69,7 +70,7 @@ def _client(app_state: _AppState, *, is_broadcaster: bool) -> TestClient:
     app.include_router(viewer.router)
     app.include_router(commands_routes.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
-    app.dependency_overrides[get_moderator_user] = lambda: _MODERATOR
+    app.dependency_overrides[get_web_access] = moderator_access(_MODERATOR)
     if is_broadcaster:
         app.dependency_overrides[get_broadcaster_user] = lambda: _MODERATOR
     app.dependency_overrides[admin_reward_scripts.get_rewards_api] = FakeTwitchRewardsApi

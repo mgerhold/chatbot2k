@@ -31,9 +31,11 @@ from chatbot2k.constants import STATIC_FILES_DIRECTORY
 from chatbot2k.core import run_main_loop
 from chatbot2k.dependencies import NotAuthenticatedException
 from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_lookup
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_current_viewer
 from chatbot2k.dependencies import get_templates
+from chatbot2k.dependencies import get_web_access
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_visual_scripts
 from chatbot2k.routes import auth
@@ -115,7 +117,9 @@ async def _render_error_page(
     headers: Optional[Mapping[str, str]] = None,
 ) -> Response:
     app_state: Final = get_app_state()
-    common_context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+    viewer: Final = get_current_viewer(request, app_state)
+    access: Final = await get_web_access(viewer, app_state, get_broadcaster_lookup(app_state))
+    common_context: Final = await get_common_context(viewer, app_state, access)
 
     context: Final = ErrorContext(
         **common_context.model_dump(),

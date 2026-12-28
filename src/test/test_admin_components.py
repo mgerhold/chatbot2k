@@ -18,13 +18,13 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_current_user
-from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.routes import admin
 from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from test.html_helpers import find_by_test_id
+from test.web_access_fakes import grant_all_to_broadcaster
 
 _USER: Final = UserInfo(id="1", login="coder2k", display_name="coder2k")
 _HTMX_HEADERS: Final = {"HX-Request": "true"}
@@ -47,7 +47,7 @@ def _make_client(*, filenames: Optional[list[str]] = None, is_broadcaster: bool 
     app.dependency_overrides[get_app_state] = lambda: SimpleNamespace(database=_FakeDatabase(filenames or []))
     if is_broadcaster:
         app.dependency_overrides[get_broadcaster_user] = lambda: _USER
-        app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
+        grant_all_to_broadcaster(app)
     else:
         app.dependency_overrides[get_current_user] = lambda: _USER
     app.dependency_overrides[get_common_context] = lambda: CommonContext(

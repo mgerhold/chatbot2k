@@ -16,6 +16,7 @@ from chatbot2k.config import DATABASE_FILE_ENV_VARIABLE
 from chatbot2k.database.engine import Database
 from chatbot2k.roles.audiences import BuiltinCommand
 from chatbot2k.roles.audiences import BuiltinRole
+from chatbot2k.roles.permissions import PERMISSIONS
 from chatbot2k.roles.permissions import Permission
 from chatbot2k.scripting.rules import RoleKey
 from chatbot2k.scripting.rules import check_rule
@@ -80,7 +81,11 @@ def test_the_upgrade_creates_the_built_in_roles_audiences_and_grants(
     assert {audience[0] for audience in audiences} == {command.value for command in BuiltinCommand}
     grants: Final = connection.execute("SELECT permission_key, role_id FROM permissiongrant").fetchall()
     assert sorted(grants) == sorted((key, 4) for key in GRANTS)
-    assert {grant[0] for grant in grants} == {permission.value for permission in Permission}
+    # The registry's default grants (#505, R5); the others are the broadcaster's only.
+    assert {grant[0] for grant in grants} == {
+        permission.value for permission, info in PERMISSIONS.items() if info.default_role is BuiltinRole.MODERATORS
+    }
+    assert set(PERMISSIONS) == set(Permission)
     assert connection.execute("SELECT COUNT(*) FROM rolemember").fetchone() == (0,)
 
 

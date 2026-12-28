@@ -23,6 +23,10 @@ from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_current_user
 from chatbot2k.dependencies import get_current_viewer
+from chatbot2k.roles.permissions import Permission
+from chatbot2k.roles.web import NOBODY
+from chatbot2k.roles.web import WebAccess
+from chatbot2k.roles.web import web_subject
 from chatbot2k.routes.auth_constants import JWT_ALG
 from chatbot2k.routes.auth_constants import SESSION_COOKIE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
@@ -131,10 +135,15 @@ async def test_revoked_twitch_tokens_render_logged_out_context(monkeypatch: pyte
     viewer: Final = get_current_viewer(request, app_state)
     assert viewer is not None
 
-    context: Final = await get_common_context(viewer, app_state)
+    # What the stale session's account would hold isn't shown either.
+    holding_everything: Final = WebAccess(
+        viewer=viewer, subject=web_subject(viewer), is_broadcaster=True, permissions=frozenset(Permission)
+    )
+    context: Final = await get_common_context(viewer, app_state, holding_everything)
     assert context.current_user is None
     assert context.profile_image_url is None
     assert context.is_broadcaster is False
+    assert context.permissions == frozenset()
 
 
 _LINK: Final = AccountLink(
@@ -215,7 +224,7 @@ async def test_discord_session_is_never_the_broadcaster(monkeypatch: pytest.Monk
     app_state: Final = _make_app_state(discord_login=_DISCORD_LOGIN, link=_LINK)
     request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "999", platform="discord"))
 
-    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state, NOBODY)
 
     assert context.is_broadcaster is False
     assert context.current_user is not None and context.current_user.id == "12345"
@@ -262,7 +271,7 @@ async def test_broadcaster_with_a_discord_login_is_told_the_admin_area_needs_twi
     app_state: Final = _make_app_state(discord_login=_DISCORD_LOGIN, link=_LINK)
     request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "999", platform="discord"))
 
-    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state, NOBODY)
 
     assert context.admin_needs_twitch_login is True
     assert context.is_broadcaster is False
@@ -274,7 +283,7 @@ async def test_other_viewers_with_a_discord_login_get_no_admin_hint(monkeypatch:
     app_state: Final = _make_app_state(discord_login=_DISCORD_LOGIN, link=_LINK)
     request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "999", platform="discord"))
 
-    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state, NOBODY)
 
     assert context.admin_needs_twitch_login is False
 
@@ -287,7 +296,7 @@ async def test_unlinked_discord_login_gets_no_admin_hint_and_can_connect_twitch(
     app_state: Final = _make_app_state(discord_login=_DISCORD_LOGIN)
     request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "999", platform="discord"))
 
-    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state, NOBODY)
 
     assert context.admin_needs_twitch_login is False
     assert context.connectable_platform == LoginPlatform.TWITCH
@@ -299,7 +308,7 @@ async def test_broadcaster_with_a_twitch_login_gets_admin_and_no_hint(monkeypatc
     app_state: Final = _make_app_state(_token_set("12345"), link=_LINK)
     request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "12345", platform="twitch"))
 
-    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state, NOBODY)
 
     assert context.is_broadcaster is True
     assert context.admin_needs_twitch_login is False
@@ -318,6 +327,6 @@ async def test_twitch_login_can_connect_discord(
     _with_discord_login(app_state, discord_login_available)
     request: Final = _request_with_session_cookie(_session_jwt(app_state.config, "12345", platform="twitch"))
 
-    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state)
+    context: Final = await get_common_context(get_current_viewer(request, app_state), app_state, NOBODY)
 
     assert context.connectable_platform == expected

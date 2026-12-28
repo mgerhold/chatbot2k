@@ -23,11 +23,12 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
+from chatbot2k.dependencies import get_web_access
 from chatbot2k.roles.audiences import BROADCASTER_ONLY
 from chatbot2k.roles.audiences import NO_RESTRICTION
 from chatbot2k.roles.audiences import Audience
 from chatbot2k.roles.audiences import role_audience
+from chatbot2k.roles.web import NOBODY
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
@@ -40,6 +41,8 @@ from test.html_helpers import find_all_by_test_id
 from test.roles_fakes import MODERATORS_ID
 from test.roles_fakes import fake_roles
 from test.roles_fakes import seed_builtin_roles
+from test.web_access_fakes import MODERATOR_PERMISSIONS
+from test.web_access_fakes import access_of
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _HTMX: Final = {"HX-Request": "true"}
@@ -50,7 +53,9 @@ class _AppState:
     def __init__(self, database: Database) -> None:
         self.database = database
         seed_builtin_roles(database)
-        self.roles = fake_roles(database).roles
+        roles = fake_roles(database)
+        self.roles = roles.roles
+        self.helix = roles.helix
         self.is_soundboard_enabled = True
         self.command_handlers: list[object] = []
         self.dictionary = SimpleNamespace(as_dict=lambda: {"LGTM": "Looks good to me", "PR": "A *pull* request"})
@@ -128,7 +133,19 @@ def _make_client(
     app.include_router(viewer.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
-    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
+    # Who visits the page: the commands are listed by the real checks of the roles (decision 15).
+    if current_user is not None and is_moderator:
+        app_state.helix.moderators.add(current_user.id)
+    access: Final = (
+        access_of(_BROADCASTER)
+        if is_broadcaster
+        else NOBODY
+        if current_user is None
+        else access_of(
+            current_user, permissions=MODERATOR_PERMISSIONS if is_moderator else frozenset(), is_broadcaster=False
+        )
+    )
+    app.dependency_overrides[get_web_access] = lambda: access
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",
@@ -139,7 +156,7 @@ def _make_client(
         pending_clips_count=0,
         unread_notifications_count=0,
         total_notifications_count=0,
-        is_moderator=is_moderator or is_broadcaster,
+        permissions=access.permissions,
     )
     return TestClient(app, follow_redirects=False)
 
@@ -178,7 +195,7 @@ def test_soundboard_tab_shows_the_status_as_text(app_state: _AppState) -> None:
 
 
 def test_commands_section(app_state: _AppState) -> None:
-    html = _make_client(app_state).get("/").text
+    html = _make_client(app_state, is_broadcaster=True).get("/").text
 
     commands = find_all_by_test_id(html, "command")
     assert [command["data-search"] for command in commands] == [
@@ -190,6 +207,37 @@ def test_commands_section(app_state: _AppState) -> None:
     assert "!discord User Get the invite link" in text
     assert "Moderator Manage custom commands." in text
     assert '<a href="https://discord.gg/x"' in html  # Markdown is rendered.
+
+
+@pytest.mark.parametrize(
+    ("visitor", "expected"),
+    [
+        ("guest", ["!discord"]),
+        ("viewer", ["!discord"]),
+        ("moderator", ["!command add <name>", "!discord"]),
+        ("broadcaster", ["!command add <name>", "!discord", "!giveaway"]),
+    ],
+)
+def test_role_limited_commands_are_only_listed_to_the_roles_members(
+    app_state: _AppState, visitor: str, expected: list[str]
+) -> None:
+    """Decision 15 (#505): commands without a restriction for everyone, also without a login; the others only for
+    logged-in members of their role (here the Moderators), broadcaster-only ones for the broadcaster."""
+    app_state.command_handlers.append(
+        SimpleNamespace(name="giveaway", usages=["!giveaway"], description="Run a giveaway.", audience=BROADCASTER_ONLY)
+    )
+    client: Final = _make_client(
+        app_state,
+        is_broadcaster=visitor == "broadcaster",
+        is_moderator=visitor == "moderator",
+        current_user=None if visitor == "guest" else UserInfo(id="2", login="someone", display_name="Someone"),
+    )
+
+    html: Final = client.get("/?section=commands").text
+
+    assert [str(command["data-search"]).split(" ")[0] for command in find_all_by_test_id(html, "command")] == [
+        usage.split(" ")[0] for usage in expected
+    ]
 
 
 def test_only_the_shown_section_is_loaded(app_state: _AppState, monkeypatch: pytest.MonkeyPatch) -> None:

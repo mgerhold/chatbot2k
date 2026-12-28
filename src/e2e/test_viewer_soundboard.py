@@ -3,6 +3,7 @@
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.roles.setup import apply_clip_review_setting
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
@@ -14,6 +15,14 @@ from e2e.server import BROADCASTER
 from e2e.server import E2EAppState
 
 _MODERATOR = UserInfo(id="7", login="a_mod", display_name="A_Mod")
+
+
+def _skip_review_for_moderators(data: E2EData, e2e_state: E2EAppState) -> None:
+    """The old setting "Moderators skip review" was on: the startup step grants the Moderators role the permission
+    `clips.upload_without_review` (#505)."""
+    data.database.store_configuration_setting(ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL, "true")
+    apply_clip_review_setting(data.database)
+    e2e_state.roles.reload()
 
 
 def _own_pending_names(data: E2EData) -> list[str]:
@@ -135,7 +144,7 @@ def _upload_as_moderator(page: Page) -> None:
 def test_a_moderators_clip_skips_the_review_when_the_broadcaster_allows_it(
     page: Page, data: E2EData, e2e_state: E2EAppState
 ) -> None:
-    data.database.store_configuration_setting(ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL, "true")
+    _skip_review_for_moderators(data, e2e_state)
     _sign_in_as_moderator(e2e_state)
 
     _upload_as_moderator(page)
@@ -165,8 +174,8 @@ def test_a_moderators_clip_waits_for_review_by_default(page: Page, data: E2EData
     assert [clip.name for clip in data.database.get_all_pending_soundboard_clips()] == ["modclip"]
 
 
-def test_the_broadcasters_own_clip_still_waits_for_review(page: Page, data: E2EData) -> None:
-    data.database.store_configuration_setting(ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL, "true")
+def test_the_broadcasters_own_clip_still_waits_for_review(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    _skip_review_for_moderators(data, e2e_state)
 
     _upload_as_moderator(page)
     page.get_by_test_id("viewer-upload-section").get_by_role("button", name="Suggest clip").click()

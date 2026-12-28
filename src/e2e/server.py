@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Annotated
 from typing import Final
 from typing import Optional
 from typing import final
@@ -19,6 +20,7 @@ from uuid import UUID
 
 import numpy as np
 import uvicorn
+from fastapi import Depends
 from fastapi import FastAPI
 from fastapi import HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -41,9 +43,11 @@ from chatbot2k.dependencies import NotAuthenticatedException
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_authenticated_viewer
+from chatbot2k.dependencies import get_broadcaster_lookup
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
+from chatbot2k.dependencies import get_current_viewer
+from chatbot2k.dependencies import get_web_access
 from chatbot2k.event_log import EventLog
 from chatbot2k.event_scripts import EventScriptHandler
 from chatbot2k.event_scripts import create_event_script_handler
@@ -59,7 +63,9 @@ from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.overlay_version import OverlayReconnectEvent
 from chatbot2k.overlay_version import get_overlay_version
 from chatbot2k.overlay_version import overlay_version
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.roles.service import RoleService
+from chatbot2k.roles.web import WebAccess
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import admin_text_moderation
@@ -194,10 +200,10 @@ def _tts_player(engine: TtsEngine, audio_store: TtsAudioStore) -> TtsPlayer:
     return TtsPlayer(engine=engine, language_detector=_EnglishDetector(), audio_store=audio_store, publish=publish)
 
 
-def _user_attributes(database: Database, chat_activity: ChatActivity) -> UserAttributes:
-    return UserAttributes(
-        database=database, chat_activity=chat_activity, helix=FakeHelix(), discord_members=FakeDiscordMembers()
-    )
+def _user_attributes(
+    database: Database, chat_activity: ChatActivity, helix: FakeHelix, discord_members: FakeDiscordMembers
+) -> UserAttributes:
+    return UserAttributes(database=database, chat_activity=chat_activity, helix=helix, discord_members=discord_members)
 
 
 @final
@@ -238,9 +244,10 @@ class E2EAppState:
         self.is_signed_in = True
         # Who is signed in; `None`: the broadcaster, with Twitch (e.g. a Discord login for the privacy page).
         self.viewer: Optional[Viewer] = None
-        # Whether `viewer` moderates the channel (not the broadcaster): the moderator area is open to them, the admin
-        # area isn't.
-        self.is_viewer_a_moderator = False
+        # Twitch's and Discord's answers about users, for the roles (#505): e.g. who moderates the channel.
+        self.helix = FakeHelix()
+        self.discord_members = FakeDiscordMembers()
+        self._is_viewer_a_moderator = False
         # Discord's writable text channels (None: Discord isn't reachable).
         self.discord_text_channels: Optional[list[str]] = ["general", "stream-alerts"]
         self.monitored_channels_changed: Final = asyncio.Event()
@@ -268,7 +275,7 @@ class E2EAppState:
         # The chat messages per viewer and stream (#366), for the privacy page.
         self.chat_activity = ChatActivity(database=self.database)
         # The user attributes (#505), with fake sources (never the real Twitch or Discord).
-        self.user_attributes = _user_attributes(self.database, self.chat_activity)
+        self.user_attributes = _user_attributes(self.database, self.chat_activity, self.helix, self.discord_members)
         # The roles (#505), from the database (seeded like the migration does).
         self.roles = RoleService(database=database, attributes=self.user_attributes, channel=BROADCASTER.login)
         # The stores of new-language scripts (for the privacy page), on the current database.
@@ -287,6 +294,21 @@ class E2EAppState:
         # The connected overlays (which are previews, what they render with). Not reset between tests: overlays of the
         # last test may still be disconnecting.
         self.stage = StageHub()
+
+    @property
+    def is_viewer_a_moderator(self) -> bool:
+        """Whether `viewer` moderates the channel (not the broadcaster): the moderator area is open to them through the
+        Moderators role (Twitch's moderator list says so), the admin area isn't. Set it after `viewer`."""
+        return self._is_viewer_a_moderator
+
+    @is_viewer_a_moderator.setter
+    def is_viewer_a_moderator(self, value: bool) -> None:
+        self._is_viewer_a_moderator = value
+        twitch: Final = None if self.viewer is None else self.viewer.twitch
+        if twitch is not None and value:
+            self.helix.moderators.add(twitch.id)
+        elif twitch is not None:
+            self.helix.moderators.discard(twitch.id)
 
     def use_event_script_handler(self) -> None:
         """Lets replays and test runs on stream run, with chat messages recorded in `sent_chat_messages`."""
@@ -318,7 +340,9 @@ class E2EAppState:
         self.dictionary_entries = {}
         self.is_signed_in = True
         self.viewer = None
-        self.is_viewer_a_moderator = False
+        self.helix = FakeHelix()
+        self.discord_members = FakeDiscordMembers()
+        self._is_viewer_a_moderator = False
         self.command_queue = asyncio.Queue()
         self.discord_text_channels = ["general", "stream-alerts"]
         self.tts_audio_store = TtsAudioStore()
@@ -329,7 +353,7 @@ class E2EAppState:
         self.redemption_changes = ChangeSignal()
         self.twitch_event_changes = ChangeSignal()
         self.chat_activity = ChatActivity(database=database)
-        self.user_attributes = _user_attributes(database, self.chat_activity)
+        self.user_attributes = _user_attributes(database, self.chat_activity, self.helix, self.discord_members)
         self.roles = RoleService(database=database, attributes=self.user_attributes, channel=BROADCASTER.login)
         self.overlay_version = None
         self.meter_relay = MeterRelay()
@@ -451,10 +475,18 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_overlay_version] = lambda: app_state.overlay_version or overlay_version()
     app.dependency_overrides[get_broadcaster_user] = lambda: _broadcaster(app_state)
-    app.dependency_overrides[get_moderator_user] = lambda: _moderator(app_state)
+    # The named permissions (#505) are checked for real, with the roles on the fake Twitch and Discord answers.
+    app.dependency_overrides[get_current_viewer] = lambda: (
+        signed_in_viewer(app_state) if app_state.is_signed_in else None
+    )
+    app.dependency_overrides[get_broadcaster_lookup] = lambda: _broadcaster_id
     app.dependency_overrides[get_authenticated_user] = lambda: _twitch_account(app_state)
     app.dependency_overrides[get_authenticated_viewer] = lambda: signed_in_viewer(app_state)
-    app.dependency_overrides[get_common_context] = lambda: common_context(app_state)
+
+    async def _common_context(access: Annotated[WebAccess, Depends(get_web_access)]) -> CommonContext:
+        return common_context(app_state, permissions=access.permissions)
+
+    app.dependency_overrides[get_common_context] = _common_context
     app.dependency_overrides[admin_reward_scripts.get_rewards_api] = lambda: app_state.twitch_rewards
     app.dependency_overrides[admin_text_moderation.get_twitch_moderation_api] = lambda: app_state.twitch_moderation
     # The error pages, rendered by the real handlers (conftest.py points them at this app state).
@@ -489,10 +521,8 @@ def _broadcaster(app_state: E2EAppState) -> UserInfo:
     return BROADCASTER
 
 
-def _moderator(app_state: E2EAppState) -> UserInfo:
-    if app_state.is_viewer_a_moderator:
-        return _twitch_account(app_state)
-    return BROADCASTER
+async def _broadcaster_id() -> Optional[str]:
+    return BROADCASTER.id
 
 
 def _twitch_account(app_state: E2EAppState) -> UserInfo:
@@ -502,7 +532,7 @@ def _twitch_account(app_state: E2EAppState) -> UserInfo:
     return twitch
 
 
-def common_context(app_state: E2EAppState) -> CommonContext:
+def common_context(app_state: E2EAppState, *, permissions: frozenset[Permission] = frozenset()) -> CommonContext:
     viewer: Final = signed_in_viewer(app_state) if app_state.is_signed_in else None
     return CommonContext(
         bot_name="TestBot",
@@ -512,7 +542,7 @@ def common_context(app_state: E2EAppState) -> CommonContext:
         viewer=viewer,
         profile_image_url=None,
         is_broadcaster=app_state.is_signed_in and app_state.viewer is None,
-        is_moderator=app_state.is_signed_in and (app_state.viewer is None or app_state.is_viewer_a_moderator),
+        permissions=permissions if viewer is not None else frozenset(),
         connectable_platform=(
             None
             if viewer is None

@@ -1,6 +1,6 @@
 """Tests for the moderator area (#320): the dashboard, the actions moderators share with the broadcaster (recorded with
 who did them), and the permission of every route: moderators can't open the broadcaster's pages, everybody else can't
-open the moderators'."""
+open the moderators', and each page needs its named permission (#505)."""
 
 import asyncio
 import re
@@ -12,6 +12,7 @@ from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Final
+from typing import Optional
 from typing import cast
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -27,15 +28,20 @@ from chatbot2k import dependencies
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_lookup
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_current_user
 from chatbot2k.dependencies import get_current_viewer
-from chatbot2k.dependencies import get_moderator_user
+from chatbot2k.dependencies import get_web_access
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
+from chatbot2k.roles.permissions import Permission
+from chatbot2k.roles.service import RoleService
+from chatbot2k.roles.web import WebAccess
+from chatbot2k.roles.web import web_subject
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import commands as commands_routes
@@ -49,7 +55,13 @@ from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.changes import ChangeSignal
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.html_helpers import find_all_by_test_id
+from test.roles_fakes import FakeRoles
+from test.roles_fakes import discord_member
+from test.roles_fakes import fake_roles
+from test.roles_fakes import seed_builtin_roles
 from test.tts_fakes import RecordingPlayer
+from test.web_access_fakes import MODERATOR_PERMISSIONS
+from test.web_access_fakes import moderator_access
 
 _MODERATOR: Final = UserInfo(id="2", login="a_mod", display_name="A_Mod")
 _HTMX: Final = {"HX-Request": "true"}
@@ -80,6 +92,8 @@ class _AppState:
         self.redemption_changes = ChangeSignal()
         self.twitch_event_changes = ChangeSignal()
         self.is_shutting_down = asyncio.Event()
+        # The roles of the permission system (set by `_permission_client`; the other tests override the checks).
+        self.roles: Optional[RoleService] = None
 
     @property
     def command_handlers(self) -> list[SimpleNamespace]:
@@ -114,7 +128,7 @@ def client(app_state: _AppState) -> TestClient:
     app.include_router(viewer.router)
     app.include_router(commands_routes.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
-    app.dependency_overrides[get_moderator_user] = lambda: _MODERATOR
+    app.dependency_overrides[get_web_access] = moderator_access(_MODERATOR)
     app.dependency_overrides[get_broadcaster_user] = _refuse
     app.dependency_overrides[admin_reward_scripts.get_rewards_api] = FakeTwitchRewardsApi
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
@@ -124,7 +138,7 @@ def client(app_state: _AppState) -> TestClient:
         current_user=_MODERATOR,
         profile_image_url=None,
         is_broadcaster=False,
-        is_moderator=True,
+        permissions=MODERATOR_PERMISSIONS,
         pending_clips_count=len(app_state.database.get_all_pending_soundboard_clips()),
         unread_notifications_count=0,
         total_notifications_count=0,
@@ -356,31 +370,52 @@ def _routes(app: FastAPI, prefix: str) -> list[tuple[str, str]]:
     return routes
 
 
-def _permission_client(app_state: _AppState, signed_in: UserInfo, *, platform: LoginPlatform) -> TestClient:
-    """The real permission checks, with Twitch's answers replaced (see the monkeypatches)."""
-    app = FastAPI()
-    app.include_router(moderation.router)
-    app.include_router(admin.router)
-    signed_in_viewer: Final = Viewer(
+_BROADCASTER_ID: Final = "1"
+_DISCORD_ONLY: Final = Viewer(
+    logged_in_with=LoginPlatform.DISCORD,
+    twitch=None,
+    discord=DiscordUserInfo(id="90", username="discord_mod", display_name="Discord Mod"),
+)
+
+
+def _viewer(signed_in: UserInfo, platform: LoginPlatform) -> Viewer:
+    """`signed_in`'s Twitch account, logged in with it or with a Discord account linked to it."""
+    return Viewer(
         logged_in_with=platform,
         twitch=signed_in,
         discord=DiscordUserInfo(id="99", username="a_mod", display_name="A_Mod")
         if platform == LoginPlatform.DISCORD
         else None,
     )
+
+
+def _permission_client(app_state: _AppState, viewer: Optional[Viewer]) -> tuple[TestClient, FakeRoles]:
+    """The real permission checks: the seeded roles (Moderators: Twitch moderators and Discord administrators) on fake
+    Helix and Discord sources. The broadcaster's Twitch account is `_BROADCASTER_ID`."""
+    seed_builtin_roles(app_state.database)
+    roles: Final = fake_roles(app_state.database)
+    app_state.roles = roles.roles
+    app = FastAPI()
+    app.include_router(moderation.router)
+    app.include_router(admin.router)
     app.dependency_overrides[get_app_state] = lambda: app_state
-    app.dependency_overrides[get_current_viewer] = lambda: signed_in_viewer
-    app.dependency_overrides[get_current_user] = lambda: signed_in
-    return TestClient(app, follow_redirects=False)
+    app.dependency_overrides[get_current_viewer] = lambda: viewer
+    app.dependency_overrides[get_current_user] = lambda: None if viewer is None else viewer.twitch
+
+    async def _broadcaster_id() -> Optional[str]:
+        return _BROADCASTER_ID
+
+    app.dependency_overrides[get_broadcaster_lookup] = lambda: _broadcaster_id
+    return TestClient(app, follow_redirects=False), roles
 
 
 @pytest.mark.parametrize("platform", [LoginPlatform.TWITCH, LoginPlatform.DISCORD])
 def test_moderators_cannot_open_the_broadcasters_pages(
     app_state: _AppState, monkeypatch: pytest.MonkeyPatch, platform: LoginPlatform
 ) -> None:
-    monkeypatch.setattr(dependencies, "is_channel_moderator", AsyncMock(return_value=True))
     monkeypatch.setattr(dependencies, "is_user_broadcaster", AsyncMock(return_value=False))
-    client: Final = _permission_client(app_state, _MODERATOR, platform=platform)
+    client, roles = _permission_client(app_state, _viewer(_MODERATOR, platform))
+    roles.helix.moderators.add(_MODERATOR.id)
 
     routes: Final = _routes(client.app, "/admin")  # type: ignore[arg-type]
     for method, path in routes:
@@ -389,11 +424,16 @@ def test_moderators_cannot_open_the_broadcasters_pages(
     assert {("GET", "/admin/tts"), ("GET", "/admin/lanes")} <= set(routes)
 
 
-def test_viewers_cannot_open_the_moderators_pages(app_state: _AppState, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(dependencies, "is_channel_moderator", AsyncMock(return_value=False))
-    client: Final = _permission_client(
-        app_state, UserInfo(id="8", login="a_viewer", display_name="A_Viewer"), platform=LoginPlatform.TWITCH
-    )
+@pytest.mark.parametrize(
+    "viewer",
+    [
+        _viewer(UserInfo(id="8", login="a_viewer", display_name="A_Viewer"), LoginPlatform.TWITCH),
+        _viewer(UserInfo(id="8", login="a_viewer", display_name="A_Viewer"), LoginPlatform.DISCORD),
+        _DISCORD_ONLY,
+    ],
+)
+def test_viewers_cannot_open_the_moderators_pages(app_state: _AppState, viewer: Viewer) -> None:
+    client, _ = _permission_client(app_state, viewer)
 
     routes: Final = _routes(client.app, "/moderation")  # type: ignore[arg-type]
     for method, path in routes:
@@ -403,15 +443,111 @@ def test_viewers_cannot_open_the_moderators_pages(app_state: _AppState, monkeypa
     assert {"/moderation/soundboard/enabled", "/moderation/pending-clips/approve/1"} <= paths
 
 
-def test_moderators_who_logged_in_with_discord_get_in(app_state: _AppState, monkeypatch: pytest.MonkeyPatch) -> None:
-    is_moderator: Final = AsyncMock(return_value=True)
-    monkeypatch.setattr(dependencies, "is_channel_moderator", is_moderator)
-    client: Final = _permission_client(app_state, _MODERATOR, platform=LoginPlatform.DISCORD)
+def test_nobody_logged_in_is_sent_to_the_login(app_state: _AppState) -> None:
+    client, _ = _permission_client(app_state, None)
 
-    # The answer only depends on the Twitch account (here linked to the Discord login).
+    for method, path in _routes(client.app, "/moderation"):  # type: ignore[arg-type]
+        assert client.request(method, path).status_code == HTTPStatus.UNAUTHORIZED, f"{method} {path}"
+
+
+@pytest.mark.parametrize("platform", [LoginPlatform.TWITCH, LoginPlatform.DISCORD])
+def test_moderators_get_in_as_before(app_state: _AppState, platform: LoginPlatform) -> None:
+    """Twitch moderators, logged in with Twitch or with a Discord account linked to their Twitch account (as before
+    #505, R5)."""
+    client, roles = _permission_client(app_state, _viewer(_MODERATOR, platform))
+    roles.helix.moderators.add(_MODERATOR.id)
+
     assert client.post("/moderation/soundboard/enabled", json={"is_enabled": False}).status_code == HTTPStatus.OK
-    assert is_moderator.await_args is not None
-    assert is_moderator.await_args.args[1] == _MODERATOR.id
+    # The answer depends on the Twitch account (here linked to the Discord login).
+    assert ("moderators", _MODERATOR.id) in roles.helix.calls
+    assert _activities(app_state.database) == [("A_Mod", "web", "turned the soundboard off")]
+
+
+def test_discord_administrators_get_in_without_a_twitch_account(app_state: _AppState) -> None:
+    """Decision 16 (#505): a Discord-only login holds the permissions of the roles it has, here the Moderators (Discord
+    server administrators). What they do is recorded with their Discord name."""
+    client, roles = _permission_client(app_state, _DISCORD_ONLY)
+    roles.discord_members.members["90"] = discord_member(administrator=True)
+
+    assert client.post("/moderation/soundboard/enabled", json={"is_enabled": False}).status_code == HTTPStatus.OK
+    assert client.post("/moderation/automatic-shoutouts/reset-session").status_code == HTTPStatus.SEE_OTHER
+    assert roles.helix.calls == []  # Nothing to ask Twitch about.
+    assert [(name, source) for name, source, _ in _activities(app_state.database)] == [("Discord Mod", "web")] * 2
+    activity: Final = app_state.database.get_recent_moderator_activities(limit=1)[0]
+    assert activity.moderator_twitch_user_id is None
+
+
+def test_an_unknown_answer_keeps_moderators_out(app_state: _AppState) -> None:
+    """Fail closed (decision 12): Twitch can't tell and there's no last known answer."""
+    client, roles = _permission_client(app_state, _viewer(_MODERATOR, LoginPlatform.TWITCH))
+    roles.helix.moderators.add(_MODERATOR.id)
+    roles.helix.is_down = True
+
+    assert client.post("/moderation/soundboard/enabled", json={"is_enabled": False}).status_code == HTTPStatus.FORBIDDEN
+
+
+@pytest.mark.parametrize("platform", [LoginPlatform.TWITCH, LoginPlatform.DISCORD])
+def test_the_broadcaster_gets_in_with_either_login(app_state: _AppState, platform: LoginPlatform) -> None:
+    """The broadcaster holds every permission, also with the Discord account linked to their Twitch account (N8), and
+    without being on Twitch's moderator list."""
+    client, roles = _permission_client(
+        app_state, _viewer(UserInfo(id=_BROADCASTER_ID, login="streamer", display_name="Streamer"), platform)
+    )
+
+    assert client.post("/moderation/soundboard/enabled", json={"is_enabled": False}).status_code == HTTPStatus.OK
+    assert roles.helix.calls == []
+
+
+_ROUTE_PERMISSIONS: Final = {
+    "/moderation/": Permission.MODERATION_DASHBOARD,
+    "/moderation/redemptions": Permission.REDEMPTIONS_VIEW,
+    "/moderation/redemptions/events": Permission.REDEMPTIONS_VIEW,
+    "/moderation/pending-clips": Permission.CLIPS_REVIEW,
+    "/moderation/pending-clips/approve/1": Permission.CLIPS_REVIEW,
+    "/moderation/pending-clips/reject/1": Permission.CLIPS_REVIEW,
+    "/moderation/soundboard/enabled": Permission.SOUNDBOARD_TOGGLE_WEB,
+    "/moderation/entrance-sounds/reset-session": Permission.SESSIONS_RESET,
+    "/moderation/automatic-shoutouts/reset-session": Permission.SESSIONS_RESET,
+    "/moderation/tts": Permission.TTS_CONTROL,
+    "/moderation/reviews": Permission.TTS_CONTROL,
+    "/moderation/lanes": Permission.LANES_CONTROL,
+    "/moderation/lanes/clear": Permission.LANES_CONTROL,
+    "/moderation/quotes": Permission.QUOTES_REVIEW,
+    "/moderation/quotes/1/approve": Permission.QUOTES_REVIEW,
+}
+
+
+@pytest.mark.parametrize("permission", sorted(set(_ROUTE_PERMISSIONS.values())))
+def test_each_page_needs_its_permission(app_state: _AppState, permission: Permission) -> None:
+    """With one permission (e.g. after the broadcaster granted it to another role, R7), only its pages open."""
+    viewer: Final = _viewer(_MODERATOR, LoginPlatform.TWITCH)
+    client, _ = _permission_client(app_state, viewer)
+    access: Final = WebAccess(
+        viewer=viewer, subject=web_subject(viewer), is_broadcaster=False, permissions=frozenset({permission})
+    )
+    app: Final = cast(FastAPI, client.app)
+    app.dependency_overrides[get_web_access] = lambda: access
+    app.dependency_overrides[get_common_context] = lambda: CommonContext(
+        bot_name="TestBot",
+        author_name="Tester",
+        copyright_year=2026,
+        current_user=_MODERATOR,
+        profile_image_url=None,
+        is_broadcaster=False,
+        pending_clips_count=0,
+        unread_notifications_count=0,
+        total_notifications_count=0,
+        permissions=access.permissions,
+    )
+    # Only whether the permission lets the request through matters here, not what the page does then.
+    lenient: Final = TestClient(app, follow_redirects=False, raise_server_exceptions=False)
+
+    methods: Final = {path: method for method, path in _routes(app, "/moderation")}
+    for path, needed in _ROUTE_PERMISSIONS.items():
+        if needed is permission and path.endswith("/events"):
+            continue  # An event stream doesn't end.
+        status = lenient.request(methods[path], path).status_code
+        assert (status != HTTPStatus.FORBIDDEN) == (needed is permission), path
 
 
 # endregion
