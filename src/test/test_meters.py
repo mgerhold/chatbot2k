@@ -256,6 +256,9 @@ def test_an_overlay_sends_levels_over_the_websocket() -> None:
 
 def test_the_admin_stream_starts_with_the_current_levels() -> None:
     app_state: Final = _AppState()
+    # A frozen clock: with the real one, a slow machine can take longer than the metering timeout between the
+    # frame and the snapshot, and the snapshot then says the overlay isn't metering.
+    app_state.meter_relay = MeterRelay(clock=_Clock())
     source: Final = app_state.meter_relay.connect()
     app_state.meter_relay.publish(source, _frame(-6.0))
     app_state.overlay_event_queues[UUID(int=1)] = asyncio.Queue()
