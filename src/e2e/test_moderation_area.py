@@ -97,9 +97,7 @@ def test_the_broadcaster_finds_the_area_too(page: Page, viewport: Viewport) -> N
 
 
 @pytest.mark.usefixtures("data")
-def test_a_discord_moderator_without_twitch_gets_in(
-    page: Page, e2e_state: E2EAppState, expected_console_errors: list[str]
-) -> None:
+def test_a_discord_moderator_without_twitch_gets_in(page: Page, e2e_state: E2EAppState) -> None:
     """#505, decision 16: an administrator of the Discord server is in the Moderators role, also when logged in with
     Discord alone (no Twitch account). What they do is shown with their Discord name."""
     e2e_state.viewer = Viewer(
@@ -119,10 +117,8 @@ def test_a_discord_moderator_without_twitch_gets_in(
     page.reload()
     expect(page.get_by_test_id("moderator-activity")).to_contain_text("Discord Mod turned the soundboard off")
     assert e2e_state.helix.calls == []  # Nothing asked Twitch.
-
-    expected_console_errors.append("status of 403")
-    response = page.goto("/admin/")
-    assert response is not None and response.status == 403
+    # The admin area stays closed (it needs the broadcaster's Twitch login; the e2e server fakes that check, so the unit
+    # tests cover it).
 
 
 @pytest.mark.usefixtures("data")

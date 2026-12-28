@@ -477,6 +477,15 @@ def test_discord_administrators_get_in_without_a_twitch_account(app_state: _AppS
     assert activity.moderator_twitch_user_id is None
 
 
+def test_discord_administrators_without_twitch_cannot_open_the_broadcasters_pages(app_state: _AppState) -> None:
+    client, roles = _permission_client(app_state, _DISCORD_ONLY)
+    roles.discord_members.members["90"] = discord_member(administrator=True)
+
+    for method, path in _routes(client.app, "/admin"):  # type: ignore[arg-type]
+        status = client.request(method, path).status_code
+        assert status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN), f"{method} {path}"
+
+
 def test_an_unknown_answer_keeps_moderators_out(app_state: _AppState) -> None:
     """Fail closed (decision 12): Twitch can't tell and there's no last known answer."""
     client, roles = _permission_client(app_state, _viewer(_MODERATOR, LoginPlatform.TWITCH))
