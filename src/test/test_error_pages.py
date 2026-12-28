@@ -29,7 +29,7 @@ class _Volume(BaseModel):
 
 
 def _make_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    async def _get_common_context(current_user: object, app_state: object) -> CommonContext:
+    async def _get_common_context(current_user: object, app_state: object, access: object) -> CommonContext:
         return CommonContext(
             bot_name="TestBot",
             author_name="Tester",

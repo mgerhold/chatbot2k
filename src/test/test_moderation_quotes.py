@@ -23,6 +23,7 @@ from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_web_access
 from chatbot2k.moderation.reviews import ReviewBoard
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import commands as commands_routes
@@ -70,6 +71,7 @@ def client(database: Database) -> TestClient:
         pending_clips_count=0,
         unread_notifications_count=0,
         total_notifications_count=0,
+        permissions=frozenset(Permission),
         pending_quotes_count=database.get_number_of_pending_quotes(),
     )
     return TestClient(app, follow_redirects=False)

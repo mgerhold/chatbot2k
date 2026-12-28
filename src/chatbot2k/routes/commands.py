@@ -89,6 +89,11 @@ def _permission_label(app_state: AppState, audience: Audience) -> str:
             return app_state.roles.role_name(audience.role_id) or "Moderator"
 
 
+async def _is_listed(app_state: AppState, access: WebAccess, audience: Audience) -> bool:
+    """Whether the visitor sees a command (decision 15); commands without a restriction need no role check."""
+    return audience.is_unrestricted or await permits_visitor(app_state.roles, access, audience)
+
+
 def _looks_like_url(text: str) -> bool:
     return text.startswith(("http://", "https://"))
 
@@ -124,7 +129,7 @@ async def _commands(app_state: AppState, access: WebAccess) -> list[Command]:
     for handler in app_state.command_handlers:
         if isinstance(handler, ClipHandler) or _script_audience(handler) is not None:
             continue
-        if not await permits_visitor(app_state.roles, access, handler.audience):
+        if not await _is_listed(app_state, access, handler.audience):
             continue
         commands.append(
             Command(
@@ -191,7 +196,7 @@ async def _script_commands(app_state: AppState, access: WebAccess) -> list[Scrip
         if (
             isinstance(handler, ScriptCommandHandler | V3ScriptCommandHandler)
             and audience is not None
-            and await permits_visitor(app_state.roles, access, audience)
+            and await _is_listed(app_state, access, audience)
         ):
             data = await _script_command_data(app_state, handler, audience)
             if data is not None:
@@ -222,7 +227,7 @@ async def _soundboard_commands(
     timezone, locale = get_timezone_and_locale(app_state)
     unsorted_soundboard_commands: Final[list[SoundboardCommand]] = []
     for handler in app_state.command_handlers:
-        if not isinstance(handler, ClipHandler) or not await permits_visitor(app_state.roles, access, handler.audience):
+        if not isinstance(handler, ClipHandler) or not await _is_listed(app_state, access, handler.audience):
             continue
         filename = Path(handler.clip_url).name
         uploaded_at = get_soundboard_clip_uploaded_at(filename)

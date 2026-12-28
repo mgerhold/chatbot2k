@@ -25,6 +25,7 @@ from chatbot2k.app_state import AppState
 from chatbot2k.globals import Globals
 from chatbot2k.live_badge import live_badge
 from chatbot2k.roles.permissions import Permission
+from chatbot2k.roles.web import NOBODY
 from chatbot2k.roles.web import BroadcasterLookup
 from chatbot2k.roles.web import WebAccess
 from chatbot2k.roles.web import web_access
@@ -223,6 +224,8 @@ async def get_web_access(
 ) -> WebAccess:
     """Whoever is logged in (with Twitch or Discord) and the named permissions they hold (#505). Computed once per
     request; `require` and `get_common_context` use it."""
+    if viewer is None:
+        return NOBODY
     return await web_access(app_state.roles, viewer, broadcaster_lookup)
 
 

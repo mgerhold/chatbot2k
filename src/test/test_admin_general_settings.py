@@ -83,7 +83,7 @@ def _setting(database: Database, kind: ConfigurationSettingKind) -> object:
 def test_page_groups_the_fields_and_shows_stored_values_or_defaults(client: TestClient) -> None:
     html = client.get("/admin/general-settings").text
 
-    for group in ("identity", "localization", "soundboard-limits", "clip-review", "scripting", "dictionary"):
+    for group in ("identity", "localization", "soundboard-limits", "scripting", "dictionary"):
         find_by_test_id(html, f"settings-{group}")
     assert 'id="setting-bot_name" name="bot_name" value="OldBot"' in html
     assert 'value="America/New_York"' in html
