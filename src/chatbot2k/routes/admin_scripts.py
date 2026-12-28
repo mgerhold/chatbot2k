@@ -80,6 +80,7 @@ from chatbot2k.routes.script_editor_page import saved_and_redirected
 from chatbot2k.routes.script_editor_page import script_editor_page
 from chatbot2k.routes.script_editor_page import v3_editor_context
 from chatbot2k.routes.script_editor_page import v3_form_settings
+from chatbot2k.script_versions import can_run
 from chatbot2k.script_versions import is_new_language
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
@@ -151,6 +152,7 @@ def command_script_cards(app_state: AppState) -> list[CommandScriptCard]:
             is_from_url=script.source_code.strip().startswith(("http://", "https://")),
             compile_error=script.compile_error,
             is_switched_off=script.is_switched_off,
+            can_run=can_run(script),
         )
         for name, script in scripts.items()
     ]
@@ -169,6 +171,7 @@ def event_script_cards(app_state: AppState) -> list[EventScriptCard]:
                 ],
                 compile_error=event_script.script.compile_error,
                 is_switched_off=event_script.script.is_switched_off,
+                can_run=can_run(event_script.script),
             )
             for event_script in app_state.database.get_event_scripts()
         ]
@@ -630,6 +633,7 @@ def _event_editor_context(  # noqa: PLR0913
             edited=TriggerKind.EVENT,
             trigger_inputs='input[name="event_kinds"]',
             diagnostics=diagnostics,
+            test_kinds=tuple(V3TriggerKind(kind.value) for kind in TwitchEventKind),
         ),
     }
 

@@ -7,7 +7,9 @@
 
 {#- The header: the back link, the title, and the actions (Delete opens the dialog `delete_dialog`, if given; Format,
     for a new-language script, formats the code with the canonical printer, frontend/components/script-check.js). -#}
-{% macro script_editor_header(back_url, back_label, title, save_label, delete_dialog=None, format=False) -%}
+{#- `run_script`: the name of a saved new-language script, for its Run button (`script_run_button`). -#}
+{% macro script_editor_header(back_url, back_label, title, save_label, delete_dialog=None, format=False,
+                              run_script=None) -%}
 <header class="script-editor-header">
     <div class="flex min-w-0 flex-col gap-1">
         <a class="link inline-flex items-center gap-1 self-start text-small" href="{{ back_url }}"
@@ -15,9 +17,12 @@
             {{- icon("chevron", size="sm", class="rotate-90") }}<span>{{ back_label }}</span></a>
         <h1 class="text-h2 break-words">{{ title }}</h1>
     </div>
-    <div class="flex flex-none flex-wrap items-center gap-2">
+    <div class="flex min-w-0 flex-wrap items-center gap-2">
         {%- if delete_dialog %}
         {{ button("Delete", variant="danger", attrs={"data-dialog-open": delete_dialog, "aria-haspopup": "dialog"}) }}
+        {%- endif %}
+        {%- if run_script %}
+        {{ script_run_button(run_script, run_script) }}
         {%- endif %}
         {%- if format %}
         {{ button("Format", attrs={"data-script-format": "", "title": "Format the code (Shift+Alt+F)",
@@ -26,6 +31,22 @@
         {{ button(save_label, variant="primary", type="submit") }}
     </div>
 </header>
+{%- endmacro %}
+
+{#- The Run button of a saved new-language script (#491, spec §5.3, `chatbot2k.script_run_button`): opens the dialog
+    of `script_run_dialog` (on the same page) for one of the script's triggers. Only with the developer flag. -#}
+{% macro script_run_button(script_name, label, variant="secondary") -%}
+{{ button("Run", variant=variant, icon="play",
+          attrs={"hx-get": request.app.url_path_for("v3_script_run_dialog") ~ "?name=" ~ (script_name | urlencode),
+                 "hx-target": "#script-run-dialog-panel", "hx-swap": "innerHTML",
+                 "hx-disabled-elt": "this", "data-dialog-open": "script-run-dialog", "aria-haspopup": "dialog",
+                 "aria-label": "Run " ~ label,
+                 "data-testid": "script-run-button"}) }}
+{%- endmacro %}
+
+{% macro script_run_dialog() -%}
+{%- from "components/overlays.html" import record_editor -%}
+{{ record_editor(id="script-run-dialog") }}
 {%- endmacro %}
 
 {#- "Blocks | Code" (#436): the blocks are another view of the code in the field; the code is what is saved and
@@ -110,7 +131,8 @@
 {#- The settings of a new-language script (#491). "Called by scripts" (§5.8) is a trigger input (its value is the
     trigger kind, see `CALLED_TRIGGER_INPUT`), so the live check and the block editor follow it. With `name_field`,
     a script being added gets its snake_case script name here (`suggested_from`: what an empty name is made from). -#}
-{% macro v3_settings(id_prefix, form, v3, errors={}, name_field=False, suggested_from="the command") -%}
+{#- `called_trigger=False` leaves "Called by scripts" out: a reward script can't have it (spec §5.3/§6.5). -#}
+{% macro v3_settings(id_prefix, form, v3, errors={}, name_field=False, suggested_from="the command", called_trigger=True) -%}
 {%- from "components/forms.html" import checkbox, text_field -%}
 <fieldset class="flex flex-col gap-4" data-testid="script-v3-settings">
     <legend class="mb-2 text-h3">Permission</legend>
@@ -125,10 +147,45 @@
     {{ checkbox("may_control_obs", "May control OBS", checked=form.may_control_obs, id=id_prefix ~ "-obs",
                 help="Lets the script call obs.* functions (scenes, sources, recording).",
                 attrs={"data-may-control-obs": ""}) }}
+    {%- if called_trigger %}
     {{ checkbox("called_by_scripts", "Called by scripts", value="called",
                 checked=form.called if form.called is not none else v3.called, id=id_prefix ~ "-called",
                 help="Other scripts may run it with scripts." ~ (v3.script_name or "name") ~ "(…). Who may run it (above) also counts then.",
                 attrs={"data-called-trigger": ""}) }}
+    {%- elif errors.get("called_by_scripts") %}
+    <p class="field-message field-message-error" role="alert" data-testid="called-trigger-error">{{ errors.get("called_by_scripts") }}</p>
+    {%- endif %}
+</fieldset>
+{%- endmacro %}
+
+{#- The Test section of a new-language script (#491, spec §7.7, `chatbot2k.script_test_runs`): one of the script's
+    trigger kinds (`v3.test.choices`) with its fields (admin/partials/v3_test_fields.html, replaced when another kind
+    is chosen), preview or on stream, and the timeline of the run (admin/partials/fake_redeem_result.html). The run
+    uses the form's code and settings, saved or not; `v3_test_triggers` are the trigger kinds the form doesn't show
+    as inputs (the editor's own and the saved ones). -#}
+{% macro v3_test_section(v3, test_modes) -%}
+{%- from "components/forms.html" import select_field, radio_group -%}
+<fieldset class="flex flex-col gap-4" data-testid="script-v3-test" data-unsaved-ignore>
+    <legend class="mb-2 text-h3">Test</legend>
+    <p class="text-small text-fg-secondary">Run the script, saved or not, for a fake trigger. Stored values stay as
+        they are, nothing is added to the Event Log, and nothing happens on Twitch.</p>
+    <input type="hidden" name="v3_test_triggers" value="{{ v3.triggers }}">
+    <input type="hidden" name="v3_test_script" value="{{ v3.script_name }}">
+    {{ select_field("test_trigger", "Trigger", v3.test.choices, selected=v3.test.fields.test_kind, id="v3-test-trigger",
+                    help="The trigger must be on (above).",
+                    attrs={"hx-get": request.app.url_path_for("v3_script_test_fields"), "hx-trigger": "change",
+                           "hx-target": "#v3-test-fields", "hx-swap": "outerHTML", "hx-disabled-elt": "this"}) }}
+    {%- with v3_test = v3.test.fields %}
+    {% include "admin/partials/v3_test_fields.html" %}
+    {%- endwith %}
+    {{ radio_group("test_mode", "Where", test_modes, selected="preview",
+                   help="In a preview, effects are only listed (texts are synthesized for you to listen to) and waits return at once. On stream, chat messages are sent, Discord messages are posted, texts are read out and the overlay shows and plays for real.") }}
+    <div>
+        {{ button("Run test", icon="play",
+                  attrs={"hx-post": request.app.url_path_for("v3_script_test"), "hx-target": "#v3-test-result",
+                         "hx-swap": "innerHTML", "hx-disabled-elt": "this", "data-testid": "v3-test-button"}) }}
+    </div>
+    <div id="v3-test-result" aria-live="polite"></div>
 </fieldset>
 {%- endmacro %}
 

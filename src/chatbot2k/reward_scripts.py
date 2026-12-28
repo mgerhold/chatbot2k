@@ -498,6 +498,10 @@ class RewardScriptService:
         run_settings: Final = validate_run_settings(form.run_mode, form.lane)
         if not isinstance(run_settings, RunSettings):
             errors.update(run_settings)
+        if form.called:
+            # Spec §5.3/§6.5: a redemption script can't also be called by scripts (its reward decision would be
+            # meaningless there).
+            errors["called_by_scripts"] = "A reward script can't be called by scripts."
         compiled: Final = (
             self._check_v3(script_name, form)
             if new_language

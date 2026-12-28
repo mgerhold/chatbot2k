@@ -1,7 +1,7 @@
 {% from "components/buttons.html" import button %}
 {% from "components/forms.html" import text_field, checkbox_group, select_field, radio_group %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings, v3_settings, language_switch_link with context %}
+{% from "components/script_editor.html" import script_editor_header, script_run_dialog, script_code_editor, blocks_help, run_settings, v3_settings, v3_test_section, language_switch_link with context %}
 {#- The event script editor (#340, #436) on its page (admin/script_editor.html): adding (`script_name` is none) or
     editing. One layout for both tabs: the header with the back link and the actions, the editor (the tabs "Blocks |
     Code", the editor surface and a status line) and the side panel (name, events, test, help). Switching the tabs
@@ -19,7 +19,7 @@
                             "Edit " ~ script_name if editing else "Add event script",
                             "Save event script" if editing else "Add event script",
                             delete_dialog="event-script-delete" if editing else None,
-                            format=v3 is not none) }}
+                            format=v3 is not none, run_script=v3.script_name if v3 and editing else None) }}
 
     <div class="script-editor-body">
         {{ script_code_editor("event-script", form.source_code, error=errors.get("source"), trigger="event",
@@ -54,6 +54,9 @@
 
             {{ run_settings("event-script", form, errors, run_mode_choices, known_lanes) }}
 
+            {%- if v3 %}
+            {{ v3_test_section(v3, test_modes) }}
+            {%- else %}
             <fieldset class="flex flex-col gap-4" data-testid="event-script-test" data-unsaved-ignore>
                 <legend class="mb-2 text-h3">Test</legend>
                 <p class="text-small text-fg-secondary">Run the script, saved or not, for a fake event. Stored values
@@ -73,6 +76,7 @@
                 </div>
                 <div id="event-script-test-result" aria-live="polite"></div>
             </fieldset>
+            {%- endif %}
 
             <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="event-script-help-heading">
                 <h2 class="text-h3 text-fg" id="event-script-help-heading">Help</h2>
@@ -101,4 +105,7 @@
                   request.app.url_path_for("delete_event_script"), "Delete",
                   hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"},
                   hidden_fields={"name": script_name}) }}
+{%- endif %}
+{%- if v3 and editing %}
+{{ script_run_dialog() }}
 {%- endif %}

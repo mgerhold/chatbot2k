@@ -13,17 +13,24 @@ from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
 from chatbot2k.config import is_scripting_v3_enabled
+from chatbot2k.fake_events import FAKE_EVENT_FIELDS
+from chatbot2k.fake_events import MAX_FAKE_MESSAGE_LENGTH
+from chatbot2k.fake_events import MAX_FAKE_USER_LENGTH
 from chatbot2k.fake_events import FakeEventMode
+from chatbot2k.fake_events import fake_event_defaults
 from chatbot2k.lanes import RUN_MODE_CHOICES
 from chatbot2k.lanes import known_lanes
+from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.routes.admin_visual_scripts import script_editor_view
 from chatbot2k.script_versions import is_called_by_scripts
 from chatbot2k.script_versions import other_v3_trigger_kinds
 from chatbot2k.script_versions import permission_choices
+from chatbot2k.script_versions import v3_trigger_kinds
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.types.template_contexts import AdminContext
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import CommonContext
@@ -42,6 +49,14 @@ TEST_MODES: Final = [
 ]
 # Why a test can't run on stream: the bot's chat connection and TTS queue run in its main loop.
 ON_STREAM_NEEDS_THE_BOT: Final = "The bot isn't running, so nothing can happen on stream. Try again in a moment."
+# What a moderator decides in a fake redeem (the reward editors' Test section).
+REVIEW_DECISION_CHOICES: Final = [
+    (ReviewDecision.ALLOWED.value, "Allows the text"),
+    (ReviewDecision.REFUSED.value, "Refuses the text"),
+    (ReviewDecision.TIMEOUT.value, "Doesn't decide in time"),
+]
+# Who redeems in a fake redeem, unless another name is entered.
+DEFAULT_FAKE_USER: Final = "TestViewer"
 
 
 def run_settings_context(app_state: AppState) -> dict[str, object]:
@@ -58,12 +73,14 @@ def v3_editor_context(  # noqa: PLR0913
     own_kinds: Sequence[V3TriggerKind] = (),
     trigger_inputs: Optional[str] = None,
     diagnostics: Sequence[Diagnostic] = (),
+    test_kinds: Sequence[V3TriggerKind] = (),
 ) -> dict[str, object]:
     """What an editor needs for a new-language script (#491; `v3` in components/script_editor.html): `v3` is `None`
     for a script in the current language, and always without the developer flag (the editors are as before).
     The trigger kinds the checker and the block editor use are the script's saved triggers of other kinds than
     `edited`, `own_kinds`, and the checked inputs that `trigger_inputs` selects (the event editor's events).
-    `diagnostics`: the errors of the last save, with their positions."""
+    `diagnostics`: the errors of the last save, with their positions. `test_kinds`: the trigger kinds the editor sets,
+    which its Test section offers (with the saved ones and "called by scripts", `v3_test_context`)."""
     if not new_language or not is_scripting_v3_enabled():
         return {"v3": None}
     # "Called by scripts" comes from its checkbox.
@@ -77,8 +94,76 @@ def v3_editor_context(  # noqa: PLR0913
             "adding": script_name is None,
             "permission_choices": permission_choices(),
             "diagnostics": list(diagnostics),
+            "test": v3_test_context(app_state, script_name, own_kinds, test_kinds),
         }
     }
+
+
+# --- The Test section of a new-language script (§7.7, `chatbot2k.script_test_runs`) ---
+
+
+def v3_test_context(
+    app_state: AppState,
+    script_name: Optional[str],
+    own_kinds: Sequence[V3TriggerKind],
+    test_kinds: Sequence[V3TriggerKind] = (),
+) -> dict[str, object]:
+    """What the Test section of a new-language script needs (`v3_test_section` in components/script_editor.html): the
+    trigger kinds it offers (`own_kinds` and `test_kinds`, which the editor sets, the saved ones and "called by
+    scripts" but not for a reward script; a test needs the kind to be on), the one chosen first (a saved one, else
+    the editor's own), and its fields."""
+    saved: Final = () if script_name is None else v3_trigger_kinds(app_state.database.get_script_triggers(script_name))
+    order: Final = list(V3TriggerKind)
+    offered: Final = {*own_kinds, *test_kinds, *saved, V3TriggerKind.CALLED}
+    # A reward script can't be called by scripts (spec §5.3/§6.5), a daemon isn't tested from the editor.
+    left_out: Final = {V3TriggerKind.DAEMON, *((V3TriggerKind.CALLED,) if V3TriggerKind.REWARD in offered else ())}
+    kinds: Final = sorted(offered - left_out, key=order.index)
+    chosen: Final = next(
+        (kind for kind in (*saved, *own_kinds, *kinds) if kind in kinds and kind is not V3TriggerKind.CALLED), kinds[0]
+    )
+    # Imported here: the test runs import the new engine, which imports much of the bot.
+    from chatbot2k.script_test_runs import kind_label  # noqa: PLC0415
+
+    return {
+        "choices": [(kind.value, kind_label(kind)) for kind in kinds],
+        "fields": v3_test_fields_context(app_state, chosen),
+    }
+
+
+def v3_test_fields_context(app_state: AppState, kind: V3TriggerKind, *, run_button: bool = False) -> dict[str, object]:
+    """The fields of a test of the trigger kind (admin/partials/v3_test_fields.html): the sender (command, chat
+    pattern, call), the arguments (command, call), the message (chat pattern), the redemption (reward), the event's
+    fields (Twitch events). `run_button`: those of the Run button's dialog (`chatbot2k.script_run_button`)."""
+    from chatbot2k.script_test_runs import DEFAULT_CALLER_SCRIPT  # noqa: PLC0415 (see `v3_test_context`)
+    from chatbot2k.script_test_runs import DEFAULT_SENDER_LEVEL  # noqa: PLC0415
+    from chatbot2k.script_test_runs import MAX_SENDER_LENGTH  # noqa: PLC0415
+    from chatbot2k.script_test_runs import MAX_TEST_MESSAGE_LENGTH  # noqa: PLC0415
+    from chatbot2k.script_test_runs import platform_choices  # noqa: PLC0415
+    from chatbot2k.script_test_runs import sender_choices  # noqa: PLC0415
+
+    context: dict[str, object] = {
+        "test_kind": kind.value,
+        "run_button": run_button,
+        "id_prefix": "v3-run" if run_button else "v3-test",
+        "sender_choices": sender_choices(),
+        "default_sender_level": DEFAULT_SENDER_LEVEL,
+        "platform_choices": platform_choices(),
+        "default_sender": app_state.config.twitch_channel,
+        "max_sender_length": MAX_SENDER_LENGTH,
+        "max_message_length": MAX_TEST_MESSAGE_LENGTH,
+        "default_caller_script": DEFAULT_CALLER_SCRIPT,
+        "default_fake_user": DEFAULT_FAKE_USER,
+        "review_decisions": REVIEW_DECISION_CHOICES,
+    }
+    if kind.value in TwitchEventKind:
+        event_kind = TwitchEventKind(kind.value)
+        context.update(
+            fields=FAKE_EVENT_FIELDS[event_kind],
+            values=fake_event_defaults(event_kind),
+            max_user_length=MAX_FAKE_USER_LENGTH,
+            max_event_message_length=MAX_FAKE_MESSAGE_LENGTH,
+        )
+    return context
 
 
 # The language a new script is written in: `?language=3` in the editor's URL (only with the developer flag).

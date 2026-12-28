@@ -59,6 +59,7 @@ from chatbot2k.script_runs.preview_effects import RecordedEffect
 from chatbot2k.script_runs.preview_effects import ReviewEffect
 from chatbot2k.script_runs.preview_effects import TtsEffect
 from chatbot2k.script_runs.redemptions import Redemption
+from chatbot2k.script_runs.redemptions import RedemptionDecision
 from chatbot2k.script_runs.redemptions import RedemptionDecisionKind
 from chatbot2k.script_runs.stores import BasicPersistentStore
 from chatbot2k.script_runs.stores import PreviewPersistentStore
@@ -136,6 +137,16 @@ class EntryKind(StrEnum):
     ERROR = "error"
     FULFILLED = "fulfilled"
     REFUNDED = "refunded"
+    # Test runs of new-language scripts (`chatbot2k.script_test_runs`): a fake chat message for a chat pattern, a call
+    # by another script (also calls the script makes), `log` lines, waits a preview skipped, spawned runs, signals,
+    # and a run that didn't start (the permission setting, or arguments that don't fit).
+    CHAT = "chat"
+    CALL = "call"
+    LOG = "log"
+    WAIT = "wait"
+    SPAWNED = "spawned"
+    SIGNAL = "signal"
+    REFUSED = "refused"
 
 
 @final
@@ -220,6 +231,153 @@ async def run_fake_redeem(
         )
 
 
+@final
+@dataclass(frozen=True)
+class CheckedText:
+    """The viewer's text of a fake redeem after the checks (the script runs with it)."""
+
+    cleaned: str
+    raw: str
+    approved_texts: tuple[str, ...]  # Texts a moderator allowed (as chosen for the test).
+
+
+@final
+class RedeemTimeline:
+    """The parts of a fake redeem's timeline that don't depend on the scripting language: the redemption, the checks
+    of the viewer's text (they may end the redemption before the script runs), and the decision with the bot's
+    messages about it. Fake redeems of new-language scripts use it too (`chatbot2k.script_test_runs`)."""
+
+    def __init__(
+        self, app_state: AppState, *, redeem: FakeRedeem, reward_title: str, cost: int, on_stream: bool
+    ) -> None:
+        self._app_state: Final = app_state
+        self._redeem: Final = redeem
+        self._reward_title: Final = reward_title
+        self._on_stream: Final = on_stream
+        self.entries: Final[list[TimelineEntry]] = [
+            TimelineEntry(
+                EntryKind.REDEEMED,
+                f"{redeem.user_display_name} redeems “{reward_title}” ({cost:,} points)",
+                text=redeem.user_input or None,
+                detail=f"A test. {ON_STREAM_DETAIL} {_NOT_ON_TWITCH}" if on_stream else None,
+            )
+        ]
+        # The bot's own messages about the redemption: on stream, they aren't sent (nothing was redeemed on Twitch).
+        self._bot_tells: Final = "The bot would tell the chat" if on_stream else "The bot tells the chat"
+        self._bot_tells_detail: Final = "Not sent: this test isn't a real redemption." if on_stream else None
+
+    def refunded(self, reason: str, detail: Optional[str] = None) -> list[TimelineEntry]:
+        """Ends the timeline with the refund and the bot's message about it."""
+        template: Final = self._app_state.translations_manager.get_translation(
+            TranslationKey.REWARD_REDEMPTION_REFUNDED
+        )
+        user: Final = self._redeem.user_display_name
+        message: Final = refund_message(template, user=user.lower(), reward=self._reward_title, reason=reason)
+        self.entries.append(
+            TimelineEntry(
+                EntryKind.REFUNDED,
+                "Would be refunded on Twitch" if self._on_stream else "Refunded",
+                text=reason,
+                detail=detail,
+                tone=Tone.WARNING,
+            )
+        )
+        self.entries.append(
+            TimelineEntry(EntryKind.CHAT_MESSAGE, self._bot_tells, text=message, detail=self._bot_tells_detail)
+        )
+        return self.entries
+
+    def check_text(self, checks: TextChecks, *, input_help: str) -> Optional[CheckedText]:
+        """Checks the viewer's text as for a real redemption and adds what happened; `None` if the redemption ends
+        here (refunded: the script doesn't run). `input_help`: how the script gets the cleaned and the raw text."""
+        redeem: Final = self._redeem
+        timeline: Final = self.entries
+        checked: Final = check_input(self._app_state.database, checks, redeem.user_input)
+        approved_texts: tuple[str, ...] = ()
+        if redeem.user_input:
+            if checked.cleaned != checked.raw:
+                timeline.append(
+                    TimelineEntry(EntryKind.TEXT_CHECK, "Text cleaned up", text=checked.cleaned, detail=input_help)
+                )
+            match checked.verdict:
+                case InputVerdict.TOO_LONG:
+                    self.refunded(reason_too_long(checks.max_input_length or 0), "The script doesn't run.")
+                    return None
+                case InputVerdict.BLOCKED:
+                    timeline.append(
+                        TimelineEntry(EntryKind.TEXT_CHECK, "Blocked term found", detail=checked.hits, tone=Tone.DANGER)
+                    )
+                    self.refunded(REASON_BLOCKED, "The script doesn't run.")
+                    return None
+                case InputVerdict.UNCERTAIN:
+                    template = self._app_state.translations_manager.get_translation(
+                        TranslationKey.REWARD_REDEMPTION_HELD
+                    )
+                    timeline.append(
+                        TimelineEntry(
+                            EntryKind.HELD,
+                            "Would wait for a moderator" if self._on_stream else "Waits for a moderator",
+                            detail=f"The text may contain a blocked term: {checked.hits}",
+                            tone=Tone.WARNING,
+                        )
+                    )
+                    timeline.append(
+                        TimelineEntry(
+                            EntryKind.CHAT_MESSAGE,
+                            self._bot_tells,
+                            detail=self._bot_tells_detail,
+                            text=held_message(
+                                template,
+                                broadcaster=self._app_state.config.twitch_channel,
+                                user=redeem.user_display_name,
+                                reward=self._reward_title,
+                                url=get_public_base_url(self._app_state.config) + REVIEWS_PATH,
+                            ),
+                        )
+                    )
+                    timeline.append(_review_entry("Moderator decides", redeem.review_decision))
+                    match redeem.review_decision:
+                        case ReviewDecision.ALLOWED:
+                            approved_texts = (checked.raw, checked.cleaned)
+                        case ReviewDecision.REFUSED:
+                            self.refunded(REASON_REFUSED, "The script doesn't run.")
+                            return None
+                        case ReviewDecision.TIMEOUT:
+                            self.refunded(REASON_NOT_REVIEWED, "The script doesn't run.")
+                            return None
+                        case ReviewDecision.WITHDRAWN:
+                            self.refunded(REASON_TTS_OFF, "The script doesn't run.")
+                            return None
+                case InputVerdict.ALLOWED:
+                    timeline.append(
+                        TimelineEntry(EntryKind.TEXT_CHECK, "No blocked terms found", tone=Tone.SUCCESS)
+                        if checks.check_terms
+                        else TimelineEntry(
+                            EntryKind.TEXT_CHECK,
+                            "Not checked for blocked terms",
+                            detail="The check is off for this reward. 'tts_say' still checks the text it reads out.",
+                        )
+                    )
+        return CheckedText(cleaned=checked.cleaned, raw=checked.raw, approved_texts=approved_texts)
+
+    def decided(self, decision: Optional[RedemptionDecision], *, missing: str) -> list[TimelineEntry]:
+        """Ends the timeline with the script's decision (`None`: refunded; `missing` says why there is none)."""
+        if decision is None:
+            return self.refunded(REASON_FAILED, missing)
+        match decision.kind:
+            case RedemptionDecisionKind.FULFILL:
+                self.entries.append(
+                    TimelineEntry(
+                        EntryKind.FULFILLED, "Would be fulfilled on Twitch", detail=_NOT_ON_TWITCH, tone=Tone.SUCCESS
+                    )
+                    if self._on_stream
+                    else TimelineEntry(EntryKind.FULFILLED, "Fulfilled", tone=Tone.SUCCESS)
+                )
+                return self.entries
+            case RedemptionDecisionKind.REFUND:
+                return self.refunded(decision.reason or REASON_FAILED, "The script refunded the redemption.")
+
+
 async def _run(
     app_state: AppState,
     *,
@@ -234,98 +392,16 @@ async def _run(
 ) -> list[TimelineEntry]:
     user: Final = redeem.user_display_name
     on_stream: Final = live_effects is not None
-    timeline: Final[list[TimelineEntry]] = [
-        TimelineEntry(
-            EntryKind.REDEEMED,
-            f"{user} redeems “{reward_title}” ({cost:,} points)",
-            text=redeem.user_input or None,
-            detail=f"A test. {ON_STREAM_DETAIL} {_NOT_ON_TWITCH}" if on_stream else None,
-        )
-    ]
-    # The bot's own messages about the redemption: on stream, they aren't sent (nothing was redeemed on Twitch).
-    bot_tells: Final = "The bot would tell the chat" if on_stream else "The bot tells the chat"
-    bot_tells_detail: Final = "Not sent: this test isn't a real redemption." if on_stream else None
-
-    def refunded(reason: str, detail: Optional[str] = None) -> list[TimelineEntry]:
-        template: Final = app_state.translations_manager.get_translation(TranslationKey.REWARD_REDEMPTION_REFUNDED)
-        message: Final = refund_message(template, user=user.lower(), reward=reward_title, reason=reason)
-        return [
-            *timeline,
-            TimelineEntry(
-                EntryKind.REFUNDED,
-                "Would be refunded on Twitch" if on_stream else "Refunded",
-                text=reason,
-                detail=detail,
-                tone=Tone.WARNING,
-            ),
-            TimelineEntry(EntryKind.CHAT_MESSAGE, bot_tells, text=message, detail=bot_tells_detail),
-        ]
-
-    checked: Final = check_input(app_state.database, checks, redeem.user_input)
-    approved_texts: list[str] = []
-    if redeem.user_input:
-        if checked.cleaned != checked.raw:
-            timeline.append(
-                TimelineEntry(
-                    EntryKind.TEXT_CHECK,
-                    "Text cleaned up",
-                    text=checked.cleaned,
-                    detail="The script gets this text with 'redeem_input'(); 'redeem_input_raw'() has the text as "
-                    + "entered.",
-                )
-            )
-        match checked.verdict:
-            case InputVerdict.TOO_LONG:
-                return refunded(reason_too_long(checks.max_input_length or 0), "The script doesn't run.")
-            case InputVerdict.BLOCKED:
-                timeline.append(
-                    TimelineEntry(EntryKind.TEXT_CHECK, "Blocked term found", detail=checked.hits, tone=Tone.DANGER)
-                )
-                return refunded(REASON_BLOCKED, "The script doesn't run.")
-            case InputVerdict.UNCERTAIN:
-                template = app_state.translations_manager.get_translation(TranslationKey.REWARD_REDEMPTION_HELD)
-                timeline.append(
-                    TimelineEntry(
-                        EntryKind.HELD,
-                        "Would wait for a moderator" if on_stream else "Waits for a moderator",
-                        detail=f"The text may contain a blocked term: {checked.hits}",
-                        tone=Tone.WARNING,
-                    )
-                )
-                timeline.append(
-                    TimelineEntry(
-                        EntryKind.CHAT_MESSAGE,
-                        bot_tells,
-                        detail=bot_tells_detail,
-                        text=held_message(
-                            template,
-                            broadcaster=app_state.config.twitch_channel,
-                            user=user,
-                            reward=reward_title,
-                            url=get_public_base_url(app_state.config) + REVIEWS_PATH,
-                        ),
-                    )
-                )
-                timeline.append(_review_entry("Moderator decides", redeem.review_decision))
-                match redeem.review_decision:
-                    case ReviewDecision.ALLOWED:
-                        approved_texts = [checked.raw, checked.cleaned]
-                    case ReviewDecision.REFUSED:
-                        return refunded(REASON_REFUSED, "The script doesn't run.")
-                    case ReviewDecision.TIMEOUT:
-                        return refunded(REASON_NOT_REVIEWED, "The script doesn't run.")
-                    case ReviewDecision.WITHDRAWN:
-                        return refunded(REASON_TTS_OFF, "The script doesn't run.")
-            case InputVerdict.ALLOWED:
-                timeline.append(
-                    TimelineEntry(EntryKind.TEXT_CHECK, "No blocked terms found", tone=Tone.SUCCESS)
-                    if checks.check_terms
-                    else TimelineEntry(
-                        EntryKind.TEXT_CHECK,
-                        "Not checked for blocked terms",
-                        detail="The check is off for this reward. 'tts_say' still checks the text it reads out.",
-                    )
-                )
+    redeemed: Final = RedeemTimeline(
+        app_state, redeem=redeem, reward_title=reward_title, cost=cost, on_stream=on_stream
+    )
+    timeline: Final = redeemed.entries
+    checked: Final = redeemed.check_text(
+        checks,
+        input_help="The script gets this text with 'redeem_input'(); 'redeem_input_raw'() has the text as entered.",
+    )
+    if checked is None:
+        return timeline
 
     redemption_id: Final = f"fake-{uuid4()}"
     effects: Final = (
@@ -361,7 +437,7 @@ async def _run(
         timeout_seconds=script_timeout_seconds(app_state.database),
         max_steps=script_max_steps(app_state.database),
         max_waiting_seconds=FAKE_REDEEM_MAX_WAITING_SECONDS,
-        approved_texts=approved_texts,
+        approved_texts=list(checked.approved_texts),
     )
     timeline.extend(live_effect_entry(effect) if on_stream else effect_entry(effect) for effect in effects.recorded)
 
@@ -387,29 +463,15 @@ async def _run(
         timeline.append(
             TimelineEntry(EntryKind.ERROR, f"The script failed{where}", text=result.error, tone=Tone.DANGER)
         )
-
-    decision: Final = result.decision
-    if decision is None:
-        return refunded(REASON_FAILED, "The script didn't fulfill or refund the redemption.")
-    match decision.kind:
-        case RedemptionDecisionKind.FULFILL:
-            timeline.append(
-                TimelineEntry(
-                    EntryKind.FULFILLED, "Would be fulfilled on Twitch", detail=_NOT_ON_TWITCH, tone=Tone.SUCCESS
-                )
-                if on_stream
-                else TimelineEntry(EntryKind.FULFILLED, "Fulfilled", tone=Tone.SUCCESS)
-            )
-            return timeline
-        case RedemptionDecisionKind.REFUND:
-            return refunded(decision.reason or REASON_FAILED, "The script refunded the redemption.")
+    return redeemed.decided(result.decision, missing="The script didn't fulfill or refund the redemption.")
 
 
 def effect_entry(effect: RecordedEffect) -> TimelineEntry:
     """How an effect of the script shows up in the timeline. Every kind of effect needs one (see the tests)."""
     match effect:
-        case ChatMessageEffect(text=text):
-            return TimelineEntry(EntryKind.CHAT_MESSAGE, "The script sends a chat message", text=text)
+        case ChatMessageEffect(text=text, is_reply=is_reply):
+            title: Final = "The script answers" if is_reply else "The script sends a chat message"
+            return TimelineEntry(EntryKind.CHAT_MESSAGE, title, text=text)
         case DiscordMessageEffect():
             return discord_entry(effect, on_stream=False)
         case TtsEffect():

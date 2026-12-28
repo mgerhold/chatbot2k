@@ -35,6 +35,7 @@ from chatbot2k.scripting.checker.declarations import ScriptInterface
 from chatbot2k.scripting.checker.types import ListType
 from chatbot2k.scripting.checker.types import OptionType
 from chatbot2k.scripting.runtime.run import Run
+from chatbot2k.scripting.runtime.spawn import JournalKind
 from chatbot2k.scripting.runtime.values import EnumValue
 from chatbot2k.scripting.runtime.values import variant_value
 
@@ -114,10 +115,12 @@ async def _run(
     from chatbot2k.scripting.runtime.runs import ChatTargets  # noqa: PLC0415
     from chatbot2k.scripting.runtime.runs import run_v3_script  # noqa: PLC0415
 
+    tree: Final = host.tree
+    what: Final = f"`{'spawn ' if spawned else ''}scripts.{name}(…)`"
+    tree.record(JournalKind.CALLED, what, host.script_name)
     script: Final = callable_script(app_state, name)
     if isinstance(script, str):
-        return failed(script)
-    tree: Final = host.tree
+        return _journaled(host, what, failed(script), spawned=spawned)
     effects: Final = tree.run_effects()
     test: Final = tree.origin in (Origin.TEST_PREVIEW, Origin.TEST_ON_STREAM)
     caller: Final = tree.caller
@@ -142,7 +145,17 @@ async def _run(
         depth=0 if spawned else run.depth + 1,
         generation=run.generation + 1 if spawned else run.generation,
     )
-    return _result_of(result)
+    return _journaled(host, what, _result_of(result), spawned=spawned)
+
+
+def _journaled(host: BotHost, what: str, result: EnumValue, *, spawned: bool) -> EnumValue:
+    """A waited-for call's result goes into the journal (a spawned one's only if it failed, `spawn_script`)."""
+    if not spawned:
+        reason: Final = f"({result[0]})" if result else ""
+        host.tree.record(
+            JournalKind.CALL_RESULT, f"{what} returns `RunResult::{result.variant.name}`{reason}", host.script_name
+        )
+    return result
 
 
 def _needs_arguments(script: V3Script) -> bool:
@@ -170,10 +183,10 @@ def spawn_script(app_state: AppState, host: BotHost, run: Run, name: str, argume
             result = await _run(app_state, host, run, name, arguments, spawned=True)
         except Exception as unexpected:  # A bug of the engine or the bot, not of the script.
             logger.exception(f"A spawned run of the script {name!r} failed.")
-            host.tree.spawned.failed(name, str(unexpected))
+            host.tree.spawn_failed(name, str(unexpected))
             return
         if result is not FINISHED:
             reason = result[0] if result else result.variant.name
-            host.tree.spawned.failed(name, f"{result.variant.name}: {reason}")
+            host.tree.spawn_failed(name, f"{result.variant.name}: {reason}")
 
     host.tree.spawned.start(spawned())

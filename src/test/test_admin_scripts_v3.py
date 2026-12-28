@@ -588,6 +588,38 @@ def test_an_event_script_can_be_called_by_scripts(client: TestClient, app_state:
     assert _kinds(app_state, "alert") == {"event"}
 
 
+def test_a_reward_script_cant_be_called_by_scripts(
+    client: TestClient, app_state: _AppState, twitch: FakeTwitchRewardsApi
+) -> None:
+    # Spec §5.3/§6.5: the reward editor doesn't offer "Called by scripts", and saving refuses it.
+    editor: Final = client.get("/admin/reward-scripts/new?language=3").text
+    assert 'data-testid="script-v3-settings"' in editor and 'name="called_by_scripts"' not in editor
+    fields: Final = _REWARD_FIELDS | {
+        "source_code": admin_reward_scripts.NEW_V3_REWARD_SCRIPT_SOURCE,
+        "language": "3",
+        "v3_settings": "1",
+        "permission": "viewer",
+    }
+    refused: Final = client.post(
+        "/admin/reward-scripts/add", data=fields | {"called_by_scripts": "called"}, headers=_HTMX
+    )
+    assert refused.status_code == 422
+    assert "A reward script can't be called by scripts." in unescape(refused.text)
+    assert not app_state.database.get_reward_scripts() and not twitch.rewards
+
+    added: Final = client.post("/admin/reward-scripts/add", data=fields, headers=_HTMX)
+    assert added.status_code == 204, added.text
+    (reward_script,) = app_state.database.get_reward_scripts()
+    assert "called" not in _kinds(app_state, reward_script.script_name)
+    updated: Final = client.post(
+        f"/admin/reward-scripts/{reward_script.id}/update",
+        data=fields | {"called_by_scripts": "called"},
+        headers=_HTMX,
+    )
+    assert updated.status_code == 422
+    assert "called" not in _kinds(app_state, reward_script.script_name)
+
+
 def test_a_new_reward_script_gets_a_snake_case_name_made_from_its_title(
     client: TestClient, app_state: _AppState
 ) -> None:

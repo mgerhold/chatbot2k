@@ -87,6 +87,12 @@ def is_new_language(script: Script | RewardScript) -> bool:
     return script.language_version >= LANGUAGE_VERSION
 
 
+def can_run(script: Script | RewardScript) -> bool:
+    """Whether the Scripts page and the editor offer the script's Run button (spec §5.3, `chatbot2k.script_run_button`):
+    a new-language script that compiles, with the developer flag."""
+    return is_scripting_v3_enabled() and is_new_language(script) and script.compile_error is None
+
+
 def is_outdated(script: Script) -> bool:
     return not is_new_language(script) and saved_language_version(script.script_json) < CURRENT_LANGUAGE_VERSION
 

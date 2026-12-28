@@ -4,6 +4,7 @@
 {% from "components/feedback.html" import alert, empty_state %}
 {% from "components/badges.html" import pill %}
 {% from "components/overlays.html" import dialog %}
+{% from "components/script_editor.html" import script_run_dialog %}
 
 {#- The Scripts page (#337): every script with its triggers, filtered by the kind of trigger (`trigger_filter`, none:
     all). Each kind has its section: chat commands, Twitch events (#340), and rewards (with their sync state on Twitch,
@@ -171,5 +172,7 @@
     </section>
     {%- endif %}
 </div>
+{#- The Run button's dialog of new-language scripts (#491, their cards' `can_run`). -#}
+{{ script_run_dialog() }}
 
 {% endblock %}

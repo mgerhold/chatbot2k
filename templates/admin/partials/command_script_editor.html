@@ -2,7 +2,7 @@
 {% from "components/forms.html" import text_field, checkbox, radio_group %}
 {% from "components/badges.html" import command_chip %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_code_editor, blocks_help, run_settings, v3_settings, language_switch_link with context %}
+{% from "components/script_editor.html" import script_editor_header, script_run_dialog, script_code_editor, blocks_help, run_settings, v3_settings, v3_test_section, language_switch_link with context %}
 {#- The chat command script editor on its page (#436, admin/script_editor.html): adding (`script_name` is none) or
     editing. The layout is the one of the event script editor: the header, the code editor ("Blocks | Code") and the
     side panel (trigger, Commands page, test, help). Saving keeps the page (adding goes on to the new script's page);
@@ -19,7 +19,7 @@
                             "Edit !" ~ form.command if editing else "Add command",
                             "Save command" if editing else "Add command",
                             delete_dialog="command-script-delete" if editing else None,
-                            format=v3 is not none) }}
+                            format=v3 is not none, run_script=v3.script_name if v3 and editing else None) }}
 
     <div class="script-editor-body">
         {{ script_code_editor("command-script", form.source_code, error=errors.get("source"), trigger="command",
@@ -64,6 +64,9 @@
                             help="On the public Commands page, for those who may run the command. Usually on for commands everyone may run, off otherwise.") }}
             </fieldset>
 
+            {%- if v3 %}
+            {{ v3_test_section(v3, test_modes) }}
+            {%- else %}
             <fieldset class="flex flex-col gap-4" data-testid="command-script-test" data-unsaved-ignore>
                 <legend class="mb-2 text-h3">Test</legend>
                 <p class="text-small text-fg-secondary">Run the script, saved or not, as if someone sent the command.
@@ -81,6 +84,7 @@
                 </div>
                 <div id="command-script-test-result" aria-live="polite"></div>
             </fieldset>
+            {%- endif %}
 
             <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="command-script-help-heading">
                 <h2 class="text-h3 text-fg" id="command-script-help-heading">Help</h2>
@@ -104,4 +108,7 @@
                   request.app.url_path_for("delete_command_script"), "Delete",
                   hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"},
                   hidden_fields={"name": script_name}) }}
+{%- endif %}
+{%- if v3 and editing %}
+{{ script_run_dialog() }}
 {%- endif %}

@@ -2,8 +2,10 @@
 {% from "components/badges.html" import pill, command_chip %}
 {% from "components/buttons.html" import button %}
 {% from "components/forms.html" import switch %}
+{% from "components/script_editor.html" import script_run_button with context %}
 {#- The record cards of the scripts on the Scripts page: chat commands, Twitch events (#340) and rewards. Each card links
     to its editor page and has the script's on/off switch (#431). A switched-off script's card is dimmed (the page's background, its name in the secondary color) and shows "Off".
+    New-language scripts have the Run button (`can_run`; the page has the dialog, `script_run_dialog`).
     Import "with context" (the cards use `request`). -#}
 
 {#- The on/off switch of a script (#431). `label`: the script as the card names it; `off_status`: what being off means
@@ -31,6 +33,7 @@
         {%- if script.is_from_url %}{{ pill("From a URL") }}{% endif %}
         {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
     </div>
+    {%- if script.can_run %}<div>{{ script_run_button(script.script_name, script.commands[0], variant="ghost") }}</div>{% endif %}
     {{ _switch(script.dom_id, script.script_name, script.commands[0], script.is_switched_off,
                "Off: the command answers like an unknown one") }}
 </div>
@@ -48,6 +51,7 @@
         {%- if script.is_switched_off %}{{ pill("Off") }}{% endif %}
         {%- for event in script.events %}{{ pill(event, tone="info") }}{% endfor %}
         {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}</div>
+    {%- if script.can_run %}<div>{{ script_run_button(script.script_name, script.script_name, variant="ghost") }}</div>{% endif %}
     {{ _switch(script.dom_id, script.script_name, script.script_name, script.is_switched_off,
                "Off: it doesn't run for events") }}
 </div>
@@ -90,6 +94,7 @@
     <div>{{ button("Recreate on Twitch", attrs={"hx-post": request.app.url_path_for("apply_reward_script_settings", reward_script_id=reward.id),
                                                 "hx-swap": "none"}) }}</div>
     {%- endif %}
+    {%- if reward.can_run %}<div>{{ script_run_button(reward.script_name, reward.title, variant="ghost") }}</div>{% endif %}
     {{ _switch(reward.dom_id, reward.script_name, reward.title, reward.is_switched_off,
                "Off: the reward is paused on Twitch") }}
 </div>
