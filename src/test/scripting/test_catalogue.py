@@ -57,8 +57,8 @@ _ALL_FUNCTIONS: Final[list[BuiltinFunction]] = [
     *FREE_FUNCTIONS.values(),
 ]
 _ALL_METHODS: Final[list[Method]] = [entry for table in METHODS.values() for entry in table.values()]
-# What the spec lists: the built-ins of scripts. The attribute functions and `User.has_role` of role rules (#505) come to
-# scripts and the spec with R8 (`test_role_rules.py`).
+# What the spec lists: the built-ins of scripts. The attribute functions and `User.has_role` of role rules (#505)
+# come to scripts and the spec with R8 (`test_role_rules.py`).
 _SCRIPT_FUNCTIONS: Final = [function for function in _ALL_FUNCTIONS if function.in_scripts]
 
 
