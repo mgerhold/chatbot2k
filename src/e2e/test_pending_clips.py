@@ -3,10 +3,14 @@
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.types.user_info import LoginPlatform
+from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.helpers import expect_first_frame
 from e2e.helpers import silent_wav
+from e2e.server import E2EAppState
 
 
 def _command_names(data: E2EData) -> list[str]:
@@ -91,8 +95,13 @@ def test_video_clip_shows_its_first_frame(page: Page, data: E2EData) -> None:
     assert_accessible(page)
 
 
-def test_the_uploaders_note_is_shown_to_the_reviewer_and_dropped_on_approval(page: Page, data: E2EData) -> None:
+def test_the_uploaders_note_is_shown_to_the_reviewer_and_dropped_on_approval(
+    page: Page, data: E2EData, e2e_state: E2EAppState
+) -> None:
     note = "From <b>last</b> week's stream.\nRe-upload: it's louder now."
+    # A viewer suggests it (the broadcaster's own clips skip the review, #505).
+    viewer = UserInfo(id="9", login="a_viewer", display_name="A_Viewer")
+    e2e_state.viewer = Viewer(logged_in_with=LoginPlatform.TWITCH, twitch=viewer, discord=None)
     page.goto("/viewer/soundboard")
     form = page.get_by_test_id("viewer-upload-section")
     form.get_by_label("Command name").fill("airhorn")
@@ -106,6 +115,7 @@ def test_the_uploaders_note_is_shown_to_the_reviewer_and_dropped_on_approval(pag
     # The uploader can still change it on their card.
     expect(page.get_by_test_id("viewer-pending-clip").get_by_label("Note for the broadcaster")).to_have_value(note)
 
+    e2e_state.viewer = None  # The broadcaster again.
     page.goto("/admin/pending-clips")
     card = page.get_by_test_id("pending-clip")
     # Shown as text (escaped), with its line break.

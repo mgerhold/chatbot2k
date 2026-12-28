@@ -520,14 +520,9 @@ class _ClipsConfigurationLimits(NamedTuple):
 
 def _skips_review(common_context: CommonContext) -> bool:
     """Whether the signed-in user's clip uploads are added to the soundboard right away (#134): with the permission
-    `clips.upload_without_review` (#505). The broadcaster's own uploads wait for review, as before, although the
-    broadcaster holds every permission."""
-    return (
-        Permission.CLIPS_UPLOAD_WITHOUT_REVIEW in common_context.permissions
-        and not common_context.is_broadcaster
-        # The broadcaster, logged in with Discord.
-        and not common_context.admin_needs_twitch_login
-    )
+    `clips.upload_without_review` (#505). The broadcaster holds every permission, so their uploads skip the review too
+    (decided on #505, 2026-12-28)."""
+    return Permission.CLIPS_UPLOAD_WITHOUT_REVIEW in common_context.permissions
 
 
 def _viewer_soundboard_context(

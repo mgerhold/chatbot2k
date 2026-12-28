@@ -1,6 +1,6 @@
-"""Tests for moderators' clip uploads skipping the review (#134): with the permission `clips.upload_without_review`
-(#505; it replaced the setting "Moderators skip review"), a moderator's clip is added to the soundboard right away;
-without it, and for the broadcaster's own uploads, it waits for review as before."""
+"""Tests for clip uploads skipping the review (#134): with the permission `clips.upload_without_review` (#505; it
+replaced the setting "Moderators skip review"), a moderator's clip is added to the soundboard right away; without it,
+it waits for review. The broadcaster holds every permission, so their uploads always skip the review."""
 
 import asyncio
 from collections.abc import Iterator
@@ -271,34 +271,49 @@ def test_with_the_setting_off_a_moderators_clip_waits_for_review(
     assert clip.note == "For the reviewer"
 
 
-@pytest.mark.parametrize(
-    ("is_moderator", "is_broadcaster", "admin_needs_twitch_login"),
-    [
-        (False, False, False),  # A viewer.
-        (True, True, False),  # The broadcaster.
-        (True, False, True),  # The broadcaster, logged in with Discord.
-    ],
-)
-def test_with_the_setting_on_others_still_wait_for_review(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    app_state: _AppState,
-    database: Database,
-    is_moderator: bool,
-    is_broadcaster: bool,
-    admin_needs_twitch_login: bool,
+def test_with_the_grant_viewers_still_wait_for_review(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, app_state: _AppState, database: Database
 ) -> None:
     _turn_on(database)
-    client = _client(
-        monkeypatch,
-        tmp_path,
-        app_state,
-        is_moderator=is_moderator,
-        is_broadcaster=is_broadcaster,
-        admin_needs_twitch_login=admin_needs_twitch_login,
-    )
+    client = _client(monkeypatch, tmp_path, app_state, is_moderator=False)
 
     assert _upload(client).status_code == 200
 
     assert _commands(database) == []
     assert _pending(database) == ["boom"]
+
+
+@pytest.mark.parametrize(
+    ("is_broadcaster", "admin_needs_twitch_login"),
+    [
+        (True, False),  # Logged in with Twitch.
+        (False, True),  # Logged in with Discord.
+    ],
+)
+@pytest.mark.parametrize("granted", [True, False])
+def test_the_broadcasters_own_clips_skip_the_review(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    app_state: _AppState,
+    database: Database,
+    is_broadcaster: bool,
+    admin_needs_twitch_login: bool,
+    granted: bool,
+) -> None:
+    """The broadcaster holds every permission, also without a grant to the Moderators (decided on #505)."""
+    if granted:
+        _turn_on(database)
+    client = _client(
+        monkeypatch,
+        tmp_path,
+        app_state,
+        is_moderator=False,
+        is_broadcaster=is_broadcaster,
+        admin_needs_twitch_login=admin_needs_twitch_login,
+    )
+
+    assert "Your clips skip the review" in client.get("/viewer/soundboard").text
+    assert _upload(client).status_code == 200
+
+    assert _commands(database) == ["boom"]
+    assert _pending(database) == []

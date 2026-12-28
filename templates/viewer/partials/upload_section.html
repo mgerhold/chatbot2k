@@ -16,7 +16,7 @@
     <h2 class="text-h2" id="viewer-upload-heading">Suggest a clip</h2>
     {%- if skips_review %}
     {{ alert("Your clips skip the review",
-             "As a moderator, your clips are added to the soundboard right away.", tone="info") }}
+             "Your clips are added to the soundboard right away.", tone="info") }}
     {%- endif %}
     {%- if errors.get("form") %}
     {{ alert("Can't suggest a clip right now", errors.get("form"), tone="danger", urgent=True) }}

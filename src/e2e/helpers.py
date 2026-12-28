@@ -18,6 +18,7 @@ from playwright.sync_api import expect
 
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import Quote
+from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.twitch import TwitchUserInfo
 from e2e.server import BROADCASTER
 
@@ -150,14 +151,22 @@ class E2EData:
             newest = self.database.get_notifications(twitch_user_id=BROADCASTER.id)[0]
             self.database.mark_notification_as_read(notification_id=newest.id or 0)
 
-    def add_pending_clip(self, name: str, *, uploader: str = "Viewer", own: bool = False, video: bool = False) -> None:
-        """A clip waiting for review; with `own`, suggested by the signed-in user (on the viewer's pages)."""
+    def add_pending_clip(
+        self,
+        name: str,
+        *,
+        uploader: str = "Viewer",
+        own: bool = False,
+        by: UserInfo = BROADCASTER,
+        video: bool = False,
+    ) -> None:
+        """A clip waiting for review; with `own`, suggested by the signed-in user `by` (on the viewer's pages)."""
         self.database.add_pending_soundboard_clip(
             name=name,
             filename=self._clip_file(f"pending-{name}", video=video),
-            uploader_twitch_id=BROADCASTER.id if own else "2",
-            uploader_twitch_login=BROADCASTER.login if own else uploader.lower(),
-            uploader_twitch_display_name=BROADCASTER.display_name if own else uploader,
+            uploader_twitch_id=by.id if own else "2",
+            uploader_twitch_login=by.login if own else uploader.lower(),
+            uploader_twitch_display_name=by.display_name if own else uploader,
             may_persist_uploader_info=True,
         )
 
