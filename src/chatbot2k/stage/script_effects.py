@@ -20,6 +20,8 @@ from abc import ABC
 from abc import abstractmethod
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Iterable
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from typing import Final
@@ -69,6 +71,13 @@ class ElementRequest:
     layer_name: Optional[str] = None
     # The template's sound cues that can play, their URLs filled in (#577).
     sounds: tuple[SoundCue, ...] = ()
+    # The texts by slot name, in the script's order (`overlay.show_texts`; empty for `overlay.show`).
+    texts: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def shown_text(self) -> str:
+        """The text it shows, for the Stage page: the text, or the slots' texts."""
+        return slots_text(self.texts) if self.texts else self.text
 
     @property
     def entered_ms(self) -> int:
@@ -76,14 +85,25 @@ class ElementRequest:
         return max(self.enter.duration_ms, self.template.intro_ms)
 
 
-def element_request(
-    app_state: "AppState", template_name: str, text: str, enter: Optional[Animation], layer_name: Optional[str]
+def slots_text(texts: Iterable[tuple[str, str]]) -> str:
+    """The texts of `overlay.show_texts` in one line, for the Stage page and the test runs' timelines."""
+    return " · ".join(f"{slot}: {text}" for slot, text in texts)
+
+
+def element_request(  # noqa: PLR0913
+    app_state: "AppState",
+    template_name: str,
+    text: str,
+    enter: Optional[Animation],
+    layer_name: Optional[str],
+    texts: Optional[Mapping[str, str]] = None,
 ) -> tuple[ElementRequest, list[str]]:
     """The element a script asks for (`enter`, `layer_name`: `None` for the template's animation and the default
-    layer), with the warnings about its template (e.g. a missing asset). Raises `TemplateError` for an unknown template
-    and `ElementError` for an unknown layer."""
+    layer; `texts`: the texts by slot name, for `overlay.show_texts`), with the warnings about its template (e.g. a
+    missing asset or an unknown slot). Raises `TemplateError` for an unknown template and `ElementError` for an unknown
+    layer."""
     template: Final = require_template(template_name, app_state.database)
-    filled: Final = fill_template(template, text, asset_resolver(app_state.database))
+    filled: Final = fill_template(template, text, asset_resolver(app_state.database), texts)
     request: Final = ElementRequest(
         template=template,
         root=filled.root,
@@ -93,6 +113,7 @@ def element_request(
         layer_id=resolve_layer(app_state, layer_name),
         layer_name=layer_name,
         sounds=filled.sounds,
+        texts=tuple((texts or {}).items()),
     )
     return request, list(filled.warnings)
 
@@ -207,7 +228,7 @@ class LiveStageEffects(StageEffects):
             self._app_state,
             template=request.template,
             root=request.root,
-            text=request.text,
+            text=request.shown_text,
             enter=request.enter,
             exit=request.exit,
             layer_id=request.layer_id,
@@ -272,6 +293,12 @@ class OverlayShowEffect:
     text: str
     enter: Animation
     layer_name: Optional[str]
+    # The texts by slot name (`overlay.show_texts`; empty for `overlay.show`).
+    texts: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def shown_text(self) -> str:
+        return slots_text(self.texts) if self.texts else self.text
 
 
 @final
@@ -350,6 +377,7 @@ class PreviewStageEffects(StageEffects):
                 text=request.text,
                 enter=request.enter,
                 layer_name=request.layer_name,
+                texts=request.texts,
             )
         )
         return handle
@@ -426,6 +454,7 @@ class RecordingStageEffects(StageEffects):
                 text=request.text,
                 enter=request.enter,
                 layer_name=request.layer_name,
+                texts=request.texts,
             )
         )
         return handle

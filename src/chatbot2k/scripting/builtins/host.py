@@ -11,6 +11,7 @@ for the overlay either.
 """
 
 from collections.abc import Callable
+from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager
 from contextlib import nullcontext
 from enum import StrEnum
@@ -91,10 +92,16 @@ class Host(Protocol):
 
     def discord_message(self, channel: str, text: str) -> DiscordMessage: ...  # For a channel name (Discord Channels).
 
-    # The element `overlay.show` asks for, with warnings about its template. Raises `TemplateError` for an unknown
-    # template and `ElementError` for an unknown layer (`None`: the template's animation, the default layer).
+    # The element `overlay.show` (`overlay.show_texts`: with the texts by slot name) asks for, with warnings about its
+    # template. Raises `TemplateError` for an unknown template and `ElementError` for an unknown layer (`None`: the
+    # template's animation, the default layer).
     def element_request(
-        self, template: str, text: str, enter: Optional[Animation], layer: Optional[str]
+        self,
+        template: str,
+        text: str,
+        enter: Optional[Animation],
+        layer: Optional[str],
+        texts: Optional[Mapping[str, str]] = None,
     ) -> tuple[ElementRequest, list[str]]: ...
 
     def find_asset(self, name: str) -> Optional[Asset]: ...  # A Stage asset by name.

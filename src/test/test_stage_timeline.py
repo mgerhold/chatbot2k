@@ -33,9 +33,11 @@ from chatbot2k.stage.templates import NodeMotion
 from chatbot2k.stage.templates import RectNode
 from chatbot2k.stage.templates import SoundCue
 from chatbot2k.stage.templates import StageTemplate
+from chatbot2k.stage.templates import TemplateError
 from chatbot2k.stage.templates import TextNode
 from chatbot2k.stage.templates import TweenClip
 from chatbot2k.stage.templates import fill_template
+from chatbot2k.stage.templates import slot_names
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 
 _ASSETS: Final = StaticAssets(
@@ -177,6 +179,70 @@ def test_filling_a_template_fills_in_the_sounds_and_skips_missing_ones() -> None
     assert title.motion.enter == MotionClip(
         preset=AnimationPreset.SLIDE_LEFT, at_ms=150, duration_ms=500, easing="cubicOut"
     )
+
+
+def _slotted() -> StageTemplate:
+    return StageTemplate(
+        name="slotted",
+        root=GroupNode(
+            children=[
+                TextNode(text="Title: {text}", slot="title"),
+                GroupNode(children=[TextNode(text="", slot="message"), TextNode(text="", slot="title")]),
+                TextNode(text="Thanks{text}!"),
+            ]
+        ),
+    )
+
+
+def _texts(node: GroupNode) -> list[str]:
+    found: Final[list[str]] = []
+    for child in node.children:
+        if isinstance(child, GroupNode):
+            found.extend(_texts(child))
+        elif isinstance(child, TextNode):
+            found.append(child.text)
+    return found
+
+
+def test_slot_names_are_in_tree_order() -> None:
+    assert slot_names(_slotted().root) == ["title", "message"]
+    assert slot_names(_card().root) == ["title"]
+
+
+def test_show_texts_fills_slots_by_name() -> None:
+    filled: Final = fill_template(_slotted(), "", _ASSETS, {"title": "A {text} cheered", "nope": "x"})
+    assert isinstance(filled.root, GroupNode)
+    # The slot's text replaces the whole text in one step (a viewer's `{text}` stays literal); a slot without a text
+    # stays empty; `{text}` outside the slots gets the (empty) single text.
+    assert _texts(filled.root) == ["A {text} cheered", "", "A {text} cheered", "Thanks!"]
+    assert filled.warnings == ("The template has no text slot 'nope': its text doesn't show.",)
+
+
+def test_show_without_slots_fills_every_text_node() -> None:
+    filled: Final = fill_template(_slotted(), "Hi", _ASSETS)
+    assert isinstance(filled.root, GroupNode)
+    assert _texts(filled.root) == ["Title: Hi", "", "", "ThanksHi!"]
+    assert filled.warnings == ()
+
+
+def test_slot_texts_have_the_length_limit() -> None:
+    with pytest.raises(TemplateError):
+        fill_template(_slotted(), "", _ASSETS, {"title": "x" * 501})
+
+
+def test_the_stage_page_shows_the_slots_texts() -> None:
+    app_state: Final = _app_state()
+    request: Final = ElementRequest(
+        template=_slotted(),
+        root=fill_template(_slotted(), "", _ASSETS, {"title": "A", "message": "B"}).root,
+        text="",
+        enter=NO_ANIMATION,
+        exit=NO_ANIMATION,
+        layer_id=None,
+        texts=(("title", "A"), ("message", "B")),
+    )
+    handle: Final = asyncio.run(LiveStageEffects(app_state).show(request))
+    assert app_state.stage.elements[handle].element.text == "title: A · message: B"
 
 
 def _request(template: StageTemplate, enter: Animation = NO_ANIMATION) -> ElementRequest:
