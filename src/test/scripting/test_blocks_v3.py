@@ -732,6 +732,18 @@ def test_planned_built_ins_are_described_but_not_offered() -> None:
     ]
 
 
+def test_the_overlay_category_offers_show_texts() -> None:
+    overlay: Final = _categories(_palette([TriggerKind.FOLLOW]))["Overlay"]
+    calls: Final = [
+        (cast(BlockJson, entry["fields"])["NAME"], cast(BlockJson, entry["extraState"])["argCount"])
+        for entry in overlay
+        if entry["type"] == "v3_call"
+    ]
+    assert calls[:2] == [("show", 4), ("show_texts", 4)]
+    source: Final = 'function f() {\n    overlay.show_texts("card", ["title": "Hi"]);\n}\n'
+    assert _code(_blocks(source)) == source
+
+
 def test_obs_needs_the_script_setting() -> None:
     scene: Final = dataclasses.replace(NAMESPACE_FUNCTIONS["obs"]["scene"], status=Status.AVAILABLE)
     kinds: Final = frozenset({TriggerKind.COMMAND})

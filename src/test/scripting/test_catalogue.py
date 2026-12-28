@@ -159,6 +159,16 @@ def test_signature_details() -> None:
     assert defaults == [None, "", None, None]
     assert show.signature.parameters[1].default is not None
 
+    show_texts = namespace_function("overlay", "show_texts")
+    assert show_texts is not None
+    assert [describe(p.type) for p in show_texts.signature.parameters] == [
+        "Template",
+        "Map<String, String>",
+        "Animation?",
+        "Layer?",
+    ]
+    assert show_texts.signature.required_count == 2
+
     add = namespace_function("store", "add")
     assert add is not None
     (t,) = add.signature.type_parameters
@@ -229,7 +239,7 @@ _SPEC_FUNCTIONS: Final = {
     "discord": {"send"},
     "tts": {"say"},
     "text": {"check", "clean", "language", "review"},
-    "overlay": {"show", "hide", "wait", "persist", "connected"},
+    "overlay": {"show", "show_texts", "hide", "wait", "persist", "connected"},
     "sound": {"play", "clip"},
     "store": {"add", "push", "update", "reset", "top"},
     "signal": {"send", "wait"},
@@ -343,6 +353,7 @@ _EFFECTS: Final = {
     "discord.send",
     "tts.say",
     "overlay.show",
+    "overlay.show_texts",
     "overlay.hide",
     "overlay.persist",
     "sound.play",

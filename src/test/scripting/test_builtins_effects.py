@@ -55,6 +55,9 @@ from chatbot2k.stage.script_effects import OverlayShowEffect
 from chatbot2k.stage.script_effects import OverlayWaitEffect
 from chatbot2k.stage.script_effects import SoundEffect
 from chatbot2k.stage.script_effects import StageWarningEffect
+from chatbot2k.stage.templates import GroupNode
+from chatbot2k.stage.templates import StageTemplate
+from chatbot2k.stage.templates import TextNode
 from chatbot2k.tts.types import TtsLanguage
 from test.scripting import spec_examples
 from test.scripting.fake_host import NOW
@@ -533,6 +536,70 @@ def test_overlay_show_on_a_layer() -> None:
     shown: Final = host.preview.recorded[0]
     assert isinstance(shown, OverlayShowEffect)
     assert shown.layer_name == "top"  # Name literals are normalized.
+
+
+def _slotted_template() -> StageTemplate:
+    return StageTemplate(
+        name="card",
+        root=GroupNode(children=[TextNode(text="title", slot="title"), TextNode(text="message", slot="message")]),
+    )
+
+
+def test_overlay_show_texts_is_recorded_with_its_texts() -> None:
+    host: Final = FakeHost()
+    host.layers["Top"] = 4
+    host.templates["card"] = _slotted_template()
+    source: Final = """\
+function main(template: Template) {
+    let card = overlay.show_texts(template, ["title": "Someone cheered", "typo": "y"]);
+    let _other = overlay.show_texts(template, ["message": "{{text}}"], Animation::Pop, "Top");
+    chat.send("{overlay.hide(card)}");
+}
+"""
+    execute(source, ["card"], host=host)
+    assert host.output == ["true"]
+    recorded: Final = [effect for effect in host.preview.recorded if not isinstance(effect, ChatMessageEffect)]
+    assert recorded[0] == StageWarningEffect(
+        "`overlay.show_texts` with the template 'card': The template has no text slot 'typo': its text doesn't show."
+    )
+    shown: Final = recorded[1]
+    assert isinstance(shown, OverlayShowEffect)
+    assert shown.text == ""
+    assert shown.texts == (("title", "Someone cheered"), ("typo", "y"))
+    assert shown.shown_text == "title: Someone cheered · typo: y"
+    assert recorded[2] == OverlayShowEffect(
+        handle="preview-2",
+        template="card",
+        text="",
+        enter=Animation.of(AnimationPreset.POP),
+        layer_name="top",
+        texts=(("message", "{text}"),),
+    )
+
+
+def test_overlay_show_texts_warns_about_missing_templates_layers_and_long_texts() -> None:
+    host: Final = FakeHost()
+    host.templates["card"] = _slotted_template()
+    source: Final = """\
+function main(template: Template, layer: Layer, long: String) {
+    let missing = overlay.show_texts(template, ["title": "x"]);
+    let shown = overlay.show_texts("toast", ["title": "x"], none, layer);
+    let too_long = overlay.show_texts("toast", ["title": long]);
+    chat.send("{overlay.hide(missing)} {overlay.hide(shown)} {overlay.hide(too_long)}");
+}
+"""
+    execute(source, ["gone", "Nowhere", "x" * 501], host=host)
+    assert host.output == ["false true false"]
+    warnings: Final = [effect.message for effect in host.preview.recorded if isinstance(effect, StageWarningEffect)]
+    assert len(warnings) == 4
+    assert warnings[0].startswith("`overlay.show_texts`: There is no template 'gone'.")
+    assert warnings[1] == "`overlay.show_texts`: There is no layer 'Nowhere'. The element shows on the default layer."
+    assert warnings[2] == (
+        "`overlay.show_texts` with the template 'toast': The template has no text slot 'title': its text doesn't show."
+    )
+    assert warnings[3] == (
+        "`overlay.show_texts`: The text for a template can have at most 500 characters. Nothing shows."
+    )
 
 
 def test_overlay_slide_animations_have_a_direction() -> None:

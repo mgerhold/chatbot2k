@@ -421,7 +421,7 @@ def effect_entry(effect: RecordedEffect) -> TimelineEntry:
             return TimelineEntry(
                 EntryKind.OVERLAY,
                 f"The overlay shows the template '{effect.template}'",
-                text=effect.text or None,
+                text=effect.shown_text or None,
                 detail=f"Enters with {_animation_label(effect.enter)}, on {layer}. Handle: {effect.handle}. "
                 + _ONLY_HERE,
             )
@@ -664,11 +664,11 @@ def live_effect_entry(effect: RecordedEffect) -> TimelineEntry:
                 case _:
                     title = "Not read out"
             return TimelineEntry(EntryKind.TTS, title, text=text, detail=returned, tone=Tone.WARNING)
-        case OverlayShowEffect(handle=handle, template=template, text=text):
+        case OverlayShowEffect(handle=handle, template=template):
             return TimelineEntry(
                 EntryKind.OVERLAY,
                 f"Shown on the overlay: the template '{template}'",
-                text=text or None,
+                text=effect.shown_text or None,
                 detail=f"Handle: {handle}.",
             )
         case OverlayWaitEffect(handle=handle, seconds=seconds):

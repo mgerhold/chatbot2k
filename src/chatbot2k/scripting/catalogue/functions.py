@@ -159,6 +159,11 @@ _FUNCTIONS: Final = (
         + " ~> Element",
         effect=True,
     ),
+    _function(
+        "overlay.show_texts(template: Template, texts: Map<String, String>, animation: Animation? = none,"
+        + " layer: Layer? = none) ~> Element",
+        effect=True,
+    ),
     _function("overlay.hide(element: Element, animation: Animation? = none) ~> Bool", effect=True),
     _function("overlay.wait(element: Element, duration: Duration? = none) ~> Bool", waits=True),
     _function("overlay.persist(element: Element) ~> Bool", effect=True),

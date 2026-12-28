@@ -28,7 +28,8 @@ The timeline (#577, for the alert editor #349): an element plays in three phases
 - `intro_ms` (the end of the last enter motion) and `outro_ms` (the end of the last exit motion, from the hide) are
   known from the template, so the server times waits without asking the overlay. The hold in between is timed by the
   server: it shows the element, waits, and hides it.
-- A text node can have a `slot` name, so a script can fill several texts into one template (`overlay.show_texts`).
+- A text node can have a `slot` name, so a script can fill several texts into one template (`overlay.show_texts`):
+  the slot's text replaces the node's whole text, in one step, so a `{text}` in a viewer's text stays literal.
 
 The element-level `enter`/`exit` animations stay as they are and animate the whole element around its anchor; the
 built-in templates use only those.
@@ -36,6 +37,7 @@ built-in templates use only those.
 
 import builtins
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from typing import Annotated
@@ -314,14 +316,20 @@ class FilledTemplate:
     warnings: tuple[str, ...] = ()
 
 
-def _fill(node: Node, text: str, assets: AssetResolver, warnings: list[str]) -> Node:
+def _fill(
+    node: Node, text: str, slots: Optional[Mapping[str, str]], assets: AssetResolver, warnings: list[str]
+) -> Node:
     match node:
         case GroupNode():
             return node.model_copy(
-                update={"children": [_fill(child, text, assets, warnings) for child in node.children]}
+                update={"children": [_fill(child, text, slots, assets, warnings) for child in node.children]}
             )
         case TextNode():
-            filled = node.model_copy(update={"text": node.text.replace(TEXT_PLACEHOLDER, text)})
+            if slots is not None and node.slot is not None:
+                # The slot's whole text, in one step: a `{text}` in a viewer's text stays literal.
+                filled = node.model_copy(update={"text": slots.get(node.slot, "")})
+            else:
+                filled = node.model_copy(update={"text": node.text.replace(TEXT_PLACEHOLDER, text)})
             if node.font in BUILTIN_FONTS:
                 return filled
             font = assets.find(node.font)
@@ -342,13 +350,36 @@ def _fill(node: Node, text: str, assets: AssetResolver, warnings: list[str]) -> 
             return node
 
 
-def fill_template(template: StageTemplate, text: str, assets: AssetResolver) -> FilledTemplate:
+def slot_names(node: Node) -> list[str]:
+    """The slot names of the text nodes in the tree, in tree order, without repetitions."""
+    match node:
+        case GroupNode():
+            return list(dict.fromkeys(name for child in node.children for name in slot_names(child)))
+        case TextNode(slot=str() as slot):
+            return [slot]
+        case _:
+            return []
+
+
+def fill_template(
+    template: StageTemplate, text: str, assets: AssetResolver, slots: Optional[Mapping[str, str]] = None
+) -> FilledTemplate:
     """The template's tree as the overlay gets it: `{text}` filled in, the assets' URLs in `src` (and `font_src`).
-    Raises a `TemplateError` only for a text that is too long: missing assets are skipped, with a warning."""
-    if len(text) > MAX_TEXT_LENGTH:
-        raise TemplateError(f"The text for a template can have at most {MAX_TEXT_LENGTH} characters.")
+
+    With `slots` (`overlay.show_texts`), a text node with a `slot` gets the slot's text as its whole text (empty if
+    `slots` has none for it), and the other text nodes get `text` for `{text}`. A slot name the template doesn't have
+    is a warning. Raises a `TemplateError` only for a text that is too long: missing assets are skipped, with a
+    warning."""
+    for value in [text, *(slots or {}).values()]:
+        if len(value) > MAX_TEXT_LENGTH:
+            raise TemplateError(f"The text for a template can have at most {MAX_TEXT_LENGTH} characters.")
     warnings: Final[list[str]] = []
-    root: Final = _fill(template.root, text, assets, warnings)
+    if slots is not None:
+        known: Final = set(slot_names(template.root))
+        warnings.extend(
+            f"The template has no text slot '{name}': its text doesn't show." for name in slots if name not in known
+        )
+    root: Final = _fill(template.root, text, slots, assets, warnings)
     sounds: Final = tuple(_fill_sound(cue, assets, warnings) for cue in template.sounds)
     return FilledTemplate(
         root=root,

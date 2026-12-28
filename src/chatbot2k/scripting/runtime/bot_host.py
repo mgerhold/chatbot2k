@@ -14,6 +14,7 @@ import logging
 import time
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Mapping
 from collections.abc import Sequence
 from random import Random
 from typing import Final
@@ -178,9 +179,14 @@ class BotHost:
         return DiscordMessage.for_channel(self._app_state.database, channel, text)
 
     def element_request(
-        self, template: str, text: str, enter: Optional[Animation], layer: Optional[str]
+        self,
+        template: str,
+        text: str,
+        enter: Optional[Animation],
+        layer: Optional[str],
+        texts: Optional[Mapping[str, str]] = None,
     ) -> tuple[ElementRequest, list[str]]:
-        return element_request(self._app_state, template, text, enter, layer)
+        return element_request(self._app_state, template, text, enter, layer, texts)
 
     def find_asset(self, name: str) -> Optional[Asset]:
         return asset_resolver(self._app_state.database).find(name)

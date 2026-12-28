@@ -1,9 +1,12 @@
 """`overlay.*` (spec §6.3.5): through the stage effects of the run (`chatbot2k.stage.script_effects`), which show
 elements for real, record them in preview runs (without waiting) and let the run's elements leave when it ends.
 
+`overlay.show_texts` fills a template's text nodes by their `slot` name (#579).
+
 Missing templates and layers aren't errors (§7.5, #348): a missing template shows nothing (the handle it returns
 doesn't show), a missing layer shows the element on the default layer; both add a warning."""
 
+from collections.abc import Mapping
 from typing import Final
 from typing import Optional
 
@@ -60,26 +63,44 @@ def stage_animation(value: object, *, enter: bool) -> Optional[Animation]:
     return Animation.of(_SIDES[side.variant.name])
 
 
-async def _show(run: Run, template: str, text: str, animation: object, layer: object) -> str:
+async def _request_element(  # noqa: PLR0913
+    run: Run,
+    function: str,
+    template: str,
+    text: str,
+    texts: Optional[Mapping[str, str]],
+    animation: object,
+    layer: object,
+) -> str:
     host: Final = host_of(run)
     stage: Final = host.effects.stage
     enter: Final = stage_animation(animation, enter=True)
     layer_name: Optional[str] = layer if isinstance(layer, str) else None
     try:
         try:
-            request, warnings = host.element_request(template, text, enter, layer_name)
+            request, warnings = host.element_request(template, text, enter, layer_name, texts)
         except ElementError as error:  # A missing layer: the default one.
-            await stage.warn(f"`overlay.show`: {error} The element shows on the default layer.")
+            await stage.warn(f"`{function}`: {error} The element shows on the default layer.")
             layer_name = None
-            request, warnings = host.element_request(template, text, enter, layer_name)
+            request, warnings = host.element_request(template, text, enter, layer_name, texts)
         for warning in warnings:
-            await stage.warn(f"`overlay.show` with the template '{template}': {warning}")
+            await stage.warn(f"`{function}` with the template '{template}': {warning}")
         return await stage.show(request)
     except TemplateError as error:
-        await stage.warn(f"`overlay.show`: {error} Nothing shows.")
+        await stage.warn(f"`{function}`: {error} Nothing shows.")
         return MISSING_ELEMENT
     except ElementError as error:
         raise ScriptFailure(str(error)) from None
+
+
+async def _show(run: Run, template: str, text: str, animation: object, layer: object) -> str:
+    return await _request_element(run, "overlay.show", template, text, None, animation, layer)
+
+
+async def _show_texts(run: Run, template: str, texts: dict[str, str], animation: object, layer: object) -> str:
+    """Fills the template's text nodes by their `slot`; a slot name the template doesn't have is a warning, and a slot
+    without a text stays empty."""
+    return await _request_element(run, "overlay.show_texts", template, "", texts, animation, layer)
 
 
 async def _hide(run: Run, element: str, animation: object) -> bool:
@@ -110,6 +131,7 @@ def _connected(run: Run) -> bool:
 
 FUNCTIONS: Final[dict[str, Native]] = {
     "overlay.show": _show,
+    "overlay.show_texts": _show_texts,
     "overlay.hide": _hide,
     "overlay.wait": _wait,
     "overlay.persist": _persist,

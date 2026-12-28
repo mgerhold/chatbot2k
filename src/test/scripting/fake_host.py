@@ -4,6 +4,7 @@ messages, stores in a dict, and helpers that parse, check, compile and run a sou
 
 import asyncio
 from collections.abc import Callable
+from collections.abc import Mapping
 from collections.abc import Sequence
 from random import Random
 from typing import Any
@@ -44,6 +45,7 @@ from chatbot2k.stage.assets import StaticAssets
 from chatbot2k.stage.elements import ElementError
 from chatbot2k.stage.script_effects import ElementRequest
 from chatbot2k.stage.script_effects import StageEffects
+from chatbot2k.stage.templates import StageTemplate
 from chatbot2k.stage.templates import fill_template
 from chatbot2k.stage.templates import require_template
 from chatbot2k.tts.types import TtsLanguage
@@ -165,6 +167,8 @@ class FakeHost:
         self.assets: Final[dict[str, Asset]] = {}
         self.clips: Final[dict[str, tuple[str, float]]] = {}
         self.layers: Final[dict[str, int]] = {}
+        # Templates besides the built-in ones (stored templates), by name.
+        self.templates: Final[dict[str, StageTemplate]] = {}
         self.busy_lanes: Final[set[str]] = set()
         self.live = False
         self.twitch_users: Final[dict[str, UserValue]] = {}  # By login.
@@ -205,14 +209,19 @@ class FakeHost:
             return DiscordMessage.of(name, None, text)
         return DiscordMessage.of(name, configured[0], text, allow_pings=configured[1])
 
-    def element_request(
-        self, template: str, text: str, enter: Optional[Animation], layer: Optional[str]
+    def element_request(  # noqa: PLR0913
+        self,
+        template: str,
+        text: str,
+        enter: Optional[Animation],
+        layer: Optional[str],
+        texts: Optional[Mapping[str, str]] = None,
     ) -> tuple[ElementRequest, list[str]]:
-        found: Final = require_template(template)
+        found: Final = self.templates.get(template) or require_template(template)
         layers: Final = {name.casefold(): id_ for name, id_ in self.layers.items()}
         if layer is not None and layer.casefold() not in layers:
             raise ElementError(f"There is no layer '{layer}'.")
-        filled: Final = fill_template(found, text, StaticAssets(tuple(self.assets.values())))
+        filled: Final = fill_template(found, text, StaticAssets(tuple(self.assets.values())), texts)
         request: Final = ElementRequest(
             template=found,
             root=filled.root,
@@ -221,6 +230,7 @@ class FakeHost:
             exit=parse_animation(found.exit, AnimationPhase.EXIT),
             layer_id=None if layer is None else layers[layer.casefold()],
             layer_name=layer,
+            texts=tuple((texts or {}).items()),
         )
         return request, list(filled.warnings)
 
