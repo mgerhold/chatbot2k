@@ -65,7 +65,7 @@ def fields(record: object) -> dict[str, object]:
 
 
 def user_fields(user: object) -> tuple[object, ...]:
-    """`(key, platform, id, login, name, level)` with the enums as variant names."""
+    """`(key, platform, id, login, name)` with the platform as its variant name."""
     assert isinstance(user, UserValue)
     return tuple(value.variant.name if isinstance(value, EnumValue) else value for value in user)
 
@@ -78,19 +78,10 @@ def variant(value: object) -> str:
 # --- `User` values ---
 
 
-@pytest.mark.parametrize(
-    ("level", "vip", "expected"),
-    [
-        ("Regular", False, "Regular"),
-        ("Regular", True, "Vip"),
-        ("Moderator", False, "Moderator"),
-        ("Broadcaster", False, "Broadcaster"),
-    ],
-)
-def test_users_from_twitch_chat_have_their_badges_level(level: str, vip: bool, expected: str) -> None:
-    record: Final = chat_message_value(chat_message("hi", level=level, vip=vip), NOW_MS)
+def test_users_from_twitch_chat() -> None:
+    record: Final = chat_message_value(chat_message("hi", level="Moderator", vip=True), NOW_MS)
     assert record is not None
-    assert user_fields(record[0]) == ("twitch:1", "Twitch", "1", "ann", "Ann", expected)
+    assert user_fields(record[0]) == ("twitch:1", "Twitch", "1", "ann", "Ann")  # Badges aren't part of the value.
 
 
 def test_users_from_discord() -> None:
@@ -99,21 +90,17 @@ def test_users_from_discord() -> None:
     )
     record: Final = chat_message_value(message, NOW_MS)
     assert record is not None
-    # A server administrator is a moderator, not the broadcaster (#505).
-    assert user_fields(record[0]) == ("discord:987", "Discord", "987", "dora", "Dora", "Moderator")
+    assert user_fields(record[0]) == ("discord:987", "Discord", "987", "dora", "Dora")
     assert fields(record)["text"] == "hi"
     assert fields(record)["time"] == Timestamp(NOW_MS)
 
 
-def test_users_of_events_and_redemptions_are_regular_except_the_broadcaster() -> None:
-    _, follow = event_value(
-        FollowEvent(message_id="m", timestamp=NOW, broadcaster=BROADCASTER, user=VIEWER, followed_at=NOW)
-    )
-    assert user_fields(fields(follow)["user"])[5] == "Regular"
-    _, raid = event_value(
-        RaidEvent(message_id="m", timestamp=NOW, broadcaster=BROADCASTER, user=BROADCASTER, viewers=1)
-    )
-    assert user_fields(fields(raid)["user"])[5] == "Broadcaster"
+def test_runs_of_events_know_whether_the_broadcaster_started_them() -> None:
+    source: Final = 'function main(_t: Trigger) { log("{run.caller()?.is_broadcaster():?}"); }'
+    viewer: Final = RaidEvent(message_id="m", timestamp=NOW, broadcaster=BROADCASTER, user=VIEWER, viewers=1)
+    own: Final = RaidEvent(message_id="m", timestamp=NOW, broadcaster=BROADCASTER, user=BROADCASTER, viewers=1)
+    assert logged([TriggerKind.RAID], source, EventStart(event=viewer)) == ("Option::Some(false)",)
+    assert logged([TriggerKind.RAID], source, EventStart(event=own)) == ("Option::Some(true)",)
 
 
 # --- Payloads of the non-event kinds ---
@@ -143,8 +130,8 @@ def test_redemption() -> None:
         user_input="hello",
         user_input_raw="hello https://x.example",
     )
-    record: Final = fields(redemption_value(redemption, redeemed_at=NOW, broadcaster_login="Streamer"))
-    assert user_fields(record.pop("user")) == ("twitch:1", "Twitch", "1", "ann", "Ann", "Regular")
+    record: Final = fields(redemption_value(redemption, redeemed_at=NOW))
+    assert user_fields(record.pop("user")) == ("twitch:1", "Twitch", "1", "ann", "Ann")
     assert record == {
         "reward": "TTS",
         "cost": 500,
@@ -153,8 +140,7 @@ def test_redemption() -> None:
         "time": Timestamp(NOW_MS),
     }
     own: Final = replace(redemption, user_login="streamer", user_input_raw="")
-    own_record: Final = fields(redemption_value(own, redeemed_at=NOW, broadcaster_login="Streamer"))
-    assert user_fields(own_record["user"])[5] == "Broadcaster"
+    own_record: Final = fields(redemption_value(own, redeemed_at=NOW))
     assert own_record["input_raw"] == "hello"  # Without a raw text, the text as cleaned.
 
 
@@ -372,11 +358,11 @@ def test_chat_pattern_runs_get_the_message() -> None:
     source: Final = """\
 function main(trigger: Trigger) {
     let Trigger::ChatPattern(message) = trigger;
-    log("{message.user.name}: {message.text} ({message.user.level})");
+    log("{message.user.name}: {message.text} ({message.user.platform})");
 }
 """
     start: Final = ChatPatternStart(message=chat_message("hello there", vip=True), time_ms=NOW_MS)
-    assert logged([TriggerKind.CHAT_PATTERN], source, start) == ("Ann: hello there (Vip)",)
+    assert logged([TriggerKind.CHAT_PATTERN], source, start) == ("Ann: hello there (Twitch)",)
 
 
 def test_reward_runs_get_the_redemption() -> None:
@@ -421,5 +407,5 @@ function main(trigger: Trigger) {
     match trigger { Trigger::Daemon => log("daemon for {run.caller()?.name ?? "-"}") }
 }
 """
-    broadcaster: Final = user_value(Platform.TWITCH, "9", "streamer", "Streamer", "Broadcaster")
+    broadcaster: Final = user_value(Platform.TWITCH, "9", "streamer", "Streamer")
     assert logged([TriggerKind.DAEMON], source, DaemonStart(broadcaster=broadcaster)) == ("daemon for Streamer",)

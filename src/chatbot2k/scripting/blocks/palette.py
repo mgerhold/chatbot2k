@@ -221,7 +221,8 @@ def palette(script: Optional[ast.Script], context: CheckContext) -> BlockJson:
         type_ for name, type_ in check_declarations(script_, context).types.items() if name != TRIGGER_TYPE_NAME
     ]
     library_types: Final = [type_ for library in context.libraries.values() for type_ in library.types.values()]
-    all_types: Final = [*BUILTIN_RECORDS.values(), *BUILTIN_ENUMS.values(), *own_types, *library_types]
+    roles: Final = [] if context.role is None else [context.role]  # The generated `Role` enum (#505).
+    all_types: Final = [*BUILTIN_RECORDS.values(), *BUILTIN_ENUMS.values(), *roles, *own_types, *library_types]
     return {
         "triggers": [kind.value for kind in TriggerKind if kind in kinds],
         "functions": [

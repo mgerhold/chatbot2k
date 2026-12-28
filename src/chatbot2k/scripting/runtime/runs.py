@@ -65,6 +65,7 @@ from chatbot2k.scripting.builtins.chat import chat_message_value
 from chatbot2k.scripting.builtins.host import Origin
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.builtins.users import chat_user_value
+from chatbot2k.scripting.builtins.users import level_of
 from chatbot2k.scripting.builtins.users import sender_value
 from chatbot2k.scripting.builtins.users import user_value
 from chatbot2k.scripting.catalogue.records import BUILTIN_RECORDS
@@ -104,6 +105,7 @@ from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_command import command_text_of
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_response import ChatResponse
+from chatbot2k.types.sender_facts import SenderFacts
 
 logger: Final = logging.getLogger(__name__)
 
@@ -119,21 +121,24 @@ class Permission(StrEnum):
     BROADCASTER = "broadcaster"
 
 
-# The lowest `Level` each setting admits (`Level` isn't ordered in scripts, but here it is).
+# The lowest level each setting admits (until the setting holds a role, #505 R9).
 _LEVEL_ORDER: Final = {"Regular": 0, "Vip": 0, "Moderator": 1, "Broadcaster": 2}
 _PERMISSION_ORDER: Final = {Permission.VIEWER: 0, Permission.MODERATOR: 1, Permission.BROADCASTER: 2}
 
 
-def permits(permission: Permission, user: Optional[UserValue]) -> bool:
-    """Whether the permission setting admits `user` (by its `level`; nobody known: only "viewer")."""
+def caller_level(tree: RunTree) -> Optional[str]:
+    """The old permission level of the run tree's caller (`None`: nobody), until the permission setting holds a role
+    (#505, R9): the broadcaster if known as such, otherwise what the chat message's facts tell (`users.level_of`)."""
+    if tree.caller is None:
+        return None
+    return "Broadcaster" if tree.caller_is_broadcaster else level_of(tree.caller_facts)
+
+
+def permits(permission: Permission, level: Optional[str]) -> bool:
+    """Whether the permission setting admits a caller of this level (`caller_level`; nobody: only "viewer")."""
     if permission is Permission.VIEWER:
         return True
-    if user is None:
-        return False
-    level: Final = user[5]
-    if not isinstance(level, EnumValue):
-        raise TypeError("`User.level` is an enum value")
-    return _LEVEL_ORDER[level.variant.name] >= _PERMISSION_ORDER[permission]
+    return level is not None and _LEVEL_ORDER[level] >= _PERMISSION_ORDER[permission]
 
 
 # --- Where chat messages go ---
@@ -191,11 +196,10 @@ def known_users(app_state: AppState, message: Optional[ChatMessage] = None) -> K
     """The users the bot knows, by login or display name, for `User` arguments and `users.known`:
 
     - Twitch: the viewers who chatted in the current stream, then those in the stored chat activity and the event log
-      (the latest first). The broadcaster's level is `Broadcaster`, everyone else's `Regular` (no badges are kept).
+      (the latest first).
     - Discord: the users the triggering Discord message mentions and the members of its server the bot knows; without
       a Discord message, nobody.
     """
-    channel: Final = app_state.config.twitch_channel.lower()
 
     def find(name: str, platform: Platform) -> Optional[UserValue]:
         wanted: Final = name.strip().removeprefix("@").strip()
@@ -216,8 +220,7 @@ def known_users(app_state: AppState, message: Optional[ChatMessage] = None) -> K
         if known is None:
             return None
         user_id, login, display_name = known
-        level = "Broadcaster" if login.lower() == channel else "Regular"
-        return user_value(Platform.TWITCH, user_id, login, display_name, level)
+        return user_value(Platform.TWITCH, user_id, login, display_name)
 
     return find
 
@@ -326,6 +329,9 @@ class CalledStart:
     arguments: tuple[object, ...] = ()
     # A test run's arguments as typed (§7.7): parsed like chat arguments, on `platform`, instead of `arguments`.
     words: Optional[tuple[str, ...]] = None
+    # A test run's made-up sender (§7.7; a call by a script inherits these from its run tree instead).
+    facts: Optional[SenderFacts] = None
+    is_broadcaster: Optional[bool] = None
 
 
 @final
@@ -346,6 +352,8 @@ class TestCommandStart:
     arguments: str  # The text after the command name, as typed.
     user: UserValue
     time_ms: int
+    facts: Optional[SenderFacts] = None  # The made-up facts of the sender's chat message (badges, Discord member).
+    is_broadcaster: bool = False
 
 
 @final
@@ -356,6 +364,8 @@ class TestChatPatternStart:
     text: str
     user: UserValue
     time_ms: int
+    facts: Optional[SenderFacts] = None  # As `TestCommandStart`'s.
+    is_broadcaster: bool = False
 
 
 type RunStart = (
@@ -432,6 +442,8 @@ class _Prepared:
     kind: TriggerKind
     caller: Optional[UserValue]
     platform: Platform
+    caller_facts: Optional[SenderFacts] = None  # As `RunTree.caller_facts`.
+    caller_is_broadcaster: Optional[bool] = None  # As `RunTree.caller_is_broadcaster`.
     message: Optional[ChatMessage] = None
     command: Optional[str] = None  # The command's name (for the usage line).
     # The words parsed into the arguments of `main` (a command's; a test run's called run's).
@@ -461,6 +473,7 @@ def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: 
                 kind=TriggerKind.COMMAND,
                 caller=user,
                 platform=_platform_of(user),
+                caller_facts=message.sender_facts,
                 message=message,
                 command=command.name,
                 words=command.arguments,
@@ -473,6 +486,8 @@ def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: 
                 kind=TriggerKind.COMMAND,
                 caller=user,
                 platform=_platform_of(user),
+                caller_facts=start.facts,
+                caller_is_broadcaster=start.is_broadcaster,
                 command=name,
                 words=words,
             )
@@ -482,6 +497,8 @@ def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: 
                 kind=TriggerKind.CHAT_PATTERN,
                 caller=user,
                 platform=_platform_of(user),
+                caller_facts=start.facts,
+                caller_is_broadcaster=start.is_broadcaster,
             )
         case ChatPatternStart(message=message, time_ms=time_ms):
             record = chat_message_value(message, time_ms)
@@ -491,18 +508,22 @@ def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: 
             if not isinstance(user, UserValue):
                 raise TypeError("`ChatMessage.user` is a `User`")
             return _Prepared(
-                trigger=record, kind=TriggerKind.CHAT_PATTERN, caller=user, platform=_platform_of(user), message=message
+                trigger=record,
+                kind=TriggerKind.CHAT_PATTERN,
+                caller=user,
+                platform=_platform_of(user),
+                caller_facts=message.sender_facts,
+                message=message,
             )
         case RewardStart(redemption=redemption, redeemed_at=redeemed_at):
-            record = redemption_value(
-                redemption, redeemed_at=redeemed_at, broadcaster_login=app_state.config.twitch_channel
-            )
+            record = redemption_value(redemption, redeemed_at=redeemed_at)
             user = record[0]
             return _Prepared(
                 trigger=record,
                 kind=TriggerKind.REWARD,
                 caller=user if isinstance(user, UserValue) else None,
                 platform=Platform.TWITCH,
+                caller_is_broadcaster=redemption.user_login.lower() == app_state.config.twitch_channel.lower(),
             )
         case EventStart(event=event, cheermote_prefixes=prefixes):
             kind, record = event_value(event, cheermote_prefixes=prefixes)
@@ -512,6 +533,7 @@ def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: 
                 kind=kind,
                 caller=user if isinstance(user, UserValue) else None,
                 platform=Platform.TWITCH,
+                caller_is_broadcaster=event.user is not None and event.user.user_id == event.broadcaster.user_id,
             )
         case CalledStart(script=script, caller=caller, platform=platform, arguments=arguments, words=words):
             return _Prepared(
@@ -519,11 +541,19 @@ def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: 
                 kind=TriggerKind.CALLED,
                 caller=caller,
                 platform=platform,
+                caller_facts=start.facts,
+                caller_is_broadcaster=start.is_broadcaster,
                 arguments=arguments,
                 words=words,
             )
         case DaemonStart(broadcaster=broadcaster):
-            return _Prepared(trigger=None, kind=TriggerKind.DAEMON, caller=broadcaster, platform=Platform.TWITCH)
+            return _Prepared(
+                trigger=None,
+                kind=TriggerKind.DAEMON,
+                caller=broadcaster,
+                platform=Platform.TWITCH,
+                caller_is_broadcaster=True,
+            )
 
 
 def _platform_of(user: UserValue) -> Platform:
@@ -562,14 +592,19 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     `chatbot2k.scripting.runtime.scripts_calls`) belongs to the run tree of its caller (`tree`, `parent`: the
     caller's host), at the call depth `depth` and spawn generation `generation`. `count_effects`: how many effects the
     test run's recording effects hold (for the run tree's journal, `RunTree.count_effects`). `caller`: `run.caller()`
-    in place of the trigger's user (the Run button's runs: the broadcaster, §5.3). Errors are returned, not raised."""
+    in place of the trigger's user, who must be the broadcaster (the Run button's runs, §5.3). Errors are returned, not
+    raised."""
     trigger_enum: Final = script.trigger
     if trigger_enum is None:
         raise ValueError("a library can't run")
     prepared_or_refused: Final = _prepare(app_state, start)
     if isinstance(prepared_or_refused, str):
         return V3RunResult(ran=False, refused=prepared_or_refused)
-    prepared: Final = prepared_or_refused if caller is None else replace(prepared_or_refused, caller=caller)
+    prepared: Final = (
+        prepared_or_refused
+        if caller is None
+        else replace(prepared_or_refused, caller=caller, caller_facts=None, caller_is_broadcaster=True)
+    )
     live: Final = origin is Origin.LIVE
     command: Final = prepared.command
     from_chat: Final = prepared.kind in (TriggerKind.COMMAND, TriggerKind.CHAT_PATTERN)
@@ -583,7 +618,7 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     # 1. Who may run it (§5.9): from chat, and when called by a script in a tree started from chat or by a daemon
     # (against the user who started the tree, §5.8).
     called_and_checked: Final = prepared.kind is TriggerKind.CALLED and tree_.checks_permission
-    if (from_chat or called_and_checked) and not permits(script.permission, prepared.caller):
+    if (from_chat or called_and_checked) and not permits(script.permission, caller_level(tree_)):
         logger.info(f"Script {script.name!r}: the user may not run it (permission {script.permission.value}).")
         who: Final = "this script" if from_chat else f"the script '{script.name}'"
         return V3RunResult(ran=False, refused=f"Only {script.permission.value}s and above may run {who}.")
@@ -718,6 +753,8 @@ def _new_tree(
     return RunTree(
         caller=prepared.caller,
         platform=prepared.platform,
+        caller_facts=prepared.caller_facts,
+        caller_is_broadcaster=prepared.caller_is_broadcaster,
         origin=origin,
         effects=effects,
         signals=Signals(preview=True) if origin is Origin.TEST_PREVIEW else app_state.script_signals,

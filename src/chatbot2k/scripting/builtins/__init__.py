@@ -24,6 +24,7 @@ from chatbot2k.scripting.builtins import text
 from chatbot2k.scripting.builtins import time
 from chatbot2k.scripting.builtins import tts
 from chatbot2k.scripting.builtins import users
+from chatbot2k.scripting.builtins.attributes import script_natives
 from chatbot2k.scripting.builtins.methods import METHODS
 from chatbot2k.scripting.runtime.run import Native
 from chatbot2k.scripting.runtime.run import Natives
@@ -58,5 +59,6 @@ def pure_natives(extra: Optional[dict[str, Native]] = None) -> Natives:
 
 
 def natives(extra: Optional[dict[str, Native]] = None) -> Natives:
-    """Every built-in implemented so far, plus `extra` namespace functions (tests: stand-ins)."""
-    return pure_natives({**EFFECT_FUNCTIONS, **(extra or {})})
+    """Every built-in implemented so far (with the user attributes, `User.has_role` and `User.is_broadcaster` of #505),
+    plus `extra` namespace functions (tests: stand-ins)."""
+    return script_natives(pure_natives({**EFFECT_FUNCTIONS, **(extra or {})}))

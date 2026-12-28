@@ -240,7 +240,7 @@ async def test_the_quote_checks_decide_like_the_old_moderator_checks(
 
 
 @pytest.mark.parametrize("sender", _SENDERS, ids=lambda sender: sender.name)
-def test_the_new_language_s_level_is_the_old_one_except_for_discord(sender: _Sender) -> None:
+def test_the_v3_permission_level_is_the_old_one_except_for_discord(sender: _Sender) -> None:
     old: Final = {_Level.VIEWER: "Regular", _Level.MODERATOR: "Moderator", _Level.ADMIN: "Broadcaster"}[
         sender.old_level
     ]
@@ -248,7 +248,7 @@ def test_the_new_language_s_level_is_the_old_one_except_for_discord(sender: _Sen
         old
         if sender.platform != ChatPlatform.DISCORD
         # Discord administrators are moderators now; the Discord moderator role is in the Moderators role's rule,
-        # which `Level` doesn't know (roles replace `Level` with R8).
+        # which the old levels don't know (the permission setting holds a role with R9).
         else {"Discord administrator": "Moderator", "Discord moderator": "Regular"}.get(sender.name, old)
     )
     vip: Final = sender.name == "Twitch VIP"

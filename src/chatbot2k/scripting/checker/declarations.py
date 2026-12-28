@@ -27,6 +27,7 @@ from chatbot2k.scripting.checker.names import WILDCARD
 from chatbot2k.scripting.checker.names import NameKind
 from chatbot2k.scripting.checker.names import check_name
 from chatbot2k.scripting.checker.names import check_not_namespace
+from chatbot2k.scripting.checker.role_enum import NO_ROLES
 from chatbot2k.scripting.checker.scopes import BodyResolver
 from chatbot2k.scripting.checker.scopes import FunctionSignature
 from chatbot2k.scripting.checker.scopes import Scope
@@ -120,6 +121,16 @@ class ScriptInterface:
     parameters: tuple[CalledParameter, ...] = ()
 
 
+# What `parse<Role>` and a command argument of type `Role` mean isn't decided yet (#505, R8): both are refused, so
+# nothing depends on a choice. In role rules, `parse<Role>` would also hide which roles the rule depends on.
+ROLE_NOT_PARSED: Final = (
+    "`parse<Role>` isn't available: name the roles, e.g. `Role::Subscribers`, and compare or `match` on them"
+)
+ROLE_NOT_AN_ARGUMENT: Final = (
+    "`Role` can't be a command argument yet: take a `String` and `match` it on the roles you mean"
+)
+
+
 @final
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CheckContext:
@@ -147,7 +158,7 @@ class CheckContext:
     scripts: Optional[Mapping[str, Optional[ScriptInterface]]] = None
     # A role rule (#505) instead of a script: one `Bool` expression over `user: User` (`chatbot2k.scripting.rules`).
     rule: bool = False
-    # The generated `Role` enum (#505), also in `builtin_types`; `None` where roles aren't known (scripts until R8).
+    # The generated `Role` enum (#505, `checker.role_enum`), also in `builtin_types`; `None` in a bare context.
     role: Optional[EnumType] = None
 
     @staticmethod
@@ -159,11 +170,16 @@ class CheckContext:
         import_errors: Optional[Mapping[str, str]] = None,
         managed_names: Optional[Mapping[str, frozenset[str]]] = None,
         scripts: Optional[Mapping[str, Optional[ScriptInterface]]] = None,
+        role: Optional[EnumType] = None,
     ) -> "CheckContext":
-        """The context of a script with these trigger kinds (none: a library), with the synthesized `Trigger`. The one
-        place that builds a script's context from its settings (the save path, the live check and the block editor
-        use it)."""
+        """The context of a script with these trigger kinds (none: a library), with the synthesized `Trigger` and the
+        generated `Role` (`role`: the current roles' enum, `AppState.roles`; `None`: no roles but the broadcaster's).
+        The one place that builds a script's context from its settings (the save path, the live check and the block
+        editor use it)."""
+        role_: Final = role or NO_ROLES.enum
         return CheckContext(
+            builtin_types={**CATALOGUE_TYPES, role_.name: role_},
+            role=role_,
             trigger=trigger_enum(kinds),
             libraries={} if libraries is None else libraries,
             import_errors={} if import_errors is None else import_errors,

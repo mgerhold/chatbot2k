@@ -102,7 +102,7 @@ class Globals(AppState):
         self._chat_waits: Final = ChatWaits()
         self._script_signals: Final = Signals()
         self._live_stores: Final = LiveStores(self._database)
-        self._v3_scripts: Final = CompiledScripts()
+        self._v3_scripts: Final = CompiledScripts(roles=lambda: self._roles.roles)
         self._tts_audio_store: Final = TtsAudioStore()
         self._tts_player: Final = TtsPlayer(
             engine=SupertonicEngine(self.config.data_root_path / "tts" / "supertonic-3"),

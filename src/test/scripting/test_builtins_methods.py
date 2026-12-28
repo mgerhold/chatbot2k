@@ -9,6 +9,7 @@ import pytest
 
 from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.budget import step_budget_exceeded_message
+from chatbot2k.scripting.builtins import natives
 from chatbot2k.scripting.builtins import pure_natives
 from chatbot2k.scripting.catalogue.methods import METHODS as CATALOGUE_METHODS
 from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
@@ -52,14 +53,11 @@ def diagnostics_of(source: str) -> tuple[Diagnostic, ...]:
 
 
 def test_every_method_of_the_catalogue_is_implemented() -> None:
-    implemented: Final = set(pure_natives().methods)
-    listed: Final = {
-        (receiver, name)
-        for receiver, table in CATALOGUE_METHODS.items()
-        for name, method in table.items()
-        if method.in_scripts  # `User.has_role` of role rules: `test_role_rules.py`.
-    }
+    implemented: Final = set(natives().methods)
+    listed: Final = {(receiver, name) for receiver, table in CATALOGUE_METHODS.items() for name in table}
     assert implemented == listed
+    # The `User` methods ask the host (#505): they aren't pure built-ins.
+    assert set(pure_natives().methods) == listed - {("User", "has_role"), ("User", "is_broadcaster")}
 
 
 # `String`.
@@ -622,40 +620,20 @@ def test_a_huge_range_to_list_fails_on_the_step_budget() -> None:
 # `User`.
 
 
-def user(level: str) -> UserValue:
+def user() -> UserValue:
     platform: Final = variant_value(BUILTIN_ENUMS["Platform"], "Twitch")
-    fields: Final = ("twitch:1", platform, "1", "cozy__wolf", "Cozy_Wolf", variant_value(BUILTIN_ENUMS["Level"], level))
-    created: Final = record_class(USER)(fields)
+    created: Final = record_class(USER)(("twitch:1", platform, "1", "cozy__wolf", "Cozy_Wolf"))
     if not isinstance(created, UserValue):
         raise AssertionError
     return created
 
 
-_USER_METHODS: Final = """\
-export function f(u: User) ~> String {
-    "{u.is_moderator()} {u.is_vip()} {u.is_broadcaster()} "
-        + "{u.has_level(Level::Regular)} {u.has_level(Level::Vip)} {u.has_level(Level::Moderator)} "
-        + "{u.has_level(Level::Broadcaster)}"
-}
-"""
-
-
-@pytest.mark.parametrize(
-    ("level", "expected"),
-    [
-        ("Regular", "false false false true false false false"),
-        ("Vip", "false true false true true false false"),
-        ("Moderator", "true false false true true true false"),
-        ("Broadcaster", "true false true true true true true"),
-    ],
-)
-def test_user_methods(level: str, expected: str) -> None:
-    assert run(_USER_METHODS, [user(level)], function="f") == expected
+# `User.is_broadcaster` and `User.has_role` ask the host (#505): `test_script_roles.py`.
 
 
 def test_user_fields() -> None:
     source: Final = 'export function f(u: User) ~> String { "{u.name} {u.login} {u.key}" }\n'
-    assert run(source, [user("Regular")], function="f") == "Cozy_Wolf cozy__wolf twitch:1"
+    assert run(source, [user()], function="f") == "Cozy_Wolf cozy__wolf twitch:1"
 
 
 # Lambdas: steps, purity and pausing.

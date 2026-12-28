@@ -8,8 +8,6 @@ import pytest
 from chatbot2k.script_runs.preview_effects import ChatMessageEffect
 from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.scripting.builtins.host import Origin
-from chatbot2k.scripting.builtins.host import Platform
-from chatbot2k.scripting.builtins.users import user_value
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.runtime.runs import ChatPatternStart
 from chatbot2k.scripting.runtime.runs import CommandStart
@@ -70,14 +68,14 @@ def test_the_permission_setting_applies_to_chat_patterns_too() -> None:
     assert moderator.ran and moderator.error is None
 
 
-def test_permits_by_the_users_level() -> None:
-    regular: Final = user_value(Platform.TWITCH, "1", "a", "A")
-    moderator: Final = user_value(Platform.DISCORD, "2", "b", "B", "Moderator")
+def test_permits_by_the_callers_level() -> None:
     assert permits(Permission.VIEWER, None)
     assert not permits(Permission.MODERATOR, None)
-    assert not permits(Permission.MODERATOR, regular)
-    assert permits(Permission.MODERATOR, moderator)
-    assert not permits(Permission.BROADCASTER, moderator)
+    assert not permits(Permission.MODERATOR, "Regular")
+    assert not permits(Permission.MODERATOR, "Vip")
+    assert permits(Permission.MODERATOR, "Moderator")
+    assert not permits(Permission.BROADCASTER, "Moderator")
+    assert permits(Permission.BROADCASTER, "Broadcaster")
 
 
 def test_commands_from_a_chat_without_senders_dont_run() -> None:

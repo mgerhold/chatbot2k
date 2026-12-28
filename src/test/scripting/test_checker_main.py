@@ -138,7 +138,7 @@ def test_command_arguments_need_command_or_called_triggers() -> None:
         "a: String, b: Int, c: Float, d: Bool, e: Duration, f: User",
         "a: Asset, b: Clip, c: Template, d: Layer",
         "color: Color",
-        "platform: Platform, level: Level, language: Language, side: Side",
+        "platform: Platform, language: Language, side: Side",
         "colors: List<Color>",
         "amount: Int(1..=100), ratio: Float(0.0..<1.0)",
         "amount: Int(1..=MAX), ratio: Float(-1.5..=RATIO)",

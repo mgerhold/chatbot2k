@@ -32,6 +32,7 @@ from chatbot2k.scripting.catalogue.methods import receiver_name
 from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
 from chatbot2k.scripting.catalogue.signatures import ParameterMode
 from chatbot2k.scripting.catalogue.signatures import Signature
+from chatbot2k.scripting.checker.declarations import ROLE_NOT_PARSED
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.declarations import DeclarationCheck
 from chatbot2k.scripting.checker.declarations import LibraryFunction
@@ -1485,7 +1486,9 @@ class _ExpressionChecker:
             self.check_against(cast.argument, STRING)
             if target is None:
                 return None
-            if not parse_allowed(target):
+            if self._context.role is not None and target is self._context.role:
+                self._report(C.INVALID_PARSE_TARGET, ROLE_NOT_PARSED, cast.type.span)
+            elif not parse_allowed(target):
                 if target == STRING:
                     message = "`parse<String>` isn't needed: the text already is a `String`"
                 elif target == USER:

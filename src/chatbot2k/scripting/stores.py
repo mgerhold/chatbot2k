@@ -101,7 +101,8 @@ def _type_json(type_: Type, around: tuple[RecordType | EnumType, ...]) -> Json: 
                 "fields": [[field.name, _type_json(field.type, inside)] for field in type_.fields],
             }
         case EnumType():
-            if type_ in around:
+            # The generated `Role` (#505) changes whenever a role is added: by name, so stores keep their values.
+            if type_ in around or (type_.builtin and not type_.exhaustive):
                 return {"enum": describe(type_)}
             inside = (*around, type_)
             return {
@@ -350,7 +351,7 @@ def user_key(user: object) -> UserKey:
 
 
 def _user_of(key: UserKey, row: _Row) -> UserValue:
-    """The `User` of a per-user entry (`Level::Regular`: the level isn't kept)."""
+    """The `User` of a per-user entry."""
     platform: Final = next(platform for platform in Platform if platform.value.lower() == key[0])
     return user_value(platform, key[1], row.login, row.name)
 

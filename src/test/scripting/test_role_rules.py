@@ -163,25 +163,13 @@ def test_a_rule_can_t_call_its_own_function() -> None:
     assert C.NOT_IN_RULES in _codes("rule(user)")
 
 
-@pytest.mark.parametrize(
-    ("source", "replacement"),
-    [
-        ("user.is_moderator()", "users.is_twitch_moderator(user)"),
-        ("user.is_vip()", "users.is_vip(user)"),
-        ("user.has_level(Level::Moderator)", "user.has_role(Role::…)"),
-    ],
-)
-def test_the_level_methods_are_replaced_by_roles(source: str, replacement: str) -> None:
-    assert _codes(source) == [C.NOT_IN_RULES]
-    assert f"`{replacement}`" in _messages(source)
-
-
-def test_the_level_field_is_replaced_by_roles() -> None:
-    assert _codes("user.level == Level::Moderator") == [C.NOT_IN_RULES]
+def test_the_levels_are_gone() -> None:
+    assert _codes("user.is_moderator()") == [C.UNKNOWN_METHOD]
+    assert _codes("user.level == Level::Moderator") == [C.UNKNOWN_FIELD, C.UNKNOWN_TYPE]
 
 
 def test_parse_role_is_refused_so_the_dependencies_are_known() -> None:
-    assert _codes('(parse<Role>("Regulars") ?? Role::Everyone) == Role::Everyone') == [C.NOT_IN_RULES]
+    assert _codes('(parse<Role>("Regulars") ?? Role::Everyone) == Role::Everyone') == [C.INVALID_PARSE_TARGET]
 
 
 def test_a_match_on_role_needs_a_wildcard_arm() -> None:
@@ -206,17 +194,17 @@ def test_has_role_takes_a_role() -> None:
     assert _codes('user.has_role("Regulars")') == [C.TYPE_MISMATCH]
 
 
-# Scripts don't get the attribute functions and `has_role` yet (R8).
+# Scripts get the attribute functions and `has_role` too (N5, R8), but not `users.hand_picked`.
 
 
-def test_the_attribute_functions_are_catalogued_for_rules_only() -> None:
+def test_the_attribute_functions_are_catalogued_for_rules_and_scripts() -> None:
     users: Final = NAMESPACE_FUNCTIONS["users"]
     for name, trusted in _ATTRIBUTES.items():
         function = users[name]
         assert function.in_rules
-        assert not function.in_scripts
+        assert function.in_scripts is (name != "hand_picked"), name
         assert function.trusted is trusted, name
-        assert not offered(function, frozenset({TriggerKind.COMMAND}), may_control_obs=False)
+        assert offered(function, frozenset({TriggerKind.COMMAND}), may_control_obs=False) is function.in_scripts
     assert not users["twitch"].in_rules
     assert users["twitch"].in_scripts
     waiting: Final = {name for name in _ATTRIBUTES if users[name].waits}
@@ -234,21 +222,24 @@ def test_the_attribute_functions_are_catalogued_for_rules_only() -> None:
     }
 
 
-def test_has_role_is_catalogued_for_rules_only() -> None:
+def test_has_role_is_catalogued_for_rules_and_scripts() -> None:
     has_role: Final = METHODS["User"]["has_role"]
     assert has_role.waits
-    assert not has_role.in_scripts
+    assert has_role.in_scripts and has_role.in_rules
     assert METHODS["User"]["is_broadcaster"].in_rules
-    assert not METHODS["User"]["is_moderator"].in_rules
 
 
-def test_scripts_can_t_use_the_attribute_functions_yet() -> None:
+def test_scripts_can_use_the_attribute_functions_but_not_hand_picked() -> None:
     source: Final = 'function main() { if let caller = run.caller() { if users.is_vip(caller) { chat.send("hi"); } } }'
     parsed: Final = parse(source)
     assert parsed.diagnostics == ()
-    diagnostics: Final = check_script(parsed.script, SCRIPT).diagnostics
+    assert check_script(parsed.script, SCRIPT).diagnostics == ()
+    picked: Final = parse(
+        'function main() { if let c = run.caller() { if users.hand_picked(c) { chat.send("hi"); } } }'
+    )
+    diagnostics: Final = check_script(picked.script, SCRIPT).diagnostics
     assert [diagnostic.code for diagnostic in diagnostics] == [C.ONLY_IN_RULES]
-    assert "`users.is_vip` is only available in role rules for now" in diagnostics[0].message
+    assert "`users.hand_picked` is only available in role rules" in diagnostics[0].message
 
 
 # What a rule uses, and whether it's trusted.
@@ -356,4 +347,5 @@ def test_every_attribute_function_and_rule_method_is_implemented() -> None:
         assert f"users.{name}" in natives.functions
     assert ("User", "has_role") in natives.methods
     assert inspect.iscoroutinefunction(natives.methods[("User", "has_role")])
-    assert natives.methods[("User", "is_broadcaster")] is not pure_natives().methods[("User", "is_broadcaster")]
+    assert ("User", "is_broadcaster") in natives.methods
+    assert ("User", "is_broadcaster") not in pure_natives().methods  # It asks the host (#505).

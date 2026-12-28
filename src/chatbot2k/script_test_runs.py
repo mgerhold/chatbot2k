@@ -18,7 +18,9 @@ private copy, whose changes are listed), nothing is recorded in the Event Log, a
 puts the recorded effects and the run tree's journal (`log` lines, skipped waits, spawned runs, called scripts,
 signals) in the order they happened, followed by the store changes, the error and the redemption's decision.
 
-The sender's level is one seam (`sender_choices`, `sender_user`): the roles of #505 replace the fixed levels there.
+The sender's level is one seam (`sender_choices`, `sender_user`, `sender_facts`): the roles of #505 replace the fixed
+levels there (R9). Until then, the level becomes made-up facts of the sender's chat message (badges, a Discord
+administrator), which `users.*` and `has_role` read, and the permission setting is checked against.
 """
 
 import asyncio
@@ -96,6 +98,9 @@ from chatbot2k.scripting.stores import StoreValueChange
 from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.types.chat_command import split_command_line
+from chatbot2k.types.sender_facts import DiscordMemberFacts
+from chatbot2k.types.sender_facts import SenderFacts
+from chatbot2k.types.sender_facts import TwitchBadgeFacts
 
 # The longest sender name, caller script name and chat message a test accepts (Twitch's limits).
 MAX_SENDER_LENGTH: Final = 25
@@ -116,7 +121,7 @@ class TestRunBusyError(Exception):
 
 # --- The sender (one seam: #505's roles replace the levels here) ---
 
-# The levels a test's sender can have: (value, label); the values are variant names of the language's `Level`.
+# The levels a test's sender can have: (value, label).
 _SENDER_LEVELS: Final = (
     ("Regular", "Viewer"),
     ("Vip", "VIP"),
@@ -153,9 +158,27 @@ class FakeSender:
 
 def sender_user(sender: FakeSender) -> UserValue:
     """The `User` of a test's sender: a fake account (its ID is made from the name, so per-user stores of different
-    names don't mix), with the chosen level."""
+    names don't mix)."""
     login: Final = sender.name.strip().removeprefix("@").lower().replace(" ", "_")
-    return user_value(sender.platform, f"test-{login}", login, sender.name.strip(), sender.level)
+    return user_value(sender.platform, f"test-{login}", login, sender.name.strip())
+
+
+def sender_facts(sender: FakeSender) -> SenderFacts:
+    """The made-up facts of the sender's chat message for its level: on Twitch a moderator or VIP badge, on Discord a
+    server administrator, for "Moderator" and "Broadcaster". The broadcaster is told apart without the broadcaster
+    badge (`TestCommandStart.is_broadcaster`), so the made-up account is never taken for the broadcaster's own."""
+    moderates: Final = sender.level in ("Moderator", "Broadcaster")
+    if sender.platform is Platform.DISCORD:
+        return DiscordMemberFacts(role_ids=frozenset(), is_administrator=moderates, member_since=None, is_booster=False)
+    return TwitchBadgeFacts(
+        is_broadcaster=False,
+        is_moderator=moderates,
+        is_vip=sender.level == "Vip",
+        is_subscriber=False,
+        sub_tier=None,
+        sub_months=None,
+        is_founder=False,
+    )
 
 
 def sender_problems(sender: FakeSender) -> list[str]:
@@ -297,12 +320,21 @@ def prepare_test(app_state: AppState, script: V3Script, test: V3Test) -> Prepare
             if problems:
                 return problems
             user = test.user or sender_user(sender)
+            # The Run button's broadcaster is a real account: what's known about it is looked up.
+            facts = None if test.user is not None else sender_facts(sender)
+            is_broadcaster = sender.level == "Broadcaster"
             if test.kind is TriggerKind.COMMAND:
                 command = test.command.strip().removeprefix("!") or script.name
                 arguments = test.arguments.strip()
                 return PreparedTest(
                     start=TestCommandStart(
-                        name=command, words=tuple(words), arguments=arguments, user=user, time_ms=time_ms
+                        name=command,
+                        words=tuple(words),
+                        arguments=arguments,
+                        user=user,
+                        time_ms=time_ms,
+                        facts=facts,
+                        is_broadcaster=is_broadcaster,
                     ),
                     entries=[
                         TimelineEntry(
@@ -316,7 +348,13 @@ def prepare_test(app_state: AppState, script: V3Script, test: V3Test) -> Prepare
                 )
             if test.kind is TriggerKind.CHAT_PATTERN:
                 return PreparedTest(
-                    start=TestChatPatternStart(text=test.message.strip(), user=user, time_ms=time_ms),
+                    start=TestChatPatternStart(
+                        text=test.message.strip(),
+                        user=user,
+                        time_ms=time_ms,
+                        facts=facts,
+                        is_broadcaster=is_broadcaster,
+                    ),
                     entries=[
                         TimelineEntry(
                             EntryKind.CHAT,
@@ -330,7 +368,14 @@ def prepare_test(app_state: AppState, script: V3Script, test: V3Test) -> Prepare
             caller = test.caller_script.strip() or DEFAULT_CALLER_SCRIPT
             arguments = test.arguments.strip()
             return PreparedTest(
-                start=CalledStart(script=caller, caller=user, platform=sender.platform, words=tuple(words)),
+                start=CalledStart(
+                    script=caller,
+                    caller=user,
+                    platform=sender.platform,
+                    words=tuple(words),
+                    facts=facts,
+                    is_broadcaster=is_broadcaster,
+                ),
                 entries=[
                     TimelineEntry(
                         EntryKind.CALL,

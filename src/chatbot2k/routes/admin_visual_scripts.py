@@ -129,13 +129,15 @@ async def _json_body(request: Request) -> Optional[dict[str, object]]:
     return cast(dict[str, object], body) if isinstance(body, dict) else None
 
 
-def _v3_context(body: dict[str, object]) -> Optional[CheckContext]:
-    """The check context from the body's `triggers` (trigger kind values) and `mayControlObs`; `None` if invalid."""
+def _v3_context(body: dict[str, object], app_state: Optional[AppState] = None) -> Optional[CheckContext]:
+    """The check context from the body's `triggers` (trigger kind values) and `mayControlObs`, with the current roles
+    of `app_state` (none but the broadcaster's without it); `None` if invalid."""
     triggers: Final = body.get("triggers", [])
     if not isinstance(triggers, list) or not all(t in TRIGGER_KIND_VALUES for t in cast(list[object], triggers)):
         return None
     kinds: Final = [V3TriggerKind(t) for t in cast(list[str], triggers)]
-    return CheckContext.for_triggers(kinds, may_control_obs=body.get("mayControlObs") is True)
+    role: Final = None if app_state is None else app_state.v3_scripts.roles.enum
+    return CheckContext.for_triggers(kinds, may_control_obs=body.get("mayControlObs") is True, role=role)
 
 
 def _bad_request(message: str) -> JSONResponse:
@@ -152,7 +154,7 @@ async def v3_blocks_palette(request: Request, app_state: Annotated[AppState, Dep
     """The palette and toolbox for a script (`source`, may be empty) with its `triggers` and the saved libraries it
     imports. If the source doesn't parse, the palette has no declarations of the script."""
     body: Final = await _json_body(request)
-    context: Final = None if body is None else _v3_context(body)
+    context: Final = None if body is None else _v3_context(body, app_state)
     if body is None or context is None:
         return _bad_request("The request couldn't be read.")
     parsed: Final = parse_v3(_source(body))
@@ -200,11 +202,13 @@ async def v3_blocks_to_code(request: Request) -> JSONResponse:
 
 
 @v3_router.post("/scripts/v3/blocks/missing-arms", name="v3_blocks_missing_arms")
-async def v3_blocks_missing_arms(request: Request) -> JSONResponse:
+async def v3_blocks_missing_arms(
+    request: Request, app_state: Annotated[AppState, Depends(get_app_state)]
+) -> JSONResponse:
     """The arms to add to the `match` block `blockId` of `workspace` ("add missing arms"); 422 if the blocks don't
     make code yet, so the type of the matched value isn't known."""
     body: Final = await _json_body(request)
-    context: Final = None if body is None else _v3_context(body)
+    context: Final = None if body is None else _v3_context(body, app_state)
     block_id: Final = None if body is None else body.get("blockId")
     if body is None or context is None or not isinstance(block_id, str):
         return _bad_request("The request couldn't be read.")

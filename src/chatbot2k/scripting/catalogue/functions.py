@@ -14,9 +14,10 @@ Every entry is the spec's signature text plus its flags:
   kinds allows it);
 - `own_functions_only` (`text.review`: only in the script's own functions, not in libraries), `needs_obs_permission`
   (`obs.*`: only with the script setting "may control OBS");
-- **attributes** (#505): the `users.*` attribute functions are what role rules may call (`in_rules`); they're marked
-  **trusted** if a role whose rule uses only trusted functions may hold web permissions (decision 16). Scripts can't
-  call them yet (`in_scripts` is `False` until R8);
+- **attributes** (#505): the `users.*` attribute functions are what role rules may call (`in_rules`); scripts may
+  call them too (N5, R8), except `users.hand_picked` (`in_scripts` is `False`: it reads the member list of the role
+  whose rule runs). They're marked **trusted** if a role whose rule uses only trusted functions may hold web
+  permissions (decision 16);
 - **status**: whether the bot provides it yet. `PLANNED` and `PLACEHOLDER` entries are part of the language, but their
   stories (the issue named) still have to build or settle them.
 
@@ -65,7 +66,7 @@ class BuiltinFunction:
     status: Status = Status.AVAILABLE
     issue: Optional[int] = None  # The story that builds or settles a planned or placeholder built-in.
     in_rules: bool = False  # Role rules may call it (#505: the `users.*` attribute functions).
-    in_scripts: bool = True  # Scripts may call it (`False` for the attribute functions until R8).
+    in_scripts: bool = True  # Scripts may call it (`False` for `users.hand_picked`: only role rules have a role).
     trusted: bool = False  # A rule that calls it can still be trusted (decision 16).
 
     @property
@@ -130,10 +131,10 @@ def _function(
     )
 
 
-def _attribute(text: str, *, waits: bool = False, trusted: bool = False) -> BuiltinFunction:
-    """A `users.*` attribute function (#505): for role rules only, until scripts get them (R8)."""
+def _attribute(text: str, *, waits: bool = False, trusted: bool = False, in_scripts: bool = True) -> BuiltinFunction:
+    """A `users.*` attribute function (#505): for role rules and scripts (N5)."""
     function: Final = _function(text, waits=waits)
-    return replace(function, in_rules=True, in_scripts=False, trusted=trusted)
+    return replace(function, in_rules=True, in_scripts=in_scripts, trusted=trusted)
 
 
 _FUNCTIONS: Final = (
@@ -244,8 +245,9 @@ _FUNCTIONS: Final = (
     # §6.3.12 `users`.
     _function("users.twitch(login: String) ~> User?", waits=True),
     _function("users.known(name: String, platform: Platform? = none) ~> User?"),
-    # The user attributes of role rules (#505, R3). Each reads the linked account too (decision 10); a value that is
-    # unavailable (Twitch or Discord unreachable, a scope missing) ends the rule as "not granted" (N4).
+    # The user attributes of role rules (#505, R3) and scripts (N5, R8). Each reads the linked account too (decision
+    # 10); a value that is unavailable (Twitch or Discord unreachable, a scope missing) ends a rule as "not granted"
+    # (N4) and fails a script's run.
     _attribute("users.is_twitch_moderator(user: User) ~> Bool", waits=True, trusted=True),
     _attribute("users.is_vip(user: User) ~> Bool", waits=True, trusted=True),
     _attribute("users.is_subscriber(user: User) ~> Bool", waits=True),
@@ -262,7 +264,8 @@ _FUNCTIONS: Final = (
     _attribute("users.discord_member_since(user: User) ~> Duration?", waits=True),  # `none`: not a member.
     _attribute("users.is_booster(user: User) ~> Bool", waits=True),
     _attribute("users.is_linked(user: User) ~> Bool", trusted=True),
-    _attribute("users.hand_picked(user: User) ~> Bool", trusted=True),  # The role's member list (N2).
+    # The role's member list (N2): only in role rules.
+    _attribute("users.hand_picked(user: User) ~> Bool", trusted=True, in_scripts=False),
     # §6.3.13 `log` (a free built-in: not reserved, user names may shadow it).
     _function("log(text: String)"),
 )

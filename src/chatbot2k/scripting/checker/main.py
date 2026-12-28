@@ -20,6 +20,7 @@ from typing import final
 from chatbot2k.scripting import ast
 from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
+from chatbot2k.scripting.checker.declarations import ROLE_NOT_AN_ARGUMENT
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.declarations import DeclarationCheck
 from chatbot2k.scripting.checker.inference import parse_allowed
@@ -220,7 +221,9 @@ class _MainChecker:
                     )
             elif isinstance(type_, OptionType):
                 element = type_.inner
-            if not _is_argument_scalar(element):
+            if self._context.role is not None and element is self._context.role:
+                self._report(C.INVALID_ARGUMENT_TYPE, ROLE_NOT_AN_ARGUMENT, parameter.type.span)
+            elif not _is_argument_scalar(element):
                 self._report(
                     C.INVALID_ARGUMENT_TYPE,
                     f"`{describe(type_)}` can't be a command argument: use {_ARGUMENT_TYPES} "

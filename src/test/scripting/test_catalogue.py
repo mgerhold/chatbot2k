@@ -57,8 +57,8 @@ _ALL_FUNCTIONS: Final[list[BuiltinFunction]] = [
     *FREE_FUNCTIONS.values(),
 ]
 _ALL_METHODS: Final[list[Method]] = [entry for table in METHODS.values() for entry in table.values()]
-# What the spec lists: the built-ins of scripts. The attribute functions and `User.has_role` of role rules (#505)
-# come to scripts and the spec with R8 (`test_role_rules.py`).
+# What the spec lists: the built-ins of scripts (with the attribute functions and `User.has_role` of #505, R8; not
+# `users.hand_picked`, which only role rules have).
 _SCRIPT_FUNCTIONS: Final = [function for function in _ALL_FUNCTIONS if function.in_scripts]
 
 
@@ -222,7 +222,7 @@ def test_method_lookup_by_receiver_type() -> None:
     found = method(ListType(BUILTIN_RECORDS["ChatMessage"]), "map")
     assert found is not None
     assert found.name == "map"
-    assert method(USER, "has_level") is not None
+    assert method(USER, "has_role") is not None
     assert method(OptionType(INT), "unwrap_or") is not None
     assert method(STRING, "nope") is None
     assert method(BUILTIN_RECORDS["ChatMessage"], "length") is None  # Other records have no methods.
@@ -257,7 +257,25 @@ _SPEC_FUNCTIONS: Final = {
     "obs": {"scene", "current_scene", "source_visible", "stop_stream"},
     "raid": {"start", "cancel"},
     "run": {"caller", "origin"},
-    "users": {"twitch", "known"},
+    "users": {
+        "twitch",
+        "known",
+        "is_twitch_moderator",
+        "is_vip",
+        "is_subscriber",
+        "sub_tier",
+        "sub_months",
+        "is_founder",
+        "follow_age",
+        "account_age",
+        "chat_messages",
+        "streams_chatted",
+        "has_discord_role",
+        "is_discord_admin",
+        "discord_member_since",
+        "is_booster",
+        "is_linked",
+    },
 }
 
 _SPEC_METHODS: Final = {
@@ -317,7 +335,7 @@ _SPEC_METHODS: Final = {
     "Map": {"length", "is_empty", "get", "has", "keys", "values", "with", "without", "map_values", "filter"},
     "Option": {"is_some", "is_none", "unwrap_or", "unwrap", "map"},
     "Range": {"contains", "length", "to_list", "rev"},
-    "User": {"is_moderator", "is_vip", "is_broadcaster", "has_level"},
+    "User": {"is_broadcaster", "has_role"},
 }
 
 
@@ -357,6 +375,16 @@ _WAITS: Final = {
     "obs.source_visible",
     "obs.stop_stream",
     "users.twitch",
+    "users.is_twitch_moderator",
+    "users.is_vip",
+    "users.is_subscriber",
+    "users.sub_tier",
+    "users.follow_age",
+    "users.account_age",
+    "users.has_discord_role",
+    "users.is_discord_admin",
+    "users.discord_member_since",
+    "users.is_booster",
 }
 _EFFECTS: Final = {
     "chat.send",
@@ -527,7 +555,7 @@ def test_built_in_records_are_read_only_and_enums_constructible() -> None:
 
 
 def test_the_check_context_knows_the_catalogue() -> None:
-    clean("function f(d: Decision, u: User, a: Animation, e: FollowEvent, m: ChatMessage?) ~> Level { u.level }")
+    clean("function f(d: Decision, u: User, a: Animation, e: FollowEvent, m: ChatMessage?) ~> Platform { u.platform }")
     diagnostic = single_diagnostic("enum Decision { Fulfill }")
     assert diagnostic.code is DiagnosticCode.RESERVED_NAME
     assert diagnostic.message == "`Decision` is a built-in type and can't be declared again: choose another name"

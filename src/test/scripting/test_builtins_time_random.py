@@ -280,7 +280,7 @@ def test_parse_an_own_enum(text: str, expected: Optional[str]) -> None:
     ("type_", "text", "expected"),
     [
         ("Platform", "discord", "Discord"),
-        ("Level", "VIP", "Vip"),
+        ("Side", "TOP", "Top"),
         ("Language", "de", "De"),
         ("HypeTrainType", "golden_kappa", "GoldenKappa"),
         ("RunOrigin", "test_on_stream", "TestOnStream"),

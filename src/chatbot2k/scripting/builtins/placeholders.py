@@ -52,9 +52,7 @@ async def _stop_stream(run: Run) -> EnumValue:
 
 
 def _raid_result(run: Run) -> EnumValue:
-    caller: Final = host_of(run).caller
-    is_broadcaster: Final = caller is not None and caller[5] == variant_value(BUILTIN_ENUMS["Level"], "Broadcaster")
-    return _RAID_FAILED if is_broadcaster else _RAID_NOT_ALLOWED
+    return _RAID_FAILED if host_of(run).caller_is_broadcaster() else _RAID_NOT_ALLOWED
 
 
 def _raid_start(run: Run, _target: object) -> EnumValue:

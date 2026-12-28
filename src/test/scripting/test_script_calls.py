@@ -177,7 +177,7 @@ def test_trees_started_by_events_count_as_permitted(app_state: _AppState) -> Non
 
 def test_daemon_trees_are_checked_as_the_broadcaster(app_state: _AppState) -> None:
     _add(app_state, "greet", GREET, permission="broadcaster")
-    broadcaster: Final = user_value(Platform.TWITCH, "9", "streamer", "Streamer", "Broadcaster")
+    broadcaster: Final = user_value(Platform.TWITCH, "9", "streamer", "Streamer")
     result: Final = _run(app_state, CALLER, DaemonStart(broadcaster=broadcaster), kinds=[TriggerKind.DAEMON])
     assert result.log == ("greeted 3", "RunResult::Finished")
 

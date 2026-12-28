@@ -158,7 +158,7 @@ def test_library_store_places() -> None:
         ("let _ = store.add(1, 1);", ""),
         ("let mutable n = 0;\nlet _ = store.add(n, 1);", ": `n` is a variable here"),
         ('let _ = store.add(scores["a"], 1);', ""),
-        ("let _ = store.add(u.level, 1);", ""),
+        ("let _ = store.add(u.platform, 1);", ""),
     ],
 )
 def test_other_arguments_are_no_store_places(body: str, detail: str) -> None:

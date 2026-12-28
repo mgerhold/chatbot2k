@@ -626,6 +626,20 @@ def _import_graph(app_state: AppState) -> dict[str, tuple[str, ...]]:
     }
 
 
+def scripts_using_role(app_state: AppState, key: str) -> list[str]:
+    """The saved new-language scripts (libraries included) whose code mentions the role with this key (`Role::<key>`),
+    by name: renaming the key of a role or deleting a role is refused while any uses it (#505, N6). Read from the
+    saved sources, like the imports (also of scripts that are disabled because they don't compile)."""
+    from chatbot2k.scripting.parser import parse  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+    from chatbot2k.scripting.rules import mentioned_roles  # noqa: PLC0415
+
+    return sorted(
+        script.name
+        for script in app_state.database.get_scripts()
+        if is_new_language(script) and key in mentioned_roles(parse(script.source_code).script)
+    )
+
+
 def importers_of(app_state: AppState, name: str, *, transitive: bool = False) -> list[str]:
     """The saved scripts that import the library `name` (with `transitive`, also through other libraries), by name."""
     graph: Final = _import_graph(app_state)

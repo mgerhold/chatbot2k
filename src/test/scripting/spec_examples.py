@@ -418,7 +418,6 @@ record User {
     id: String,          // the platform's user ID
     login: String,       // login name ("" on Discord if unknown)
     name: String,        // display name
-    level: Level,        // from the chat badges and the roles the bot knows; Regular where nothing is known
 }
 
 record ChatterCount { user: User, messages: Int }     // chat.top_chatters (#366, planned)
@@ -427,7 +426,6 @@ record StreamSummary {}                                // stream.summary (#363, 
 
 BUILT_IN_ENUMS: Final = """\
 enum Platform { Twitch, Discord }
-enum Level { Regular, Vip, Moderator, Broadcaster }       // Regular instead of v2's 'viewer'
 enum Language { En, De }
 enum TtsResult { Played, Failed, Rejected, Skipped, Blocked, Uncertain }
 enum CheckResult { Allowed, Blocked, Uncertain }

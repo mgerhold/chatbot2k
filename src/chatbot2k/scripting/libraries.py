@@ -6,13 +6,17 @@ the built-ins they reach), constants (computed when the library is compiled), st
 against the interfaces of the libraries it imports and compiled against their compiled forms (and those of the
 libraries they import, for UFCS on their types).
 
-**Versions:** a library's version is a hash of its source and the versions of the libraries it imports, so it changes
-whenever the library or anything it imports changes. A script's compiled form is cached with the versions of the
-libraries it imports (`chatbot2k.scripting.compiled_scripts`); when one changes, the script is compiled again. A run
-keeps the compiled form it started with, so it uses the library versions of that moment (§5.5); stores stay live.
+**Versions:** a library's version is a hash of its source, the versions of the libraries it imports and the roles
+version (`chatbot2k.scripting.checker.role_enum`: libraries are checked against the generated `Role` enum too), so it
+changes whenever the library, anything it imports or the role keys change. A script's compiled form is cached with the
+versions of the libraries it imports (`chatbot2k.scripting.compiled_scripts`); when one changes, the script is compiled
+again. A run keeps the compiled form it started with, so it uses the library versions of that moment (§5.5); stores
+stay live.
 
-`LibraryCache` keeps the latest compiled form of each library (`AppState.v3_scripts.libraries`). A `LibrarySession`
-resolves imports with a `Lookup` (the library sources, usually from the database) and compiles what changed; a
+`LibraryCache` keeps the latest compiled form of each library (`AppState.v3_scripts.libraries`) and knows the current
+roles (`LibraryCache.roles`, from `chatbot2k.roles.service.RoleService`). A `LibrarySession` resolves imports with a
+`Lookup` (the library sources, usually from the database) against the roles of the moment it starts and compiles what
+changed; a
 session that checks unsaved code (e.g. a library about to be saved, whose importers are compiled against it) keeps
 its results to itself until `commit()`.
 """
@@ -36,6 +40,8 @@ from chatbot2k.scripting.checker.declarations import LibraryInterface
 from chatbot2k.scripting.checker.declarations import LibraryStore
 from chatbot2k.scripting.checker.declarations import ScriptInterface
 from chatbot2k.scripting.checker.purity import Store
+from chatbot2k.scripting.checker.role_enum import NO_ROLES
+from chatbot2k.scripting.checker.role_enum import Roles
 from chatbot2k.scripting.checker.scopes import Symbol
 from chatbot2k.scripting.checker.script import ScriptCheck
 from chatbot2k.scripting.checker.script import check_script
@@ -128,6 +134,7 @@ class Imports:
     libraries: Mapping[str, Library] = field(default_factory=dict[str, Library])  # Every library it uses, by name.
     import_errors: Mapping[str, str] = field(default_factory=dict[str, str])  # Why an import failed, by name.
     versions: tuple[tuple[str, str], ...] = ()  # (name, version) of each imported library, by name.
+    role: Optional[EnumType] = None  # The generated `Role` enum (`None`: no roles but the broadcaster's).
 
     def context(
         self,
@@ -144,6 +151,7 @@ class Imports:
             import_errors=self.import_errors,
             managed_names=managed_names,
             scripts=scripts,
+            role=self.role,
         )
 
     def compiled(self) -> dict[str, CompiledScript]:
@@ -159,9 +167,15 @@ def imported_names(script: ast.Script) -> tuple[str, ...]:
 class LibraryCache:
     """The latest compiled form of each library (or its errors), by name."""
 
-    def __init__(self, natives_: Optional[Natives] = None) -> None:
+    def __init__(self, natives_: Optional[Natives] = None, roles: Callable[[], Roles] = lambda: NO_ROLES) -> None:
         self.natives: Final = natives_
         self.entries: Final[dict[str, Library | BrokenLibrary]] = {}
+        self._roles: Final = roles
+
+    @property
+    def roles(self) -> Roles:
+        """The current roles: libraries and scripts are checked against their `Role` enum."""
+        return self._roles()
 
     def session(self, lookup: Lookup) -> "LibrarySession":
         return LibrarySession(self, lookup)
@@ -177,6 +191,7 @@ class LibrarySession:
     def __init__(self, cache: LibraryCache, lookup: Lookup) -> None:
         self._cache: Final = cache
         self._lookup: Final = lookup
+        self.roles: Final = cache.roles  # The roles of the whole session.
         self._resolved: Final[dict[str, Library | BrokenLibrary]] = {}
         self._in_progress: Final[list[str]] = []
 
@@ -220,7 +235,7 @@ class LibrarySession:
             dependencies = {dependency: self.library(dependency) for dependency in imports}
         finally:
             self._in_progress.pop()
-        version: Final = _version(hashed, dependencies)
+        version: Final = _version(hashed, dependencies, self.roles.version)
         if cached is not None and cached.version == version:
             self._resolved[name] = cached
             return cached
@@ -245,7 +260,7 @@ class LibrarySession:
         finally:
             if name is not None:
                 self._in_progress.pop()
-        return _imports(dependencies, name)
+        return _imports(dependencies, name, self.roles)
 
     def versions(self, names: Iterable[str]) -> tuple[tuple[str, str], ...]:
         """The current versions of these libraries (also of missing or broken ones)."""
@@ -264,7 +279,7 @@ class LibrarySession:
     ) -> Library | BrokenLibrary:
         from chatbot2k.scripting.builtins import natives  # noqa: PLC0415 (it imports much of the bot)
 
-        found: Final = _imports(dependencies, name)
+        found: Final = _imports(dependencies, name, self.roles)
         check: Final = check_script(script, found.context(()))
 
         def broken(diagnostics: tuple[Diagnostic, ...]) -> BrokenLibrary:
@@ -299,8 +314,12 @@ class LibrarySession:
         )
 
 
-def _version(hashed: str, dependencies: Mapping[str, Resolution]) -> str:
-    parts: Final = [hashed, *(f"{name}={_version_of(found)}" for name, found in sorted(dependencies.items()))]
+def _version(hashed: str, dependencies: Mapping[str, Resolution], roles_version: str) -> str:
+    parts: Final = [
+        hashed,
+        f"roles={roles_version}",
+        *(f"{name}={_version_of(found)}" for name, found in sorted(dependencies.items())),
+    ]
     return sha256("\n".join(parts).encode()).hexdigest()
 
 
@@ -316,7 +335,7 @@ def _version_of(found: Resolution) -> str:
             return "missing"
 
 
-def _imports(dependencies: Mapping[str, Resolution], name: Optional[str]) -> Imports:
+def _imports(dependencies: Mapping[str, Resolution], name: Optional[str], roles: Roles) -> Imports:
     libraries: Final[dict[str, Library]] = {}
     errors: Final[dict[str, str]] = {}
     for dependency, found in dependencies.items():
@@ -336,7 +355,7 @@ def _imports(dependencies: Mapping[str, Resolution], name: Optional[str]) -> Imp
             case None:
                 errors[dependency] = f"there is no library `{dependency}`"
     versions: Final = tuple((dependency, _version_of(found)) for dependency, found in sorted(dependencies.items()))
-    return Imports(libraries=libraries, import_errors=errors, versions=versions)
+    return Imports(libraries=libraries, import_errors=errors, versions=versions, role=roles.enum)
 
 
 def _rotated(cycle: tuple[str, ...], start: str) -> tuple[str, ...]:

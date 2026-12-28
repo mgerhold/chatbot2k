@@ -1,7 +1,9 @@
-"""The `users.*` attribute functions and `User.has_role` (#505, R3): their implementations for role rules.
+"""The `users.*` attribute functions, `User.has_role` and `User.is_broadcaster` (#505, R3 and R8): their implementations
+for role rules and scripts.
 
-They read `chatbot2k.user_attributes` (R2) through the run's host, an `AttributeHost` (`Run.context`; the role
-evaluator's, `chatbot2k.roles.evaluator`). Each value is known, known absent or unavailable:
+They read `chatbot2k.user_attributes` (R2) through the run's host, an `AttributeHost` (`Run.context`: the role
+evaluator's in a rule, `chatbot2k.roles.evaluator`; the `BotHost` in a script). Each value is known, known absent or
+unavailable:
 
 - **known absent** becomes the function's "no" answer: `false`, `none` (not following, not subscribed, not a member) or
   `0` (no chat messages);
@@ -9,10 +11,16 @@ evaluator's, `chatbot2k.roles.evaluator`). Each value is known, known absent or 
   `AttributeUnavailableError`: it isn't a `ScriptFailure`, so nothing in the rule catches it, and it ends the whole
   evaluation as "not granted" (decision 12, N4). No `not` or `??` can turn missing data into a grant.
 
-`User.is_broadcaster` is replaced too: in a rule, the broadcaster is the hard-coded role (the host knows it), not the
-`Level` of the `User` value.
+**In scripts** (N5, `script_natives`), an unavailable value (or a role whose rule's result is unknown) fails the run
+with a `ScriptFailure` that says what was unavailable: the same abort as in a rule (N4), so a script can't mistake
+missing data for a "no" either. Their waits count as waiting, not against the script's timeout. `users.hand_picked`
+isn't available to scripts (the checker refuses it: only a rule has a role whose member list it reads).
+
+`User.is_broadcaster` asks the host too: the broadcaster is the hard-coded role (decision 11), not something the `User`
+value carries.
 """
 
+import inspect
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Final
@@ -21,9 +29,10 @@ from typing import Protocol
 from typing import cast
 from typing import final
 
+from chatbot2k.scripting.builtins.host import waiting
+from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Native
 from chatbot2k.scripting.runtime.run import Natives
-from chatbot2k.scripting.runtime.run import PerType
 from chatbot2k.scripting.runtime.run import Run
 from chatbot2k.scripting.runtime.values import Duration
 from chatbot2k.scripting.runtime.values import EnumValue
@@ -190,7 +199,7 @@ FUNCTIONS: Final[dict[str, Native]] = {
     "users.hand_picked": _hand_picked,
 }
 
-METHODS: Final[Mapping[tuple[str, str], Native | PerType]] = {
+METHODS: Final[Mapping[tuple[str, str], Native]] = {
     ("User", "has_role"): _has_role,
     ("User", "is_broadcaster"): _is_broadcaster,
 }
@@ -199,3 +208,41 @@ METHODS: Final[Mapping[tuple[str, str], Native | PerType]] = {
 def rule_natives(base: Natives) -> Natives:
     """The built-ins of role rules: `base` (the pure ones) with the attribute functions and the `User` methods above."""
     return Natives(functions={**base.functions, **FUNCTIONS}, methods={**base.methods, **METHODS})
+
+
+def _unavailable(error: AttributeUnavailableError) -> ScriptFailure:
+    return ScriptFailure(f"this isn't known right now ({error.reason}); try again later")
+
+
+def _in_script(native: Native) -> Native:
+    """`native` for a script: an unavailable value fails the run; waiting counts as waiting."""
+    if inspect.iscoroutinefunction(native):
+
+        async def waiting_native(run: Run, *arguments: object) -> object:
+            try:
+                async with waiting(run):
+                    return await native(run, *arguments)
+            except AttributeUnavailableError as error:
+                raise _unavailable(error) from None
+
+        return waiting_native
+
+    def immediate_native(run: Run, *arguments: object) -> object:
+        try:
+            return native(run, *arguments)
+        except AttributeUnavailableError as error:
+            raise _unavailable(error) from None
+
+    return immediate_native
+
+
+# Only role rules have a role whose member list `users.hand_picked` reads.
+_RULES_ONLY: Final = frozenset({"users.hand_picked"})
+
+
+def script_natives(base: Natives) -> Natives:
+    """The built-ins of scripts: `base` with the attribute functions (but `users.hand_picked`) and the `User` methods
+    above, failing the run when a value is unavailable (N5)."""
+    functions: Final = {name: _in_script(native) for name, native in FUNCTIONS.items() if name not in _RULES_ONLY}
+    methods: Final = {key: _in_script(native) for key, native in METHODS.items()}
+    return Natives(functions={**base.functions, **functions}, methods={**base.methods, **methods})
