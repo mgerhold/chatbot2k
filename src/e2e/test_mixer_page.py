@@ -15,6 +15,7 @@ from chatbot2k.mixer import MixerChannelState
 from chatbot2k.mixer import load_mixer_state
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
+from e2e.overlay import OverlayPage
 from e2e.server import E2EAppState
 
 # (The database is fresh for each test, so the layers' IDs are known.)
@@ -28,20 +29,20 @@ def _layers(data: E2EData) -> None:
     assert f"layer-{data.add_layer('TTS', kinds=('tts',))}" == _TTS
 
 
-def _open_overlay(page: Page, state: E2EAppState) -> None:
+def _open_overlay(overlay: OverlayPage, state: E2EAppState) -> None:
     connected_before: Final = set(state.overlay_event_queues)
-    page.goto(state.overlay_url())
+    overlay.goto(state)
     # Browsers only start the audio context after a user interaction. OBS doesn't have this restriction.
-    page.mouse.click(1, 1)
-    page.wait_for_function("window.overlayMixer.contextState() === 'running'")
+    overlay.page.mouse.click(1, 1)
+    overlay.wait_for_function("window.overlayMixer.contextState() === 'running'")
     deadline: Final = time.monotonic() + 5
     while not set(state.overlay_event_queues) - connected_before:
         assert time.monotonic() < deadline, "The overlay didn't connect to /overlay/events"
         time.sleep(0.05)
 
 
-def _wait_for_gain(page: Page, channel: str, expected: float) -> None:
-    page.wait_for_function(
+def _wait_for_gain(overlay: OverlayPage, channel: str, expected: float) -> None:
+    overlay.wait_for_function(
         "([channel, expected]) => Math.abs(window.overlayMixer.gain(channel) - expected) < 0.01",
         arg=[channel, expected],
         polling=100,
@@ -88,7 +89,7 @@ def test_the_mixer_page_shows_a_strip_per_layer_with_the_master_last(page: Page)
 
 
 def test_the_strips_change_the_overlay(page: Page, e2e_state: E2EAppState) -> None:
-    overlay = page.context.new_page()
+    overlay = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/mixer")

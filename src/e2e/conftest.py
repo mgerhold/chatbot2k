@@ -40,6 +40,8 @@ from e2e.helpers import SENT_EMAILS
 from e2e.helpers import TWITCH_USERS
 from e2e.helpers import E2EData
 from e2e.helpers import Viewport
+from e2e.overlay import OverlayPage
+from e2e.overlay import redact_overlay_key
 from e2e.server import BackgroundServer
 from e2e.server import E2EAppState
 from e2e.server import common_context
@@ -171,6 +173,22 @@ def expected_console_errors() -> list[str]:
     return []
 
 
+def _collect_errors(page: Page) -> list[str]:
+    """The errors `page` logs or throws, collected from now on."""
+    errors: Final[list[str]] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    return errors
+
+
+def _unexpected(errors: list[str], expected_console_errors: list[str]) -> list[str]:
+    return [
+        error
+        for error in errors
+        if not _is_inline_error(error) and not any(expected in error for expected in expected_console_errors)
+    ]
+
+
 @pytest.fixture
 def page(
     browser: Browser, viewport: Viewport, base_url: str, data: E2EData, expected_console_errors: list[str]
@@ -185,14 +203,19 @@ def page(
     )
     context.set_default_timeout(5_000)
     page: Final = context.new_page()
-    errors: Final[list[str]] = []
-    page.on("pageerror", lambda error: errors.append(str(error)))
-    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    errors: Final = _collect_errors(page)
     yield page
     context.close()
-    unexpected: Final = [
-        error
-        for error in errors
-        if not _is_inline_error(error) and not any(expected in error for expected in expected_console_errors)
-    ]
+    unexpected: Final = _unexpected(errors, expected_console_errors)
     assert unexpected == [], f"The page logged errors: {unexpected}"
+
+
+@pytest.fixture
+def overlay(page: Page, expected_console_errors: list[str]) -> Iterator[OverlayPage]:
+    """A second page in `page`'s browser context, for the overlay (not opened yet: `overlay.goto(state)`). Like
+    `page`, it fails the test if the page logs an error or throws; the overlay's key is masked in the message."""
+    overlay_page: Final = page.context.new_page()
+    errors: Final = _collect_errors(overlay_page)
+    yield OverlayPage(overlay_page)
+    unexpected: Final = [redact_overlay_key(error) for error in _unexpected(errors, expected_console_errors)]
+    assert unexpected == [], f"The overlay logged errors: {unexpected}"

@@ -16,6 +16,7 @@ from chatbot2k import constants
 from e2e.helpers import REPOSITORY_ROOT
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
+from e2e.overlay import OverlayPage
 from e2e.server import E2EAppState
 
 _VIDEO: Final = Path(__file__).resolve().parent / "assets" / "test-video.webm"
@@ -142,9 +143,9 @@ def test_replacing_an_asset_needs_a_confirmation(page: Page, data: E2EData) -> N
 def test_an_alert_without_its_gif_still_shows(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
     """The overlay skips a missing asset; the rest of the alert shows (#348)."""
     data.database.remove_stage_asset("sparkle")
-    overlay: Final = page.context.new_page()
+    overlay: Final = OverlayPage(page.context.new_page())
     before: Final = set(e2e_state.overlay_event_queues)
-    overlay.goto(e2e_state.overlay_url())
+    overlay.goto(e2e_state)
     _wait_until(lambda: bool(set(e2e_state.overlay_event_queues) - before), "The overlay didn't connect")
     overlay.wait_for_function("(() => { const s = window.overlayStage.status(); return s.renderer || s.error; })()")
 

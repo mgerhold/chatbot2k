@@ -26,6 +26,7 @@ from chatbot2k.mixer import load_mixer_state
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.helpers import expect_htmx_settled
+from e2e.overlay import OverlayPage
 from e2e.server import E2EAppState
 
 # (The database is fresh for each test, so the layer's ID is known.)
@@ -35,13 +36,13 @@ _MIGRATIONS: Final = Path(__file__).resolve().parents[2] / "migrations"
 _BEFORE_CHAINS: Final = "b8e2f4a6c1d3"
 
 
-def _open_overlay(page: Page, state: E2EAppState) -> None:
+def _open_overlay(overlay: OverlayPage, state: E2EAppState) -> None:
     connected_before: Final = set(state.overlay_event_queues)
-    page.goto(state.overlay_url())
+    overlay.goto(state)
     # Browsers only start the audio context after a user interaction. OBS doesn't have this restriction.
-    page.mouse.click(1, 1)
-    page.wait_for_function("window.overlayMixer.contextState() === 'running'")
-    page.wait_for_function("window.overlayMixer.meters().ready")
+    overlay.page.mouse.click(1, 1)
+    overlay.wait_for_function("window.overlayMixer.contextState() === 'running'")
+    overlay.wait_for_function("window.overlayMixer.meters().ready")
     deadline: Final = time.monotonic() + 5
     while not set(state.overlay_event_queues) - connected_before:
         assert time.monotonic() < deadline, "The overlay didn't connect to /overlay/events"
@@ -61,7 +62,7 @@ def _wait_until(state: E2EAppState, key: str, condition: Callable[[tuple[EffectS
         time.sleep(0.05)
 
 
-def _overlay_effects(overlay: Page, key: str, expected: list[tuple[int, str, bool]]) -> None:
+def _overlay_effects(overlay: OverlayPage, key: str, expected: list[tuple[int, str, bool]]) -> None:
     """Waits until the overlay's graph has these effects in this order: (ID, type, whether it processes)."""
     overlay.wait_for_function(
         """([key, expected]) => JSON.stringify(
@@ -72,7 +73,7 @@ def _overlay_effects(overlay: Page, key: str, expected: list[tuple[int, str, boo
     )
 
 
-def _overlay_wiring(overlay: Page, key: str, expected: list[str]) -> None:
+def _overlay_wiring(overlay: OverlayPage, key: str, expected: list[str]) -> None:
     overlay.wait_for_function(
         "([key, expected]) => JSON.stringify(window.overlayMixer.wiring(key)) === JSON.stringify(expected)",
         arg=[key, expected],
@@ -100,7 +101,7 @@ def test_effects_are_added_switched_on_reordered_and_removed_live(
     page: Page, data: E2EData, e2e_state: E2EAppState
 ) -> None:
     assert f"layer-{data.add_layer('TTS', kinds=('tts',))}" == _TTS
-    overlay: Final = page.context.new_page()
+    overlay: Final = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/mixer")
@@ -174,7 +175,7 @@ def test_effects_are_added_switched_on_reordered_and_removed_live(
 def test_every_effect_runs_on_the_overlay_when_switched_on(page: Page, e2e_state: E2EAppState) -> None:
     """Each type of effect, on the master: its settings work on the page, and the overlay builds and wires it (the
     reverb loads its impulse response)."""
-    overlay: Final = page.context.new_page()
+    overlay: Final = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/mixer")
@@ -263,7 +264,7 @@ def test_the_migration_carries_the_limiters_over(
     command.upgrade(config, "head")
     e2e_state.reset(Database(path))
 
-    overlay: Final = page.context.new_page()
+    overlay: Final = OverlayPage(page.context.new_page())
     _open_overlay(overlay, e2e_state)
     page.bring_to_front()
     page.goto("/admin/mixer")
