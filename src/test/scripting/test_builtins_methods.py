@@ -36,11 +36,11 @@ from test.scripting.fake_host import run
 
 def value_of(expression: str, type_: str = "Int", prelude: str = "") -> object:
     """The value of `expression` (of type `type_`), returned by a function."""
-    return run(f"{prelude}function main() {{}}\nexport function f() ~> {type_} {{ {expression} }}\n", function="f")
+    return run(f"{prelude}export function f() ~> {type_} {{ {expression} }}\n", function="f")
 
 
 def error_of(expression: str, type_: str = "Int") -> str:
-    found: Final = failure(f"function main() {{}}\nexport function f() ~> {type_} {{ {expression} }}\n", function="f")
+    found: Final = failure(f"export function f() ~> {type_} {{ {expression} }}\n", function="f")
     return found.message
 
 
@@ -627,7 +627,6 @@ def user(level: str) -> UserValue:
 
 
 _USER_METHODS: Final = """\
-function main() {}
 export function f(u: User) ~> String {
     "{u.is_moderator()} {u.is_vip()} {u.is_broadcaster()} "
         + "{u.has_level(Level::Regular)} {u.has_level(Level::Vip)} {u.has_level(Level::Moderator)} "
@@ -650,7 +649,7 @@ def test_user_methods(level: str, expected: str) -> None:
 
 
 def test_user_fields() -> None:
-    source: Final = 'function main() {}\nexport function f(u: User) ~> String { "{u.name} {u.login} {u.key}" }\n'
+    source: Final = 'export function f(u: User) ~> String { "{u.name} {u.login} {u.key}" }\n'
     assert run(source, [user("Regular")], function="f") == "Cozy_Wolf cozy__wolf twitch:1"
 
 
@@ -751,7 +750,6 @@ function main() {{
 def test_higher_order_methods_in_lambdas_and_constants_run_synchronously() -> None:
     source: Final = """\
 const DOUBLED: List<Int> = [1, 2, 3].map(|x| x * 2);
-function main() {}
 export function f() ~> Int { [[1, 2], [3]].map(|xs| xs.map(|x| x + 1).sum()).sum() + DOUBLED.sum() }
 """
     script: Final = compiled_script(source)

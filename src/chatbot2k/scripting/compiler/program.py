@@ -6,6 +6,7 @@ failing initializer is a save-time error) and compiles every function into closu
 """
 
 import sys
+from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from chatbot2k.scripting.checker.script import ScriptCheck
 from chatbot2k.scripting.checker.types import Type
 from chatbot2k.scripting.compiler.shared import CompileError
 from chatbot2k.scripting.compiler.shared import FunctionCell
+from chatbot2k.scripting.compiler.shared import LibraryRef
 from chatbot2k.scripting.compiler.shared import Shared
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
@@ -43,6 +45,13 @@ class CompiledScript:
     store_types: Mapping[str, Type] = field(default_factory=dict[str, Type])  # Each store's type (of a user's value).
     per_user_stores: frozenset[str] = frozenset()  # The names of the `per User` stores.
     signals: Mapping[str, SignalValue] = field(default_factory=dict[str, SignalValue])  # For stored signals.
+    # A function's compiled form by name, with `sync` its synchronous variant (for lambdas of importers, §5.5).
+    variant: Optional[Callable[[str, bool], FunctionCell]] = None
+
+    def cell(self, function: str, *, sync: bool) -> FunctionCell:
+        if self.variant is None:
+            return self.functions[function]
+        return self.variant(function, sync)
 
     async def run(self, run: Run, arguments: Sequence[object] = (), function: str = "main") -> object:
         """Runs `function` (by default `main`) with `arguments` (omitted trailing optional ones are `none`) and returns
@@ -77,11 +86,22 @@ class CompileResult:
     diagnostics: tuple[Diagnostic, ...]
 
 
-def compile_script(name: str, script: ast.Script, check: ScriptCheck, natives: Natives) -> CompileResult:
-    """Computes constants and store initial values and compiles the functions of a script that checked cleanly."""
+def compile_script(  # noqa: PLR0913
+    name: str,
+    script: ast.Script,
+    check: ScriptCheck,
+    natives: Natives,
+    libraries: Optional[Mapping[str, CompiledScript]] = None,
+    *,
+    library: bool = False,
+) -> CompileResult:
+    """Computes constants and store initial values and compiles the functions of a script that checked cleanly, against
+    the compiled `libraries` it uses (by name: those it imports and the ones they import). With `library`, the script
+    is a library: its code reaches its stores as a library's (see `shared`)."""
     if check.diagnostics:
         raise ValueError("only a script without errors can be compiled")
-    shared: Final = Shared(script, check, natives)
+    own: Final = LibraryRef() if library else None
+    shared: Final = Shared(script, check, natives, libraries, own)
     diagnostics: Final[list[Diagnostic]] = []
     constants: Final[dict[str, object]] = {}
     initial_values: Final[dict[str, object]] = {}
@@ -127,6 +147,7 @@ def compile_script(name: str, script: ast.Script, check: ScriptCheck, natives: N
                 diagnostics.append(Diagnostic.at(DiagnosticCode.NOT_SUPPORTED_YET, error.message, error.span))
     if diagnostics:
         return CompileResult(script=None, diagnostics=tuple(sorted(diagnostics, key=lambda d: (d.line, d.column))))
+    declarations: Final = {function.name.text: function for function in shared.functions}
     compiled: Final = CompiledScript(
         name=name,
         functions=functions,
@@ -135,7 +156,10 @@ def compile_script(name: str, script: ast.Script, check: ScriptCheck, natives: N
         store_types=store_types,
         per_user_stores=frozenset(per_user_stores),
         signals=signals,
+        variant=lambda function, sync: shared.function(declarations[function], sync=sync),
     )
+    if own is not None:
+        own.script = compiled
     return CompileResult(script=compiled, diagnostics=())
 
 

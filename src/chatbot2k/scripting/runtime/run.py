@@ -24,6 +24,7 @@ from collections.abc import Generator
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
+from typing import TYPE_CHECKING
 from typing import Final
 from typing import NoReturn
 from typing import Optional
@@ -37,6 +38,9 @@ from chatbot2k.script_runs.budget import step_budget_exceeded_message
 from chatbot2k.scripting.checker.types import Type
 from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.source import Span
+
+if TYPE_CHECKING:
+    from chatbot2k.scripting.compiler.program import CompiledScript
 
 # How deeply functions and lambdas may call each other (§7.3).
 MAX_CALL_DEPTH: Final = 100
@@ -126,6 +130,11 @@ class Stores(Protocol):
         """Changes whenever the store is written (by any run)."""
         ...
 
+    def library(self, script: "CompiledScript") -> "Stores":
+        """The stores of a library that the run's code uses (§5.5), in the same way (e.g. a test run's private
+        copy)."""
+        ...
+
 
 @final
 class NoStores:
@@ -145,6 +154,9 @@ class NoStores:
 
     def version(self, name: str) -> int:
         raise AssertionError(f"store `{name}` read without stores")
+
+    def library(self, script: "CompiledScript") -> Stores:
+        raise AssertionError(f"the stores of `{script.name}` used without stores")
 
 
 @final

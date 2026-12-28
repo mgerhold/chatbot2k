@@ -29,6 +29,8 @@ from chatbot2k.scripting.compiler.code import has_jump
 from chatbot2k.scripting.compiler.code import indexer
 from chatbot2k.scripting.compiler.code import outside
 from chatbot2k.scripting.compiler.shared import CompileError
+from chatbot2k.scripting.runtime.run import Run
+from chatbot2k.scripting.runtime.run import Stores
 from chatbot2k.scripting.source import Span
 
 _ASSIGN_OPERATORS: Final = {
@@ -261,25 +263,43 @@ _END: Final = object()
 
 def _assignment(compiler: FunctionCompiler, statement: ast.AssignStatement) -> Code:
     place: Final = statement.place
-    if place.library is not None:
-        raise CompileError("library stores aren't supported yet", place.span)
-    symbol: Final = compiler.shared.references.get(place.name)
-    if not (symbol is not None and symbol.type is not None):
-        raise AssertionError
     indices: Final = list(place.indices)
     codes: Final[list[Code]] = []
-    if symbol.kind is SymbolKind.STORE:
-        store = symbol.name
-        user_code = compiler.expression(indices.pop(0)) if symbol.per_user else constant(None)
+    library: Optional[str] = None
+    store_name: Optional[str] = None  # `None` for a variable or parameter.
+    per_user = False
+    type_: Type
+    if place.library is not None:  # A library store (§5.6).
+        owner = compiler.shared.references.get(place.library)
+        if owner is None or owner.library is None:
+            raise AssertionError
+        library = owner.library
+        compiled = compiler.shared.libraries[library]
+        store_name = place.name.text
+        per_user = store_name in compiled.per_user_stores
+        type_ = compiled.store_types[store_name]
+    else:
+        symbol = compiler.shared.references.get(place.name)
+        if not (symbol is not None and symbol.type is not None):
+            raise AssertionError
+        if symbol.kind is SymbolKind.STORE:
+            store_name, per_user = symbol.name, symbol.per_user
+        type_ = symbol.type
+    is_store: Final = store_name is not None
+    if store_name is not None:
+        store = store_name
+        stores = compiler.shared.stores(library)
+        user_code = compiler.expression(indices.pop(0)) if per_user else constant(None)
         codes.append(user_code)
 
         def read(frame: Frame, user: Value) -> Value:
-            return frame[0].stores.get(store, user)
+            return stores(frame[0]).get(store, user)
 
         def write(frame: Frame, user: Value, value: Value) -> None:
-            frame[0].stores.set(store, user, value)
+            stores(frame[0]).set(store, user, value)
 
     else:
+        symbol = compiler.shared.references[place.name]
         slot = compiler.layout.names[symbol]
         codes.append(constant(None))
 
@@ -289,7 +309,7 @@ def _assignment(compiler: FunctionCompiler, statement: ast.AssignStatement) -> C
         def write(frame: Frame, user: Value, value: Value) -> None:
             frame[slot] = value
 
-    types: Final[list[Type]] = [symbol.type]
+    types: Final[list[Type]] = [type_]
     for _ in indices:
         container = types[-1]
         if isinstance(container, ListType):
@@ -327,25 +347,26 @@ def _assignment(compiler: FunctionCompiler, statement: ast.AssignStatement) -> C
         write(frame, user, value)
 
     evaluated: Final = apply(as_tuple, codes)
-    if (
-        symbol.kind is SymbolKind.STORE
-        and evaluated.suspends
-        and statement.span in compiler.shared.pure_store_assignments
-    ):
-        return _atomic(evaluated, symbol.name, assign)
+    if is_store and evaluated.suspends and statement.span in compiler.shared.pure_store_assignments:
+        return _atomic(evaluated, compiler.shared.stores(library), store_name or "", assign)
     return _then_none(evaluated, assign)
 
 
-def _atomic(evaluated: Code, store: str, assign: Callable[[Frame, tuple[Value, ...]], None]) -> Code:
+def _atomic(
+    evaluated: Code,
+    stores: Callable[[Run], Stores],
+    store: str,
+    assign: Callable[[Frame, tuple[Value, ...]], None],
+) -> Code:
     """A store assignment with a pure right-hand side that may yield (in a loop or a higher-order call): if the store
     was written while it yielded, it's evaluated again without yielding (§5.6 rule 1)."""
     fn: Final = evaluated.fn
 
     async def run_atomic(frame: Frame) -> Value:
         run = frame[0]
-        before = run.stores.version(store)
+        before = stores(run).version(store)
         values = await fn(frame)
-        if run.stores.version(store) != before:
+        if stores(run).version(store) != before:
             run.no_yield = True
             try:
                 values = await fn(frame)

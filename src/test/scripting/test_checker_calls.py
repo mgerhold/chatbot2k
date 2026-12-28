@@ -8,6 +8,7 @@ import pytest
 from chatbot2k.scripting.diagnostics import DiagnosticCode
 from test.scripting.checker_helpers import script_error
 from test.scripting.checker_helpers import script_errors
+from test.scripting.checker_helpers import with_libraries
 
 C: Final = DiagnosticCode
 
@@ -144,12 +145,11 @@ def test_store_places(call: str) -> None:
 
 
 def test_library_store_places() -> None:
-    assert (
-        script_errors(
-            "import lib;\nfunction main(u: User) {\n    store.reset(lib.count);\n    store.reset(lib.points[u]);\n}\n"
-        )
-        == []
+    source: Final = (
+        "import lib;\nfunction main(u: User) {\n    store.reset(lib.count);\n    store.reset(lib.points[u]);\n}\n"
     )
+    library: Final = "export store count: Int = 0;\nexport store points: per User Int = 0;\n"
+    assert script_errors(source, context=with_libraries(source, {"lib": library})) == []
 
 
 @pytest.mark.parametrize(

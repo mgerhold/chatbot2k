@@ -290,21 +290,49 @@ class _Entry:
     """The in-memory copy of one store. A detached entry isn't saved: it belongs to runs of a script version whose
     store has another type than the saved one (an older version still running, or unsaved code)."""
 
-    __slots__ = ("attached", "defined", "initial", "key", "per_user", "rows", "type", "type_json", "value", "version")
+    __slots__ = (
+        "attached",
+        "defined",
+        "initial",
+        "key",
+        "per_user",
+        "rows",
+        "signals",
+        "type",
+        "type_json",
+        "value",
+        "version",
+    )
 
     def __init__(  # noqa: PLR0913
         self, key: StoreKey, type_: Type, type_json_: Json, initial: object, *, per_user: bool, attached: bool
     ) -> None:
         self.key: Final = key
-        self.type: Final = type_
+        self.type = type_  # Replaced by an equal type of a newer compiled version (`retype`).
         self.type_json: Final = type_json_
-        self.initial: Final = initial
+        self.initial = initial
+        self.signals: Mapping[str, SignalValue] = {}
         self.per_user: Final = per_user
         self.value: object = initial  # Of a store that isn't per user.
         self.rows: Final[dict[UserKey, _Row]] = {}
         self.version = 0
         self.attached = attached
         self.defined = False  # Whether its `ScriptStore` row exists with its type.
+
+    def retype(self, type_: Type, initial: object, signals: Mapping[str, SignalValue]) -> None:
+        """A newer compiled version of the script has a structurally equal but new type (records and enums are
+        nominal: every compilation makes new ones, also when a library it imports changes). The values are converted,
+        so the new version's code recognises them (e.g. in patterns)."""
+        old: Final = self.type
+
+        def convert(value: object) -> object:
+            return from_json(value_json(value, old), type_, signals)
+
+        if not self.per_user:
+            self.value = convert(self.value)
+        for key, row in list(self.rows.items()):
+            self.rows[key] = _Row(row.login, row.name, convert(row.value))
+        self.type, self.initial, self.signals = type_, initial, signals
 
     def definition(self) -> ScriptStoreData:
         stored: Final[dict[str, Json]] = {"type": self.type_json}
@@ -361,6 +389,8 @@ class LiveStores:
         found: Final = self._entries.get(key)
         if found is not None:
             if found.type_json == described:
+                if found.type is not type_:
+                    found.retype(type_, initial, script.signals)
                 return found
             return _Entry(key, type_, described, initial, per_user=per_user, attached=False)
         entry: Final = _Entry(key, type_, described, initial, per_user=per_user, attached=True)
@@ -498,6 +528,7 @@ class ScriptStores:
         self._live: Final = live
         self.script: Final = script
         self._entries: Final[dict[str, _Entry]] = {}  # A run keeps the copies it started with.
+        self._libraries: Final[dict[str, ScriptStores]] = {}
 
     def _entry(self, name: str) -> _Entry:
         entry = self._entries.get(name)
@@ -539,6 +570,15 @@ class ScriptStores:
     def version(self, name: str) -> int:
         return self._entry(name).version
 
+    def library(self, script: CompiledScript) -> "ScriptStores":
+        """The live stores of a library the run uses (§5.5), kept for the run like its own."""
+        found: Final = self._libraries.get(script.name)
+        if found is not None and found.script is script:
+            return found
+        created: Final = ScriptStores(self._live, script)
+        self._libraries[script.name] = created
+        return created
+
 
 @final
 @dataclass(frozen=True, slots=True)
@@ -550,6 +590,7 @@ class StoreValueChange:
     before: object
     after: object
     removed: bool = False
+    library: Optional[str] = None  # The library whose store it is; `None`: the script's own.
 
 
 @final
@@ -557,8 +598,10 @@ class PreviewStores:
     """The stores of a test run (§7.7): the real values, but writes go to a private copy (also for per-user
     stores), so the real values don't change; `changes()` lists what the run changed."""
 
-    def __init__(self, base: ScriptStores) -> None:
+    def __init__(self, base: ScriptStores, library: Optional[str] = None) -> None:
         self._base: Final = base
+        self._library: Final = library
+        self._libraries: Final[dict[str, PreviewStores]] = {}
         self._written: Final[dict[tuple[str, Optional[object]], object]] = {}  # (store, user): value
         self._removed: Final[set[tuple[str, object]]] = set()
         self._versions: Final[dict[str, int]] = {}
@@ -597,18 +640,32 @@ class PreviewStores:
     def version(self, name: str) -> int:
         return self._base.version(name) + self._versions.get(name, 0)
 
+    def library(self, script: CompiledScript) -> "PreviewStores":
+        """A library's stores in a test run: also a private copy (§5.6)."""
+        found: Final = self._libraries.get(script.name)
+        if found is not None and found._base.script is script:  # noqa: SLF001
+            return found
+        created: Final = PreviewStores(self._base.library(script), script.name)
+        self._libraries[script.name] = created
+        return created
+
     def changes(self) -> list[StoreValueChange]:
-        """What the run changed, compared with the real values now."""
+        """What the run changed, compared with the real values now (also in the libraries' stores)."""
         changes: Final[list[StoreValueChange]] = []
+        library: Final = self._library
         for (name, user), value in self._written.items():
             before = self._base.get(name, user)
             if before != value:
-                changes.append(StoreValueChange(name, cast(Optional[UserValue], user), before, value))
+                changes.append(StoreValueChange(name, cast(Optional[UserValue], user), before, value, library=library))
         for name, user in self._removed:
             before = self._base.get(name, user)
             initial = self._base.script.store_initial_values[name]
             if any(user == other for other, _ in self._base.entries(name)):
-                changes.append(StoreValueChange(name, cast(UserValue, user), before, initial, removed=True))
+                changes.append(
+                    StoreValueChange(name, cast(UserValue, user), before, initial, removed=True, library=library)
+                )
+        for stores in self._libraries.values():
+            changes.extend(stores.changes())
         return changes
 
 

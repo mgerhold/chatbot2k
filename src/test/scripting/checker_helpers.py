@@ -1,9 +1,11 @@
 """Helpers shared by the checker tests."""
 
+from collections.abc import Mapping
 from typing import Final
 from typing import Optional
 
 from chatbot2k.scripting import ast
+from chatbot2k.scripting.builtins import natives
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.catalogue.triggers import trigger_enum as synthesize_trigger_enum
 from chatbot2k.scripting.checker.declarations import CheckContext
@@ -14,7 +16,9 @@ from chatbot2k.scripting.checker.script import check_script
 from chatbot2k.scripting.checker.types import EnumType
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.diagnostics import DiagnosticCode
+from chatbot2k.scripting.libraries import LibraryCache
 from chatbot2k.scripting.parser import parse
+from chatbot2k.scripting.runtime.run import Native
 
 
 def trigger_enum() -> EnumType:
@@ -27,6 +31,25 @@ def trigger_enum() -> EnumType:
 
 SCRIPT: Final = CheckContext(trigger=trigger_enum())  # A script with triggers.
 LIBRARY: Final = CheckContext()  # A script without triggers.
+
+
+def _no_signal(_run: object, _signal: object) -> None:
+    pass
+
+
+# Built-ins that come with later PRs, so the spec's libraries compile (`signal.send`: PR 18).
+# Stand-ins for built-ins of later PRs that the tests of libraries need.
+STAND_INS: Final[dict[str, Native]] = {"signal.send": _no_signal}
+
+
+def with_libraries(
+    source: str, libraries: Mapping[str, str], kinds: Optional[list[TriggerKind]] = None
+) -> CheckContext:
+    """The context of `source` (by default a command script) with the libraries it imports, compiled from `libraries`
+    (sources by name)."""
+    parsed: Final = parse(source)
+    session: Final = LibraryCache(natives(STAND_INS)).session(libraries.get)
+    return session.imports(parsed.script).context([TriggerKind.COMMAND] if kinds is None else kinds)
 
 
 def check(source: str, context: Optional[CheckContext] = None) -> DeclarationCheck:

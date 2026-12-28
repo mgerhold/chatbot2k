@@ -39,6 +39,7 @@ from chatbot2k.scripting.checker.types import RecordType
 from chatbot2k.scripting.checker.types import StoreEntryType
 from chatbot2k.scripting.checker.types import Type
 from chatbot2k.scripting.checker.walk import CallKind
+from chatbot2k.scripting.checker.walk import CallTarget
 from chatbot2k.scripting.checker.walk import descendants
 from chatbot2k.scripting.checker.walk import is_lambda
 from chatbot2k.scripting.compiler import operators
@@ -340,8 +341,7 @@ class FunctionCompiler:
             case SymbolKind.SIGNAL:
                 return constant(self.shared.signal(symbol))
             case SymbolKind.STORE:
-                store: Final = symbol.name
-                return Code(lambda frame: frame[0].stores.get(store, None), suspends=False)
+                return self.store_read(None, symbol.name, None)
             case _:
                 raise CompileError(f"`{name.text}` can't be used here yet", name.span)
 
@@ -453,18 +453,52 @@ class FunctionCompiler:
             case _:
                 return False
 
-    def _per_user_store(self, target: ast.Expression) -> Optional[str]:
+    def _per_user_store(self, target: ast.Expression) -> Optional[tuple[Optional[str], str]]:
+        """The per-user store that `target` names: (its library or `None`, its name)."""
         if isinstance(target, ast.NameReference):
             symbol = self.shared.references.get(target.name)
             if symbol is not None and symbol.kind is SymbolKind.STORE and symbol.per_user:
-                return symbol.name
+                return None, symbol.name
+        found: Final = self.library_item(target)
+        if found is not None and found[1] in self.shared.libraries[found[0]].per_user_stores:
+            return found
         return None
+
+    def library_item(self, expression: ast.Expression) -> Optional[tuple[str, str]]:
+        """(library, item) if `expression` is `lib.item` (an import alias, not a value)."""
+        if not isinstance(expression, ast.FieldAccess) or not isinstance(expression.target, ast.NameReference):
+            return None
+        symbol: Final = self.shared.references.get(expression.target.name)
+        if symbol is None or symbol.kind is not SymbolKind.IMPORT or symbol.library is None:
+            return None
+        return symbol.library, expression.field.text
+
+    def store_read(self, library: Optional[str], store: str, user: Optional[Code]) -> Code:
+        """Reads a store (of `library`, or the script's own); `user` for an entry of a per-user store."""
+        stores: Final = self.shared.stores(library)
+        if user is None:
+            if library is None and self.shared.own is None:  # The common case, without a call.
+                return Code(lambda frame: frame[0].stores.get(store, None), suspends=False)
+            return Code(lambda frame: stores(frame[0]).get(store, None), suspends=False)
+        return then(user, lambda frame, value: stores(frame[0]).get(store, value))
+
+    def _library_value(self, library: str, name: str) -> Code:
+        """`lib.CONST`, `lib.signal` or `lib.store` (§5.5)."""
+        compiled: Final = self.shared.libraries[library]
+        if name in compiled.constants:
+            return constant(compiled.constants[name])
+        if name in compiled.signals:
+            return constant(compiled.signals[name])
+        return self.store_read(library, name, None)
 
     def _chain_end(self, expression: ast.FieldAccess | ast.Index | ast.Call) -> Code:
         if isinstance(expression, ast.Index) and (store := self._per_user_store(expression.target)) is not None:
-            return then(self.expression(expression.index), lambda frame, user: frame[0].stores.get(store, user))
+            return self.store_read(store[0], store[1], self.expression(expression.index))
         if isinstance(expression, ast.FieldAccess) and not self._is_link(expression):
-            raise CompileError("library items aren't supported yet", expression.span)
+            item = self.library_item(expression)
+            if item is None:
+                raise AssertionError("a namespace function isn't a value")
+            return self._library_value(*item)
         code, chained = self._link(expression)
         if not chained:
             return code
@@ -574,6 +608,8 @@ class FunctionCompiler:
                 if not (target.builtin is not None):
                     raise AssertionError
                 return self._builtin_call(target.builtin, call)
+            case CallKind.LIBRARY:
+                return self._library_call(target, self._arguments(call), call.span)
             case _:
                 raise CompileError(f"calls of {target.kind.value}s aren't supported yet", call.span)
 
@@ -609,6 +645,8 @@ class FunctionCompiler:
         target: Final = self.shared.calls.target(call)
         if target.kind is CallKind.FUNCTION and target.function is not None:
             return self._function_call(target.function, arguments, call.span)
+        if target.kind is CallKind.LIBRARY:
+            return self._library_call(target, arguments, call.span)
         raise CompileError(f"calls of {target.kind.value}s aren't supported yet", call.span)
 
     def _defaults(self, signature: Signature, arguments: list[Code], offset: int = 0) -> list[Code]:
@@ -637,16 +675,23 @@ class FunctionCompiler:
         `native(run, store_name, *rest)` for a whole per-user store (`store.top`)."""
         place: Final = call.arguments[0]
         rest: Final = [self.expression(argument) for argument in call.arguments[1:]]
+        library: Optional[str] = None
         match place:
             case ast.NameReference(name=name):
                 symbol = self.shared.references.get(name)
                 if not (symbol is not None and symbol.kind is SymbolKind.STORE):
                     raise AssertionError
-                arguments = [constant(symbol.name)] if symbol.per_user else [constant(symbol.name), constant(None)]
-            case ast.Index(target=target, index=index) if (store := self._per_user_store(target)) is not None:
-                arguments = [constant(store), self.expression(index)]
+                store, per_user, user = symbol.name, symbol.per_user, None
+            case ast.Index(target=target, index=index) if (found := self._per_user_store(target)) is not None:
+                (library, store), per_user, user = found, False, self.expression(index)
+            case ast.FieldAccess() if (item := self.library_item(place)) is not None:
+                (library, store), user = item, None
+                per_user = store in self.shared.libraries[library].per_user_stores
             case _:
-                raise CompileError("library stores aren't supported yet", place.span)
+                raise AssertionError(place)
+        stores: Final = self.shared.stores(library)
+        where: Final = Code(lambda frame: stores(frame[0]), suspends=False)
+        arguments: Final = [where, constant(store)] + ([] if per_user else [user or constant(None)])
         return self._native(native, [*arguments, *rest], call.span, suspends=False)
 
     def _native(self, native: Callable[..., Value], arguments: list[Code], span: Span, *, suspends: bool) -> Code:
@@ -685,6 +730,15 @@ class FunctionCompiler:
     def _function_call(self, function: ast.FunctionDeclaration, arguments: list[Code], span: Span) -> Code:
         cell: Final = self.shared.function(function, sync=self.sync)
         omitted: Final = [NONE] * (len(function.parameters) - len(arguments))  # Trailing `T?` parameters (§4.11).
+        return call_cell(cell, arguments, omitted, caller=self.name, span=span)
+
+    def _library_call(self, target: CallTarget, arguments: list[Code], span: Span) -> Code:
+        """A call of a library function (`lib.f(…)` or UFCS on a library's type): its compiled form, run in the
+        calling run (§5.5)."""
+        if target.library is None or target.library_function is None:
+            raise AssertionError("an unknown library function")
+        cell: Final = self.shared.library_cell(target.library, target.library_function.name, sync=self.sync)
+        omitted: Final = [NONE] * (cell.parameter_count - len(arguments))  # Trailing `T?` parameters (§4.11).
         return call_cell(cell, arguments, omitted, caller=self.name, span=span)
 
     def _lambda(self, lambda_: ast.Lambda) -> Code:

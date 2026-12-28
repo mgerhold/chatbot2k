@@ -24,10 +24,16 @@ from chatbot2k.scripting.catalogue.functions import namespace_function
 from chatbot2k.scripting.catalogue.methods import Method
 from chatbot2k.scripting.catalogue.methods import method as find_method
 from chatbot2k.scripting.checker.declarations import DeclarationCheck
+from chatbot2k.scripting.checker.declarations import LibraryFunction
+from chatbot2k.scripting.checker.declarations import ufcs_library_function
 from chatbot2k.scripting.checker.expressions import ExpressionCheck
+from chatbot2k.scripting.checker.inference import accepts
 from chatbot2k.scripting.checker.scopes import Symbol
 from chatbot2k.scripting.checker.scopes import SymbolKind
+from chatbot2k.scripting.checker.types import EnumType
 from chatbot2k.scripting.checker.types import OptionType
+from chatbot2k.scripting.checker.types import RecordType
+from chatbot2k.scripting.checker.types import Type
 
 SCRIPTS_NAMESPACE: Final = "scripts"
 
@@ -57,7 +63,7 @@ class CallKind(StrEnum):
     BUILTIN = "built-in function"  # A namespace function or a free built-in (`log`).
     METHOD = "method"  # A method of a built-in type (always pure).
     FUNCTION = "function"  # One of the script's functions, called plainly or by UFCS.
-    LIBRARY = "library function"  # `lib.f(…)` (or UFCS on a library type): checked with libraries (PR 17).
+    LIBRARY = "library function"  # `lib.f(…)`, or UFCS on a library's type.
     SCRIPT = "script"  # `scripts.<name>(…)`.
     VARIANT = "variant"  # `Enum::Variant(…)` builds a value.
     UNKNOWN = "unknown"  # Already reported, or not resolvable yet.
@@ -70,6 +76,8 @@ class CallTarget:
     builtin: Optional[BuiltinFunction] = None
     function: Optional[ast.FunctionDeclaration] = None
     method: Optional[Method] = None
+    library: Optional[str] = None  # For a library function: the library's name.
+    library_function: Optional[LibraryFunction] = None  # `None` if it isn't known (already reported).
 
 
 _UNKNOWN: Final = CallTarget(kind=CallKind.UNKNOWN)
@@ -83,6 +91,7 @@ class Calls:
         self._references: Final = declarations.references
         self._scope: Final = declarations.scope
         self._types: Final = expressions.types
+        self._libraries: Final = declarations.libraries
         self.functions: Final[Mapping[ast.Name, ast.FunctionDeclaration]] = {
             item.name: item for item in script.items if isinstance(item, ast.FunctionDeclaration)
         }
@@ -96,6 +105,15 @@ class Calls:
         if symbol.kind is not SymbolKind.FUNCTION or symbol.declaration is None:
             return None
         return self.functions.get(symbol.declaration)
+
+    @staticmethod
+    def _takes(symbol: Symbol, receiver: Type) -> bool:
+        """Whether the function's first parameter accepts the receiver (UFCS, as the expression checker decides)."""
+        signature: Final = symbol.signature
+        if signature is None or not signature.parameters:
+            return False
+        first: Final = signature.parameters[0]
+        return first is None or accepts(receiver, first)
 
     def target(self, call: ast.Call) -> CallTarget:  # noqa: PLR0911
         callee: Final = call.callee
@@ -120,7 +138,12 @@ class Calls:
                     builtin = namespace_function(owner.name, field.text)
                     return _UNKNOWN if builtin is None else CallTarget(kind=CallKind.BUILTIN, builtin=builtin)
                 if owner is not None and owner.kind is SymbolKind.IMPORT:
-                    return CallTarget(kind=CallKind.LIBRARY)
+                    interface = self._libraries.get(owner.library or "")
+                    return CallTarget(
+                        kind=CallKind.LIBRARY,
+                        library=owner.library,
+                        library_function=None if interface is None else interface.functions.get(field.text),
+                    )
                 receiver = self._types.get(target)
                 if receiver is None:
                     return _UNKNOWN
@@ -131,8 +154,15 @@ class Calls:
                     return CallTarget(kind=CallKind.METHOD, method=found)
                 symbol = self._scope.lookup_here(field.text)  # UFCS (§4.11).
                 function = None if symbol is None else self._function(symbol)
-                if function is not None:
+                if function is not None and symbol is not None and self._takes(symbol, receiver):
                     return CallTarget(kind=CallKind.FUNCTION, function=function)
-                return CallTarget(kind=CallKind.LIBRARY) if getattr(receiver, "library", None) else _UNKNOWN
+                library_function = ufcs_library_function(receiver, field.text, self._libraries)
+                if library_function is not None and isinstance(receiver, RecordType | EnumType):
+                    return CallTarget(
+                        kind=CallKind.LIBRARY, library=receiver.library, library_function=library_function
+                    )
+                if function is not None:  # It doesn't take the receiver: reported by the expression checker.
+                    return CallTarget(kind=CallKind.FUNCTION, function=function)
+                return _UNKNOWN
             case _:
                 return _UNKNOWN

@@ -18,6 +18,7 @@ from chatbot2k.scripting.catalogue.functions import NAMESPACE_FUNCTIONS
 from chatbot2k.scripting.catalogue.methods import method as find_method
 from chatbot2k.scripting.catalogue.signatures import ParameterMode
 from chatbot2k.scripting.checker.declarations import DeclarationCheck
+from chatbot2k.scripting.checker.declarations import LibraryStore
 from chatbot2k.scripting.checker.expressions import ExpressionCheck
 from chatbot2k.scripting.checker.main import MAIN
 from chatbot2k.scripting.checker.scopes import Symbol
@@ -29,6 +30,7 @@ from chatbot2k.scripting.printer import print_expression
 C: Final = DiagnosticCode
 
 _STORE_NAMESPACE: Final = "store"
+_UNKNOWN: Final = object()  # A library that isn't known (already reported).
 _STORE_PLACES: Final = "`count`, `points[user]`, `lib.count` or `lib.points[user]`"
 
 
@@ -38,6 +40,7 @@ class CallRules:
         self, declarations: DeclarationCheck, expressions: ExpressionCheck, diagnostics: list[Diagnostic]
     ) -> None:
         self._references: Final = declarations.references
+        self._libraries: Final = declarations.libraries
         self._types: Final = expressions.types
         self._diagnostics: Final = diagnostics
         main: Final = declarations.scope.lookup_here(MAIN)
@@ -116,14 +119,25 @@ class CallRules:
             case ast.Index(target=ast.NameReference() as target):
                 symbol = self._symbol(target)
                 return symbol is not None and symbol.kind is SymbolKind.STORE and symbol.per_user
-            case ast.FieldAccess(target=target, optional=False):  # `lib.s`: library stores are typed with PR 17.
-                special = self._special(target)
-                return special is not None and special.kind is SymbolKind.IMPORT
-            case ast.Index(target=ast.FieldAccess(target=target, optional=False)):  # `lib.points[user]`.
-                special = self._special(target)
-                return special is not None and special.kind is SymbolKind.IMPORT
+            case ast.FieldAccess(target=target, field=field, optional=False):  # `lib.s`.
+                store = self._library_store(target, field)
+                return store is _UNKNOWN or (isinstance(store, LibraryStore) and not store.per_user)
+            case ast.Index(target=ast.FieldAccess(target=target, field=field, optional=False)):  # `lib.points[user]`.
+                store = self._library_store(target, field)
+                return store is _UNKNOWN or (isinstance(store, LibraryStore) and store.per_user)
             case _:
                 return False
+
+    def _library_store(self, target: ast.Expression, field: ast.Name) -> Optional[LibraryStore | object]:
+        """The library store `lib.field`; `_UNKNOWN` if the library isn't known (already reported); `None` if it
+        isn't a library store."""
+        special: Final = self._special(target)
+        if special is None or special.kind is not SymbolKind.IMPORT:
+            return None
+        interface: Final = self._libraries.get(special.library or "")
+        if interface is None:
+            return _UNKNOWN
+        return interface.stores.get(field.text)
 
     def spawn(self, statement: ast.SpawnStatement) -> None:
         callee: Final = statement.call.callee

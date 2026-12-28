@@ -30,6 +30,7 @@ from chatbot2k.scripting.checker.inference import NEVER
 from chatbot2k.scripting.checker.inference import NOTHING
 from chatbot2k.scripting.checker.scopes import Symbol
 from chatbot2k.scripting.checker.scopes import SymbolKind
+from chatbot2k.scripting.checker.scopes import closest
 from chatbot2k.scripting.checker.types import RecordType
 from chatbot2k.scripting.checker.types import describe
 from chatbot2k.scripting.diagnostics import Diagnostic
@@ -71,6 +72,7 @@ class _StatementChecker:
         self._script: Final = script
         self._declarations: Final = declarations
         self._references: Final = declarations.references
+        self._libraries: Final = declarations.libraries
         self._bindings: Final = declarations.bindings
         self._types: Final = expressions.types
         self._diagnostics: Final[list[Diagnostic]] = []
@@ -221,8 +223,11 @@ class _StatementChecker:
     def _place(self, place: ast.Place) -> None:
         if place.library is not None:
             owner = self._references.get(place.library)
-            if owner is None or owner.kind is SymbolKind.IMPORT:
-                return  # Unknown names are already reported; library stores are checked with PR 17.
+            if owner is None:
+                return  # Already reported.
+            if owner.kind is SymbolKind.IMPORT:
+                self._library_place(owner, place)
+                return
             if owner.kind in (SymbolKind.VARIABLE, SymbolKind.PARAMETER, SymbolKind.STORE, SymbolKind.CONSTANT):
                 name, field = place.library.text, place.name.text
                 record = owner.type.name if isinstance(owner.type, RecordType) else "Record"
@@ -240,6 +245,33 @@ class _StatementChecker:
         message_: Final = self._not_assignable(symbol, bool(place.indices))
         if message_ is not None:
             self._report(C.NOT_ASSIGNABLE, message_, place.span)
+
+    def _library_place(self, owner: Symbol, place: ast.Place) -> None:
+        """`lib.s = …`: only an exported store of the library can be assigned (§5.6)."""
+        interface: Final = self._libraries.get(owner.library or "")
+        if interface is None:
+            return  # Already reported.
+        name: Final = place.name.text
+        written: Final = f"{owner.name}.{name}"
+        store: Final = interface.stores.get(name)
+        message: Optional[str] = None
+        if store is not None:
+            if store.per_user and not place.indices:
+                message = (
+                    f"`{written}` is a per-user store and can't be assigned as a whole: index it with a `User`, "
+                    + f"e.g. `{written}[user] = …`"
+                )
+        elif name in interface.constants:
+            message = f"`{written}` is a constant and can't be assigned"
+        elif name in interface.item_names() or name in interface.types:
+            message = f"`{written}` isn't a store and can't be assigned"
+        else:
+            suggestion = closest(name, interface.stores)
+            message = f"the library `{owner.name}` has no exported store `{name}`" + (
+                "" if suggestion is None else f": did you mean `{suggestion}`?"
+            )
+        if message is not None:
+            self._report(C.NOT_ASSIGNABLE, message, place.span)
 
     def _not_assignable(self, symbol: Symbol, indexed: bool) -> Optional[str]:
         name: Final = symbol.name

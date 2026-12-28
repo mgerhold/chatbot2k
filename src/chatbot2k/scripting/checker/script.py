@@ -25,6 +25,7 @@ from chatbot2k.scripting.checker.expressions import check_expressions
 from chatbot2k.scripting.checker.literals import check_literals
 from chatbot2k.scripting.checker.main import check_main
 from chatbot2k.scripting.checker.patterns import check_patterns
+from chatbot2k.scripting.checker.purity import PurityCheck
 from chatbot2k.scripting.checker.purity import check_purity
 from chatbot2k.scripting.checker.statements import StatementCheck
 from chatbot2k.scripting.checker.statements import check_statements
@@ -46,6 +47,7 @@ class ScriptCheck:
     diagnostics: tuple[Diagnostic, ...]  # Of every phase, ordered by position.
     # The spans of the store assignments with a pure right-hand side and indices (§5.6 rule 1).
     pure_store_assignments: frozenset[Span] = frozenset()
+    purity: Optional[PurityCheck] = None  # Which functions are pure and which stores they read (for libraries).
 
 
 def check_script(script: ast.Script, context: Optional[CheckContext] = None) -> ScriptCheck:
@@ -73,4 +75,5 @@ def check_script(script: ast.Script, context: Optional[CheckContext] = None) -> 
         statements=statements,
         diagnostics=tuple(sorted(found, key=lambda d: (d.line, d.column))),
         pure_store_assignments=purity.pure_store_assignments,
+        purity=purity,
     )

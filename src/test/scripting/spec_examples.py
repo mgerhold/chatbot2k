@@ -370,6 +370,11 @@ function main() {
 }
 """
 
+# Not in the spec: a library that §5.5's example imports as `t`.
+TIMERS_LIBRARY: Final = """\
+export store last_any: Timestamp? = none;
+"""
+
 STORES: Final = """\
 store count: Int = 0;
 store recent: List<history.Entry> = [];

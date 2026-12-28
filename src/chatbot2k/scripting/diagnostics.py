@@ -61,6 +61,10 @@ class DiagnosticCode(StrEnum):
     INVALID_MAP_KEY = "check.invalid-map-key"
     UNBUILDABLE_TYPE = "check.unbuildable-type"
     INITIALIZER_CYCLE = "check.initializer-cycle"
+    DUPLICATE_IMPORT = "check.duplicate-import"
+    IMPORT_FAILED = "check.import-failed"
+    EXPORT_IN_SCRIPT = "check.export-in-script"
+    PRIVATE_TYPE_IN_EXPORT = "check.private-type-in-export"
 
     # Checker: expressions.
     TYPE_MISMATCH = "check.type-mismatch"

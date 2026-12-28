@@ -54,7 +54,12 @@ from chatbot2k.scripting_engine.types.ast import Script as ScriptAst
 
 if TYPE_CHECKING:
     # The new engine is imported where it's used: it imports much of the bot, which imports this module.
+    from chatbot2k.scripting.compiled_scripts import CompiledEntry
     from chatbot2k.scripting.compiled_scripts import ScriptSettings
+    from chatbot2k.scripting.compiler.program import CompiledScript
+    from chatbot2k.scripting.libraries import Library
+    from chatbot2k.scripting.libraries import LibrarySession
+    from chatbot2k.scripting.libraries import Lookup
     from chatbot2k.scripting.runtime.runs import V3Script
 
 logger: Final = logging.getLogger(__name__)
@@ -190,6 +195,27 @@ def _settings(kinds: Iterable[V3TriggerKind], *, permission: str, may_control_ob
     return ScriptSettings.of(kinds, permission=permission_, may_control_obs=may_control_obs)
 
 
+def library_lookup(app_state: AppState) -> Lookup:
+    """The libraries for imports (§5.5): the saved new-language scripts without triggers."""
+    from chatbot2k.scripting.libraries import ImportRefused  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+
+    database: Final = app_state.database
+
+    def lookup(name: str) -> str | ImportRefused | None:
+        script = database.get_script(name)
+        if script is None:
+            return None
+        if not is_new_language(script):
+            return ImportRefused(f"`{name}` is written in the old scripting language, so it can't be imported")
+        if database.get_script_triggers(name):
+            return ImportRefused(
+                f"`{name}` has triggers, so it isn't a library: only scripts without triggers can be imported"
+            )
+        return script.source_code
+
+    return lookup
+
+
 def compiled_v3_script(
     app_state: AppState, script: Script, kinds: Optional[Iterable[V3TriggerKind]] = None
 ) -> V3Script | str:
@@ -205,52 +231,89 @@ def compiled_v3_script(
     settings: Final = _settings(found_kinds, permission=script.permission, may_control_obs=script.may_control_obs)
     if isinstance(settings, str):
         return settings
-    compiled: Final = app_state.v3_scripts.get(script.name, script.source_code, settings)
+    compiled: Final = app_state.v3_scripts.get(script.name, script.source_code, settings, library_lookup(app_state))
     return compiled if isinstance(compiled, V3Script) else diagnostics_message(compiled)
 
 
 async def recompile_v3_scripts(app_state: AppState) -> RecompileSummary:
-    """At startup, with the developer flag: compiles every new-language script with triggers from its source (and
-    caches it). One that doesn't compile anymore is disabled, one that was disabled and compiles again is enabled."""
+    """At startup, with the developer flag: compiles every new-language script from its source (and caches it), the
+    libraries first. One that doesn't compile anymore is disabled, one that was disabled and compiles again is
+    enabled."""
+    from chatbot2k.scripting.libraries import BrokenLibrary  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+
     summary: Final = RecompileSummary()
     if not is_scripting_v3_enabled():
         return summary
     database: Final = app_state.database
-    for script in database.get_scripts():
-        if not is_new_language(script):
-            continue
-        kinds = v3_trigger_kinds(database.get_script_triggers(script.name))
-        if not kinds:
-            summary.kept.append(script.name)  # Libraries come with PR 17.
-            continue
-        compiled = compiled_v3_script(app_state, script, kinds)
-        if isinstance(compiled, str):
-            if script.compile_error != compiled:
-                database.disable_script(script.name, compile_error=compiled)
-                logger.warning(disabled_message(script.name, compiled))
+
+    def update(script: Script, compile_error: Optional[str]) -> None:
+        if compile_error is not None:
+            if script.compile_error != compile_error:
+                database.disable_script(script.name, compile_error=compile_error)
+                logger.warning(disabled_message(script.name, compile_error))
             summary.disabled.append(script.name)
-            continue
+            return
         if script.compile_error is not None:
             database.enable_script(script.name)
         summary.recompiled.append(script.name)
+
+    scripts: Final = [script for script in database.get_scripts() if is_new_language(script)]
+    with_kinds: Final = [(script, v3_trigger_kinds(database.get_script_triggers(script.name))) for script in scripts]
+    session: Final = app_state.v3_scripts.session(library_lookup(app_state))
+    for script, kinds in with_kinds:
+        if not kinds:
+            library = session.library(script.name)
+            update(script, diagnostics_message(library.diagnostics) if isinstance(library, BrokenLibrary) else None)
+    session.commit()
+    for script, kinds in with_kinds:
+        if kinds:
+            compiled = compiled_v3_script(app_state, script, kinds)
+            update(script, compiled if isinstance(compiled, str) else None)
     if summary.disabled:
         logger.info(f"{len(summary.disabled)} new-language script(s) don't compile and are disabled.")
     return summary
 
 
 @final
+@dataclass(frozen=True, kw_only=True)
+class BrokenImporter:
+    """A script that imports a library (directly or not) and wouldn't compile with the library's new version."""
+
+    name: str
+    diagnostics: tuple[Diagnostic, ...]
+
+
+@final
 class V3SaveError(Exception):
-    """A new-language script can't be saved; the message says why (e.g. its diagnostics, one per line)."""
+    """A new-language script can't be saved; the message says why (e.g. its diagnostics, one per line). For the editor:
+    the script's `diagnostics`, and the importers that saving it would break (§5.5)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        diagnostics: Sequence[Diagnostic] = (),
+        broken_importers: Sequence[BrokenImporter] = (),
+    ) -> None:
+        super().__init__(message)
+        self.diagnostics: Final = tuple(diagnostics)
+        self.broken_importers: Final = tuple(broken_importers)
 
 
 @final
 @dataclass(frozen=True, kw_only=True)
 class CheckedV3Script:
-    """A new-language script that `check_v3_script` found fine, ready for `store_v3_script`."""
+    """A new-language script that `check_v3_script` found fine, ready for `store_v3_script`: the script (or library)
+    and its importers, compiled against it."""
 
+    name: str
     source_code: str
     settings: ScriptSettings
-    compiled: V3Script
+    compiled: V3Script | Library
+    entry: Optional[CompiledEntry]  # For a script with triggers: its cache entry.
+    session: LibrarySession  # The libraries compiled against the new code.
+    importers: tuple[CompiledEntry | Library, ...] = ()  # Compiled against it, with their names.
+    importer_names: tuple[str, ...] = ()
 
 
 def check_v3_script(
@@ -261,11 +324,16 @@ def check_v3_script(
     *,
     permission: Optional[str] = None,
     may_control_obs: Optional[bool] = None,
+    library: bool = False,
 ) -> CheckedV3Script:
     """Checks a new-language script's code and settings (`None`: as saved) for the trigger kinds it will have, before
-    it is saved. The script's row must exist (with any language version: saving makes it a new-language script).
-    Raises `V3SaveError` and `KeyError`."""
-    from chatbot2k.scripting.compiled_scripts import compile_v3  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+    it is saved; with `library`, it's a library (no trigger kinds). The script's row must exist (with any language
+    version: saving makes it a new-language script). Every script that imports it (directly or not) is compiled against
+    the new code; if one that compiles now wouldn't anymore, saving is refused with the list (§5.5). Raises
+    `V3SaveError` and `KeyError`."""
+    from chatbot2k.scripting.compiled_scripts import compile_entry  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+    from chatbot2k.scripting.libraries import BrokenLibrary  # noqa: PLC0415
+    from chatbot2k.scripting.libraries import ImportRefused  # noqa: PLC0415
     from chatbot2k.scripting.runtime.runs import V3Script  # noqa: PLC0415
 
     script: Final = app_state.database.get_script(name)
@@ -278,23 +346,129 @@ def check_v3_script(
     settings: Final = _settings(kinds, permission=permission_, may_control_obs=may_control_obs_)
     if isinstance(settings, str):
         raise V3SaveError(settings)
-    if not settings.kinds:
+    if library and settings.kinds:
+        raise V3SaveError("A library can't have triggers.")
+    if not library and not settings.kinds:
         raise V3SaveError("The script needs a trigger.")
-    compiled: Final = compile_v3(name, source_code, settings)
-    if not isinstance(compiled, V3Script):
-        raise V3SaveError(diagnostics_message(compiled))
-    return CheckedV3Script(source_code=source_code, settings=settings, compiled=compiled)
+    saved: Final = library_lookup(app_state)
+    refusal: Final = ImportRefused(
+        f"`{name}` has triggers, so it isn't a library: only scripts without triggers can be imported"
+    )
+
+    def lookup(library: str) -> str | ImportRefused | None:
+        if library != name:
+            return saved(library)
+        return refusal if settings.kinds else source_code
+
+    session: Final = app_state.v3_scripts.session(lookup)
+    entry: Optional[CompiledEntry] = None
+    compiled: V3Script | Library
+    if settings.kinds:
+        entry = compile_entry(name, source_code, settings, session=session)
+        if not isinstance(entry.compiled, V3Script):
+            raise V3SaveError(diagnostics_message(entry.compiled), diagnostics=entry.compiled)
+        compiled = entry.compiled
+    else:
+        checked = session.check_library(name, source_code)
+        if isinstance(checked, BrokenLibrary):
+            raise V3SaveError(diagnostics_message(checked.diagnostics), diagnostics=checked.diagnostics)
+        compiled = checked
+    names, importers = _compile_importers(app_state, name, session)
+    return CheckedV3Script(
+        name=name,
+        source_code=source_code,
+        settings=settings,
+        compiled=compiled,
+        entry=entry,
+        session=session,
+        importers=importers,
+        importer_names=names,
+    )
+
+
+def _import_graph(app_state: AppState) -> dict[str, tuple[str, ...]]:
+    """The libraries each saved new-language script imports, by script name."""
+    from chatbot2k.scripting.libraries import imported_names  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+    from chatbot2k.scripting.parser import parse  # noqa: PLC0415
+
+    return {
+        script.name: imported_names(parse(script.source_code).script)
+        for script in app_state.database.get_scripts()
+        if is_new_language(script)
+    }
+
+
+def importers_of(app_state: AppState, name: str, *, transitive: bool = False) -> list[str]:
+    """The saved scripts that import the library `name` (with `transitive`, also through other libraries), by name."""
+    graph: Final = _import_graph(app_state)
+    found: Final[set[str]] = set()
+    todo: Final = [name]
+    while todo:
+        library = todo.pop()
+        for importer, imports in graph.items():
+            if library in imports and importer not in found and importer != name:
+                found.add(importer)
+                if transitive:
+                    todo.append(importer)
+    return sorted(found)
+
+
+def _compile_importers(
+    app_state: AppState, name: str, session: LibrarySession
+) -> tuple[tuple[str, ...], tuple[CompiledEntry | Library, ...]]:
+    """Compiles every script that imports `name` (directly or not) in `session` (which has the new code). Raises
+    `V3SaveError` with those that compile now but wouldn't anymore."""
+    from chatbot2k.scripting.compiled_scripts import compile_entry  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+    from chatbot2k.scripting.libraries import BrokenLibrary  # noqa: PLC0415
+    from chatbot2k.scripting.libraries import Library  # noqa: PLC0415
+    from chatbot2k.scripting.runtime.runs import V3Script  # noqa: PLC0415
+
+    database: Final = app_state.database
+    current: Final = app_state.v3_scripts.session(library_lookup(app_state))
+    names: Final[list[str]] = []
+    compiled: Final[list[CompiledEntry | Library]] = []
+    broken: Final[list[BrokenImporter]] = []
+    for importer in importers_of(app_state, name, transitive=True):
+        script = database.get_script(importer)
+        if script is None:
+            continue
+        kinds = v3_trigger_kinds(database.get_script_triggers(importer))
+        if not kinds:
+            before = current.library(importer)
+            after = session.library(importer)
+            if isinstance(after, Library):
+                names.append(importer)
+                compiled.append(after)
+            elif isinstance(before, Library) and isinstance(after, BrokenLibrary):
+                broken.append(BrokenImporter(name=importer, diagnostics=after.diagnostics))
+            continue
+        settings = _settings(kinds, permission=script.permission, may_control_obs=script.may_control_obs)
+        if isinstance(settings, str):
+            continue
+        entry = compile_entry(importer, script.source_code, settings, session=session)
+        if isinstance(entry.compiled, V3Script):
+            names.append(importer)
+            compiled.append(entry)
+        elif isinstance(compiled_v3_script(app_state, script, kinds), V3Script):
+            broken.append(BrokenImporter(name=importer, diagnostics=entry.compiled))
+    if broken:
+        lines = [f"Saving would break {'this script' if len(broken) == 1 else 'these scripts'}, which import it:"]
+        lines += [f"{item.name}: {diagnostics_message(item.diagnostics)}" for item in broken]
+        raise V3SaveError("\n".join(lines), broken_importers=broken)
+    return tuple(names), tuple(compiled)
 
 
 def store_v3_script(app_state: AppState, checked: CheckedV3Script, *, is_code_public: Optional[bool] = None) -> None:
     """Saves a checked new-language script (the caller saves its triggers): its code and settings, as language
     version 3, enabled; its stores keep their values unless their type changed (`save_stores`); its compiled form is
-    cached. The source is saved as typed (spec §2.2: saving never reformats). Raises `KeyError`."""
-    from chatbot2k.scripting.compiled_scripts import cache_key  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+    cached, and so are those of its importers, which were compiled against it (their stores are saved again too:
+    a store's type may hold the library's types). The source is saved as typed (spec §2.2: saving never reformats).
+    Raises `KeyError`."""
+    from chatbot2k.scripting.compiled_scripts import CompiledEntry  # noqa: PLC0415 (see `TYPE_CHECKING` above)
     from chatbot2k.scripting.stores import save_stores  # noqa: PLC0415
 
     database: Final = app_state.database
-    name: Final = checked.compiled.name
+    name: Final = checked.name
     database.save_v3_script(
         name,
         source_code=checked.source_code,
@@ -302,8 +476,27 @@ def store_v3_script(app_state: AppState, checked: CheckedV3Script, *, is_code_pu
         may_control_obs=checked.settings.may_control_obs,
         is_code_public=is_code_public,
     )
-    save_stores(app_state.live_stores, database, checked.compiled.compiled)
-    app_state.v3_scripts.put(name, cache_key(checked.source_code, checked.settings), checked.compiled)
+    checked.session.commit()
+    save_stores(app_state.live_stores, database, _compiled_script(checked.compiled))
+    if checked.entry is not None:
+        app_state.v3_scripts.put(name, checked.entry)
+        app_state.v3_scripts.libraries.forget(name)  # It may have been a library before.
+    else:
+        app_state.v3_scripts.forget_entry(name)  # It may have been a script with triggers before.
+    for importer, compiled in zip(checked.importer_names, checked.importers, strict=True):
+        if isinstance(compiled, CompiledEntry):
+            app_state.v3_scripts.put(importer, compiled)
+        save_stores(app_state.live_stores, database, _compiled_script(compiled))
+
+
+def _compiled_script(compiled: V3Script | Library | CompiledEntry) -> CompiledScript:
+    """The compiled form of a script, a library or a cache entry (of a script that compiled)."""
+    from chatbot2k.scripting.compiled_scripts import CompiledEntry  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+
+    found: Final = compiled.compiled if isinstance(compiled, CompiledEntry) else compiled
+    if isinstance(found, tuple):
+        raise TypeError("a script with errors has no compiled form")
+    return found.compiled
 
 
 def save_v3_script(  # noqa: PLR0913
@@ -315,13 +508,28 @@ def save_v3_script(  # noqa: PLR0913
     permission: Optional[str] = None,
     may_control_obs: Optional[bool] = None,
     is_code_public: Optional[bool] = None,
-) -> V3Script:
+    library: bool = False,
+) -> V3Script | Library:
     """`check_v3_script`, then `store_v3_script`. Raises `V3SaveError` and `KeyError`."""
     checked: Final = check_v3_script(
-        app_state, name, source_code, kinds, permission=permission, may_control_obs=may_control_obs
+        app_state, name, source_code, kinds, permission=permission, may_control_obs=may_control_obs, library=library
     )
     store_v3_script(app_state, checked, is_code_public=is_code_public)
     return checked.compiled
+
+
+def delete_v3_library(app_state: AppState, name: str) -> None:
+    """Deletes a new-language library, unless scripts import it: then deleting is refused with their names (§5.5).
+    Raises `V3SaveError`."""
+    importers: Final = importers_of(app_state, name)
+    if importers:
+        raise V3SaveError(
+            f"The library '{name}' can't be deleted: {', '.join(importers)} "
+            + f"{'imports' if len(importers) == 1 else 'import'} it."
+        )
+    script: Final = app_state.database.get_script(name)
+    app_state.database.remove_script(name)
+    forget_deleted_script(app_state, script)
 
 
 def forget_deleted_script(app_state: AppState, script: Optional[Script | RewardScript]) -> None:
