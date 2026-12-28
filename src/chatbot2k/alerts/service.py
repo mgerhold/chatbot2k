@@ -1,0 +1,428 @@
+"""Runs the operations on alerts (#349): permissions, the revision check, drafts, publishing and the history.
+
+- Every alert has a **draft** and, once published, a **published** document. Operations change the draft only; a live
+  alert never plays half-done edits. Publishing (code generation comes with A5) stores the draft as the published
+  document.
+- After every operation that changes the draft, a **snapshot** of it is stored as a new revision
+  (`stage_alert_revision`, with the operation and who sent it: UI, assistant or MCP). The last `MAX_REVISIONS` are
+  kept, and every published one.
+- **Undo and redo move a pointer** (the draft's revision): undo goes to the revision the current one was made from,
+  redo to the newest revision made from the current one. A new operation after an undo starts a new branch, so what
+  was undone can't be redone any more. `restore_revision` and `discard_draft` store an old document as a new revision.
+- Every operation on an alert carries the revision it was made from (`base_revision`). If the draft is at another
+  revision (another tab, or the assistant and a person editing at once), it's refused with `RevisionConflict`, which
+  names the current revision.
+"""
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC
+from datetime import datetime
+from typing import Any
+from typing import Final
+from typing import Optional
+from typing import final
+
+from pydantic import BaseModel
+from pydantic import ConfigDict
+from pydantic import Field
+from pydantic import ValidationError
+
+from chatbot2k.alerts.document import SCHEMA_VERSION
+from chatbot2k.alerts.document import AlertDocument
+from chatbot2k.alerts.operations import Actor
+from chatbot2k.alerts.operations import Arguments
+from chatbot2k.alerts.operations import CreateAlertArguments
+from chatbot2k.alerts.operations import DuplicateAlertArguments
+from chatbot2k.alerts.operations import Edit
+from chatbot2k.alerts.operations import EditContext
+from chatbot2k.alerts.operations import EventArguments
+from chatbot2k.alerts.operations import GetAlertArguments
+from chatbot2k.alerts.operations import Operation
+from chatbot2k.alerts.operations import OperationError
+from chatbot2k.alerts.operations import OperationKind
+from chatbot2k.alerts.operations import RestoreRevisionArguments
+from chatbot2k.alerts.operations import document_warnings
+from chatbot2k.alerts.operations import duplicate_document
+from chatbot2k.alerts.operations import find_operation
+from chatbot2k.alerts.operations import new_document
+from chatbot2k.alerts.operations import permits
+from chatbot2k.alerts.operations import validation_messages
+from chatbot2k.alerts.placeholders import condition_fields
+from chatbot2k.alerts.placeholders import placeholders
+from chatbot2k.database.engine import Database
+from chatbot2k.database.engine import StageAlertConflict
+from chatbot2k.database.tables import StageAlert
+
+# How many draft revisions are kept (published ones are kept in addition).
+MAX_REVISIONS: Final = 100
+
+
+@final
+class OperationRequest(BaseModel):
+    """An operation as the UI, the assistant or MCP send it: `{"op": "set_text", "alert": "al_7f3c2a",
+    "base_revision": 12, "args": {…}}`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    op: str
+    alert: Optional[str] = None
+    base_revision: Optional[int] = None
+    args: dict[str, Any] = Field(default_factory=dict[str, Any])
+
+
+@final
+@dataclass(frozen=True, kw_only=True)
+class OperationResult:
+    """`revision`: the draft's revision afterwards; `data`: what a query returns (JSON-ready)."""
+
+    alert: Optional[str] = None
+    revision: Optional[int] = None
+    summary: str = ""
+    changed: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    created: Optional[str] = None
+    data: Any = None
+
+
+@final
+class PermissionDenied(OperationError):
+    pass
+
+
+@final
+class UnknownAlert(OperationError):
+    pass
+
+
+@final
+class RevisionConflict(OperationError):
+    def __init__(self, current_revision: int) -> None:
+        super().__init__(
+            f"The alert was changed meanwhile: it is at revision {current_revision} now. Reload it and try again."
+        )
+        self.current_revision: Final = current_revision
+
+
+def load_document(document_json: str) -> AlertDocument:
+    """A stored document. Later schema versions add a migration step per version here."""
+    data: Final = json.loads(document_json)
+    if data.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError(f"Unknown alert document schema: {data.get('schema_version')!r}")
+    return AlertDocument.model_validate(data)
+
+
+def _dump(document: AlertDocument) -> str:
+    return document.model_dump_json()
+
+
+@final
+class AlertService:
+    """The one place that changes alerts. `context` gives what apply functions may look at (assets, layers, the ID
+    source); `now` the time for the rows."""
+
+    def __init__(
+        self,
+        database: Database,
+        *,
+        context: Callable[[], EditContext] = EditContext,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._database: Final = database
+        self._context: Final = context
+        self._now: Final = now
+
+    def execute(self, actor: Actor, request: OperationRequest) -> OperationResult:
+        """Runs one operation. Raises `OperationError` (`PermissionDenied`, `UnknownAlert`, `RevisionConflict`, or
+        the operation's own refusal)."""
+        operation: Final = find_operation(request.op)
+        if not permits(operation.permission, actor):
+            raise PermissionDenied(f"You don't have the permission '{operation.permission.value}'.")
+        args: Final = operation.parse(request.args)
+        if operation.takes_alert and not operation.alert_optional and request.alert is None:
+            raise OperationError(f"'{operation.name}' needs the alert's ID ('alert').")
+        if not operation.takes_alert and request.alert is not None:
+            raise OperationError(f"'{operation.name}' takes no alert.")
+        if operation.takes_revision and request.base_revision is None:
+            raise OperationError(f"'{operation.name}' needs the revision it was made from ('base_revision').")
+        match operation.kind:
+            case OperationKind.QUERY:
+                return self._query(operation, request.alert, args)
+            case OperationKind.CREATE:
+                return self._create(actor, operation, request.alert, args)
+            case _:
+                if request.alert is None or request.base_revision is None:
+                    raise AssertionError("checked above")
+                row = self._row(request.alert)
+                if row.draft_revision != request.base_revision:
+                    raise RevisionConflict(row.draft_revision)
+                return self._change(actor, operation, row, request.base_revision, args)
+
+    # --- Reading ---
+
+    def _row(self, alert_id: str) -> StageAlert:
+        row: Final = self._database.get_stage_alert(alert_id)
+        if row is None:
+            raise UnknownAlert(f"There is no alert '{alert_id}'.")
+        return row
+
+    def draft(self, alert_id: str) -> tuple[AlertDocument, int]:
+        """The draft of an alert and its revision. Raises `UnknownAlert`."""
+        row: Final = self._row(alert_id)
+        return load_document(row.draft_json), row.draft_revision
+
+    def published(self, alert_id: str) -> Optional[AlertDocument]:
+        """The published document (`None`: never published). Raises `UnknownAlert`."""
+        row: Final = self._row(alert_id)
+        return None if row.published_json is None else load_document(row.published_json)
+
+    def _query(self, operation: Operation[Any], alert_id: Optional[str], args: Arguments) -> OperationResult:
+        match operation.name:
+            case "list_alerts":
+                return OperationResult(data=[_summary(row) for row in self._database.get_stage_alerts()])
+            case "get_alert":
+                if alert_id is None or not isinstance(args, GetAlertArguments):
+                    raise AssertionError("checked by the registry")
+                row = self._row(alert_id)
+                document_json = row.draft_json
+                if args.revision is not None and args.revision != row.draft_revision:
+                    stored = self._database.get_stage_alert_revision(alert_id, args.revision)
+                    if stored is None:
+                        raise OperationError(f"Revision {args.revision} isn't stored (any more).")
+                    document_json = stored.document_json
+                document = load_document(document_json)
+                return OperationResult(
+                    alert=alert_id,
+                    revision=row.draft_revision,
+                    data={
+                        **_summary(row),
+                        "document": document.model_dump(mode="json"),
+                        "warnings": list(document_warnings(document)),
+                    },
+                )
+            case "list_revisions":
+                if alert_id is None:
+                    raise AssertionError("checked by the registry")
+                row = self._row(alert_id)
+                revisions = self._database.get_stage_alert_revisions(alert_id)
+                return OperationResult(
+                    alert=alert_id,
+                    revision=row.draft_revision,
+                    data=[
+                        {
+                            "revision": revision.revision,
+                            "parent_revision": revision.parent_revision,
+                            **json.loads(revision.operation_json),
+                            "author": revision.author,
+                            "is_published": revision.is_published,
+                            "is_current": revision.revision == row.draft_revision,
+                            "created_at": revision.created_at.isoformat(),
+                        }
+                        for revision in revisions
+                    ],
+                )
+            case "list_placeholders":
+                if not isinstance(args, EventArguments):
+                    raise AssertionError("checked by the registry")
+                return OperationResult(
+                    data=[
+                        {"name": item.name, "kind": item.kind.value, "description": item.description}
+                        for item in placeholders(args.event)
+                    ]
+                )
+            case "list_condition_fields":
+                if not isinstance(args, EventArguments):
+                    raise AssertionError("checked by the registry")
+                return OperationResult(
+                    data=[
+                        {
+                            "name": item.name,
+                            "kind": item.kind.value,
+                            "operators": list(item.operators),
+                            "choices": list(item.choices),
+                            "description": item.description,
+                        }
+                        for item in condition_fields(args.event)
+                    ]
+                )
+            case _:
+                raise AssertionError(f"unknown query {operation.name}")
+
+    # --- Creating ---
+
+    def _create(
+        self, actor: Actor, operation: Operation[Any], source_id: Optional[str], args: Arguments
+    ) -> OperationResult:
+        context: Final = self._context()
+        taken: Final = {row.id for row in self._database.get_stage_alerts()}
+        alert_id: Final = context.new_id("al", taken)
+        match args:
+            case CreateAlertArguments():
+                document = new_document(alert_id, args.name, args.event, context)
+                summary = f"Created the alert '{args.name}' for {args.event.value}"
+                warnings: tuple[str, ...] = ()
+            case DuplicateAlertArguments():
+                if source_id is None:
+                    raise AssertionError("checked by the registry")
+                source, _ = self.draft(source_id)
+                document, warnings = duplicate_document(source, alert_id, args.name, args.event, context)
+                summary = f"Copied the alert '{source.name}' as '{args.name}'"
+            case _:
+                raise AssertionError(f"unknown create operation {operation.name}")
+        try:
+            self._database.add_stage_alert(
+                alert_id=alert_id,
+                name=document.name,
+                event_kind=document.event.value,
+                document_json=_dump(document),
+                operation_json=_operation_json(operation, args, summary),
+                author=actor.author.value,
+                now=self._now(),
+            )
+        except ValueError:
+            raise OperationError(f"There already is an alert named '{document.name}'.") from None
+        return OperationResult(
+            alert=alert_id,
+            revision=1,
+            summary=summary,
+            changed=("",),
+            warnings=(*warnings, *document_warnings(document)),
+            created=alert_id,
+        )
+
+    # --- Changing ---
+
+    def _change(
+        self, actor: Actor, operation: Operation[Any], row: StageAlert, base_revision: int, args: Arguments
+    ) -> OperationResult:
+        try:
+            match operation.kind:
+                case OperationKind.EDIT:
+                    if operation.apply is None:
+                        raise AssertionError("edit operations have an apply function")
+                    edit = operation.apply(load_document(row.draft_json), args, self._context())
+                    return self._store(actor, operation, row, base_revision, args, edit)
+                case OperationKind.HISTORY:
+                    return self._history(actor, operation, row, base_revision, args)
+                case _:
+                    return self._state(operation, row, base_revision)
+        except StageAlertConflict as conflict:
+            raise RevisionConflict(conflict.current_revision) from None
+        except KeyError:
+            raise UnknownAlert(f"There is no alert '{row.id}'.") from None
+        except ValidationError as error:
+            raise OperationError(*validation_messages(error)) from None
+
+    def _store(
+        self, actor: Actor, operation: Operation[Any], row: StageAlert, base_revision: int, args: Arguments, edit: Edit
+    ) -> OperationResult:
+        try:
+            revision: Final = self._database.add_stage_alert_revision(
+                alert_id=row.id,
+                base_revision=base_revision,
+                name=edit.document.name,
+                document_json=_dump(edit.document),
+                operation_json=_operation_json(operation, args, edit.summary),
+                author=actor.author.value,
+                now=self._now(),
+                keep=MAX_REVISIONS,
+            )
+        except ValueError:
+            raise OperationError(f"There already is an alert named '{edit.document.name}'.") from None
+        return OperationResult(
+            alert=row.id,
+            revision=revision,
+            summary=edit.summary,
+            changed=edit.changed,
+            warnings=edit.warnings,
+            created=edit.created,
+        )
+
+    def _history(
+        self, actor: Actor, operation: Operation[Any], row: StageAlert, base_revision: int, args: Arguments
+    ) -> OperationResult:
+        match operation.name:
+            case "undo":
+                current = self._database.get_stage_alert_revision(row.id, row.draft_revision)
+                parent = None if current is None else current.parent_revision
+                target = None if parent is None else self._database.get_stage_alert_revision(row.id, parent)
+                if target is None:
+                    raise OperationError("There is nothing to undo.")
+                return self._move(row, base_revision, target.revision, target.document_json, "Undid the last change")
+            case "redo":
+                target = self._database.get_stage_alert_redo_revision(row.id, row.draft_revision)
+                if target is None:
+                    raise OperationError("There is nothing to redo.")
+                return self._move(row, base_revision, target.revision, target.document_json, "Redid a change")
+            case "restore_revision":
+                if not isinstance(args, RestoreRevisionArguments):
+                    raise AssertionError("checked by the registry")
+                stored = self._database.get_stage_alert_revision(row.id, args.revision)
+                if stored is None:
+                    raise OperationError(f"Revision {args.revision} isn't stored (any more).")
+                document = load_document(stored.document_json)
+                summary = f"Restored revision {args.revision}"
+            case "discard_draft":
+                if row.published_json is None:
+                    raise OperationError("The alert has never been published, so there is nothing to go back to.")
+                if row.published_revision == row.draft_revision:
+                    raise OperationError("The draft has no unpublished changes.")
+                document = load_document(row.published_json)
+                summary = "Discarded the unpublished changes"
+            case _:
+                raise AssertionError(f"unknown history operation {operation.name}")
+        edit: Final = Edit(document=document, summary=summary, changed=("",), warnings=document_warnings(document))
+        return self._store(actor, operation, row, base_revision, args, edit)
+
+    def _move(
+        self, row: StageAlert, base_revision: int, revision: int, document_json: str, summary: str
+    ) -> OperationResult:
+        document: Final = load_document(document_json)
+        try:
+            self._database.move_stage_alert_draft(
+                alert_id=row.id, base_revision=base_revision, revision=revision, name=document.name, now=self._now()
+            )
+        except ValueError:
+            raise OperationError(
+                f"Another alert is named '{document.name}' now: rename it first, then try again."
+            ) from None
+        return OperationResult(
+            alert=row.id,
+            revision=revision,
+            summary=summary,
+            changed=("",),
+            warnings=document_warnings(document),
+        )
+
+    def _state(self, operation: Operation[Any], row: StageAlert, base_revision: int) -> OperationResult:
+        match operation.name:
+            case "publish":
+                already: Final = row.published_revision == row.draft_revision
+                self._database.publish_stage_alert(alert_id=row.id, base_revision=base_revision, now=self._now())
+                return OperationResult(
+                    alert=row.id,
+                    revision=row.draft_revision,
+                    summary=f"Published revision {row.draft_revision}",
+                    warnings=("This revision was already published.",) if already else (),
+                )
+            case "delete_alert":
+                self._database.remove_stage_alert(alert_id=row.id, base_revision=base_revision)
+                return OperationResult(alert=row.id, summary=f"Deleted the alert '{row.name}'")
+            case _:
+                raise AssertionError(f"unknown operation {operation.name}")
+
+
+def _summary(row: StageAlert) -> dict[str, Any]:
+    return {
+        "alert": row.id,
+        "name": row.name,
+        "event": row.event_kind,
+        "revision": row.draft_revision,
+        "published_revision": row.published_revision,
+        "has_unpublished_changes": row.published_revision != row.draft_revision,
+    }
+
+
+def _operation_json(operation: Operation[Any], args: Arguments, summary: str) -> str:
+    return json.dumps({"op": operation.name, "args": args.model_dump(mode="json"), "summary": summary})

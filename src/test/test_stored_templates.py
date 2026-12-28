@@ -238,7 +238,6 @@ def test_the_assets_page_counts_assets_that_stored_templates_use(database: Datab
 # --- The migration ----------------------------------------------------------------------------------------------------
 
 _BEFORE: Final = "b5e1c7a3d9f2"
-_REVISION: Final = "c6f2d8b4e0a3"
 _MIGRATIONS: Final = Path(__file__).resolve().parents[2] / "migrations"
 
 
@@ -264,7 +263,8 @@ def test_the_migration_adds_the_table_and_the_downgrade_drops_it(migration_confi
     command.upgrade(migration_config, _BEFORE)
     assert "stage_template" not in _tables(path)
 
-    command.upgrade(migration_config, _REVISION)
+    # At the head: the models are those of the newest schema (#580 adds a column).
+    command.upgrade(migration_config, "head")
     database: Final = Database(path)
     create_stored_template(database, _template(), now=datetime(2026, 12, 27, tzinfo=UTC))
     assert list_stored_templates(database) == [_template()]
