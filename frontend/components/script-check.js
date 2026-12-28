@@ -10,7 +10,7 @@
 // Markup (data attributes of the editor's root, `[data-script-check]`): `data-check-url`, `data-format-url`,
 // `data-script-name` (the saved script's name, empty while adding), and the triggers as the block editor reads them:
 // `data-triggers` (trigger kinds, comma-separated) and `data-trigger-inputs` (a selector of the form's trigger
-// checkboxes). The form's `permission` field and `[data-may-control-obs]` checkbox are the settings.
+// checkboxes). The form's `permission` field and `input[data-may-control-obs]` checkbox are the settings.
 import { showToast } from "./toast.js";
 
 const CHECK_DELAY_MS = 500;
@@ -42,7 +42,7 @@ function initScriptCheck(root) {
     if (!source || !form || !list) {
         return;
     }
-    const obs = () => form.querySelector("[data-may-control-obs]");
+    const obs = () => form.querySelector("input[data-may-control-obs]");
     let timer = null;
     let controller = null;
 
