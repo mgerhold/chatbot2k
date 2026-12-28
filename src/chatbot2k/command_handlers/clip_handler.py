@@ -10,7 +10,6 @@ from chatbot2k.constants import SOUNDBOARD_FILES_DIRECTORY
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatAttachment
 from chatbot2k.types.chat_response import ChatResponse
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.utils.command_aliases import get_aliases
 from chatbot2k.utils.public_url import get_public_base_url
 
@@ -69,11 +68,6 @@ class ClipHandler(CommandHandler):
                 )
             ]
         return []
-
-    @property
-    @override
-    def min_required_permission_level(self) -> PermissionLevel:
-        return PermissionLevel.VIEWER
 
     @property
     @override

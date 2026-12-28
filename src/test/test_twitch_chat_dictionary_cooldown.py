@@ -11,7 +11,6 @@ import pytest
 from chatbot2k.chats.twitch_chat import TwitchChat
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
-from chatbot2k.types.permission_level import PermissionLevel
 
 
 def _make_chat(app_state: MagicMock) -> TwitchChat:
@@ -23,7 +22,6 @@ def _make_message(chat: TwitchChat) -> ChatMessage:
         text="FOO",
         sender_name="some_user",
         sender_chat=chat,
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=None,
     )
 

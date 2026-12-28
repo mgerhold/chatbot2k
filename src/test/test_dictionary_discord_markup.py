@@ -14,7 +14,6 @@ from chatbot2k.database.tables import DictionaryEntry as DbDictionaryEntry
 from chatbot2k.dictionary import Dictionary
 from chatbot2k.models.discord_chat_message_metadata import DiscordChatMessageMetadata
 from chatbot2k.types.chat_message import ChatMessage
-from chatbot2k.types.permission_level import PermissionLevel
 
 
 def _make_dictionary() -> Dictionary:
@@ -49,7 +48,6 @@ def _make_message(text: str, chat: Chat) -> ChatMessage:
         text=text,
         sender_name="some_user",
         sender_chat=chat,
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=meta_data,
     )
 

@@ -35,6 +35,8 @@ from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.quotes import QuoteDisplayState
+from chatbot2k.roles.service import RoleService
+from chatbot2k.roles.setup import apply_discord_moderator_role
 from chatbot2k.scripting.compiled_scripts import CompiledScripts
 from chatbot2k.scripting.runtime.chat_waits import ChatWaits
 from chatbot2k.scripting.runtime.signals import Signals
@@ -92,6 +94,10 @@ class Globals(AppState):
             chat_activity=self._chat_activity,
             helix=LiveHelix(self),
             discord_members=LiveDiscordMembers(self),
+        )
+        apply_discord_moderator_role(self._database, self._config.discord_moderator_role_id)
+        self._roles: Final = RoleService(
+            database=self._database, attributes=self._user_attributes, channel=self._config.twitch_channel
         )
         self._chat_waits: Final = ChatWaits()
         self._script_signals: Final = Signals()
@@ -233,6 +239,11 @@ class Globals(AppState):
     @override
     def user_attributes(self) -> UserAttributes:
         return self._user_attributes
+
+    @property
+    @override
+    def roles(self) -> RoleService:
+        return self._roles
 
     @property
     @override

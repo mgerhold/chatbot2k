@@ -29,6 +29,7 @@ from chatbot2k.meters import MeterRelay
 from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.moderation.reviews import ReviewBoard
+from chatbot2k.roles.service import RoleService
 from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.effects import UnavailableEffects
 from chatbot2k.script_runs.errors import ExecutionError
@@ -239,6 +240,11 @@ class _MockAppState(AppState):
     @property
     @override
     def user_attributes(self) -> UserAttributes:
+        raise NotImplementedError
+
+    @property
+    @override
+    def roles(self) -> RoleService:
         raise NotImplementedError
 
     @property

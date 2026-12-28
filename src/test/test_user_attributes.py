@@ -26,7 +26,6 @@ from chatbot2k.twitch_events.models import TwitchUser
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.sender_facts import DiscordMemberFacts
 from chatbot2k.types.sender_facts import SenderFacts
 from chatbot2k.types.sender_facts import TwitchBadgeFacts
@@ -124,7 +123,6 @@ def _message(account: Account, facts: Optional[SenderFacts]) -> ChatMessage:
         text="Hello",
         sender_name="someone",
         sender_chat=cast(Chat, None),
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=None,
         sender=ChatUser(account.platform, account.user_id, "someone", "Someone"),
         sender_facts=facts,

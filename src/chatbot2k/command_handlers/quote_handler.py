@@ -18,17 +18,17 @@ from chatbot2k.quotes import QuoteSubmitters
 from chatbot2k.quotes import create_quote
 from chatbot2k.quotes import decide_quote
 from chatbot2k.quotes import format_quote
-from chatbot2k.quotes import is_moderator
 from chatbot2k.quotes import may_create_quotes
 from chatbot2k.quotes import parse_quote_id
 from chatbot2k.quotes import quote_cooldown_seconds
 from chatbot2k.quotes import quote_submitters
+from chatbot2k.roles.audiences import BuiltinCommand
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_command import command_text_of
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.chat_response import ChatResponse
-from chatbot2k.types.permission_level import PermissionLevel
 
 logger: Final = logging.getLogger(__name__)
 
@@ -55,12 +55,12 @@ class QuoteHandler(CommandHandler):
         arguments: Final = chat_command.arguments
         message: Final = chat_command.source_message
         if not arguments:
-            return self._show_random(message)
+            return await self._show_random(message)
         subcommand: Final = arguments[0].lower()
         if subcommand == QuoteHandler._ADD:
             return await self._add(message)
         if subcommand in (QuoteHandler._APPROVE, QuoteHandler._REJECT):
-            if not is_moderator(message):
+            if not await self._app_state.roles.holds_for_message(Permission.QUOTES_REVIEW, message):
                 return self._answer(message, "Only moderators can approve or reject quotes.")
             quote_id = parse_quote_id(arguments[1]) if len(arguments) == 2 else None
             if quote_id is None:
@@ -69,13 +69,13 @@ class QuoteHandler(CommandHandler):
         if len(arguments) == 1:
             quote_id = parse_quote_id(arguments[0])
             if quote_id is not None:
-                return self._show(message, quote_id)
+                return await self._show(message, quote_id)
         return None
 
     @property
     @override
-    def min_required_permission_level(self) -> PermissionLevel:
-        return PermissionLevel.VIEWER
+    def audience_key(self) -> Optional[str]:
+        return BuiltinCommand.QUOTE.value
 
     @property
     @override
@@ -107,23 +107,23 @@ class QuoteHandler(CommandHandler):
     def _platform(self, message: ChatMessage) -> ChatPlatform:
         return message.sender_chat.platform
 
-    def _is_cooling_down(self, message: ChatMessage) -> bool:
-        """Viewers wait a while between quotes (moderators don't)."""
-        if is_moderator(message):
+    async def _is_cooling_down(self, message: ChatMessage) -> bool:
+        """Viewers wait a while between quotes (holders of `quotes.no_cooldown`, the moderators, don't)."""
+        if await self._app_state.roles.holds_for_message(Permission.QUOTES_NO_COOLDOWN, message):
             return False
         cooldown: Final = quote_cooldown_seconds(self._app_state.database)
         return self._display_state.is_cooling_down(self._platform(message), cooldown)
 
-    def _show_random(self, message: ChatMessage) -> list[ChatResponse]:
-        if self._is_cooling_down(message):
+    async def _show_random(self, message: ChatMessage) -> list[ChatResponse]:
+        if await self._is_cooling_down(message):
             return []
         quote_id: Final = self._display_state.pick_random(self._app_state.database.get_shown_quote_ids())
         if quote_id is None:
             return self._answer(message, "There are no quotes yet.")
-        return self._show(message, quote_id)
+        return await self._show(message, quote_id)
 
-    def _show(self, message: ChatMessage, quote_id: int) -> list[ChatResponse]:
-        if self._is_cooling_down(message):
+    async def _show(self, message: ChatMessage, quote_id: int) -> list[ChatResponse]:
+        if await self._is_cooling_down(message):
             return []
         quote: Final = self._app_state.database.get_quote(id_=quote_id)
         if quote is None or quote.status == QuoteStatus.REJECTED.value:
@@ -139,7 +139,7 @@ class QuoteHandler(CommandHandler):
     async def _add(self, message: ChatMessage) -> list[ChatResponse]:
         database: Final = self._app_state.database
         submitters: Final = quote_submitters(database)
-        if not may_create_quotes(message, submitters):
+        if not await may_create_quotes(self._app_state.roles, message, submitters):
             return self._answer(
                 message,
                 "Only moderators can add quotes."
@@ -182,7 +182,13 @@ class QuoteHandler(CommandHandler):
 
         stream: Final = await message.sender_chat.current_stream()
         quote: Final = create_quote(
-            database, chat_message=message, quoted=quoted, text=text, message_id=message_id, stream=stream
+            database,
+            chat_message=message,
+            quoted=quoted,
+            text=text,
+            message_id=message_id,
+            stream=stream,
+            approved=await self._app_state.roles.holds_for_message(Permission.QUOTES_REVIEW, message),
         )
         logger.info(f"{message.sender_name} added the quote #{quote.id} ({quote.status}).")
         if quote.status == QuoteStatus.APPROVED.value:

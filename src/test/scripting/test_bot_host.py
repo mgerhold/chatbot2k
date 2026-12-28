@@ -27,7 +27,6 @@ from chatbot2k.stage.script_effects import StageEffect
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
-from chatbot2k.types.permission_level import PermissionLevel
 from test.test_execution import _MockAppState  # pyright: ignore[reportPrivateUsage]
 
 ANN: Final = user_value(Platform.TWITCH, "1", "ann", "Ann")
@@ -68,7 +67,6 @@ async def test_live_runs_wait_for_chat_through_the_bots_chat_waits() -> None:
         text="hello",
         sender_name="ann",
         sender_chat=None,  # type: ignore[arg-type]
-        sender_permission_level=PermissionLevel.MODERATOR,
         meta_data=None,
         sender=ChatUser(platform=ChatPlatform.TWITCH, user_id="1", login="ann", display_name="Ann"),
     )
@@ -90,7 +88,6 @@ def test_chat_messages_without_a_known_sender_dont_count() -> None:
         text="x",
         sender_name="x",
         sender_chat=None,  # type: ignore[arg-type]
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=None,
     )
     assert chat_message_value(chat_message, 0) is None

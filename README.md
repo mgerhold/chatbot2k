@@ -318,8 +318,10 @@ PARAMS user;
 PRINT 'Shoutout to ' + user + '!';
 ```
 
-`PERMISSION viewer;` (the default, if there is no declaration), `PERMISSION moderator;` (moderators and the
-broadcaster) or `PERMISSION broadcaster;`. The level only applies when the script is run from chat with its chat
+`PERMISSION viewer;` (the default, if there is no declaration), `PERMISSION moderator;` (the Moderators role and the
+broadcaster) or `PERMISSION broadcaster;`. The Moderators role has the channel's Twitch moderators, the Discord server's
+administrators and the members of the Discord role `DISCORD_MODERATOR_ROLE_ID`; on Discord, only the account linked to
+the broadcaster's Twitch account is the broadcaster. The level only applies when the script is run from chat with its chat
 command: scripts called by other scripts, and scripts started by a reward, ignore it. A moderator-only script can
 therefore help a public one; whoever writes the public script is responsible for what it lets viewers do.
 

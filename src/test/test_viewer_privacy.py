@@ -43,7 +43,6 @@ from chatbot2k.twitch_events.models import TwitchUser
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.sender_facts import TwitchBadgeFacts
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import DiscordUserInfo
@@ -490,7 +489,6 @@ def test_delete_everything(
             text="Hi",
             sender_name=_VIEWER.login,
             sender_chat=cast(Chat, None),
-            sender_permission_level=PermissionLevel.VIEWER,
             meta_data=None,
             sender=ChatUser(ChatPlatform.TWITCH, _VIEWER.id, _VIEWER.login, _VIEWER.display_name),
             sender_facts=TwitchBadgeFacts(

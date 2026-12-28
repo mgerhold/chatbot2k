@@ -59,6 +59,7 @@ from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.overlay_version import OverlayReconnectEvent
 from chatbot2k.overlay_version import get_overlay_version
 from chatbot2k.overlay_version import overlay_version
+from chatbot2k.roles.service import RoleService
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import admin_text_moderation
@@ -268,6 +269,8 @@ class E2EAppState:
         self.chat_activity = ChatActivity(database=self.database)
         # The user attributes (#505), with fake sources (never the real Twitch or Discord).
         self.user_attributes = _user_attributes(self.database, self.chat_activity)
+        # The roles (#505), from the database (seeded like the migration does).
+        self.roles = RoleService(database=database, attributes=self.user_attributes, channel=BROADCASTER.login)
         # The stores of new-language scripts (for the privacy page), on the current database.
         self._live_stores: Optional[LiveStores] = None
         # The compiled new-language scripts (`chatbot2k.script_versions`).
@@ -327,6 +330,7 @@ class E2EAppState:
         self.twitch_event_changes = ChangeSignal()
         self.chat_activity = ChatActivity(database=database)
         self.user_attributes = _user_attributes(database, self.chat_activity)
+        self.roles = RoleService(database=database, attributes=self.user_attributes, channel=BROADCASTER.login)
         self.overlay_version = None
         self.meter_relay = MeterRelay()
         self.event_script_handler = None

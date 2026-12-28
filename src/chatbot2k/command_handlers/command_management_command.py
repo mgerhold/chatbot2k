@@ -14,6 +14,7 @@ from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
 from chatbot2k.database.engine import ScriptStoreData
+from chatbot2k.roles.audiences import BuiltinCommand
 from chatbot2k.script_versions import forget_deleted_script
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
@@ -22,7 +23,6 @@ from chatbot2k.scripting_engine.types.ast import ScriptPermission
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.utils.regular_expressions import is_regex_pattern
 from chatbot2k.utils.regular_expressions import parse_regular_expression
 
@@ -113,8 +113,8 @@ class CommandManagementCommand(CommandHandler):
 
     @property
     @override
-    def min_required_permission_level(self) -> PermissionLevel:
-        return PermissionLevel.MODERATOR
+    def audience_key(self) -> Optional[str]:
+        return BuiltinCommand.COMMAND.value
 
     @property
     @override

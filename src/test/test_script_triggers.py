@@ -31,7 +31,6 @@ from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.ast import ScriptPermission
 from chatbot2k.types.chat_command import ChatCommand
-from chatbot2k.types.permission_level import PermissionLevel
 from test.mock_store import MockStore
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 
@@ -83,15 +82,8 @@ def test_saved_scripts_from_before_the_declaration_are_viewer_scripts() -> None:
     assert Script.model_validate(saved).permission == ScriptPermission.VIEWER
 
 
-@pytest.mark.parametrize(
-    ("level", "expected"),
-    [
-        ("viewer", PermissionLevel.VIEWER),
-        ("moderator", PermissionLevel.MODERATOR),
-        ("broadcaster", PermissionLevel.ADMIN),
-    ],
-)
-def test_a_script_command_requires_the_declared_level(level: str, expected: PermissionLevel) -> None:
+@pytest.mark.parametrize("level", ["viewer", "moderator", "broadcaster"])
+def test_a_script_command_has_the_declared_permission(level: str) -> None:
     handler: Final = ScriptCommandHandler(
         _app_state(),
         name="secret",
@@ -99,7 +91,8 @@ def test_a_script_command_requires_the_declared_level(level: str, expected: Perm
         call_script=_never_called,
     )
 
-    assert handler.min_required_permission_level == expected
+    # Its audience is tested in test_audiences.py.
+    assert handler.permission == ScriptPermission(level)
 
 
 async def _never_called(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:

@@ -14,6 +14,7 @@ from sqlalchemy import Index
 from sqlalchemy import Integer
 from sqlalchemy import String
 from sqlalchemy import Text
+from sqlalchemy import UniqueConstraint
 from sqlalchemy import text
 from sqlmodel import Field
 from sqlmodel import Relationship
@@ -988,3 +989,62 @@ class Quote(SQLModel, table=True):
     decided_at: Optional[datetime] = None
     # Hidden while the quoted person is banned from the Twitch channel; shown again after an unban.
     is_hidden_while_banned: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+
+
+@final
+class Role(SQLModel, table=True):
+    """A role of the permission system (#505): who has it is decided by its rule, a v3 expression over the user
+    (`chatbot2k.scripting.rules`). Settings (`CommandAudience`) and grants (`PermissionGrant`) store its ID. The
+    broadcaster is a hard-coded role, not a row. See `chatbot2k.roles`."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    # The variant of the generated `Role` enum (UpperCamelCase, e.g. `Regulars`).
+    key: str = Field(unique=True)
+    name: str
+    description: str = ""
+    rule_source: str
+    # Counts the changes (for conflict detection when editing, R6).
+    revision: int = 1
+    created_at: datetime
+    updated_at: datetime
+
+
+@final
+class RoleMember(SQLModel, table=True):
+    """A hand-picked member of a role (N2): the rule refers to the list with `users.hand_picked(user)`."""
+
+    __table_args__ = (UniqueConstraint("role_id", "platform", "user_id"),)
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    role_id: int = Field(
+        sa_column=Column("role_id", Integer, ForeignKey("role.id", ondelete="CASCADE"), nullable=False, index=True)
+    )
+    # `ChatPlatform.TWITCH.name` or `ChatPlatform.DISCORD.name`.
+    platform: str
+    user_id: str
+    # The user's name when they were added (names can change).
+    user_name: str
+    added_at: datetime
+
+
+@final
+class CommandAudience(SQLModel, table=True):
+    """Who may use a chat command (#505): `kind` is "none" (no restriction), "role" (`role_id`) or "broadcaster". See
+    `chatbot2k.roles.audiences`."""
+
+    command_key: str = Field(primary_key=True)
+    kind: str
+    role_id: Optional[int] = Field(
+        default=None, sa_column=Column("role_id", Integer, ForeignKey("role.id", ondelete="RESTRICT"), nullable=True)
+    )
+
+
+@final
+class PermissionGrant(SQLModel, table=True):
+    """The role that holds a named permission (#505, `chatbot2k.roles.permissions`). Without a row, only the
+    broadcaster holds it."""
+
+    permission_key: str = Field(primary_key=True)
+    role_id: int = Field(
+        sa_column=Column("role_id", Integer, ForeignKey("role.id", ondelete="RESTRICT"), nullable=False)
+    )

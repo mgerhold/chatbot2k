@@ -3,6 +3,7 @@ import logging
 from collections.abc import AsyncIterator
 from datetime import UTC
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 from typing import Final
@@ -31,7 +32,9 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
-from chatbot2k.types.permission_level import PermissionLevel
+from chatbot2k.roles.audiences import Audience
+from chatbot2k.roles.audiences import AudienceKind
+from chatbot2k.roles.audiences import BuiltinRole
 from chatbot2k.types.template_contexts import Command
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.template_contexts import Constant
@@ -59,14 +62,31 @@ router: Final = APIRouter()
 logger: Final = logging.getLogger(__name__)
 
 
-def _permission_level_to_string(permission_level: PermissionLevel) -> str:
-    match permission_level:
-        case PermissionLevel.VIEWER:
+@final
+class _Visitor(StrEnum):
+    """Which script commands the visitor of the public page sees (see `_visitor_of`)."""
+
+    EVERYONE = "everyone"
+    MODERATOR = "moderator"
+    BROADCASTER = "broadcaster"
+
+
+def _is_moderators(app_state: AppState, audience: Audience) -> bool:
+    return audience.kind is AudienceKind.ROLE and audience.role_id == app_state.roles.role_id(BuiltinRole.MODERATORS)
+
+
+def _permission_label(app_state: AppState, audience: Audience) -> str:
+    """The permission badge of a command: "User" (no restriction), "Moderator" (the Moderators role),
+    "Administrator" (the broadcaster) or the name of another role."""
+    match audience.kind:
+        case AudienceKind.NONE:
             return "User"
-        case PermissionLevel.MODERATOR:
-            return "Moderator"
-        case PermissionLevel.ADMIN:
+        case AudienceKind.BROADCASTER:
             return "Administrator"
+        case AudienceKind.ROLE:
+            if _is_moderators(app_state, audience) or audience.role_id is None:
+                return "Moderator"
+            return app_state.roles.role_name(audience.role_id) or "Moderator"
 
 
 def _looks_like_url(text: str) -> bool:
@@ -104,49 +124,61 @@ def _commands(app_state: AppState) -> list[Command]:
             Command(
                 aliases=handler.usages,
                 description=markdown_to_sanitized_html(handler.description),
-                required_permission_level=_permission_level_to_string(handler.min_required_permission_level),
+                required_permission_level=_permission_label(app_state, handler.audience),
             )
             for handler in app_state.command_handlers
-            if not isinstance(handler, ClipHandler) and _script_level(handler) is None
+            if not isinstance(handler, ClipHandler) and _script_audience(handler) is None
         ),
         key=lambda x: x.aliases[0],
     )
 
 
-def _permission_badge(permission_level: PermissionLevel) -> Optional[str]:
-    """The badge of a script command above viewer level."""
-    match permission_level:
-        case PermissionLevel.VIEWER:
+def _permission_badge(app_state: AppState, audience: Audience) -> Optional[str]:
+    """The badge of a script command that not everyone may run."""
+    match audience.kind:
+        case AudienceKind.NONE:
             return None
-        case PermissionLevel.MODERATOR:
-            return "Mods"
-        case PermissionLevel.ADMIN:
+        case AudienceKind.BROADCASTER:
             return "Broadcaster"
+        case AudienceKind.ROLE:
+            if _is_moderators(app_state, audience) or audience.role_id is None:
+                return "Mods"
+            return app_state.roles.role_name(audience.role_id) or "Mods"
 
 
-def _script_level(handler: CommandHandler) -> Optional[PermissionLevel]:
+def _script_audience(handler: CommandHandler) -> Optional[Audience]:
     """Who may run a script command (its script's permission); `None` for other commands."""
     if isinstance(handler, ScriptCommandHandler):
-        return handler.min_required_permission_level
+        return handler.audience
     if isinstance(handler, V3ScriptCommandHandler):
-        return handler.permission_level  # The run checks it, so the handler admits everyone.
+        return handler.listed_audience  # The run checks it, so the handler admits everyone.
     return None
 
 
-def _visitor_permission_level(common_context: CommonContext) -> PermissionLevel:
+def _visitor_of(common_context: CommonContext) -> _Visitor:
     """Which script commands the visitor of the public page may run (and so sees): the broadcaster all, logged-in
     moderators also the moderators' ones, everyone else the viewers' ones."""
     if common_context.is_broadcaster:
-        return PermissionLevel.ADMIN
+        return _Visitor.BROADCASTER
     if common_context.is_moderator:
-        return PermissionLevel.MODERATOR
-    return PermissionLevel.VIEWER
+        return _Visitor.MODERATOR
+    return _Visitor.EVERYONE
+
+
+def _is_listed_for(app_state: AppState, audience: Audience, visitor: _Visitor) -> bool:
+    match visitor:
+        case _Visitor.BROADCASTER:
+            return True
+        case _Visitor.MODERATOR:
+            return audience.is_unrestricted or _is_moderators(app_state, audience)
+        case _Visitor.EVERYONE:
+            return audience.is_unrestricted
 
 
 async def _script_command_data(
     app_state: AppState,
     handler: ScriptCommandHandler | V3ScriptCommandHandler,
-    level: PermissionLevel,
+    audience: Audience,
 ) -> Optional[ScriptCommandData]:
     """The script behind a script command, with its source code (fetched from its URL unless cached) if its code is
     public."""
@@ -164,21 +196,21 @@ async def _script_command_data(
         source_code=source_code,
         source_code_url=script.source_code if is_url and script.is_code_public else None,
         is_code_public=script.is_code_public,
-        permission_badge=_permission_badge(level),
+        permission_badge=_permission_badge(app_state, audience),
     )
 
 
-async def _script_commands(app_state: AppState, visitor_level: PermissionLevel) -> list[ScriptCommandData]:
-    """The script commands the visitor may run (see `_visitor_permission_level`)."""
+async def _script_commands(app_state: AppState, visitor: _Visitor) -> list[ScriptCommandData]:
+    """The script commands the visitor may run (see `_visitor_of`)."""
     script_commands: Final[list[ScriptCommandData]] = []
     for handler in app_state.command_handlers:
-        level = _script_level(handler)
+        audience = _script_audience(handler)
         if (
             isinstance(handler, ScriptCommandHandler | V3ScriptCommandHandler)
-            and level is not None
-            and level <= visitor_level
+            and audience is not None
+            and _is_listed_for(app_state, audience, visitor)
         ):
-            data = await _script_command_data(app_state, handler, level)
+            data = await _script_command_data(app_state, handler, audience)
             if data is not None:
                 script_commands.append(data)
     return sorted(script_commands, key=lambda x: x.aliases[0])
@@ -255,9 +287,7 @@ async def show_main_page(
         dictionary_entries=_dictionary_entries(app_state) if section == MainPageSection.DICTIONARY else [],
         constants=_constants(app_state) if section == MainPageSection.CONSTANTS else [],
         script_commands=(
-            await _script_commands(app_state, _visitor_permission_level(common_context))
-            if section == MainPageSection.SCRIPTS
-            else []
+            await _script_commands(app_state, _visitor_of(common_context)) if section == MainPageSection.SCRIPTS else []
         ),
         soundboard_commands=(
             _soundboard_commands(app_state, sort_by, order) if section == MainPageSection.SOUNDBOARD else []
@@ -399,7 +429,7 @@ async def refresh_script_source_code(
             )
         return RedirectResponse(f"{request.url_for('main_page')}?section=scripts", status_code=303)
 
-    script_data: Final = await _script_command_data(app_state, handler, handler.min_required_permission_level)
+    script_data: Final = await _script_command_data(app_state, handler, handler.audience)
     response: Final = templates.TemplateResponse(
         request=request,
         name="partials/script_card.html",

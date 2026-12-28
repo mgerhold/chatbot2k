@@ -24,16 +24,22 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_moderator_user
+from chatbot2k.roles.audiences import BROADCASTER_ONLY
+from chatbot2k.roles.audiences import NO_RESTRICTION
+from chatbot2k.roles.audiences import Audience
+from chatbot2k.roles.audiences import role_audience
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
-from chatbot2k.types.permission_level import PermissionLevel
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils import soundboard as soundboard_utils
 from test.html_helpers import find_all_by_test_id
+from test.roles_fakes import MODERATORS_ID
+from test.roles_fakes import fake_roles
+from test.roles_fakes import seed_builtin_roles
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _HTMX: Final = {"HX-Request": "true"}
@@ -43,19 +49,22 @@ _GIST_URL: Final = "https://gist.example.com/giveaway.js"
 class _AppState:
     def __init__(self, database: Database) -> None:
         self.database = database
+        seed_builtin_roles(database)
+        self.roles = fake_roles(database).roles
         self.is_soundboard_enabled = True
         self.command_handlers: list[object] = []
         self.dictionary = SimpleNamespace(as_dict=lambda: {"LGTM": "Looks good to me", "PR": "A *pull* request"})
 
 
-def _script_handler(
-    name: str, usages: list[str], permission_level: PermissionLevel = PermissionLevel.VIEWER
-) -> MagicMock:
+_MODERATORS: Final = role_audience(MODERATORS_ID)
+
+
+def _script_handler(name: str, usages: list[str], audience: Audience = NO_RESTRICTION) -> MagicMock:
     handler = MagicMock(spec=ScriptCommandHandler)
     handler.name = name
     handler.script_name = name
     handler.usages = usages
-    handler.min_required_permission_level = permission_level
+    handler.audience = audience
     return handler
 
 
@@ -74,7 +83,7 @@ def app_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_AppS
             name="discord",
             usages=["!discord"],
             description="Get the invite link to our [Discord](https://discord.gg/x) server.",
-            min_required_permission_level=PermissionLevel.VIEWER,
+            audience=NO_RESTRICTION,
         )
     )
     state.command_handlers.append(
@@ -82,7 +91,7 @@ def app_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_AppS
             name="command",
             usages=["!command add <name>"],
             description="Manage custom commands.",
-            min_required_permission_level=PermissionLevel.MODERATOR,
+            audience=_MODERATORS,
         )
     )
     for name, timestamp in (
@@ -244,16 +253,16 @@ def test_scripts_section(app_state: _AppState) -> None:
 
 def _add_scripts_for_each_level(app_state: _AppState) -> None:
     for name, level in (
-        ("hello", PermissionLevel.VIEWER),
-        ("modtools", PermissionLevel.MODERATOR),
-        ("raidnow", PermissionLevel.ADMIN),
+        ("hello", NO_RESTRICTION),
+        ("modtools", _MODERATORS),
+        ("raidnow", BROADCASTER_ONLY),
     ):
         app_state.database.add_script(
             command=name,
             source_code=f"PRINT '{name}';",
             script_json="{}",
             stores=[],
-            is_code_public=level == PermissionLevel.VIEWER,
+            is_code_public=level == NO_RESTRICTION,
         )
         app_state.command_handlers.append(_script_handler(name, [f"!{name}"], level))
 

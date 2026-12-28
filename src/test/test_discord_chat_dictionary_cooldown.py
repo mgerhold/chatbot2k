@@ -15,7 +15,6 @@ from chatbot2k.chats.discord_chat import DiscordChatMessage
 from chatbot2k.models.discord_chat_message_metadata import DiscordChatMessageMetadata
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
-from chatbot2k.types.permission_level import PermissionLevel
 
 
 def _make_chat(app_state: MagicMock) -> DiscordChat:
@@ -31,7 +30,6 @@ def _make_message_for_channel(channel_id: int, chat: DiscordChat) -> ChatMessage
         text="FOO",
         sender_name="some_user",
         sender_chat=chat,
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=DiscordChatMessageMetadata(message=discord_message),
     )
 
@@ -78,7 +76,6 @@ async def test_non_discord_metadata_always_allows_the_explanation() -> None:
         text="FOO",
         sender_name="some_user",
         sender_chat=chat,
-        sender_permission_level=PermissionLevel.VIEWER,
         meta_data=None,
     )
 
@@ -115,7 +112,6 @@ async def test_get_message_stream_increments_the_per_channel_message_count() -> 
         DiscordChatMessage(
             text="hello",
             sender_name="some_user",
-            sender_permission_level=PermissionLevel.VIEWER,
             meta_data=DiscordChatMessageMetadata(message=discord_message),
         )
     )

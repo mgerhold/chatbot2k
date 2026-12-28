@@ -26,8 +26,8 @@ absent (`False` for the yes/no ones), and so are the Discord ones of a user with
 **Scopes.** `scope_statuses` tells which Helix sources need which scope of the broadcaster's channel connection and
 whether it is granted: without it the source's attributes are unavailable (the roles page warns about it, R6).
 
-**Privacy.** Everything is kept in memory only; `forget_user` drops a user's entries (the privacy page). The bot's
-permission levels (`PermissionLevel`) don't use any of this yet.
+**Privacy.** Everything is kept in memory only; `forget_user` drops a user's entries (the privacy page). The role rules
+of the permission system (`chatbot2k.roles`) use these attributes.
 """
 
 from collections.abc import Awaitable

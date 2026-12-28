@@ -104,7 +104,6 @@ from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_command import command_text_of
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_response import ChatResponse
-from chatbot2k.types.permission_level import PermissionLevel
 
 logger: Final = logging.getLogger(__name__)
 
@@ -207,7 +206,7 @@ def known_users(app_state: AppState, message: Optional[ChatMessage] = None) -> K
             if not isinstance(metadata, DiscordChatMessageMetadata):
                 return None
             found = find_discord_user(metadata.message, name.strip())
-            return None if found is None else chat_user_value(found, PermissionLevel.VIEWER)
+            return None if found is None else chat_user_value(found)
         chatter = app_state.chat_activity.find_chatter(wanted)
         known = (
             (chatter.user_id, chatter.login, chatter.display_name)

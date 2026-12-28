@@ -5,9 +5,9 @@ from typing import override
 
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.command_handler import CommandHandler
+from chatbot2k.roles.audiences import BuiltinCommand
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
-from chatbot2k.types.permission_level import PermissionLevel
 
 
 @final
@@ -66,8 +66,8 @@ class DictionaryHandler(CommandHandler):
 
     @property
     @override
-    def min_required_permission_level(self) -> PermissionLevel:
-        return PermissionLevel.MODERATOR
+    def audience_key(self) -> Optional[str]:
+        return BuiltinCommand.DICTIONARY.value
 
     @property
     @override
