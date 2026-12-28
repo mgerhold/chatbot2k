@@ -35,6 +35,7 @@ from chatbot2k.models.overlay_event import OverlayEvent
 from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.quotes import QuoteDisplayState
+from chatbot2k.scripting.compiled_scripts import CompiledScripts
 from chatbot2k.scripting.runtime.chat_waits import ChatWaits
 from chatbot2k.scripting.stores import LiveStores
 from chatbot2k.stage.hub import StageHub
@@ -84,6 +85,7 @@ class Globals(AppState):
         self._chat_activity: Final = ChatActivity(database=self._database)
         self._chat_waits: Final = ChatWaits()
         self._live_stores: Final = LiveStores(self._database)
+        self._v3_scripts: Final = CompiledScripts()
         self._tts_audio_store: Final = TtsAudioStore()
         self._tts_player: Final = TtsPlayer(
             engine=SupertonicEngine(self.config.data_root_path / "tts" / "supertonic-3"),
@@ -175,6 +177,11 @@ class Globals(AppState):
     @override
     def live_stores(self) -> LiveStores:
         return self._live_stores
+
+    @property
+    @override
+    def v3_scripts(self) -> CompiledScripts:
+        return self._v3_scripts
 
     @property
     @override

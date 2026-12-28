@@ -36,11 +36,13 @@ from chatbot2k.channel_rewards import TwitchRewardsError
 from chatbot2k.command_handlers.loader import make_script_caller
 from chatbot2k.command_handlers.script_command_handler import script_max_steps
 from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
+from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.discord_messages import discord_sender
 from chatbot2k.lanes import DropReason
+from chatbot2k.lanes import LaneTicket
 from chatbot2k.lanes import lane_ticket
 from chatbot2k.moderation.input_check import InputVerdict
 from chatbot2k.moderation.input_check import TextChecks
@@ -57,8 +59,12 @@ from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.live_effects import LiveEffects
 from chatbot2k.script_runs.redemptions import Redemption
 from chatbot2k.script_runs.redemptions import RedemptionDecisionKind
+from chatbot2k.script_runs.runs import RewardScriptResult
 from chatbot2k.script_switch import switched_off_message
+from chatbot2k.script_versions import FLAG_NEEDED
+from chatbot2k.script_versions import compiled_v3_script
 from chatbot2k.script_versions import disabled_message
+from chatbot2k.script_versions import is_new_language
 from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.runner import run_reward_script
 from chatbot2k.scripting_engine.types.ast import Script
@@ -404,30 +410,41 @@ class RedemptionHandler:
             )
             return
 
+        if is_new_language(reward_script) and not is_scripting_v3_enabled():
+            logger.warning(f"The reward script of “{reward_script.title}” didn't run: {FLAG_NEEDED}")
+            await self._finish(record, fulfill=False, reason=REASON_FAILED, error=FLAG_NEEDED)
+            return
+
         async def request_review(text: str) -> ReviewDecision:
             return await self._review(record, text, reason=REVIEW_REASON_SCRIPT, by_script=True)
 
         error: Optional[str] = None
         dropped: Optional[DropReason] = None
+        lane: Final = lane_ticket(
+            self._app_state.lanes,
+            self._database,
+            reward_script.script_name,
+            trigger=f"Reward “{reward_script.title}”",
+            user=redemption.user_display_name,
+        )
         try:
-            result = await run_reward_script(
-                Script.model_validate_json(reward_script.script_json),
-                redemption=redemption,
-                effects=self._make_effects(request_review, record),
-                persistent_store=DatabasePersistentStore(self._database),
-                call_script=self._call_script,
-                app_state=self._app_state,
-                timeout_seconds=self._timeout_seconds(),
-                max_steps=self._max_steps(),
-                approved_texts=approved_texts,
-                lane=lane_ticket(
-                    self._app_state.lanes,
-                    self._database,
-                    reward_script.script_name,
-                    trigger=f"Reward “{reward_script.title}”",
-                    user=redemption.user_display_name,
-                ),
-            )
+            if is_new_language(reward_script):
+                result = await self._run_v3_script(
+                    reward_script, redemption, record, request_review, approved_texts, lane
+                )
+            else:
+                result = await run_reward_script(
+                    Script.model_validate_json(reward_script.script_json),
+                    redemption=redemption,
+                    effects=self._make_effects(request_review, record),
+                    persistent_store=DatabasePersistentStore(self._database),
+                    call_script=self._call_script,
+                    app_state=self._app_state,
+                    timeout_seconds=self._timeout_seconds(),
+                    max_steps=self._max_steps(),
+                    approved_texts=approved_texts,
+                    lane=lane,
+                )
             decision = result.decision
             error = result.error
             dropped = result.dropped
@@ -450,6 +467,43 @@ class RedemptionHandler:
         await self._finish(
             record, fulfill=fulfill, reason=None if fulfill else (decision.reason or REASON_FAILED), error=error
         )
+
+    async def _run_v3_script(  # noqa: PLR0913
+        self,
+        reward_script: RewardScript,
+        redemption: Redemption,
+        record: RewardRedemption,
+        request_review: RequestReview,
+        approved_texts: list[str],
+        lane: LaneTicket,
+    ) -> RewardScriptResult:
+        """Runs a new-language reward script (#491): the `Decision` its `main` returns is the result's decision."""
+        # Imported here: the new engine imports much of the bot, which imports this module.
+        from chatbot2k.scripting.runtime.runs import ChatTargets  # noqa: PLC0415
+        from chatbot2k.scripting.runtime.runs import RewardStart  # noqa: PLC0415
+        from chatbot2k.scripting.runtime.runs import run_v3_script  # noqa: PLC0415
+
+        script: Final = self._database.get_script(reward_script.script_name)
+        compiled: Final = (
+            "The script doesn't exist anymore." if script is None else compiled_v3_script(self._app_state, script)
+        )
+        if isinstance(compiled, str):
+            return RewardScriptResult(
+                output=None, decision=None, error=disabled_message(reward_script.script_name, compiled)
+            )
+        effects: Final = self._make_effects(request_review, record)
+        result: Final = await run_v3_script(
+            self._app_state,
+            compiled,
+            RewardStart(redemption=redemption, redeemed_at=_as_utc(record.redeemed_at)),
+            targets=ChatTargets(send=effects.send_chat_message),
+            effects=effects,
+            lane=lane,
+            timeout_seconds=self._timeout_seconds(),
+            max_steps=self._max_steps(),
+            approved_texts=approved_texts,
+        )
+        return result.reward_result()
 
     async def _finish(
         self, record: RewardRedemption, *, fulfill: bool, reason: Optional[str], error: Optional[str]

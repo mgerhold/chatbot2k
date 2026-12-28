@@ -12,7 +12,9 @@ from greenery import Pattern  # type: ignore[reportMissingTypeStubs]
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.command_handlers.command_handler import CommandHandler
+from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
 from chatbot2k.database.engine import ScriptStoreData
+from chatbot2k.script_versions import forget_deleted_script
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.triggers import TriggerKind
@@ -313,7 +315,13 @@ class CommandManagementCommand(CommandHandler):
                 app_state.translations_manager.get_translation(TranslationKey.SOUNDBOARD_MANAGED_VIA_WEB_UI),
             )
 
+        script: Final = (
+            app_state.database.get_script(existing_command.script_name)
+            if isinstance(existing_command, V3ScriptCommandHandler)
+            else None
+        )
         was_removed: Final = app_state.database.remove_command_case_insensitive(name=existing_command.name)
+        forget_deleted_script(app_state, script)
         if was_removed:
             return (
                 True,

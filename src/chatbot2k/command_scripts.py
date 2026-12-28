@@ -3,6 +3,9 @@ added from chat (`!command add-script`), which compiles them the same way (`comp
 
 A script added here is named after its command, like one added from chat. The command can't be changed afterwards:
 the script's stores are keyed by its name.
+
+A new-language script (#491) is saved with `chatbot2k.script_versions.save_v3_script` (only with the developer flag);
+its permission setting stays as saved.
 """
 
 import asyncio
@@ -42,6 +45,12 @@ from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.script_runs.runs import ScriptTimeoutError
 from chatbot2k.script_runs.stores import PreviewPersistentStore
+from chatbot2k.script_versions import V3SaveError
+from chatbot2k.script_versions import forget_deleted_script
+from chatbot2k.script_versions import is_new_language
+from chatbot2k.script_versions import save_v3_script
+from chatbot2k.script_versions import v3_trigger_kinds
+from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting_engine.compiler import CompiledScript
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import carry_over_store_values
@@ -191,10 +200,24 @@ async def create(app_state: AppState, form: CommandScriptForm) -> str:
 async def update(app_state: AppState, script_name: str, form: CommandScriptForm) -> None:
     """Saves the script's code and settings (stores keep their values if their type stays the same), and loads the
     commands again. Raises `CommandScriptError` and `KeyError`."""
-    if app_state.database.get_script(script_name) is None:
+    script: Final = app_state.database.get_script(script_name)
+    if script is None:
         raise KeyError(script_name)
     run_settings: Final = validate_run_settings(form.run_mode, form.lane)
     errors: Final = {} if isinstance(run_settings, RunSettings) else dict(run_settings)
+    if is_new_language(script):
+        if not isinstance(run_settings, RunSettings):
+            raise CommandScriptError(errors)
+        kinds: Final = (V3TriggerKind.COMMAND, *v3_trigger_kinds(app_state.database.get_script_triggers(script_name)))
+        try:
+            save_v3_script(app_state, script_name, form.source_code, kinds, is_code_public=form.is_code_public)
+        except V3SaveError as e:
+            raise CommandScriptError({"source": str(e)}) from e
+        app_state.database.set_script_run_settings(
+            script_name, run_mode=run_settings.mode.value, lane=run_settings.lane
+        )
+        app_state.reload_command_handlers()
+        return
     compiled: Final = await compile_command_script(
         app_state, script_name, form.source_code, _trigger_kinds(app_state, script_name)
     )
@@ -216,8 +239,10 @@ async def update(app_state: AppState, script_name: str, form: CommandScriptForm)
 def delete(app_state: AppState, script_name: str) -> None:
     """Deletes the script's chat command triggers, and the script with its stores unless it has other triggers.
     Raises `KeyError`."""
+    script: Final = app_state.database.get_script(script_name)
     if not app_state.database.remove_triggers(script_name, TriggerKind.COMMAND):
         raise KeyError(script_name)
+    forget_deleted_script(app_state, script)
     app_state.reload_command_handlers()
 
 

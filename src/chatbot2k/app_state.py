@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from chatbot2k.models.overlay_event import OverlayEvent
     from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
     from chatbot2k.moderation.reviews import ReviewBoard
+    from chatbot2k.scripting.compiled_scripts import CompiledScripts
     from chatbot2k.scripting.runtime.chat_waits import ChatWaits
     from chatbot2k.scripting.stores import LiveStores
     from chatbot2k.tts.audio_store import TtsAudioStore
@@ -176,6 +177,11 @@ class AppState(ABC):
     @abstractmethod
     def live_stores(self) -> LiveStores:
         """The stores of new-language scripts: one live copy of each, shared by all runs, saved on every write."""
+
+    @property
+    @abstractmethod
+    def v3_scripts(self) -> CompiledScripts:
+        """The compiled forms of the saved new-language scripts, cached in memory (`chatbot2k.script_versions`)."""
 
     @property
     @abstractmethod

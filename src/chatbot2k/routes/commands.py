@@ -24,7 +24,9 @@ from starlette.templating import Jinja2Templates
 from chatbot2k.app_state import AppState
 from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.command_handlers.clip_handler import ClipHandler
+from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
+from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
@@ -105,7 +107,7 @@ def _commands(app_state: AppState) -> list[Command]:
                 required_permission_level=_permission_level_to_string(handler.min_required_permission_level),
             )
             for handler in app_state.command_handlers
-            if not isinstance(handler, ClipHandler) and not isinstance(handler, ScriptCommandHandler)
+            if not isinstance(handler, ClipHandler) and _script_level(handler) is None
         ),
         key=lambda x: x.aliases[0],
     )
@@ -122,6 +124,15 @@ def _permission_badge(permission_level: PermissionLevel) -> Optional[str]:
             return "Broadcaster"
 
 
+def _script_level(handler: CommandHandler) -> Optional[PermissionLevel]:
+    """Who may run a script command (its script's permission); `None` for other commands."""
+    if isinstance(handler, ScriptCommandHandler):
+        return handler.min_required_permission_level
+    if isinstance(handler, V3ScriptCommandHandler):
+        return handler.permission_level  # The run checks it, so the handler admits everyone.
+    return None
+
+
 def _visitor_permission_level(common_context: CommonContext) -> PermissionLevel:
     """Which script commands the visitor of the public page may run (and so sees): the broadcaster all, logged-in
     moderators also the moderators' ones, everyone else the viewers' ones."""
@@ -134,7 +145,8 @@ def _visitor_permission_level(common_context: CommonContext) -> PermissionLevel:
 
 async def _script_command_data(
     app_state: AppState,
-    handler: ScriptCommandHandler,
+    handler: ScriptCommandHandler | V3ScriptCommandHandler,
+    level: PermissionLevel,
 ) -> Optional[ScriptCommandData]:
     """The script behind a script command, with its source code (fetched from its URL unless cached) if its code is
     public."""
@@ -152,7 +164,7 @@ async def _script_command_data(
         source_code=source_code,
         source_code_url=script.source_code if is_url and script.is_code_public else None,
         is_code_public=script.is_code_public,
-        permission_badge=_permission_badge(handler.min_required_permission_level),
+        permission_badge=_permission_badge(level),
     )
 
 
@@ -160,8 +172,13 @@ async def _script_commands(app_state: AppState, visitor_level: PermissionLevel) 
     """The script commands the visitor may run (see `_visitor_permission_level`)."""
     script_commands: Final[list[ScriptCommandData]] = []
     for handler in app_state.command_handlers:
-        if isinstance(handler, ScriptCommandHandler) and handler.min_required_permission_level <= visitor_level:
-            data = await _script_command_data(app_state, handler)
+        level = _script_level(handler)
+        if (
+            isinstance(handler, ScriptCommandHandler | V3ScriptCommandHandler)
+            and level is not None
+            and level <= visitor_level
+        ):
+            data = await _script_command_data(app_state, handler, level)
             if data is not None:
                 script_commands.append(data)
     return sorted(script_commands, key=lambda x: x.aliases[0])
@@ -382,7 +399,7 @@ async def refresh_script_source_code(
             )
         return RedirectResponse(f"{request.url_for('main_page')}?section=scripts", status_code=303)
 
-    script_data: Final = await _script_command_data(app_state, handler)
+    script_data: Final = await _script_command_data(app_state, handler, handler.min_required_permission_level)
     response: Final = templates.TemplateResponse(
         request=request,
         name="partials/script_card.html",

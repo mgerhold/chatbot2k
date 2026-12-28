@@ -30,6 +30,7 @@ from chatbot2k.app_state import AppState
 from chatbot2k.channel_rewards import MAX_CUSTOM_REWARDS
 from chatbot2k.channel_rewards import TwitchRewardsApi
 from chatbot2k.command_handlers.script_command_handler import permission_level_of
+from chatbot2k.command_handlers.v3_script_command_handler import permission_level_of as v3_permission_level_of
 from chatbot2k.command_scripts import MAX_COMMAND_LENGTH
 from chatbot2k.command_scripts import CommandScriptError
 from chatbot2k.command_scripts import CommandScriptForm
@@ -73,6 +74,7 @@ from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
 from chatbot2k.routes.script_editor_page import saved_and_redirected
 from chatbot2k.routes.script_editor_page import script_editor_page
+from chatbot2k.script_versions import is_new_language
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script as ScriptAst
 from chatbot2k.tts.state import is_tts_enabled
@@ -103,12 +105,15 @@ type _Checkbox = Annotated[Optional[str], Form()]
 type _Choices = Annotated[list[str], Form()]
 
 
-def _permission_badge(script_json: str) -> Optional[str]:
-    try:
-        permission: Final = ScriptAst.model_validate_json(script_json).permission
-    except ValidationError:
-        return None
-    match permission_level_of(permission):
+def _permission_badge(script: Script) -> Optional[str]:
+    if is_new_language(script):
+        level = v3_permission_level_of(script.permission)
+    else:
+        try:
+            level = permission_level_of(ScriptAst.model_validate_json(script.script_json).permission)
+        except ValidationError:
+            return None
+    match level:
         case PermissionLevel.VIEWER:
             return None
         case PermissionLevel.MODERATOR:
@@ -128,7 +133,7 @@ def command_script_cards(app_state: AppState) -> list[CommandScriptCard]:
         CommandScriptCard(
             script_name=name,
             commands=sorted(commands[name], key=str.lower),
-            permission_badge=_permission_badge(script.script_json),
+            permission_badge=_permission_badge(script),
             is_code_public=script.is_code_public,
             is_from_url=script.source_code.strip().startswith(("http://", "https://")),
             compile_error=script.compile_error,

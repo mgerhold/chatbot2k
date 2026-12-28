@@ -154,6 +154,7 @@ def _reward_script(trigger: ScriptTrigger, reward: RewardTrigger, script: Script
         is_switched_off=script.is_switched_off,
         run_mode=script.run_mode,
         lane=script.lane,
+        language_version=script.language_version,
         **{name: getattr(reward, name) for name in _REWARD_SETTINGS},
     )
 
@@ -675,6 +676,42 @@ class Database:
             s.add(script_object)
             self._replace_stores(s, name, stores)
             s.commit()
+
+    def save_v3_script(  # noqa: PLR0913
+        self,
+        name: str,
+        *,
+        source_code: str,
+        permission: str,
+        may_control_obs: bool,
+        is_code_public: Optional[bool] = None,
+    ) -> None:
+        """Saves a new-language script's code and settings (`chatbot2k.script_versions.save_v3_script`, which checked
+        them): language version 3, no AST, enabled. Its stores are saved separately
+        (`chatbot2k.scripting.stores.save_stores`). Raises `KeyError`."""
+        with self._session() as s:
+            script_object: Final = s.get(Script, name)
+            if script_object is None:
+                raise KeyError(f"Script '{name}' not found")
+            script_object.language_version = 3
+            script_object.source_code = source_code
+            script_object.script_json = ""
+            script_object.compile_error = None
+            script_object.permission = permission
+            script_object.may_control_obs = may_control_obs
+            if is_code_public is not None:
+                script_object.is_code_public = is_code_public
+            s.add(script_object)
+            s.commit()
+
+    def enable_script(self, name: str) -> None:
+        """Enables a script that was disabled because it didn't compile (see `Script.compile_error`)."""
+        with self._session() as s:
+            script_object: Final = s.get(Script, name)
+            if script_object is not None and script_object.compile_error is not None:
+                script_object.compile_error = None
+                s.add(script_object)
+                s.commit()
 
     def disable_script(self, name: str, *, compile_error: str) -> None:
         """Disables a script whose source code no longer compiles (see `Script.compile_error`). Raises `KeyError`."""

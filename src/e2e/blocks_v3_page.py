@@ -1,9 +1,9 @@
 """A test-only page for the block editor of the new scripting language (#491, PR 22): the "Blocks | Code" tabs with the
 editor bundle `blocks_editor_v3.bundle.js`, a code field and trigger checkboxes, wired to `v3_router`.
 
-The new language is dark until the developer flag of PR 16 (`CHATBOT2K_SCRIPTING_V3`) makes it reachable in the real
-script editor, so the app has no page for it yet. The e2e server (`server.create_app`) includes `v3_router` and this
-page through `include_blocks_editor_v3()`; the production app includes neither.
+The new language is dark: the production app includes `v3_router` only with the developer flag
+(`CHATBOT2K_SCRIPTING_V3`), and has no page for the editor yet (that comes with the script editor, PR 19). The e2e
+server (`server.create_app`) includes `v3_router` and this page through `include_blocks_editor_v3()`.
 """
 
 from html import escape
@@ -11,15 +11,13 @@ from typing import Annotated
 from typing import Final
 
 from fastapi import APIRouter
-from fastapi import Depends
 from fastapi import FastAPI
 from fastapi import Query
 from starlette.requests import Request
 from starlette.responses import HTMLResponse
 from starlette.responses import Response
 
-from chatbot2k.dependencies import get_broadcaster_user
-from chatbot2k.routes.admin_visual_scripts import v3_router
+from chatbot2k.routes.admin_visual_scripts import include_scripting_v3_routes
 
 PAGE_PATH: Final = "/e2e/blocks-v3"
 
@@ -39,7 +37,7 @@ router: Final = APIRouter()
 def include_blocks_editor_v3(app: FastAPI) -> None:
     """Makes the block editor of the new language reachable in `app`: its endpoints (under `/admin`, for the
     broadcaster) and this test page."""
-    app.include_router(v3_router, prefix="/admin", dependencies=[Depends(get_broadcaster_user)])
+    include_scripting_v3_routes(app)
     app.include_router(router)
 
 

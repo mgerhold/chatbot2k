@@ -13,5 +13,8 @@ def is_tts_enabled(database: Database) -> bool:
 
 
 def is_tts_reward(reward_script: RewardScript) -> bool:
-    """Whether the reward script reads texts out (calls 'tts_say'), so its reward is paused while TTS is off."""
+    """Whether the reward script reads texts out (calls 'tts_say'), so its reward is paused while TTS is off. Not yet
+    for new-language scripts (#491), which keep no AST: they count as not reading texts out."""
+    if reward_script.language_version >= 3:  # noqa: PLR2004 (`chatbot2k.script_versions.is_new_language`)
+        return False
     return reads_text_out(Script.model_validate_json(reward_script.script_json))

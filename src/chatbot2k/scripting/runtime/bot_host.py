@@ -14,6 +14,7 @@ import logging
 import time
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Sequence
 from random import Random
 from typing import Final
 from typing import Optional
@@ -83,6 +84,8 @@ class BotHost:
         # `users.twitch`; `None`: Twitch's API (cached).
         twitch_lookup: Optional[TwitchLookup] = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        # Texts a moderator already allowed (e.g. a reward's text input that waited for a review).
+        approved_texts: Sequence[str] = (),
     ) -> None:
         self._app_state: Final = app_state
         self._effects: Final = effects
@@ -94,7 +97,7 @@ class BotHost:
         self._twitch_lookup: Final = twitch_lookup or self._ask_twitch
         self._sleep: Final = sleep
         self._random: Final = Random()  # noqa: S311 (not for security)
-        self._approved: Final[list[str]] = []  # Texts a moderator allowed (`text.review`).
+        self._approved: Final[list[str]] = list(approved_texts)  # Texts a moderator allowed (also `text.review`).
         self.logged: Final[list[str]] = []  # The run's `log` lines.
         self.notes: Final[list[str]] = []  # Waits a preview run skipped, for the timeline.
 

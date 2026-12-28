@@ -70,6 +70,7 @@ from chatbot2k.routes import login
 from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
+from chatbot2k.scripting.compiled_scripts import CompiledScripts
 from chatbot2k.scripting.stores import LiveStores
 from chatbot2k.stage.hub import StageHub
 from chatbot2k.stage.overlay_key import get_overlay_key
@@ -257,6 +258,8 @@ class E2EAppState:
         self.chat_activity = ChatActivity(database=self.database)
         # The stores of new-language scripts (for the privacy page), on the current database.
         self._live_stores: Optional[LiveStores] = None
+        # The compiled new-language scripts (`chatbot2k.script_versions`).
+        self._v3_scripts = CompiledScripts()
         # The level meters of the mixer, from the overlays to the admin pages.
         self.meter_relay = MeterRelay()
         # Runs the event scripts for replays and test runs on stream (#343); `None`: the bot isn't running. Tests set
@@ -350,6 +353,10 @@ class E2EAppState:
         return self._live_stores
 
     @property
+    def v3_scripts(self) -> CompiledScripts:
+        return self._v3_scripts
+
+    @property
     def is_soundboard_enabled(self) -> bool:
         return self._is_soundboard_enabled
 
@@ -418,7 +425,7 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.include_router(live_badge.router)
     app.include_router(overlay.router)
     app.include_router(moderation.router)
-    # The block editor of the new scripting language: dark in the real app until PR 16's developer flag.
+    # The block editor of the new scripting language: in the real app only with the developer flag.
     include_blocks_editor_v3(app)
     app.mount("/static/soundboard", StaticFiles(directory=clips_directory), name="clips")
     app.mount("/static", StaticFiles(directory=static_directory), name="static")
