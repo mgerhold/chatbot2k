@@ -1,6 +1,10 @@
 """The methods of built-in types (spec §6.4).
 
-All methods are pure, may be called from every trigger kind, and may be used in constant initializers (§5.1). Each
+All methods are pure, may be called from every trigger kind, and may be used in constant initializers (§5.1), except
+`User.has_role` (#505): it **waits** (it may ask Twitch or Discord about the other role's rule), and only role rules
+may call it until scripts get it (R8). Its parameter's type `Role` stands for the generated `Role` enum of the check
+context (`ROLE_PLACEHOLDER`). In role rules, the `Level`-based `User` methods aren't allowed (they're replaced by roles,
+R8). Each
 entry is the receiver type and the method's signature as the spec writes them. A receiver may restrict its generic
 parameters: `List<String>` for `join`, `List<T: Int | Float>` for `sum`, and the *ordered* types of §4.8.2 for
 `sort`, `min` and `max`. Indexing (`xs[i]`, `m[key]`) is syntax, not a method.
@@ -11,6 +15,7 @@ there's no overloading (`pow` exists once on `Int` and once on `Float`).
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import replace
 from typing import Final
 from typing import Optional
 from typing import final
@@ -38,23 +43,41 @@ class Method:
     receiver_parameters: tuple[TypeParameter, ...]  # The receiver's generic parameters (`T` of `List<T>`).
     signature: Signature
     text: str  # Receiver and signature as written in the catalogue.
+    waits: bool = False  # Suspends the run (`User.has_role`): not pure.
+    in_rules: bool = True  # Role rules may call it (#505).
+    in_scripts: bool = True  # Scripts may call it (`False` for `User.has_role` until R8).
+    trusted: bool = True  # A rule that calls it can still be trusted (`has_role`: if the role is, see `role_rules`).
 
     @property
     def name(self) -> str:
         return self.signature.name
 
 
+# The type of `User.has_role`'s parameter: the generated `Role` enum of the check context (#505), bound to it when the
+# method is checked.
+ROLE_PLACEHOLDER: Final = TypeParameter("Role")
+
+
 def _methods(receiver_text: str, *signatures: str) -> list[Method]:
     receiver, receiver_parameters = parse_receiver(receiver_text, CATALOGUE_TYPES)
+    types: Final = {**CATALOGUE_TYPES, ROLE_PLACEHOLDER.name: ROLE_PLACEHOLDER}
     return [
         Method(
             receiver=receiver,
             receiver_parameters=receiver_parameters,
-            signature=parse_signature(text, CATALOGUE_TYPES, outer=receiver_parameters).signature,
+            signature=parse_signature(text, types, outer=receiver_parameters).signature,
             text=f"{receiver_text}.{text}",
         )
         for text in signatures
     ]
+
+
+def _rules_only(methods: list[Method], *, waits: bool) -> list[Method]:
+    return [replace(method, waits=waits, in_scripts=False) for method in methods]
+
+
+def _not_in_rules(methods: list[Method]) -> list[Method]:
+    return [replace(method, in_rules=False) for method in methods]
 
 
 _METHODS: Final = (
@@ -152,13 +175,10 @@ _METHODS: Final = (
         "map<U>(f: |T| ~> U) ~> U?",
     ),
     *_methods("Range", "contains(x: Int) ~> Bool", "length() ~> Int", "to_list() ~> List<Int>", "rev() ~> List<Int>"),
-    *_methods(
-        "User",
-        "is_moderator() ~> Bool",
-        "is_vip() ~> Bool",
-        "is_broadcaster() ~> Bool",
-        "has_level(min: Level) ~> Bool",
-    ),
+    *_not_in_rules(_methods("User", "is_moderator() ~> Bool", "is_vip() ~> Bool")),
+    *_methods("User", "is_broadcaster() ~> Bool"),
+    *_not_in_rules(_methods("User", "has_level(min: Level) ~> Bool")),
+    *_rules_only(_methods("User", "has_role(role: Role) ~> Bool"), waits=True),
 )
 
 

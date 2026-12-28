@@ -145,6 +145,10 @@ class CheckContext:
     # `None` for one whose parameters aren't known (the script being saved, calling itself). `None`: calls aren't
     # checked (e.g. at startup and in the run cache; the call checks its arguments when it runs).
     scripts: Optional[Mapping[str, Optional[ScriptInterface]]] = None
+    # A role rule (#505) instead of a script: one `Bool` expression over `user: User` (`chatbot2k.scripting.rules`).
+    rule: bool = False
+    # The generated `Role` enum (#505), also in `builtin_types`; `None` where roles aren't known (scripts until R8).
+    role: Optional[EnumType] = None
 
     @staticmethod
     def for_triggers(
@@ -167,6 +171,11 @@ class CheckContext:
             managed_names=managed_names,
             scripts=scripts,
         )
+
+    @staticmethod
+    def for_rule(role: EnumType) -> "CheckContext":
+        """The context of a role rule (#505), with the generated `Role` enum (`chatbot2k.scripting.rules`)."""
+        return CheckContext(builtin_types={**CATALOGUE_TYPES, role.name: role}, rule=True, role=role)
 
 
 @final

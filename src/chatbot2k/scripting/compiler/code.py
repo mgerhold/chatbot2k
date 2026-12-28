@@ -50,6 +50,7 @@ from chatbot2k.scripting.checker.walk import descendants
 from chatbot2k.scripting.checker.walk import is_lambda
 from chatbot2k.scripting.compiler import operators
 from chatbot2k.scripting.compiler.analysis import RETURN_SLOT
+from chatbot2k.scripting.compiler.analysis import method_waits
 from chatbot2k.scripting.compiler.analysis import waits
 from chatbot2k.scripting.compiler.patterns import Matcher
 from chatbot2k.scripting.compiler.patterns import matcher
@@ -787,7 +788,9 @@ class FunctionCompiler:
             if found is None:
                 raise CompileError(f"the method `{name[0]}.{name[1]}` isn't available yet", callee.field.span)
             native = found.select(receiver_type) if isinstance(found, PerType) else found
-            suspends = False
+            suspends = method_waits(method, self.shared.natives)
+            if suspends and self.sync:
+                raise AssertionError(f"`{name[0]}.{name[1]}` waits, but the code is synchronous")
             if pauses(native):  # A higher-order method: it pauses every so many elements in async code.
                 if self.sync:
                     native = run_to_end(native)

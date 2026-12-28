@@ -3,12 +3,12 @@
 - **Slots:** every parameter, local, loop variable, pattern binding and lambda parameter of a function gets an index
   in the function's frame (a flat list). Index 0 holds the run, index 1 the value of a `return`; the parameters come
   next, in order. Lambdas use the frame of their function (they run only while it runs).
-- **May suspend:** a function compiles to an `async` closure only if it can reach a waiting built-in, `scripts.*` or
-  a yield point: a loop, a higher-order method (`map`, `filter`, …, which pause every so many elements), or a call
-  of a function that contains loops or recursion (so a recursive function suspends too), or of a library function
-  that may suspend. Everything else is plain
-  synchronous Python. Lambdas are always synchronous (they're pure, so they can't wait): loops in them and the
-  functions they call count steps without yielding.
+- **May suspend:** a function compiles to an `async` closure only if it can reach a waiting built-in (or the waiting
+  method `User.has_role`), `scripts.*` or a yield point: a loop, a higher-order method (`map`, `filter`, …, which
+  pause every so many elements), or a call of a function that contains loops or recursion (so a recursive function
+  suspends too), or of a library function that may suspend. Everything else is plain synchronous Python. Lambdas are
+  always synchronous (they're pure, so they can't wait): loops in them and the functions they call count steps
+  without yielding.
 """
 
 import inspect
@@ -109,5 +109,15 @@ def waits(builtin: BuiltinFunction, natives: Natives) -> bool:
 
 
 def _pauses(method: Method, natives: Natives) -> bool:
-    """Whether a method is a higher-order one that pauses (see `runtime.run`)."""
-    return pauses(natives.methods.get((receiver_name(method.receiver) or "", method.name)))
+    """Whether a method suspends: a higher-order one that pauses (see `runtime.run`), or one that waits
+    (`User.has_role`, #505)."""
+    return method_waits(method, natives) or pauses(
+        natives.methods.get((receiver_name(method.receiver) or "", method.name))
+    )
+
+
+def method_waits(method: Method, natives: Natives) -> bool:
+    """Whether a method waits: the catalogue says so, or its implementation is `async`."""
+    return method.waits or inspect.iscoroutinefunction(
+        natives.methods.get((receiver_name(method.receiver) or "", method.name))
+    )

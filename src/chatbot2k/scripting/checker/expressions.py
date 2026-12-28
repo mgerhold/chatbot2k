@@ -26,6 +26,7 @@ from chatbot2k.scripting import ast
 from chatbot2k.scripting.catalogue.functions import FREE_FUNCTIONS
 from chatbot2k.scripting.catalogue.functions import NAMESPACE_FUNCTIONS
 from chatbot2k.scripting.catalogue.methods import METHODS
+from chatbot2k.scripting.catalogue.methods import ROLE_PLACEHOLDER
 from chatbot2k.scripting.catalogue.methods import method as find_method
 from chatbot2k.scripting.catalogue.methods import receiver_name
 from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
@@ -785,6 +786,8 @@ class _ExpressionChecker:
                 )
                 self._skip(arguments)
                 return None
+            if self._context.role is not None:
+                bindings[ROLE_PLACEHOLDER] = self._context.role  # `User.has_role(role: Role)` (#505).
             return self._builtin_call(method.signature, arguments, bindings, call, f"`{name}`")
         # UFCS (§4.11): a function of the script whose first parameter accepts the receiver, then an exported function
         # of the library that declares the receiver's type.

@@ -844,6 +844,7 @@ def test_every_available_built_in_except_stores_signals_and_script_calls_is_impl
         for functions in NAMESPACE_FUNCTIONS.values()
         for function in functions.values()
         if function.status is not Status.PLANNED
+        and function.in_scripts  # The attribute functions of role rules: `test_role_rules.py`.
         and function.namespace not in ("store", "signal", "scripts")
         and function.qualified_name not in implemented
     ]

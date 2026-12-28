@@ -2,7 +2,8 @@
 
 - A `match` must be exhaustive. The checker knows the variants of enums (the script's, libraries', built-in ones,
   `Option` and the `Trigger` enum) and of `Bool`; `Int` and `String` literals and `Int` ranges take part, but those
-  types (and every other one) are open, so they need a final `_` or binding arm.
+  types (and every other one) are open, so they need a final `_` or binding arm. The generated `Role` enum (#505) is
+  non-exhaustive: roles can be added at any time, so a `match` on it needs a final `_` arm too.
 - An arm that can never match because earlier arms cover it is an error ("unreachable pattern"); so is an alternative
   of `A | B` that earlier arms or alternatives cover. There are no guards, so every arm counts fully.
 - `let` with a variant pattern is only allowed if the pattern is irrefutable.
@@ -100,17 +101,21 @@ def _signature(type_: Optional[Type]) -> Optional[_Signature]:
         return _Signature((("true", "true", ()), ("false", "false", ())))
     if isinstance(type_, EnumType):
         prefix: Final = describe(type_)
-        return _Signature(
-            tuple(
-                (
-                    variant.name,
-                    f"{prefix}::{variant.name}",
-                    tuple(field.type for field in variant.fields or ()),
-                )
-                for variant in type_.variants
+        variants: Final = tuple(
+            (
+                variant.name,
+                f"{prefix}::{variant.name}",
+                tuple(field.type for field in variant.fields or ()),
             )
+            for variant in type_.variants
         )
+        # A non-exhaustive enum (`Role`) has a constructor no pattern can name: the variants added later.
+        return _Signature(variants if type_.exhaustive else (*variants, _LATER))
     return None
+
+
+# The variants a non-exhaustive enum gets later; only `_` (or a binding) matches them.
+_LATER: Final = ("", "_", ())
 
 
 def _normalize(pattern: ast.Pattern, type_: Optional[Type]) -> _Pattern:  # noqa: PLR0911
@@ -307,7 +312,10 @@ def _match(match: ast.MatchExpression, type_: Optional[Type], diagnostics: list[
                 C.NON_EXHAUSTIVE_MATCH,
                 f"this `match` doesn't cover every `{describe(type_)}`: "
                 + (
-                    "add a final `_` or binding arm"
+                    "add a final `_` arm (roles can be added at any time, so the variants of `Role` are never "
+                    + "complete)"
+                    if open_ and isinstance(type_, EnumType) and not type_.exhaustive
+                    else "add a final `_` or binding arm"
                     if open_
                     else f"`{missing[0]}` is missing (add an arm for it, or a final `_` arm)"
                 ),
@@ -349,5 +357,5 @@ def missing_constructors(match: ast.MatchExpression, type_: Optional[Type]) -> l
     return [
         (name, len(fields))
         for name, _, fields in signature.constructors
-        if _useful(rows, (_Constructor(name, (_WILD,) * len(fields)),), [type_])
+        if name and _useful(rows, (_Constructor(name, (_WILD,) * len(fields)),), [type_])
     ]

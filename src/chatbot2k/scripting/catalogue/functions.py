@@ -14,6 +14,9 @@ Every entry is the spec's signature text plus its flags:
   kinds allows it);
 - `own_functions_only` (`text.review`: only in the script's own functions, not in libraries), `needs_obs_permission`
   (`obs.*`: only with the script setting "may control OBS");
+- **attributes** (#505): the `users.*` attribute functions are what role rules may call (`in_rules`); they're marked
+  **trusted** if a role whose rule uses only trusted functions may hold web permissions (decision 16). Scripts can't
+  call them yet (`in_scripts` is `False` until R8);
 - **status**: whether the bot provides it yet. `PLANNED` and `PLACEHOLDER` entries are part of the language, but their
   stories (the issue named) still have to build or settle them.
 
@@ -23,6 +26,7 @@ signatures (§5.8). `as<T>(x)` and `parse<T>(s)` are syntax (§4.13), not entrie
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import replace
 from enum import StrEnum
 from typing import Final
 from typing import Optional
@@ -60,6 +64,9 @@ class BuiltinFunction:
     needs_obs_permission: bool = False
     status: Status = Status.AVAILABLE
     issue: Optional[int] = None  # The story that builds or settles a planned or placeholder built-in.
+    in_rules: bool = False  # Role rules may call it (#505: the `users.*` attribute functions).
+    in_scripts: bool = True  # Scripts may call it (`False` for the attribute functions until R8).
+    trusted: bool = False  # A rule that calls it can still be trusted (decision 16).
 
     @property
     def name(self) -> str:
@@ -121,6 +128,12 @@ def _function(
         status=status,
         issue=issue,
     )
+
+
+def _attribute(text: str, *, waits: bool = False, trusted: bool = False) -> BuiltinFunction:
+    """A `users.*` attribute function (#505): for role rules only, until scripts get them (R8)."""
+    function: Final = _function(text, waits=waits)
+    return replace(function, in_rules=True, in_scripts=False, trusted=trusted)
 
 
 _FUNCTIONS: Final = (
@@ -231,6 +244,25 @@ _FUNCTIONS: Final = (
     # §6.3.12 `users`.
     _function("users.twitch(login: String) ~> User?", waits=True),
     _function("users.known(name: String, platform: Platform? = none) ~> User?"),
+    # The user attributes of role rules (#505, R3). Each reads the linked account too (decision 10); a value that is
+    # unavailable (Twitch or Discord unreachable, a scope missing) ends the rule as "not granted" (N4).
+    _attribute("users.is_twitch_moderator(user: User) ~> Bool", waits=True, trusted=True),
+    _attribute("users.is_vip(user: User) ~> Bool", waits=True, trusted=True),
+    _attribute("users.is_subscriber(user: User) ~> Bool", waits=True),
+    _attribute("users.sub_tier(user: User) ~> Int?", waits=True),  # 1, 2 or 3; `none`: not subscribed.
+    # From the chat message's badges, or those of the user's last Twitch message (Helix doesn't tell).
+    _attribute("users.sub_months(user: User) ~> Int?"),
+    _attribute("users.is_founder(user: User) ~> Bool"),
+    _attribute("users.follow_age(user: User) ~> Duration?", waits=True),  # `none`: not following.
+    _attribute("users.account_age(user: User) ~> Duration?", waits=True),  # `none`: no Twitch account.
+    _attribute("users.chat_messages(user: User) ~> Int"),  # All-time totals while live (#593).
+    _attribute("users.streams_chatted(user: User) ~> Int"),
+    _attribute("users.has_discord_role(user: User, role_id: String) ~> Bool", waits=True, trusted=True),  # By ID (N1).
+    _attribute("users.is_discord_admin(user: User) ~> Bool", waits=True, trusted=True),
+    _attribute("users.discord_member_since(user: User) ~> Duration?", waits=True),  # `none`: not a member.
+    _attribute("users.is_booster(user: User) ~> Bool", waits=True),
+    _attribute("users.is_linked(user: User) ~> Bool", trusted=True),
+    _attribute("users.hand_picked(user: User) ~> Bool", trusted=True),  # The role's member list (N2).
     # §6.3.13 `log` (a free built-in: not reserved, user names may shadow it).
     _function("log(text: String)"),
 )

@@ -96,15 +96,24 @@ class Variant:
 class EnumType:
     """An enum type; nominal (compares by identity). `variants` is filled in after creation."""
 
-    __slots__ = ("builtin", "constructible", "library", "name", "variants")
+    __slots__ = ("builtin", "constructible", "exhaustive", "library", "name", "variants")
 
     def __init__(
-        self, name: str, *, library: Optional[str] = None, builtin: bool = False, constructible: bool = True
+        self,
+        name: str,
+        *,
+        library: Optional[str] = None,
+        builtin: bool = False,
+        constructible: bool = True,
+        exhaustive: bool = True,
     ) -> None:
         self.name: Final = name
         self.library = library  # As for records.
         self.builtin: Final = builtin
         self.constructible: Final = constructible  # `Trigger` can't be constructed in code (§5.2).
+        # `False` for the generated `Role` enum (#505): variants come and go with the roles, so a `match` on it always
+        # needs a `_` arm.
+        self.exhaustive: Final = exhaustive
         self.variants: tuple[Variant, ...] = ()
 
     @property

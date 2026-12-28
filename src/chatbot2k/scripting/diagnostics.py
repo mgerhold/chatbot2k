@@ -130,6 +130,10 @@ class DiagnosticCode(StrEnum):
     OBS_NOT_ALLOWED = "check.obs-not-allowed"
     INVALID_REGEX = "check.invalid-regex"
     CHAT_PATTERN_TOO_LONG = "check.chat-pattern-too-long"
+    # Role rules (#505).
+    ONLY_IN_RULES = "check.only-in-rules"
+    NOT_IN_RULES = "check.not-in-rules"
+    ROLE_CYCLE = "check.role-cycle"
 
     # Compiler (when saving).
     INITIALIZER_FAILED = "compile.initializer-failed"

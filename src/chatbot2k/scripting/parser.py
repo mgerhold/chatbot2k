@@ -108,6 +108,22 @@ def parse(source: Source | str) -> ParseResult:
 
 
 @final
+class ExpressionParseResult(NamedTuple):
+    expression: Optional[ast.Expression]  # `None` if nothing could be parsed.
+    diagnostics: tuple[Diagnostic, ...]  # The lexer's and the parser's, ordered by position.
+
+
+def parse_expression(source: Source | str) -> ExpressionParseResult:
+    """A source that is one expression and nothing else (a role rule, #505)."""
+    source_: Final = source if isinstance(source, Source) else Source(source)
+    lexed: Final = tokenize(source_)
+    parser: Final = _Parser(source_, lexed.tokens)
+    expression: Final = parser.parse_whole_expression()
+    diagnostics: Final = sorted((*lexed.diagnostics, *parser.diagnostics), key=lambda d: (d.line, d.column))
+    return ExpressionParseResult(expression=expression, diagnostics=tuple(diagnostics))
+
+
+@final
 class _Recover(Exception):
     """Unwinds to the enclosing statement or declaration after an error has been reported."""
 
@@ -142,6 +158,21 @@ class _Parser:
             if item is not None:
                 items.append(item)
         return ast.Script(items=tuple(items), span=self._source.span(0, len(self._source)))
+
+    def parse_whole_expression(self) -> Optional[ast.Expression]:
+        """One expression up to the end of the input (`parse_expression()`)."""
+        try:
+            expression: Final = self.parse_expression()
+            if not self._at(K.END_OF_INPUT):
+                self._fail(
+                    DiagnosticCode.UNEXPECTED_TOKEN,
+                    f"expected the end of the expression, found {_describe(self._current())}: a rule is one "
+                    + "expression (combine conditions with `and` and `or`)",
+                    self._current().span,
+                )
+        except _Recover:
+            return None
+        return expression
 
     def _parse_top_item(self) -> Optional[ast.TopItem]:
         token: Final = self._current()

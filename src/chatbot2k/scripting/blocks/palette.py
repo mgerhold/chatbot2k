@@ -78,7 +78,7 @@ def _all_functions() -> list[BuiltinFunction]:
 
 def offered(function: BuiltinFunction, kinds: frozenset[TriggerKind], *, may_control_obs: bool) -> bool:
     """Whether the toolbox offers `function` to a script with these trigger kinds (none: a library)."""
-    if not function.available or (function.needs_obs_permission and not may_control_obs):
+    if not function.available or not function.in_scripts or (function.needs_obs_permission and not may_control_obs):
         return False
     if not kinds:
         return not function.own_functions_only
@@ -234,7 +234,7 @@ def palette(script: Optional[ast.Script], context: CheckContext) -> BlockJson:
             for function in _all_functions()
         ],
         "methods": {
-            receiver: [_signature_json(method.signature) for method in methods.values()]
+            receiver: [_signature_json(method.signature) for method in methods.values() if method.in_scripts]
             for receiver, methods in METHODS.items()
         },
         "types": {
