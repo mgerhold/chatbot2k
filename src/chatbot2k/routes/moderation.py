@@ -2,8 +2,11 @@
 (see `chatbot2k.routes.admin.moderator_router`); the TTS queue (see `chatbot2k.routes.moderation_tts`); the lanes
 (see `chatbot2k.routes.moderation_lanes`); and the quotes (see `chatbot2k.routes.moderation_quotes`).
 
-Open to the channel's moderators and the broadcaster, logged in with Twitch or with a Discord account linked to their
-Twitch account (see `chatbot2k.moderators`).
+Each page and action needs its named permission (#505, `chatbot2k.roles.permissions`): the dashboard
+`moderation.dashboard`, the redemptions `redemptions.view`, the clips `clips.review`, the TTS queue `tts.control`, the
+lanes `lanes.control`, the quotes `quotes.review`, the soundboard switch `soundboard.toggle_web` and the session resets
+`sessions.reset`. By default the Moderators role holds them; the broadcaster always does. Discord-only logins can hold
+them through the roles' rules (decision 16).
 """
 
 import logging
@@ -23,9 +26,10 @@ from chatbot2k.app_state import AppState
 from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.dependencies import get_templates
+from chatbot2k.dependencies import require
 from chatbot2k.moderator_activity import MODERATOR_ACTIVITY_RETENTION_DAYS
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.routes import admin
 from chatbot2k.routes import moderation_lanes
 from chatbot2k.routes import moderation_quotes
@@ -41,7 +45,7 @@ from chatbot2k.utils.server_sent_events import change_events
 
 logger: Final = logging.getLogger(__name__)
 
-router: Final = APIRouter(prefix="/moderation", dependencies=[Depends(get_moderator_user)])
+router: Final = APIRouter(prefix="/moderation")
 
 # How many of the latest redemptions and activities the dashboard shows.
 _RECENT_REDEMPTIONS: Final = 10
@@ -65,7 +69,7 @@ def _activity_entries(app_state: AppState) -> list[ModeratorActivityEntry]:
     return entries
 
 
-@router.get("/", name="moderation_dashboard")
+@router.get("/", name="moderation_dashboard", dependencies=[Depends(require(Permission.MODERATION_DASHBOARD))])
 async def moderation_dashboard(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -86,7 +90,9 @@ async def moderation_dashboard(
     return templates.TemplateResponse(request=request, name="moderation/dashboard.html", context=context.model_dump())
 
 
-@router.get("/redemptions/events", name="redemption_events")
+@router.get(
+    "/redemptions/events", name="redemption_events", dependencies=[Depends(require(Permission.REDEMPTIONS_VIEW))]
+)
 async def redemption_events(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -96,7 +102,7 @@ async def redemption_events(
     return change_events(request, app_state, [app_state.redemption_changes])
 
 
-@router.get("/redemptions", name="moderation_redemptions")
+@router.get("/redemptions", name="moderation_redemptions", dependencies=[Depends(require(Permission.REDEMPTIONS_VIEW))])
 async def moderation_redemptions(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],

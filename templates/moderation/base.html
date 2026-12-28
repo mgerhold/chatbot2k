@@ -4,7 +4,8 @@
 {% from "components/badges.html" import pending_clips_badge, count_badge %}
 
 {#- Moderator area (#320): sidebar from 1024 px, a bottom navigation with the same pages below. Open to the
-    channel's moderators and the broadcaster (see chatbot2k.routes.moderation). -#}
+    channel's moderators and the broadcaster; each page only to whoever holds its permission (see
+    chatbot2k.routes.moderation). -#}
 
 {% block body_class %}has-bottom-nav{% endblock %}
 
@@ -17,16 +18,26 @@
     <aside class="hidden w-64 flex-none border-r border-divider lg:block">
         <nav class="sticky top-[var(--cb-app-bar-height)] flex flex-col gap-1 p-3" aria-label="Moderator sections">
             <p class="eyebrow px-3 pt-2 pb-3">Moderation</p>
+            {%- if "moderation.dashboard" in permissions %}
             {{ nav_item(request.app.url_path_for("moderation_dashboard"), "Dashboard", "wave",
                         active=(active_page == "dashboard")) }}
+            {%- endif %}
+            {%- if "clips.review" in permissions %}
             {{ nav_item(request.app.url_path_for("moderation_pending_clips"), "Pending Clips", "queue",
                         active=(active_page == "pending_clips"), badge_html=pending_clips_badge(pending_clips_count)) }}
+            {%- endif %}
+            {%- if "tts.control" in permissions %}
             {{ nav_item(request.app.url_path_for("moderation_tts"), "TTS Queue", "volume",
                         active=(active_page == "tts_queue"), badge_html=held_badge) }}
+            {%- endif %}
+            {%- if "lanes.control" in permissions %}
             {{ nav_item(request.app.url_path_for("moderation_lanes"), "Lanes", "activity",
                         active=(active_page == "lanes")) }}
+            {%- endif %}
+            {%- if "quotes.review" in permissions %}
             {{ nav_item(request.app.url_path_for("moderation_quotes"), "Quotes", "chat",
                         active=(active_page == "quotes"), badge_html=quotes_badge) }}
+            {%- endif %}
             {%- if is_broadcaster %}
             <div class="mt-3 border-t border-divider pt-3">
                 {{ nav_item(request.app.url_path_for("admin_overview"), "Admin", "settings") }}
@@ -46,15 +57,25 @@
 </div>
 
 <nav class="bottom-nav" aria-label="Moderation">
+    {%- if "moderation.dashboard" in permissions %}
     {{ bottom_nav_item("Dashboard", "wave", href=request.app.url_path_for("moderation_dashboard"),
                        active=(active_page == "dashboard")) }}
+    {%- endif %}
+    {%- if "clips.review" in permissions %}
     {{ bottom_nav_item("Clips", "queue", href=request.app.url_path_for("moderation_pending_clips"),
                        active=(active_page == "pending_clips"), badge_html=pending_clips_badge(pending_clips_count)) }}
+    {%- endif %}
+    {%- if "tts.control" in permissions %}
     {{ bottom_nav_item("TTS Queue", "volume", href=request.app.url_path_for("moderation_tts"),
                        active=(active_page == "tts_queue"), badge_html=held_badge) }}
+    {%- endif %}
+    {%- if "lanes.control" in permissions %}
     {{ bottom_nav_item("Lanes", "activity", href=request.app.url_path_for("moderation_lanes"),
                        active=(active_page == "lanes")) }}
+    {%- endif %}
+    {%- if "quotes.review" in permissions %}
     {{ bottom_nav_item("Quotes", "chat", href=request.app.url_path_for("moderation_quotes"),
                        active=(active_page == "quotes"), badge_html=quotes_badge) }}
+    {%- endif %}
 </nav>
 {% endblock %}

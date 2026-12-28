@@ -15,6 +15,7 @@ from typing import final
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import ModeratorActivity
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 
 logger: Final = logging.getLogger(__name__)
 
@@ -40,6 +41,14 @@ class Moderator:
     @staticmethod
     def on_the_web(user: UserInfo) -> "Moderator":
         return Moderator(name=user.display_name, source=ModeratorActivitySource.WEB, twitch_user_id=user.id)
+
+    @staticmethod
+    def of_viewer(viewer: Viewer) -> "Moderator":
+        """Whoever is logged in: by their Twitch account if they have one (also linked to a Discord login), otherwise
+        by their Discord name, without an ID (as in a chat; a Discord-only login holding permissions, #505)."""
+        if viewer.twitch is not None:
+            return Moderator.on_the_web(viewer.twitch)
+        return Moderator(name=viewer.display_name, source=ModeratorActivitySource.WEB)
 
     @staticmethod
     def in_chat(sender_name: str) -> "Moderator":

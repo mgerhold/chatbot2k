@@ -61,11 +61,11 @@
         <a class="menu-item" data-testid="connect-account" href="{{ request.app.url_path_for('viewer_accounts') }}">
             {{- icon("link") }}<span>Connect {{ "Twitch" if connectable_platform == "twitch" else "Discord" }}</span></a>
         {%- endif %}
-        {%- if is_moderator %}
-        {#- Moderators and the broadcaster (see chatbot2k.moderators). -#}
-        <a class="menu-item" data-testid="moderation-menu-item" href="{{ request.app.url_path_for('moderation_dashboard') }}">
+        {%- if moderator_area_page %}
+        {#- Whoever holds a permission of the moderator area, at its first page they may open (chatbot2k.roles.permissions). -#}
+        <a class="menu-item" data-testid="moderation-menu-item" href="{{ request.app.url_path_for(moderator_area_page) }}">
             {{- icon("shield") }}<span>Moderation</span>
-            {%- if not is_broadcaster %}<span class="ml-auto">{{ pending_clips_badge(pending_clips_count) }}</span>{% endif %}</a>
+            {%- if not is_broadcaster and "clips.review" in permissions %}<span class="ml-auto">{{ pending_clips_badge(pending_clips_count) }}</span>{% endif %}</a>
         {%- endif %}
         {%- if is_broadcaster %}
         <a class="menu-item" href="{{ request.app.url_path_for('admin_overview') }}">{{ icon("settings") }}<span>Admin</span>

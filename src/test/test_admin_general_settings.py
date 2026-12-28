@@ -15,7 +15,6 @@ from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands
 from chatbot2k.routes import moderation
@@ -24,6 +23,7 @@ from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from test.html_helpers import find_by_test_id
+from test.web_access_fakes import grant_all_to_broadcaster
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _HTMX: Final = {"HX-Request": "true"}
@@ -61,7 +61,7 @@ def client(database: Database) -> TestClient:
     app.include_router(viewer.router)
     app.dependency_overrides[get_app_state] = lambda: SimpleNamespace(database=database)
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
-    app.dependency_overrides[get_moderator_user] = app.dependency_overrides[get_broadcaster_user]
+    grant_all_to_broadcaster(app)
     app.dependency_overrides[get_common_context] = lambda: CommonContext(
         bot_name="TestBot",
         author_name="Tester",
@@ -83,7 +83,7 @@ def _setting(database: Database, kind: ConfigurationSettingKind) -> object:
 def test_page_groups_the_fields_and_shows_stored_values_or_defaults(client: TestClient) -> None:
     html = client.get("/admin/general-settings").text
 
-    for group in ("identity", "localization", "soundboard-limits", "clip-review", "scripting", "dictionary"):
+    for group in ("identity", "localization", "soundboard-limits", "scripting", "dictionary"):
         find_by_test_id(html, f"settings-{group}")
     assert 'id="setting-bot_name" name="bot_name" value="OldBot"' in html
     assert 'value="America/New_York"' in html
@@ -106,21 +106,9 @@ def test_saving_with_htmx_returns_the_form_and_a_toast(client: TestClient, datab
     assert _setting(database, ConfigurationSettingKind.DICTIONARY_DISCORD_COOLDOWN_MESSAGES) == "7"
 
 
-def test_moderators_skip_review_is_a_switch_that_is_off_by_default(client: TestClient, database: Database) -> None:
-    html = client.get("/admin/general-settings").text
-    find_by_test_id(html, "settings-clip-review")
-    assert re.search(
-        r'role="switch" id="setting-moderators_skip_clip_approval"\s+name="moderators_skip_clip_approval"', html
-    )
-    assert not re.search(r'name="moderators_skip_clip_approval"\s+checked', html)
-
-    client.post("/admin/general-settings", data={**_VALID, "moderators_skip_clip_approval": "on"}, headers=_HTMX)
-    assert _setting(database, ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL) == "true"
-    assert re.search(r'name="moderators_skip_clip_approval"\s+checked', client.get("/admin/general-settings").text)
-
-    # Unchecked switches aren't sent.
-    client.post("/admin/general-settings", data=_VALID, headers=_HTMX)
-    assert _setting(database, ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL) == "false"
+def test_the_clip_review_switch_is_gone(client: TestClient) -> None:
+    """ "Moderators skip review" became the named permission `clips.upload_without_review` (#505, R5)."""
+    assert "moderators_skip_clip_approval" not in client.get("/admin/general-settings").text
 
 
 def test_saving_without_javascript_redirects(client: TestClient, database: Database) -> None:

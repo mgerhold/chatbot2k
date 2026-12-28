@@ -31,8 +31,8 @@ from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.database.tables import Quote
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.dependencies import get_templates
+from chatbot2k.dependencies import require
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.quote_bans import show_quote_again
 from chatbot2k.quotes import DecisionOutcome
@@ -42,6 +42,7 @@ from chatbot2k.quotes import correct_quote
 from chatbot2k.quotes import decide_quote
 from chatbot2k.quotes import delete_quote
 from chatbot2k.quotes import shown_text
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.routes.admin_reward_scripts import held_texts_count
 from chatbot2k.routes.workspace_pages import ADMIN_LAYOUT
 from chatbot2k.routes.workspace_pages import MODERATION_LAYOUT
@@ -50,9 +51,9 @@ from chatbot2k.types.template_contexts import ModerationActivePage
 from chatbot2k.types.template_contexts import QuoteCard
 from chatbot2k.types.template_contexts import QuotesNotice
 from chatbot2k.types.template_contexts import QuotesPageContext
-from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 
-router: Final = APIRouter(dependencies=[Depends(get_moderator_user)])
+router: Final = APIRouter(dependencies=[Depends(require(Permission.QUOTES_REVIEW))])
 # The broadcaster's page: its router checks the permission.
 admin_router: Final = APIRouter()
 
@@ -232,9 +233,9 @@ def _back(request: Request, message: QuotesMessage, quote_id: int) -> Response:
     return RedirectResponse(f"{target}?{query}", status_code=303)
 
 
-def _decide(request: Request, app_state: AppState, moderator: UserInfo, quote_id: int, *, approve: bool) -> Response:
+def _decide(request: Request, app_state: AppState, moderator: Viewer, quote_id: int, *, approve: bool) -> Response:
     outcome: Final = decide_quote(
-        app_state.database, quote_id, approve=approve, moderator=Moderator.on_the_web(moderator)
+        app_state.database, quote_id, approve=approve, moderator=Moderator.of_viewer(moderator)
     )
     match outcome:
         case DecisionOutcome.NOT_FOUND:
@@ -249,7 +250,7 @@ def _decide(request: Request, app_state: AppState, moderator: UserInfo, quote_id
 async def approve_quote(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.QUOTES_REVIEW))],
     quote_id: int,
 ) -> Response:
     return _decide(request, app_state, moderator, quote_id, approve=True)
@@ -259,7 +260,7 @@ async def approve_quote(
 async def reject_quote(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.QUOTES_REVIEW))],
     quote_id: int,
 ) -> Response:
     return _decide(request, app_state, moderator, quote_id, approve=False)
@@ -269,14 +270,14 @@ async def reject_quote(
 async def edit_quote(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.QUOTES_REVIEW))],
     quote_id: int,
     text: Annotated[str, Form()] = "",
 ) -> Response:
     """Corrects the text that is shown (the original stays); an empty text shows the original again."""
     if len(text.strip()) > _MAX_TEXT_LENGTH:
         return _back(request, QuotesMessage.TOO_LONG, quote_id)
-    if not correct_quote(app_state.database, quote_id, text, moderator=Moderator.on_the_web(moderator)):
+    if not correct_quote(app_state.database, quote_id, text, moderator=Moderator.of_viewer(moderator)):
         return _back(request, QuotesMessage.ALREADY_GONE, quote_id)
     return _back(request, QuotesMessage.CORRECTED, quote_id)
 
@@ -285,10 +286,10 @@ async def edit_quote(
 async def delete_quote_route(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.QUOTES_REVIEW))],
     quote_id: int,
 ) -> Response:
-    if not delete_quote(app_state.database, quote_id, moderator=Moderator.on_the_web(moderator)):
+    if not delete_quote(app_state.database, quote_id, moderator=Moderator.of_viewer(moderator)):
         return _back(request, QuotesMessage.ALREADY_GONE, quote_id)
     return _back(request, QuotesMessage.DELETED, quote_id)
 
@@ -297,10 +298,10 @@ async def delete_quote_route(
 async def show_quote_again_route(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.QUOTES_REVIEW))],
     quote_id: int,
 ) -> Response:
     """Shows a quote that was hidden because its author was banned (e.g. after an unban the bot can't see)."""
-    if not show_quote_again(app_state.database, quote_id, moderator=Moderator.on_the_web(moderator)):
+    if not show_quote_again(app_state.database, quote_id, moderator=Moderator.of_viewer(moderator)):
         return _back(request, QuotesMessage.ALREADY_GONE, quote_id)
     return _back(request, QuotesMessage.SHOWN_AGAIN, quote_id)

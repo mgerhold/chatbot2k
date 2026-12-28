@@ -1,4 +1,6 @@
 import logging
+from collections.abc import Awaitable
+from collections.abc import Callable
 from datetime import datetime
 from functools import cache
 from http import HTTPStatus
@@ -22,7 +24,11 @@ from chatbot2k.admin_navigation import admin_nav_group_of
 from chatbot2k.app_state import AppState
 from chatbot2k.globals import Globals
 from chatbot2k.live_badge import live_badge
-from chatbot2k.moderators import is_channel_moderator
+from chatbot2k.roles.permissions import Permission
+from chatbot2k.roles.web import NOBODY
+from chatbot2k.roles.web import BroadcasterLookup
+from chatbot2k.roles.web import WebAccess
+from chatbot2k.roles.web import web_access
 from chatbot2k.routes.auth_constants import JWT_ALG
 from chatbot2k.routes.auth_constants import SESSION_COOKIE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
@@ -201,18 +207,46 @@ async def get_broadcaster_user(
     return current_user
 
 
-async def get_moderator_user(
-    current_user: Annotated[UserInfo, Depends(get_authenticated_user)],
+def get_broadcaster_lookup(app_state: Annotated[AppState, Depends(get_app_state)]) -> BroadcasterLookup:
+    """Asks Twitch (with the app's token, cached by login) for the user ID of the configured channel."""
+
+    async def _lookup() -> Optional[str]:
+        broadcaster: Final = await get_twitch_user_by_login(app_state.config.twitch_channel, app_state)
+        return None if broadcaster is None else broadcaster.id
+
+    return _lookup
+
+
+async def get_web_access(
+    viewer: Annotated[Optional[Viewer], Depends(get_current_viewer)],
     app_state: Annotated[AppState, Depends(get_app_state)],
-) -> UserInfo:
-    """Dependency that ensures the logged-in user moderates the channel (or is the broadcaster). Their Twitch account
-    counts, whether they logged in with it or with a Discord account linked to it (see `chatbot2k.moderators`)."""
-    if not await is_channel_moderator(app_state, current_user.id):
-        raise HTTPException(
-            status_code=HTTPStatus.FORBIDDEN,
-            detail="Moderator access required",
-        )
-    return current_user
+    broadcaster_lookup: Annotated[BroadcasterLookup, Depends(get_broadcaster_lookup)],
+) -> WebAccess:
+    """Whoever is logged in (with Twitch or Discord) and the named permissions they hold (#505). Computed once per
+    request; `require` and `get_common_context` use it."""
+    if viewer is None:
+        return NOBODY
+    return await web_access(app_state.roles, viewer, broadcaster_lookup)
+
+
+@cache
+def require(permission: Permission) -> Callable[..., Awaitable[Viewer]]:
+    """A dependency that ensures whoever is logged in holds the named permission (#505), and returns them. Nobody
+    logged in: 401 (browsers are sent to the login page); without the permission: 403. It is the same dependency for
+    the same permission, so a route that uses it twice (on its router and as a parameter) checks once."""
+
+    async def _require(access: Annotated[WebAccess, Depends(get_web_access)]) -> Viewer:
+        if access.viewer is None:
+            raise NotAuthenticatedException()
+        if not access.holds(permission):
+            raise HTTPException(
+                status_code=HTTPStatus.FORBIDDEN,
+                detail=f"This needs the permission “{permission.value}”.",
+            )
+        return access.viewer
+
+    _require.__name__ = f"require_{permission.name.lower()}"
+    return _require
 
 
 async def _is_the_broadcaster_without_tokens(app_state: AppState, twitch_user_id: str) -> bool:
@@ -229,6 +263,7 @@ async def _is_the_broadcaster_without_tokens(app_state: AppState, twitch_user_id
 async def get_common_context(
     viewer: Annotated[Optional[Viewer], Depends(get_current_viewer)],
     app_state: Annotated[AppState, Depends(get_app_state)],
+    access: Annotated[WebAccess, Depends(get_web_access)],
 ) -> CommonContext:
     current_user: Optional[UserInfo] = None if viewer is None else viewer.twitch
     profile_image_url: Optional[str] = None
@@ -256,7 +291,6 @@ async def get_common_context(
     is_broadcaster: Final = (
         current_user is not None and logged_in_with_twitch and await is_user_broadcaster(app_state, current_user.id)
     )
-    is_moderator: Final = current_user is not None and await is_channel_moderator(app_state, current_user.id)
     admin_needs_twitch_login: Final = (
         current_user is not None
         and not logged_in_with_twitch
@@ -292,7 +326,8 @@ async def get_common_context(
         viewer=viewer,
         profile_image_url=profile_image_url,
         is_broadcaster=is_broadcaster,
-        is_moderator=is_moderator,
+        # Nothing if the session turned out to be stale (see above).
+        permissions=access.permissions if viewer is not None else frozenset(),
         connectable_platform=connectable_platform,
         admin_needs_twitch_login=admin_needs_twitch_login,
         pending_clips_count=pending_clips_count,

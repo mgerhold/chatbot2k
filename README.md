@@ -121,11 +121,15 @@ are counted when an event is recorded and kept for good, for statistics and reca
 
 ### Moderator Area
 
-The channel's Twitch moderators (and the broadcaster) find **Moderation** in the account menu. It's open to them
-whether they log in with Twitch or with a Discord account linked to their Twitch account. The bot asks Twitch with the
-channel connection (`moderation:read`) and keeps the answer for a minute, so a moderator who loses the role loses
-access within that time. Until the broadcaster has granted `moderation:read`, only moderators who log in with Twitch get
-in. The moderator area has:
+Members of the **Moderators** role (and the broadcaster) find **Moderation** in the account menu. Each page and action
+needs a named permission (`moderation.dashboard`, `redemptions.view`, `clips.review`, `tts.control`, `lanes.control`,
+`quotes.review`, `soundboard.toggle_web`, `sessions.reset`), which the Moderators role holds by default; the broadcaster
+holds all of them, also when logged in with the Discord account linked to their Twitch account. The Moderators role has
+the channel's Twitch moderators, the Discord server's administrators and the members of the Discord moderator role, so
+the area is open to them whether they log in with Twitch, with a Discord account linked to their Twitch account, or with
+Discord alone. The bot asks Twitch with the channel connection (`moderation:read`) and keeps the answer for about a
+minute, so a moderator who loses the role loses access within that time. Until the broadcaster has granted
+`moderation:read`, a Twitch moderator only gets in when logging in with Twitch. The moderator area has:
 
 - **Dashboard** (`/moderation/`): the soundboard and TTS switches, the session resets for entrance sounds and automatic
   shoutouts, the clips to review and the texts waiting for a moderator, the latest redemptions (live), and **Who did what**:
@@ -326,8 +330,9 @@ command: scripts called by other scripts, and scripts started by a reward, ignor
 therefore help a public one; whoever writes the public script is responsible for what it lets viewers do.
 
 **The public Commands page** (`/?section=scripts`) lists the scripts with a chat command, but each one only to those
-who may run it: everyone sees the viewer commands, logged-in moderators also the moderator commands, and the broadcaster
-all of them. Commands above viewer level carry a badge ("Mods", "Broadcaster"). The code is shown only if the script's
+who may run it: everyone sees the commands without a restriction, also without logging in; a command limited to a role
+only logged-in members of the role (e.g. the Moderators), and broadcaster-only commands only the broadcaster. The same
+holds for the other commands on the page. Commands above viewer level carry a badge ("Mods", "Broadcaster"). The code is shown only if the script's
 **Show the code publicly** setting (in the editor) is on. It is on by default for viewer scripts and off for the
 others; scripts added with `!command add-script` get the default. Reward scripts never appear there.
 

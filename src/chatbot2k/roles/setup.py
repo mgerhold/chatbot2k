@@ -9,6 +9,7 @@ from typing import Optional
 
 from chatbot2k.database.engine import Database
 from chatbot2k.roles.audiences import BuiltinRole
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 
 logger: Final = logging.getLogger(__name__)
@@ -49,3 +50,25 @@ def apply_discord_moderator_role(
         )
         logger.info("Added the Discord moderator role (DISCORD_MODERATOR_ROLE_ID) to the rule of the Moderators role.")
     database.store_configuration_setting(ConfigurationSettingKind.DISCORD_MODERATOR_ROLE_APPLIED, str(discord_role_id))
+
+
+def apply_clip_review_setting(database: Database) -> None:
+    """Turns the old General Settings switch "Moderators skip review" (#134) into the named permission
+    `clips.upload_without_review` (#505, R5), once: if it was on, the Moderators role is granted the permission (unless
+    it is granted to a role already); then the setting is deleted. If it was off, only the broadcaster holds the
+    permission. Without a Moderators role nothing is granted (fail closed)."""
+    value: Final = database.retrieve_configuration_setting(ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL)
+    if value is None:
+        return
+    moderators: Final = next((role for role in database.get_roles() if role.key == BuiltinRole.MODERATORS), None)
+    if value != "true" or moderators is None or moderators.id is None:
+        if value == "true":
+            logger.warning("There is no Moderators role, so nobody but the broadcaster skips the clip review.")
+        database.delete_configuration_setting(ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL)
+        return
+    if database.grant_permission_once(
+        permission_key=Permission.CLIPS_UPLOAD_WITHOUT_REVIEW.value,
+        role_id=moderators.id,
+        setting=ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL,
+    ):
+        logger.info("Moderators skipped the clip review: granted them the permission clips.upload_without_review.")

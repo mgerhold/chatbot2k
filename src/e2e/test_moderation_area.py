@@ -15,6 +15,7 @@ from e2e.helpers import Viewport
 from e2e.helpers import assert_accessible
 from e2e.helpers import dismiss_toasts
 from e2e.server import E2EAppState
+from test.roles_fakes import discord_member
 
 
 @pytest.fixture
@@ -93,3 +94,47 @@ def test_the_broadcaster_finds_the_area_too(page: Page, viewport: Viewport) -> N
         # Back to the admin area from the sidebar.
         page.get_by_role("navigation", name="Moderator sections").get_by_role("link", name="Admin").click()
         expect(page).to_have_url("/admin/")
+
+
+@pytest.mark.usefixtures("data")
+def test_a_discord_moderator_without_twitch_gets_in(page: Page, e2e_state: E2EAppState) -> None:
+    """#505, decision 16: an administrator of the Discord server is in the Moderators role, also when logged in with
+    Discord alone (no Twitch account). What they do is shown with their Discord name."""
+    e2e_state.viewer = Viewer(
+        logged_in_with=LoginPlatform.DISCORD,
+        twitch=None,
+        discord=DiscordUserInfo(id="80", username="discord_mod", display_name="Discord Mod"),
+    )
+    e2e_state.discord_members.members["80"] = discord_member(administrator=True)
+
+    page.goto("/")
+    page.get_by_test_id("account-button").click()
+    page.locator("#account-menu").get_by_test_id("moderation-menu-item").click()
+
+    expect(page).to_have_url("/moderation/")
+    page.get_by_role("switch", name="Soundboard").click()
+    expect(page.get_by_test_id("soundboard-status")).to_contain_text("Disabled")
+    page.reload()
+    expect(page.get_by_test_id("moderator-activity")).to_contain_text("Discord Mod turned the soundboard off")
+    assert e2e_state.helix.calls == []  # Nothing asked Twitch.
+    # The admin area stays closed (it needs the broadcaster's Twitch login; the e2e server fakes that check, so the unit
+    # tests cover it).
+
+
+@pytest.mark.usefixtures("data")
+def test_other_discord_logins_dont_get_in(
+    page: Page, e2e_state: E2EAppState, expected_console_errors: list[str]
+) -> None:
+    e2e_state.viewer = Viewer(
+        logged_in_with=LoginPlatform.DISCORD,
+        twitch=None,
+        discord=DiscordUserInfo(id="81", username="someone", display_name="Someone"),
+    )
+    e2e_state.discord_members.members["81"] = discord_member()
+
+    page.goto("/")
+    page.get_by_test_id("account-button").click()
+    expect(page.locator("#account-menu").get_by_test_id("moderation-menu-item")).to_have_count(0)
+    expected_console_errors.append("status of 403")
+    response = page.goto("/moderation/")
+    assert response is not None and response.status == 403

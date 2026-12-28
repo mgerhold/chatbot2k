@@ -28,8 +28,8 @@ from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.dependencies import get_templates
+from chatbot2k.dependencies import require
 from chatbot2k.lanes import DEFAULT_LANE_LIMITS
 from chatbot2k.lanes import LaneLimits
 from chatbot2k.lanes import LaneRunView
@@ -40,6 +40,7 @@ from chatbot2k.lanes import lane_limits_of
 from chatbot2k.lanes import validate_lane_limits
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.routes.admin_reward_scripts import held_texts_count
 from chatbot2k.routes.workspace_pages import ADMIN_LAYOUT
 from chatbot2k.routes.workspace_pages import MODERATION_LAYOUT
@@ -52,14 +53,14 @@ from chatbot2k.types.template_contexts import LaneRunCard
 from chatbot2k.types.template_contexts import LanesView
 from chatbot2k.types.template_contexts import ModerationActivePage
 from chatbot2k.types.template_contexts import ModerationLanesContext
-from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
 from chatbot2k.utils.htmx import is_htmx_request
 from chatbot2k.utils.htmx import trigger_toast
 from chatbot2k.utils.server_sent_events import change_events
 
-router: Final = APIRouter(dependencies=[Depends(get_moderator_user)])
+router: Final = APIRouter(dependencies=[Depends(require(Permission.LANES_CONTROL))])
 # The broadcaster's page (#495): its router checks the permission.
 admin_router: Final = APIRouter()
 
@@ -217,13 +218,13 @@ async def clear_lane(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.LANES_CONTROL))],
     lane: _Text = "",
 ) -> Response:
     """Drops the waiting runs of the lane and cancels its running run."""
     dropped, cancelled = app_state.lanes.clear(lane)
     if dropped or cancelled:
-        record_moderator_activity(app_state.database, Moderator.on_the_web(moderator), f"cleared the lane “{lane}”")
+        record_moderator_activity(app_state.database, Moderator.of_viewer(moderator), f"cleared the lane “{lane}”")
         parts: Final = [
             *([f"{dropped} waiting run{'' if dropped == 1 else 's'} dropped"] if dropped else []),
             *(["the running run cancelled"] if cancelled else []),

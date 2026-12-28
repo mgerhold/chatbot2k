@@ -36,6 +36,7 @@ from chatbot2k.models.soundboard_state_event import SoundboardStateEvent
 from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.quotes import QuoteDisplayState
 from chatbot2k.roles.service import RoleService
+from chatbot2k.roles.setup import apply_clip_review_setting
 from chatbot2k.roles.setup import apply_discord_moderator_role
 from chatbot2k.scripting.compiled_scripts import CompiledScripts
 from chatbot2k.scripting.runtime.chat_waits import ChatWaits
@@ -96,6 +97,7 @@ class Globals(AppState):
             discord_members=LiveDiscordMembers(self),
         )
         apply_discord_moderator_role(self._database, self._config.discord_moderator_role_id)
+        apply_clip_review_setting(self._database)
         self._roles: Final = RoleService(
             database=self._database, attributes=self._user_attributes, channel=self._config.twitch_channel
         )

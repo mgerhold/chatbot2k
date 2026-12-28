@@ -42,8 +42,8 @@ from chatbot2k.database.tables import SoundboardCommand as DbSoundboardCommand
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.dependencies import get_moderator_user
 from chatbot2k.dependencies import get_templates
+from chatbot2k.dependencies import require
 from chatbot2k.mixer import SoundKind
 from chatbot2k.models.soundboard_event import ClipPreview
 from chatbot2k.models.soundboard_event import ClipPreviewEvent
@@ -52,6 +52,7 @@ from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.monitored_channel_status import channel_live_status
 from chatbot2k.quotes import DEFAULT_QUOTE_COOLDOWN_SECONDS
 from chatbot2k.quotes import QuoteSubmitters
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.routes import admin_assets
 from chatbot2k.routes import admin_components
 from chatbot2k.routes import admin_discord_channels
@@ -107,6 +108,7 @@ from chatbot2k.types.template_contexts import SortOrder
 from chatbot2k.types.template_contexts import SoundboardCommand
 from chatbot2k.types.template_contexts import SoundboardSortBy
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.types.user_info import Viewer
 from chatbot2k.utils.command_names import command_name_pattern_error
 from chatbot2k.utils.command_names import next_free_command_name
 from chatbot2k.utils.command_names import normalize_command_name
@@ -486,21 +488,6 @@ _SETTINGS_GROUPS: Final[tuple[tuple[str, str, tuple[_SettingSpec, ...]], ...]] =
                 minimum=1,
                 unit="clips",
                 default="2",
-            ),
-        ),
-    ),
-    (
-        "Clip review",
-        "Whose clip uploads skip your review.",
-        (
-            _SettingSpec(
-                ConfigurationSettingKind.MODERATORS_SKIP_CLIP_APPROVAL,
-                "moderators_skip_clip_approval",
-                "Moderators skip review",
-                "Clips your moderators upload on the soundboard page are added right away, without waiting in the "
-                + "pending clips. Your own uploads still wait for review.",
-                input="switch",
-                default="false",
             ),
         ),
     ),
@@ -1936,13 +1923,13 @@ class _SetSoundboardEnabledRequest(BaseModel):
 async def set_soundboard_enabled(
     request_data: _SetSoundboardEnabledRequest,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.SOUNDBOARD_TOGGLE_WEB))],
 ) -> Response:
     """Enable or disable the soundboard, notifying any connected listeners of the change."""
     app_state.is_soundboard_enabled = request_data.is_enabled
     record_moderator_activity(
         app_state.database,
-        Moderator.on_the_web(moderator),
+        Moderator.of_viewer(moderator),
         f"turned the soundboard {'on' if request_data.is_enabled else 'off'}",
     )
     return Response(status_code=200)
@@ -2008,7 +1995,9 @@ async def admin_pending_clips(
     return _pending_clips_page(request, app_state, templates, common_context, for_moderators=False)
 
 
-@moderator_router.get("/pending-clips", name="moderation_pending_clips")
+@moderator_router.get(
+    "/pending-clips", name="moderation_pending_clips", dependencies=[Depends(require(Permission.CLIPS_REVIEW))]
+)
 async def moderation_pending_clips(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -2093,7 +2082,7 @@ async def approve_pending_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.CLIPS_REVIEW))],
     clip_id: int,
     command_name: Annotated[str, Form()] = "",
 ) -> Response:
@@ -2148,7 +2137,7 @@ async def approve_pending_clip(
     app_state.reload_command_handlers()
     record_moderator_activity(
         app_state.database,
-        Moderator.on_the_web(moderator),
+        Moderator.of_viewer(moderator),
         f"approved the clip !{command_name}"
         + ("" if command_name == pending_clip.name else f" (suggested as !{pending_clip.name})"),
     )
@@ -2190,7 +2179,7 @@ async def reject_pending_clip(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.CLIPS_REVIEW))],
     clip_id: int,
     reason: Annotated[str, Form(max_length=MAX_REJECTION_REASON_LENGTH)] = "",
 ) -> Response:
@@ -2227,7 +2216,7 @@ async def reject_pending_clip(
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     record_moderator_activity(
-        app_state.database, Moderator.on_the_web(moderator), f"rejected the clip !{pending_clip.name}"
+        app_state.database, Moderator.of_viewer(moderator), f"rejected the clip !{pending_clip.name}"
     )
 
     if not is_htmx_request(request):
@@ -2606,12 +2595,12 @@ async def delete_entrance_sound(
 async def reset_entry_sounds_session(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.SESSIONS_RESET))],
     return_to: Optional[str] = None,
 ) -> Response:
     app_state.entrance_sound_handler.reset_entrance_sounds_session()
     record_moderator_activity(
-        app_state.database, Moderator.on_the_web(moderator), "reset the entrance sounds for this session"
+        app_state.database, Moderator.of_viewer(moderator), "reset the entrance sounds for this session"
     )
     return _session_reset_response(
         request,
@@ -2781,12 +2770,12 @@ async def delete_automatic_shoutout(
 async def reset_automatic_shoutouts_session(
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
-    moderator: Annotated[UserInfo, Depends(get_moderator_user)],
+    moderator: Annotated[Viewer, Depends(require(Permission.SESSIONS_RESET))],
     return_to: Optional[str] = None,
 ) -> Response:
     app_state.automatic_shoutout_handler.reset_automatic_shoutouts_session()
     record_moderator_activity(
-        app_state.database, Moderator.on_the_web(moderator), "reset the automatic shoutouts for this session"
+        app_state.database, Moderator.of_viewer(moderator), "reset the automatic shoutouts for this session"
     )
     return _session_reset_response(
         request,

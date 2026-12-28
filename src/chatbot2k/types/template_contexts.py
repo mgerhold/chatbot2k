@@ -13,6 +13,8 @@ from pydantic import computed_field
 from chatbot2k.mixer import EffectSettings
 from chatbot2k.moderation.reviews import ADMIN_REVIEWS_PATH
 from chatbot2k.personal_data import PersonalData
+from chatbot2k.roles.permissions import MODERATOR_AREA_PAGES
+from chatbot2k.roles.permissions import Permission
 from chatbot2k.types.clip_placement import ClipPlacement
 from chatbot2k.types.user_info import LoginPlatform
 from chatbot2k.types.user_info import UserInfo
@@ -52,12 +54,19 @@ class CommonContext(BaseModel):
     connectable_platform: Optional[LoginPlatform] = None
     # The broadcaster logged in with Discord (linked to their Twitch account): the admin area needs a Twitch login.
     admin_needs_twitch_login: bool = False
-    # Whether the moderator area is open to whoever is logged in (moderators and the broadcaster).
-    is_moderator: bool = False
+    # The named permissions whoever is logged in holds (#505; all of them for the broadcaster, see
+    # `chatbot2k.roles.web`). Templates ask e.g. `"tts.control" in permissions`.
+    permissions: frozenset[Permission] = frozenset()
     # The LIVE badge in the app bar (#96; `None` while the stream is offline). See `chatbot2k.live_badge`.
     live_badge: Optional[LiveBadge] = None
     # Quotes waiting for a moderator's approval (#282).
     pending_quotes_count: int = 0
+
+    @computed_field
+    @property
+    def moderator_area_page(self) -> Optional[str]:
+        """The first page of the moderator area whoever is logged in may open (a route name; `None`: none of them)."""
+        return next((page for page, permission in MODERATOR_AREA_PAGES if permission in self.permissions), None)
 
 
 @final
