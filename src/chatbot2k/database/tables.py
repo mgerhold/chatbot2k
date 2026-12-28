@@ -861,6 +861,67 @@ class StoredTemplate(SQLModel, table=True):
     data: str
     created_at: datetime
     updated_at: datetime
+    # The alert (#349) whose code generation made it (`None`: made by hand, or by an alert converted to a script).
+    managed_by_alert_id: Optional[str] = Field(
+        default=None,
+        sa_column=Column(
+            "managed_by_alert_id",
+            String,
+            ForeignKey("stage_alert.id", ondelete="SET NULL"),
+            nullable=True,
+        ),
+    )
+
+
+@final
+class StageAlert(SQLModel, table=True):
+    """An alert made with the alert editor (#349, see `chatbot2k.alerts`): its draft and its published document (JSON
+    of `chatbot2k.alerts.document.AlertDocument`). Deleted when the alert is deleted or converted to a script."""
+
+    __tablename__ = "stage_alert"  # pyright: ignore[reportAssignmentType]
+
+    # `al_…`, as in the document.
+    id: str = Field(primary_key=True)
+    # The document's name (unique, case doesn't matter; checked by the service).
+    name: str = Field(unique=True)
+    # A `TwitchEventKind` value; it never changes (a copy to another event is a new alert).
+    event_kind: str
+    # The draft at the history's pointer, and that revision's number (what operations' `base_revision` must be).
+    draft_json: str
+    draft_revision: int
+    # The published document and the revision it was published from (`None`: never published).
+    published_json: Optional[str] = None
+    published_revision: Optional[int] = None
+    # The script code generation wrote (A5).
+    script_name: Optional[str] = Field(
+        default=None,
+        sa_column=Column("script_name", String, ForeignKey("script.name", ondelete="SET NULL"), nullable=True),
+    )
+    created_at: datetime
+    updated_at: datetime
+
+
+@final
+class StageAlertRevision(SQLModel, table=True):
+    """A snapshot of an alert's draft after an operation (#349): its undo and redo history. The last 100 revisions are
+    kept, and every published one."""
+
+    __tablename__ = "stage_alert_revision"  # pyright: ignore[reportAssignmentType]
+
+    alert_id: str = Field(
+        sa_column=Column("alert_id", String, ForeignKey("stage_alert.id", ondelete="CASCADE"), primary_key=True)
+    )
+    # Counts up from 1 per alert; numbers are never used again.
+    revision: int = Field(primary_key=True)
+    # The revision it was made from (what undo goes back to); `None` for the first one.
+    parent_revision: Optional[int] = None
+    document_json: str
+    # The operation that made it: `{"op": …, "args": …, "summary": …}`.
+    operation_json: str
+    # Who made it: "ui", "assistant" or "mcp".
+    author: str
+    is_published: bool = False
+    created_at: datetime
 
 
 @final

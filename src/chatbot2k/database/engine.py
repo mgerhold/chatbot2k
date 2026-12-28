@@ -62,6 +62,8 @@ from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import ScriptStore
 from chatbot2k.database.tables import ScriptTrigger
 from chatbot2k.database.tables import SoundboardCommand
+from chatbot2k.database.tables import StageAlert
+from chatbot2k.database.tables import StageAlertRevision
 from chatbot2k.database.tables import StageAsset
 from chatbot2k.database.tables import StageElement
 from chatbot2k.database.tables import StageLayer
@@ -183,6 +185,15 @@ def _store_rows(script_name: str, stores: Iterable[ScriptStoreData]) -> list[Scr
 def _as_utc(timestamp: datetime) -> datetime:
     """SQLite returns the stored UTC timestamps without a time zone."""
     return timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp
+
+
+@final
+class StageAlertConflict(Exception):
+    """An operation on an alert was made from another revision than the draft's (#349)."""
+
+    def __init__(self, current_revision: int) -> None:
+        super().__init__(f"The alert is at revision {current_revision}")
+        self.current_revision: Final = current_revision
 
 
 def create_database_url(sqlite_db_path: Path) -> str:
@@ -2975,9 +2986,12 @@ class Database:
                 if s.get(StoredTemplate, name) is not None:
                     raise ValueError(f"Template '{name}' already exists")
                 created_at: Final = template.created_at
+                managed_by: Final = template.managed_by_alert_id
                 s.delete(template)
                 s.flush()
-                template = StoredTemplate(name=name, data=data, created_at=created_at, updated_at=now)
+                template = StoredTemplate(
+                    name=name, data=data, created_at=created_at, updated_at=now, managed_by_alert_id=managed_by
+                )
                 s.add(template)
             else:
                 template.data = data
@@ -2991,4 +3005,200 @@ class Database:
             if template is None:
                 raise KeyError(f"Template '{name}' not found")
             s.delete(template)
+            s.commit()
+
+    # --- Alerts of the alert editor (#349, `chatbot2k.alerts.service`) ---
+
+    def get_stage_alerts(self) -> list[StageAlert]:
+        """The alerts, by name."""
+        with self._session() as s:
+            return list(s.exec(select(StageAlert).order_by(func.lower(StageAlert.name))).all())
+
+    def get_stage_alert(self, alert_id: str) -> Optional[StageAlert]:
+        with self._session() as s:
+            return s.get(StageAlert, alert_id)
+
+    def find_stage_alert_by_name(self, name: str) -> Optional[StageAlert]:
+        """The alert with this name, case ignored."""
+        with self._session() as s:
+            return s.exec(select(StageAlert).where(func.lower(StageAlert.name) == name.lower())).first()
+
+    def add_stage_alert(
+        self,
+        *,
+        alert_id: str,
+        name: str,
+        event_kind: str,
+        document_json: str,
+        operation_json: str,
+        author: str,
+        now: datetime,
+    ) -> None:
+        """Adds an alert with its first revision (1). Raises `ValueError` if the ID or the name is taken."""
+        with self._session() as s:
+            if s.get(StageAlert, alert_id) is not None:
+                raise ValueError(f"Alert '{alert_id}' already exists")
+            if s.exec(select(StageAlert).where(func.lower(StageAlert.name) == name.lower())).first() is not None:
+                raise ValueError(f"An alert named '{name}' already exists")
+            s.add(
+                StageAlert(
+                    id=alert_id,
+                    name=name,
+                    event_kind=event_kind,
+                    draft_json=document_json,
+                    draft_revision=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            s.flush()
+            s.add(
+                StageAlertRevision(
+                    alert_id=alert_id,
+                    revision=1,
+                    document_json=document_json,
+                    operation_json=operation_json,
+                    author=author,
+                    created_at=now,
+                )
+            )
+            s.commit()
+
+    def _stage_alert_at(self, s: Session, alert_id: str, base_revision: int) -> StageAlert:
+        alert: Final = s.get(StageAlert, alert_id)
+        if alert is None:
+            raise KeyError(f"Alert '{alert_id}' not found")
+        if alert.draft_revision != base_revision:
+            raise StageAlertConflict(alert.draft_revision)
+        return alert
+
+    def add_stage_alert_revision(
+        self,
+        *,
+        alert_id: str,
+        base_revision: int,
+        name: str,
+        document_json: str,
+        operation_json: str,
+        author: str,
+        now: datetime,
+        keep: int,
+    ) -> int:
+        """Stores a new draft revision made from `base_revision` (which must be the draft's revision) and moves the
+        draft to it. Deletes all but the last `keep` revisions, except published ones. Returns the new revision's
+        number. Raises `KeyError` if the alert doesn't exist, `StageAlertConflict` if `base_revision` isn't the
+        draft's revision, `ValueError` if another alert has the name."""
+        with self._session() as s:
+            alert: Final = self._stage_alert_at(s, alert_id, base_revision)
+            self._check_stage_alert_name(s, alert_id, name)
+            newest: Final = s.exec(
+                select(func.max(StageAlertRevision.revision)).where(StageAlertRevision.alert_id == alert_id)
+            ).one()
+            revision: Final = (newest or 0) + 1
+            s.add(
+                StageAlertRevision(
+                    alert_id=alert_id,
+                    revision=revision,
+                    parent_revision=base_revision,
+                    document_json=document_json,
+                    operation_json=operation_json,
+                    author=author,
+                    created_at=now,
+                )
+            )
+            alert.name = name
+            alert.draft_json = document_json
+            alert.draft_revision = revision
+            alert.updated_at = now
+            s.add(alert)
+            s.flush()
+            kept: Final = (
+                select(StageAlertRevision.revision)
+                .where(StageAlertRevision.alert_id == alert_id)
+                .order_by(desc(StageAlertRevision.revision))
+                .limit(keep)
+            )
+            s.exec(
+                delete(StageAlertRevision).where(
+                    col(StageAlertRevision.alert_id) == alert_id,
+                    col(StageAlertRevision.is_published).is_(False),
+                    col(StageAlertRevision.revision).not_in(kept),
+                )
+            )
+            s.commit()
+            return revision
+
+    @staticmethod
+    def _check_stage_alert_name(s: Session, alert_id: str, name: str) -> None:
+        other: Final = s.exec(
+            select(StageAlert).where(func.lower(StageAlert.name) == name.lower(), StageAlert.id != alert_id)
+        ).first()
+        if other is not None:
+            raise ValueError(f"An alert named '{name}' already exists")
+
+    def move_stage_alert_draft(
+        self, *, alert_id: str, base_revision: int, revision: int, name: str, now: datetime
+    ) -> None:
+        """Moves the draft to a stored revision (undo and redo). Raises like `add_stage_alert_revision`, and `KeyError`
+        if the revision isn't stored."""
+        with self._session() as s:
+            alert: Final = self._stage_alert_at(s, alert_id, base_revision)
+            target: Final = s.get(StageAlertRevision, (alert_id, revision))
+            if target is None:
+                raise KeyError(f"Revision {revision} of alert '{alert_id}' not found")
+            self._check_stage_alert_name(s, alert_id, name)
+            alert.name = name
+            alert.draft_json = target.document_json
+            alert.draft_revision = revision
+            alert.updated_at = now
+            s.add(alert)
+            s.commit()
+
+    def get_stage_alert_revision(self, alert_id: str, revision: int) -> Optional[StageAlertRevision]:
+        with self._session() as s:
+            return s.get(StageAlertRevision, (alert_id, revision))
+
+    def get_stage_alert_revisions(self, alert_id: str) -> list[StageAlertRevision]:
+        """The stored revisions of an alert, the newest first."""
+        with self._session() as s:
+            return list(
+                s.exec(
+                    select(StageAlertRevision)
+                    .where(StageAlertRevision.alert_id == alert_id)
+                    .order_by(desc(StageAlertRevision.revision))
+                ).all()
+            )
+
+    def get_stage_alert_redo_revision(self, alert_id: str, revision: int) -> Optional[StageAlertRevision]:
+        """The newest stored revision made from `revision` (what redo goes to)."""
+        with self._session() as s:
+            return s.exec(
+                select(StageAlertRevision)
+                .where(StageAlertRevision.alert_id == alert_id, StageAlertRevision.parent_revision == revision)
+                .order_by(desc(StageAlertRevision.revision))
+            ).first()
+
+    def publish_stage_alert(self, *, alert_id: str, base_revision: int, now: datetime) -> None:
+        """Publishes the draft: marks its revision as published (kept for good) and stores it as the published
+        document. Raises like `add_stage_alert_revision`."""
+        with self._session() as s:
+            alert: Final = self._stage_alert_at(s, alert_id, base_revision)
+            revision: Final = s.get(StageAlertRevision, (alert_id, alert.draft_revision))
+            if revision is None:
+                raise KeyError(f"Revision {alert.draft_revision} of alert '{alert_id}' not found")
+            revision.is_published = True
+            alert.published_json = alert.draft_json
+            alert.published_revision = alert.draft_revision
+            alert.updated_at = now
+            s.add(revision)
+            s.add(alert)
+            s.commit()
+
+    def remove_stage_alert(self, *, alert_id: str, base_revision: int) -> None:
+        """Deletes an alert, its revisions and the stored templates it manages. Raises like
+        `add_stage_alert_revision`."""
+        with self._session() as s:
+            alert: Final = self._stage_alert_at(s, alert_id, base_revision)
+            s.exec(delete(StoredTemplate).where(col(StoredTemplate.managed_by_alert_id) == alert_id))
+            s.delete(alert)
             s.commit()
