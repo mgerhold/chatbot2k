@@ -219,20 +219,35 @@
     <section class="card flex flex-col gap-3" aria-labelledby="chat-activity-heading" data-testid="privacy-chat-activity">
         <h2 class="text-h2" id="chat-activity-heading">Chat messages</h2>
         {%- set count = data.chat_activity | length %}
-        {%- if count %}
-        {%- set messages = data.chat_activity | sum(attribute="messages") %}
+        {%- set total = data.chat_total %}
+        {%- if count or total %}
         <div class="flex flex-wrap items-center justify-between gap-3">
-            <p class="text-fg-secondary">
-                How many messages you sent in the Twitch chat during the streams, not their texts: {{ messages }}
-                message{{ "" if messages == 1 else "s" }} in {{ count }} stream{{ "" if count == 1 else "s" }}
-                {%- if dates.oldest_chat_activity == dates.newest_chat_activity %}, from {{ dates.newest_chat_activity }}
-                {%- else %}, from {{ dates.oldest_chat_activity }} to {{ dates.newest_chat_activity }}{% endif %}.
-                The counts are deleted automatically {{ chat_activity_retention_days }} days after your last message in
-                a stream. The total of all viewers' messages per stream is kept, without your name.
-            </p>
+            <div class="flex flex-col gap-2">
+                {%- if count %}
+                {%- set messages = data.chat_activity | sum(attribute="messages") %}
+                <p class="text-fg-secondary" data-testid="privacy-chat-activity-streams">
+                    How many messages you sent in the Twitch chat during the streams, not their texts: {{ messages }}
+                    message{{ "" if messages == 1 else "s" }} in {{ count }} stream{{ "" if count == 1 else "s" }}
+                    {%- if dates.oldest_chat_activity == dates.newest_chat_activity %}, from {{ dates.newest_chat_activity }}
+                    {%- else %}, from {{ dates.oldest_chat_activity }} to {{ dates.newest_chat_activity }}{% endif %}.
+                    The counts are deleted automatically {{ chat_activity_retention_days }} days after your last message
+                    in a stream. The total of all viewers' messages per stream is kept, without your name.
+                </p>
+                {%- endif %}
+                {%- if total %}
+                <p class="text-fg-secondary" data-testid="privacy-chat-total">
+                    Your total of all streams: {{ total.messages }} message{{ "" if total.messages == 1 else "s" }} in
+                    {{ total.streams }} stream{{ "" if total.streams == 1 else "s" }}
+                    {%- if dates.first_chat_message == dates.last_chat_message %}, on {{ dates.last_chat_message }}
+                    {%- else %}, from {{ dates.first_chat_message }} to {{ dates.last_chat_message }}{% endif %}.
+                    It is deleted automatically {{ chat_totals_retention_days }} days after your last message.
+                </p>
+                {%- endif %}
+            </div>
             {{ delete_entry("delete-chat-activity", "Delete your chat message counts?",
-                            "You no longer count among the top chatters of these streams. The total of all viewers' "
-                            ~ "messages is kept. This can't be undone.",
+                            "You no longer count among the top chatters of these streams, and your total of all "
+                            ~ "streams starts again from zero. The total of all viewers' messages is kept. This can't "
+                            ~ "be undone.",
                             request.app.url_path_for("privacy_delete_chat_activity"), label="Delete all",
                             confirm_label="Delete all") }}
         </div>

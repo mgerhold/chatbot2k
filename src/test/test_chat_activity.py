@@ -22,9 +22,11 @@ from sqlmodel import select
 from twitchAPI.chat import ChatMessage as TwitchChatMessage
 
 from chatbot2k.chat_activity import CHAT_ACTIVITY_RETENTION_DAYS
+from chatbot2k.chat_activity import CHAT_TOTALS_RETENTION_DAYS
 from chatbot2k.chat_activity import ChatActivity
 from chatbot2k.chat_activity import Chatter
 from chatbot2k.chat_activity import ChatterCount
+from chatbot2k.chat_activity import ChatterTotal
 from chatbot2k.chat_activity import LiveStream
 from chatbot2k.chat_activity import StreamChatActivity
 from chatbot2k.chat_activity import twitch_chatter_of
@@ -37,6 +39,7 @@ from chatbot2k.twitch_events.models import StreamOfflineEvent
 from chatbot2k.twitch_events.models import StreamOnlineEvent
 from chatbot2k.twitch_events.models import TwitchUser
 from chatbot2k.types.chat_message import ChatMessage
+from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.permission_level import PermissionLevel
 
 _START: Final = datetime(2026, 12, 26, 18, 0, tzinfo=UTC)
@@ -559,3 +562,127 @@ async def test_purge_deletes_the_counts_after_the_retention(
     # The anonymous total stays.
     last: Final = activity.current_or_last_stream()
     assert last is not None and last.messages == 2
+
+
+# The all-time totals (#593).
+
+_TWITCH: Final = ChatPlatform.TWITCH
+
+
+@pytest.mark.asyncio
+async def test_the_total_adds_up_the_messages_and_streams(activity: ChatActivity, clock: _Clock) -> None:
+    await activity.stream_started(_online("stream-1"))
+    _count(activity, _ALICE, 2)
+    clock.advance(hours=1)
+    _count(activity, _BOB)
+    await activity.stream_ended(_offline(clock.now, "stream-1"))
+    clock.advance(days=1)
+    # Messages while no stream is live don't count.
+    _count(activity, _ALICE)
+    await activity.stream_started(_online("stream-2", at=clock.now))
+    clock.advance(minutes=10)
+    _count(activity, _ALICE, 3)
+
+    assert activity.chatter_total(_TWITCH, _ALICE.user_id) == ChatterTotal(
+        messages=5, streams=2, first_message_at=_START, last_message_at=clock.now
+    )
+    assert activity.total_messages(_TWITCH, _ALICE.user_id) == 5
+    assert activity.chatter_total(_TWITCH, _BOB.user_id) == ChatterTotal(
+        messages=1, streams=1, first_message_at=_START + timedelta(hours=1), last_message_at=_START + timedelta(hours=1)
+    )
+    assert activity.chatter_total(_TWITCH, _CAROL.user_id) is None
+    assert activity.total_messages(_TWITCH, _CAROL.user_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_only_twitch_counts_in_the_totals(activity: ChatActivity) -> None:
+    await activity.stream_started(_online())
+    _count(activity, _ALICE)
+
+    assert activity.chatter_total(ChatPlatform.DISCORD, _ALICE.user_id) is None
+    assert activity.total_messages(ChatPlatform.DISCORD, _ALICE.user_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_the_total_is_stored_with_the_counts_and_keeps_the_latest_names(
+    activity: ChatActivity, database: Database, clock: _Clock
+) -> None:
+    await activity.stream_started(_online())
+    _count(activity, _ALICE)
+    assert database.get_chatter_total(platform="TWITCH", user_id=_ALICE.user_id) is None
+    activity.persist()
+    clock.advance(minutes=1)
+    activity.count_message(Chatter(user_id=_ALICE.user_id, login="alice2", display_name="Alice2"))
+    activity.persist()
+    # Storing again without new messages adds nothing.
+    activity.persist()
+
+    stored: Final = database.get_chatter_total(platform="TWITCH", user_id=_ALICE.user_id)
+    assert stored is not None
+    assert (stored.user_login, stored.user_display_name, stored.message_count, stored.stream_count) == (
+        "alice2",
+        "Alice2",
+        2,
+        1,
+    )
+    assert activity.chatter_total(_TWITCH, _ALICE.user_id) == ChatterTotal(
+        messages=2, streams=1, first_message_at=_START, last_message_at=_START + timedelta(minutes=1)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_restart_during_the_stream_doesnt_count_the_stream_again(database: Database, clock: _Clock) -> None:
+    before: Final = ChatActivity(database=database, now=clock)
+    await before.stream_started(_online())
+    _count(before, _ALICE, 2)
+    before.persist()
+
+    clock.advance(minutes=5)
+    after: Final = ChatActivity(database=database, now=clock)
+    _count(after, _ALICE)
+    after.persist()
+
+    assert after.chatter_total(_TWITCH, _ALICE.user_id) == ChatterTotal(
+        messages=3, streams=1, first_message_at=_START, last_message_at=clock.now
+    )
+
+
+@pytest.mark.asyncio
+async def test_forgetting_a_viewer_deletes_their_total_stored_and_in_memory(
+    activity: ChatActivity, database: Database
+) -> None:
+    await activity.stream_started(_online())
+    _count(activity, _ALICE)
+    activity.persist()
+    _count(activity, _ALICE)
+
+    assert activity.forget_viewer(_ALICE.user_id)
+
+    assert activity.chatter_total(_TWITCH, _ALICE.user_id) is None
+    assert database.get_chatter_total(platform="TWITCH", user_id=_ALICE.user_id) is None
+    # A new message starts again from zero, in a stream that counts again.
+    _count(activity, _ALICE)
+    total: Final = activity.chatter_total(_TWITCH, _ALICE.user_id)
+    assert total is not None and (total.messages, total.streams) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_purge_deletes_the_totals_after_twelve_months_without_a_message(
+    activity: ChatActivity, clock: _Clock
+) -> None:
+    await activity.stream_started(_online("stream-1"))
+    _count(activity, _ALICE)
+    _count(activity, _BOB)
+    await activity.stream_ended(_offline(clock.now, "stream-1"))
+    clock.advance(days=200)
+    await activity.stream_started(_online("stream-2", at=clock.now))
+    _count(activity, _BOB)
+    await activity.stream_ended(_offline(clock.now, "stream-2"))
+
+    clock.now = _START + timedelta(days=CHAT_TOTALS_RETENTION_DAYS, minutes=1)
+    # The three counts per stream (older than their retention) and Alice's total.
+    assert activity.purge() == 3 + 1
+
+    assert activity.chatter_total(_TWITCH, _ALICE.user_id) is None
+    bob: Final = activity.chatter_total(_TWITCH, _BOB.user_id)
+    assert bob is not None and (bob.messages, bob.streams) == (2, 2)

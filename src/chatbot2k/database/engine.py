@@ -34,6 +34,7 @@ from chatbot2k.database.tables import AccountLink
 from chatbot2k.database.tables import AutomaticShoutout
 from chatbot2k.database.tables import Broadcast
 from chatbot2k.database.tables import CachedSourceCode
+from chatbot2k.database.tables import ChatterTotal
 from chatbot2k.database.tables import ConfigurationSetting
 from chatbot2k.database.tables import Constant
 from chatbot2k.database.tables import DictionaryEntry
@@ -106,6 +107,21 @@ class ScriptStoreData(NamedTuple):
     store_name: str
     store_json: str
     value_json: str
+
+
+@final
+class ChatterTotalIncrement(NamedTuple):
+    """What to add to a viewer's all-time chat total (`ChatterTotal`, #593)."""
+
+    platform: str
+    user_id: str
+    # The viewer's names as of their last message.
+    user_login: str
+    user_display_name: str
+    messages: int
+    streams: int
+    first_message_at: datetime
+    last_message_at: datetime
 
 
 @final
@@ -194,6 +210,31 @@ class StageAlertConflict(Exception):
     def __init__(self, current_revision: int) -> None:
         super().__init__(f"The alert is at revision {current_revision}")
         self.current_revision: Final = current_revision
+
+
+def _add_to_chatter_total(s: Session, increment: ChatterTotalIncrement) -> None:
+    stored: Final = s.get(ChatterTotal, (increment.platform, increment.user_id))
+    if stored is None:
+        s.add(
+            ChatterTotal(
+                platform=increment.platform,
+                user_id=increment.user_id,
+                user_login=increment.user_login,
+                user_display_name=increment.user_display_name,
+                message_count=increment.messages,
+                stream_count=increment.streams,
+                first_message_at=increment.first_message_at,
+                last_message_at=increment.last_message_at,
+            )
+        )
+        return
+    stored.user_login = increment.user_login
+    stored.user_display_name = increment.user_display_name
+    stored.message_count += increment.messages
+    stored.stream_count += increment.streams
+    stored.first_message_at = min(_as_utc(stored.first_message_at), increment.first_message_at)
+    stored.last_message_at = max(_as_utc(stored.last_message_at), increment.last_message_at)
+    s.add(stored)
 
 
 def create_database_url(sqlite_db_path: Path) -> str:
@@ -2279,9 +2320,11 @@ class Database:
         message_count: int,
         last_message_at: Optional[datetime],
         chatters: Iterable[TwitchChatterCount],
+        totals: Iterable[ChatterTotalIncrement] = (),
     ) -> bool:
-        """Stores the number of chat messages in a stream, and the given viewers' counts in it (replacing their stored
-        counts), in one transaction. Returns `False` (and stores nothing) if the stream isn't recorded."""
+        """Stores the number of chat messages in a stream, the given viewers' counts in it (replacing their stored
+        counts), and adds to the viewers' all-time totals (`totals`), in one transaction. Returns `False` (and stores
+        nothing) if the stream isn't recorded."""
         with self._session() as s:
             stream: Final = s.get(TwitchStream, stream_id)
             if stream is None:
@@ -2308,6 +2351,8 @@ class Database:
                 stored.message_count = chatter.message_count
                 stored.last_message_at = chatter.last_message_at
                 s.add(stored)
+            for increment in totals:
+                _add_to_chatter_total(s, increment)
             s.commit()
             return True
 
@@ -2354,6 +2399,34 @@ class Database:
             result: Final = s.exec(
                 delete(TwitchChatterCount)
                 .where(col(TwitchChatterCount.last_message_at) < last_message_before)
+                .execution_options(synchronize_session=False)
+            )
+            s.commit()
+            return result.rowcount
+
+    def get_chatter_total(self, *, platform: str, user_id: str) -> Optional[ChatterTotal]:
+        """A viewer's all-time chat total (`None` if they have none)."""
+        with self._session() as s:
+            return s.get(ChatterTotal, (platform, user_id))
+
+    def delete_chatter_totals_by_user(self, *, platform: str, user_id: str) -> int:
+        """Deletes a viewer's all-time chat total. Returns how many rows there were (0 or 1)."""
+        with self._session() as s:
+            result: Final = s.exec(
+                delete(ChatterTotal)
+                .where(col(ChatterTotal.platform) == platform, col(ChatterTotal.user_id) == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            s.commit()
+            return result.rowcount
+
+    def purge_chatter_totals(self, *, last_message_before: datetime) -> int:
+        """Deletes the all-time chat totals whose last message is older than `last_message_before`. Returns how many
+        there were."""
+        with self._session() as s:
+            result: Final = s.exec(
+                delete(ChatterTotal)
+                .where(col(ChatterTotal.last_message_at) < last_message_before)
                 .execution_options(synchronize_session=False)
             )
             s.commit()

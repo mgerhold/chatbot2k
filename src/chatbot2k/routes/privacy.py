@@ -20,6 +20,7 @@ from starlette.templating import Jinja2Templates
 from chatbot2k.app_state import AppState
 from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.chat_activity import CHAT_ACTIVITY_RETENTION_DAYS
+from chatbot2k.chat_activity import CHAT_TOTALS_RETENTION_DAYS
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_authenticated_user
 from chatbot2k.dependencies import get_authenticated_viewer
@@ -158,6 +159,7 @@ async def viewer_privacy(
         redemption_retention_days=REDEMPTION_RETENTION_DAYS,
         event_retention_days=EVENT_RETENTION_DAYS,
         chat_activity_retention_days=CHAT_ACTIVITY_RETENTION_DAYS,
+        chat_totals_retention_days=CHAT_TOTALS_RETENTION_DAYS,
         logged_in_viewer=viewer,
         notice=None if message is None else _notice(message),
     )
@@ -195,6 +197,12 @@ def _dates(app_state: AppState, data: PersonalData) -> PrivacyPageDates:
         newest_twitch_event=format_upload_date(occurred_at[-1], timezone, locale) if occurred_at else None,
         oldest_chat_activity=format_upload_date(streamed_at[0], timezone, locale) if streamed_at else None,
         newest_chat_activity=format_upload_date(streamed_at[-1], timezone, locale) if streamed_at else None,
+        first_chat_message=(
+            None if data.chat_total is None else format_upload_date(data.chat_total.first_message_at, timezone, locale)
+        ),
+        last_chat_message=(
+            None if data.chat_total is None else format_upload_date(data.chat_total.last_message_at, timezone, locale)
+        ),
         quotes={
             quote.id: date
             for quote in [*data.quotes, *data.created_quotes]

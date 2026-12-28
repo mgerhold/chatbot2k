@@ -761,6 +761,26 @@ class TwitchChatterCount(SQLModel, table=True):
 
 
 @final
+class ChatterTotal(SQLModel, table=True):
+    """A viewer's chat messages of all time (#593, for the role rules of the permission system, #505): the same
+    messages as the `TwitchChatterCount`s (only while a stream is live), added up over all streams. Personal data:
+    deleted `CHAT_TOTALS_RETENTION_DAYS` after the viewer's last message, and listed, exported and deleted on the
+    privacy page. See `chatbot2k.chat_activity`."""
+
+    # `ChatPlatform.TWITCH.name` (only the Twitch chat counts for now).
+    platform: str = Field(primary_key=True)
+    user_id: str = Field(primary_key=True)
+    # The viewer's names as of their last message.
+    user_login: str
+    user_display_name: str
+    message_count: int = 0
+    # In how many streams the viewer sent at least one message.
+    stream_count: int = 0
+    first_message_at: datetime
+    last_message_at: datetime = Field(index=True)
+
+
+@final
 class StageLayer(SQLModel, table=True):
     """A layer of the Stage (#346): a plane of the overlay that shows elements (alerts, widgets) and plays sounds. The
     layers are drawn in the order of `position` (0 at the bottom). See `chatbot2k.stage.layers`."""

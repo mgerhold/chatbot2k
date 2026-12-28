@@ -1376,6 +1376,9 @@ class PrivacyPageDates(BaseModel):
     # When the first and the last stream with counted chat messages started.
     oldest_chat_activity: Optional[str] = None
     newest_chat_activity: Optional[str] = None
+    # The first and the last message of the all-time chat total (#593).
+    first_chat_message: Optional[str] = None
+    last_chat_message: Optional[str] = None
     # By quote ID (the quotes of the viewer and the ones they created).
     quotes: dict[int, str] = {}
 
@@ -1391,6 +1394,7 @@ class ViewerPrivacyContext(ViewerContext):
     redemption_retention_days: int
     event_retention_days: int
     chat_activity_retention_days: int
+    chat_totals_retention_days: int
     # The same as `viewer`, which is optional in every other context.
     logged_in_viewer: Viewer
     notice: Optional[ProfileNotice] = None
