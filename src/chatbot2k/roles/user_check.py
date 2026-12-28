@@ -32,7 +32,6 @@ from chatbot2k.scripting.rules import compile_rule
 from chatbot2k.scripting.rules import role_enum
 from chatbot2k.scripting.runtime.run import Native
 from chatbot2k.scripting.runtime.run import Natives
-from chatbot2k.scripting.runtime.run import PerType
 from chatbot2k.scripting.runtime.run import Run
 from chatbot2k.scripting.runtime.values import NONE
 from chatbot2k.scripting.runtime.values import Duration
@@ -121,7 +120,7 @@ def _traced_natives(role: str, record: Callable[[UsedValue], None]) -> Natives:
     methods: Final = {
         (type_, name): _traced(role, f"user.{name}", native, record)
         for (type_, name), native in METHODS.items()
-        if not isinstance(native, PerType)
+        if callable(native)  # Not a `PerType` (the rules' methods are plain functions).
     }
     return Natives(functions={**base.functions, **functions}, methods={**base.methods, **methods})
 
