@@ -2654,6 +2654,7 @@ class Database:
         icon: Optional[str] = None,
         group_id: Optional[int] = None,
         clear_group: bool = False,
+        sends_json: Optional[str] = None,
     ) -> Optional[StageLayer]:
         """Changes the given settings of a layer (the ranges are checked by `chatbot2k.stage.layers`). `None` if there
         is no such layer."""
@@ -2681,6 +2682,8 @@ class Database:
                 layer.group_id = group_id
             if clear_group:
                 layer.group_id = None
+            if sends_json is not None:
+                layer.sends_json = sends_json
             s.add(layer)
             s.commit()
             s.refresh(layer)
@@ -2745,6 +2748,7 @@ class Database:
         volume: Optional[float] = None,
         is_muted: Optional[bool] = None,
         is_soloed: Optional[bool] = None,
+        output: Optional[str] = None,
     ) -> Optional[MixerGroup]:
         """Changes the given settings of a group (checked by `chatbot2k.mixer`). `None` if there is no such group."""
         with self._session() as s:
@@ -2758,6 +2762,7 @@ class Database:
                 ("volume", volume),
                 ("is_muted", is_muted),
                 ("is_soloed", is_soloed),
+                ("output", output),
             ):
                 if value is not None:
                     setattr(group, field, value)

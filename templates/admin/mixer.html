@@ -35,7 +35,7 @@
         <div class="desk-strips">
             <div class="desk-channels">
                 {%- for channel in layer_strips %}
-                {{ channel_strip(channel, fader_scale, groups=groups, strip_icons=strip_icons, effect_menu=effect_menu, effect_labels=effect_labels, max_effects=max_effects) }}
+                {{ channel_strip(channel, fader_scale, groups=groups, strip_icons=strip_icons, effect_menu=effect_menu, effect_labels=effect_labels, max_effects=max_effects, max_sends=max_sends) }}
                 {%- else %}
                 <div class="desk-empty" data-testid="mixer-no-layers">
                     {{ icon("layers") }}
@@ -46,7 +46,7 @@
                 </div>
                 {%- endfor %}
                 {%- for channel in group_strips %}
-                {{ channel_strip(channel, fader_scale, strip_icons=strip_icons, effect_menu=effect_menu, effect_labels=effect_labels, max_effects=max_effects) }}
+                {{ channel_strip(channel, fader_scale, strip_icons=strip_icons, effect_menu=effect_menu, effect_labels=effect_labels, max_effects=max_effects, max_sends=max_sends) }}
                 {%- endfor %}
                 {#- Adds a group (#456): between the last strip and the master. #}
                 <div class="desk-add">
@@ -63,7 +63,7 @@
             </div>
             <div class="desk-master">
                 {%- for channel in mixer_channels if channel.kind == "master" %}
-                {{ channel_strip(channel, fader_scale, effect_menu=effect_menu, effect_labels=effect_labels, max_effects=max_effects) }}
+                {{ channel_strip(channel, fader_scale, effect_menu=effect_menu, effect_labels=effect_labels, max_effects=max_effects, max_sends=max_sends) }}
                 {%- endfor %}
             </div>
         </div>
