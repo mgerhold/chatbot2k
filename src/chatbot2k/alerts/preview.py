@@ -56,7 +56,6 @@ from chatbot2k.scripting.compiled_scripts import ScriptSettings
 from chatbot2k.scripting.compiled_scripts import compile_entry
 from chatbot2k.scripting.runtime.runs import ChatTargets
 from chatbot2k.scripting.runtime.runs import EventStart
-from chatbot2k.scripting.runtime.runs import Permission
 from chatbot2k.scripting.runtime.runs import V3Script
 from chatbot2k.scripting.runtime.runs import run_v3_script
 from chatbot2k.stage.layers import load_stage_layers
@@ -115,9 +114,7 @@ class AlertPreviewer:
         `OperationError` with the checker's messages (a bug of code generation, or a name that doesn't exist any
         more, e.g. a deleted layer)."""
         app_state: Final = self._app_state
-        settings: Final = ScriptSettings.of(
-            [V3TriggerKind.for_event(document.event)], permission=Permission.VIEWER, may_control_obs=False
-        )
+        settings: Final = ScriptSettings.of([V3TriggerKind.for_event(document.event)], may_control_obs=False)
         names: Final = managed_names(app_state)
         names["Template"] = names.get("Template", frozenset()) | frozenset(templates)
         entry: Final = compile_entry(

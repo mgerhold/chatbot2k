@@ -45,13 +45,14 @@ from chatbot2k.roles.audiences import BROADCASTER_ONLY
 from chatbot2k.roles.audiences import NO_RESTRICTION
 from chatbot2k.roles.audiences import BuiltinCommand
 from chatbot2k.roles.audiences import BuiltinRole
+from chatbot2k.roles.audiences import audience_text
+from chatbot2k.roles.audiences import parse_audience
 from chatbot2k.roles.audiences import role_audience
 from chatbot2k.roles.permissions import Permission
 from chatbot2k.roles.service import ROLE_RESULT_TTL
 from chatbot2k.roles.setup import DEFAULT_MODERATORS_RULE
 from chatbot2k.roles.setup import apply_discord_moderator_role
 from chatbot2k.roles.setup import discord_role_rule
-from chatbot2k.scripting.builtins.users import level_of
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
 from chatbot2k.types.chat_message import ChatMessage
@@ -239,22 +240,6 @@ async def test_the_quote_checks_decide_like_the_old_moderator_checks(
         assert await fake.roles.holds_for_message(permission, message) == is_moderator, permission
 
 
-@pytest.mark.parametrize("sender", _SENDERS, ids=lambda sender: sender.name)
-def test_the_v3_permission_level_is_the_old_one_except_for_discord(sender: _Sender) -> None:
-    old: Final = {_Level.VIEWER: "Regular", _Level.MODERATOR: "Moderator", _Level.ADMIN: "Broadcaster"}[
-        sender.old_level
-    ]
-    expected: Final = (
-        old
-        if sender.platform != ChatPlatform.DISCORD
-        # Discord administrators are moderators now; the Discord moderator role is in the Moderators role's rule,
-        # which the old levels don't know (the permission setting holds a role with R9).
-        else {"Discord administrator": "Moderator", "Discord moderator": "Regular"}.get(sender.name, old)
-    )
-    vip: Final = sender.name == "Twitch VIP"
-    assert level_of(sender.facts) == ("Vip" if vip else expected)
-
-
 # `permits` and `holds`.
 
 
@@ -398,6 +383,30 @@ class _BrokenHandler:
     @property
     def audience(self) -> object:
         raise RuntimeError("broken")
+
+
+# Audiences as text (a new-language script's permission setting, R9).
+
+
+def test_audiences_as_text() -> None:
+    for audience, text in ((NO_RESTRICTION, "none"), (BROADCASTER_ONLY, "broadcaster"), (role_audience(7), "role:7")):
+        assert audience_text(audience) == text
+        assert parse_audience(text) == audience
+    for text in ("", "viewer", "moderator", "role:", "role:x", "role:-1", "role:٣", "Role:4", " role:4"):
+        assert parse_audience(text) is None, text
+
+
+def test_a_stored_setting_is_read_as_text_or_as_an_old_level(fake: FakeRoles) -> None:
+    roles: Final = fake.roles
+    assert roles.setting_audience("role:3") == role_audience(3)
+    assert roles.setting_audience("none") == roles.setting_audience("viewer") == NO_RESTRICTION
+    assert roles.setting_audience("moderator") == role_audience(MODERATORS_ID)
+    assert roles.setting_audience("broadcaster") == BROADCASTER_ONLY
+    assert roles.setting_audience("regulars") == BROADCASTER_ONLY  # Fail closed.
+    assert roles.role_choices() == [(1, "Everyone"), (2, "Subscribers"), (3, "VIPs"), (4, "Moderators")]
+    assert roles.audience_label(role_audience(MODERATORS_ID)) == "Moderators"
+    assert roles.audience_label(BROADCASTER_ONLY) == "the broadcaster"
+    assert roles.audience_label(NO_RESTRICTION) == "everyone"
 
 
 # The startup step.

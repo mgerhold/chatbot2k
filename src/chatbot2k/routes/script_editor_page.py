@@ -3,6 +3,7 @@ script editors each provide their form (`editor_template`), the page puts it int
 window for the editor."""
 
 from collections.abc import Sequence
+from functools import partial
 from typing import Final
 from typing import Optional
 from urllib.parse import urlencode
@@ -25,6 +26,7 @@ from chatbot2k.routes.admin_visual_scripts import script_editor_view
 from chatbot2k.script_versions import is_called_by_scripts
 from chatbot2k.script_versions import other_v3_trigger_kinds
 from chatbot2k.script_versions import permission_choices
+from chatbot2k.script_versions import permission_value
 from chatbot2k.script_versions import v3_trigger_kinds
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
@@ -92,7 +94,8 @@ def v3_editor_context(  # noqa: PLR0913
             "script_name": script_name or "",
             "called": is_called_by_scripts(app_state, script_name),
             "adding": script_name is None,
-            "permission_choices": permission_choices(),
+            "permission_choices": permission_choices(app_state),
+            "permission_value": partial(permission_value, app_state),
             "diagnostics": list(diagnostics),
             "test": v3_test_context(app_state, script_name, own_kinds, test_kinds),
         }
@@ -135,9 +138,9 @@ def v3_test_fields_context(app_state: AppState, kind: V3TriggerKind, *, run_butt
     pattern, call), the arguments (command, call), the message (chat pattern), the redemption (reward), the event's
     fields (Twitch events). `run_button`: those of the Run button's dialog (`chatbot2k.script_run_button`)."""
     from chatbot2k.script_test_runs import DEFAULT_CALLER_SCRIPT  # noqa: PLC0415 (see `v3_test_context`)
-    from chatbot2k.script_test_runs import DEFAULT_SENDER_LEVEL  # noqa: PLC0415
     from chatbot2k.script_test_runs import MAX_SENDER_LENGTH  # noqa: PLC0415
     from chatbot2k.script_test_runs import MAX_TEST_MESSAGE_LENGTH  # noqa: PLC0415
+    from chatbot2k.script_test_runs import SENDER_BROADCASTER  # noqa: PLC0415
     from chatbot2k.script_test_runs import platform_choices  # noqa: PLC0415
     from chatbot2k.script_test_runs import sender_choices  # noqa: PLC0415
 
@@ -145,8 +148,8 @@ def v3_test_fields_context(app_state: AppState, kind: V3TriggerKind, *, run_butt
         "test_kind": kind.value,
         "run_button": run_button,
         "id_prefix": "v3-run" if run_button else "v3-test",
-        "sender_choices": sender_choices(),
-        "default_sender_level": DEFAULT_SENDER_LEVEL,
+        "sender_choices": sender_choices(app_state),
+        "default_sender_roles": [SENDER_BROADCASTER],
         "platform_choices": platform_choices(),
         "default_sender": app_state.config.twitch_channel,
         "max_sender_length": MAX_SENDER_LENGTH,

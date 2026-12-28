@@ -1,9 +1,9 @@
-{% from "components/forms.html" import text_field, textarea_field, select_field %}
+{% from "components/forms.html" import text_field, textarea_field, select_field, checkbox_group %}
 {#- The fields of a test run of a new-language script (#491, spec §7.7; `v3_test_section` in
     components/script_editor.html): those of the chosen trigger kind (`v3_test.test_kind`), replaced when another one
     is chosen.
     A chat command, a chat message (chat pattern) and a call by another script have a sender: name, platform (Twitch
-    first) and level (`sender_choices`, so #505's roles can take the levels' place). A redemption has the viewer, their
+    first) and what it is: the broadcaster and the roles it has (`sender_choices`, #505 R9). A redemption has the viewer, their
     text and the moderator's decision; a Twitch event its fields (admin/partials/event_script_test_fields.html).
     Expects `v3_test` (`chatbot2k.routes.script_editor_page.v3_test_fields_context`). With `v3_test.run_button` (the
     Run button's dialog, `chatbot2k.script_run_button`), the sender and the moderator's decision are left out: the
@@ -27,9 +27,9 @@
                       attrs={"maxlength": t.max_sender_length, "autocomplete": "off"}) }}
         {{ select_field("sender_platform", "Platform", t.platform_choices, selected=t.platform_choices[0][0],
                         id=p ~ "-platform", help="User arguments are looked up on this platform.") }}
-        {{ select_field("sender_level", "Level", t.sender_choices, selected=t.default_sender_level, id=p ~ "-level",
-                        help="Who may run it (the permission setting) is checked against it.") }}
     </div>
+    {{ checkbox_group("sender_roles", "The sender is", t.sender_choices, selected=t.default_sender_roles, columns=True,
+                      help="Who may run it (the permission setting) and has_role go by these roles, not by their rules.") }}
     {%- endif %}
     {%- if kind == "chat_pattern" %}
     {{ textarea_field("chat_message", "Message", id=p ~ "-message", rows=2,

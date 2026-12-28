@@ -1,5 +1,5 @@
 """End-to-end tests of the Test section of new-language scripts (#491, PR 20; spec §7.7), with the developer flag
-`CHATBOT2K_SCRIPTING_V3` on: a fake command from a chosen sender (the permission setting is checked against its level),
+`CHATBOT2K_SCRIPTING_V3` on: a fake command from a chosen sender (the permission setting is checked against its roles),
 a fake event whose fields follow the chosen trigger, the preview timeline, and a test on stream through the fake bot.
 Only fakes: nothing reaches Twitch or Discord."""
 
@@ -51,21 +51,23 @@ def test_a_command_script_is_tested_with_a_fake_sender(page: Page, data: E2EData
     editor: Final = page.get_by_test_id("command-script-editor")
     editor.get_by_label("Chat command").fill("!greet")
     editor.get_by_label("Script", exact=True).fill(_GREET)
-    editor.get_by_label("Who may run it").select_option("moderator")
+    editor.get_by_label("Who may run it").select_option(label="Moderators (and the broadcaster)")
     test: Final = editor.get_by_test_id("script-v3-test")
     expect(test.get_by_label("Trigger")).to_have_value("command")
     expect(test.get_by_label("Platform")).to_have_value("Twitch")
 
-    # A viewer may not run it.
-    test.get_by_label("Level").select_option("Regular")
+    # A VIP may not run it (the sender is the broadcaster at first).
+    expect(test.get_by_label("Broadcaster", exact=True)).to_be_checked()
+    test.get_by_label("Broadcaster", exact=True).uncheck()
+    test.get_by_label("VIPs", exact=True).check()
     test.get_by_label("Arguments").fill("Bob")
     test.get_by_role("button", name="Run test").click()
     result: Final = test.get_by_test_id("fake-redeem-result")
     expect(result).to_contain_text("The script doesn't run")
-    expect(result).to_contain_text("Only moderators and above may run this script.")
+    expect(result).to_contain_text("Only members of the role Moderators may run this script.")
 
     # A moderator may: the preview lists what would happen; nothing is sent, nothing stored.
-    test.get_by_label("Level").select_option("Moderator")
+    test.get_by_label("Moderators", exact=True).check()
     test.get_by_role("button", name="Run test").click()
     expect(result).to_contain_text("sends the command")
     expect(result).to_contain_text("origin: RunOrigin::TestPreview")

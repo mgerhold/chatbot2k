@@ -137,7 +137,9 @@ def _check(client: TestClient, source: str, *triggers: str, **fields: str) -> st
         ("/admin/reward-scripts/new", "~&gt; Decision"),
     ],
 )
-def test_a_new_script_in_the_new_language_gets_its_editor(client: TestClient, path: str, source: str) -> None:
+def test_a_new_script_in_the_new_language_gets_its_editor(
+    client: TestClient, app_state: _AppState, path: str, source: str
+) -> None:
     current: Final = client.get(path).text
     assert find_all_by_test_id(current, "script-v3-settings") == []
     assert 'href="' + path + '?language=3"' in current  # The switch to the new language.
@@ -149,9 +151,19 @@ def test_a_new_script_in_the_new_language_gets_its_editor(client: TestClient, pa
     assert 'href="' + path + '"' in html  # And back.
     assert "blocks_editor_v3.bundle.js" in html and "data-script-check" in html
     assert "data-script-format" in html
-    # The permission field is fed by the list of choices (#505).
-    for value, label in permission_choices():
-        assert f'<option value="{value}"' in html and label in html
+    # The permission field is fed by the list of choices (#505 R9): no restriction (chosen), the roles, the broadcaster.
+    choices: Final = permission_choices(app_state)
+    assert choices == [
+        ("none", "Everyone (no restriction)"),
+        ("role:1", "Everyone (and the broadcaster)"),
+        ("role:2", "Subscribers (and the broadcaster)"),
+        ("role:3", "VIPs (and the broadcaster)"),
+        ("role:4", "Moderators (and the broadcaster)"),
+        ("broadcaster", "Only the broadcaster"),
+    ]
+    for value, label in choices:
+        selected = " selected" if value == "none" else ""
+        assert f'<option value="{value}"{selected}>' in html and label in html
 
 
 @pytest.mark.usefixtures("no_flag")
@@ -180,12 +192,17 @@ def test_the_editor_of_a_saved_script_has_its_settings_and_other_triggers(
     )
 
     html: Final = client.get("/admin/scripts/command/edit?name=greet").text
-    assert '<option value="moderator" selected>' in html
+    assert '<option value="role:4" selected>' in html  # The Moderators role (#505 R9).
     assert re.search(r'id="command-script-obs"[^>]*checked', html)
     # The checker and the block editor see the command and the script's other triggers.
     assert 'data-triggers="command,follow"' in html
     assert 'data-may-control-obs="true"' in html
     assert 'data-script-name="greet"' in html
+    # A setting saved before R9 as an old level shows as its role.
+    app_state.database.save_v3_script(
+        "greet", source_code='function main() { chat.send("Hi!"); }', permission="moderator", may_control_obs=True
+    )
+    assert '<option value="role:4" selected>' in client.get("/admin/scripts/command/edit?name=greet").text
     event_editor: Final = client.get("/admin/scripts/event/edit?name=greet").text
     assert 'data-triggers="command"' in event_editor
     assert 'data-trigger-inputs="input[name=&#34;event_kinds&#34;], input[data-called-trigger]"' in event_editor
@@ -213,7 +230,8 @@ def test_adding_a_command_script_in_the_new_language(client: TestClient, app_sta
     script: Final = app_state.database.get_script("greet")
     assert script is not None
     assert (script.language_version, script.source_code, script.script_json) == (3, GREET, "")
-    assert (script.permission, script.may_control_obs, script.is_code_public) == ("moderator", True, True)
+    # Sent as an old level, saved as the audience (#505 R9).
+    assert (script.permission, script.may_control_obs, script.is_code_public) == ("role:4", True, True)
     assert [handler.name for handler in app_state.command_handlers] == ["greet"]
     assert app_state.v3_scripts.cached("greet") is not None
 
@@ -259,7 +277,7 @@ def test_saving_takes_the_settings_and_keeps_them_without_the_fields(client: Tes
 
     update(v3_settings="1", permission="viewer")
     script = app_state.database.get_script("greet")
-    assert script is not None and (script.permission, script.may_control_obs) == ("viewer", False)
+    assert script is not None and (script.permission, script.may_control_obs) == ("none", False)
 
     response: Final = client.post(
         "/admin/scripts/command/update",

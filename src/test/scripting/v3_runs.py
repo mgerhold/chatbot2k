@@ -18,12 +18,14 @@ from chatbot2k.chat_activity import ChatActivity
 from chatbot2k.chats.chat import Chat
 from chatbot2k.config import Config
 from chatbot2k.models.discord_chat_message_metadata import DiscordChatMessageMetadata
+from chatbot2k.roles.audiences import NO_RESTRICTION
+from chatbot2k.roles.audiences import Audience
+from chatbot2k.roles.service import RoleService
 from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.scripting.builtins.host import Origin
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.runtime.bot_host import TwitchLookup
 from chatbot2k.scripting.runtime.runs import ChatTargets
-from chatbot2k.scripting.runtime.runs import Permission
 from chatbot2k.scripting.runtime.runs import RunStart
 from chatbot2k.scripting.runtime.runs import V3RunResult
 from chatbot2k.scripting.runtime.runs import V3Script
@@ -40,6 +42,7 @@ from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.types.sender_facts import SenderFacts
 from chatbot2k.user_attributes.attributes import UserAttributes
 from test.roles_fakes import discord_member
+from test.roles_fakes import seed_builtin_roles
 from test.roles_fakes import twitch_badges
 from test.test_execution import _MockAppState  # pyright: ignore[reportPrivateUsage]
 from test.user_attributes_fakes import FakeDiscordMembers
@@ -57,6 +60,7 @@ class RunAppState(_MockAppState):
         super().__init__()
         self._activity: Optional[ChatActivity] = None  # Created on first use, with the database (slow to create).
         self._attributes: Optional[UserAttributes] = None
+        self._roles: Optional[RoleService] = None
 
     @property
     @override
@@ -82,6 +86,16 @@ class RunAppState(_MockAppState):
                 discord_members=FakeDiscordMembers(),
             )
         return self._attributes
+
+    @property
+    @override
+    def roles(self) -> RoleService:
+        """The built-in roles of the migration (seeded into the database if it has none), on the fake sources."""
+        if self._roles is None:
+            if not self.database.get_roles():
+                seed_builtin_roles(self.database)
+            self._roles = RoleService(database=self.database, attributes=self.user_attributes, channel=CHANNEL)
+        return self._roles
 
     @property
     @override
@@ -162,7 +176,7 @@ def prepare(
     source: str,
     kinds: Sequence[TriggerKind] = (TriggerKind.COMMAND,),
     *,
-    permission: Permission = Permission.VIEWER,
+    permission: Audience = NO_RESTRICTION,
     name: str = "test",
 ) -> V3Script:
     prepared: Final = prepare_v3_script(name, source, kinds, permission=permission)

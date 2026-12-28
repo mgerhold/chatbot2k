@@ -43,6 +43,8 @@ from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.reward_scripts import MAX_INPUT_LENGTH
 from chatbot2k.reward_scripts import RewardScriptForm
 from chatbot2k.reward_scripts import validate_text_checks
+from chatbot2k.roles.audiences import NO_RESTRICTION
+from chatbot2k.roles.audiences import audience_text
 from chatbot2k.routes.admin_event_log import get_event_script_handler
 from chatbot2k.routes.script_editor_page import DEFAULT_FAKE_USER
 from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
@@ -126,7 +128,7 @@ async def v3_script_check(  # noqa: PLR0913
     source_code: _Text = "",
     script_name: _Text = "",
     triggers: _Choices = [],  # noqa: B006 (FastAPI copies the default)
-    permission: _Text = "viewer",
+    permission: _Text = "none",
     may_control_obs: _Checkbox = None,
 ) -> Response:
     """The live check of the editor's code (`source_code`) with its settings: `triggers` (trigger kinds of the new
@@ -247,7 +249,7 @@ async def v3_script_test(  # noqa: PLR0914
         name,
         _source(text("source_code")),
         kinds,
-        permission=text("permission") or "viewer",
+        permission=text("permission") or audience_text(NO_RESTRICTION),
         may_control_obs=bool(text("may_control_obs")),
     )
     if isinstance(compiled, str):
@@ -262,14 +264,19 @@ async def v3_script_test(  # noqa: PLR0914
         platform: Final = Platform(text("sender_platform") or Platform.TWITCH.value)
     except ValueError:
         raise HTTPException(status_code=422, detail="Unknown platform.") from None
-    if errors or isinstance(compiled, str):
+    sender: Final = FakeSender.of_choices(
+        " ".join(text("sender_name").split()),
+        platform,
+        [value for value in form.getlist("sender_roles") if isinstance(value, str)],
+    )
+    if isinstance(sender, str):
+        errors.append(sender)
+    if errors or isinstance(compiled, str) or isinstance(sender, str):
         return result(errors=errors)
     test: Final = V3Test(
         kind=kind,
         on_stream=on_stream,
-        sender=FakeSender(
-            name=" ".join(text("sender_name").split()), platform=platform, level=text("sender_level") or "Broadcaster"
-        ),
+        sender=sender,
         command=command,
         arguments=text("command_arguments"),
         message=text("chat_message").replace("\r\n", "\n"),

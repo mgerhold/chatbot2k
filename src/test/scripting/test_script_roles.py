@@ -2,6 +2,7 @@
 functions in scripts; the generated `Role` enum in the scripts' check context; the roles version in the cache keys;
 which scripts mention a role."""
 
+import tempfile
 from datetime import UTC
 from datetime import datetime
 from pathlib import Path
@@ -39,10 +40,10 @@ from chatbot2k.scripting.parser import parse
 from chatbot2k.scripting.rules import check_rule
 from chatbot2k.scripting.rules import mentioned_roles
 from chatbot2k.scripting.runtime.errors import ScriptFailure
-from chatbot2k.scripting.runtime.runs import Permission
 from chatbot2k.scripting.runtime.runs import V3Script
 from chatbot2k.scripting.stores import type_json
 from chatbot2k.user_attributes.attributes import UserAttributes
+from test.roles_fakes import seed_builtin_roles
 from test.scripting.fake_host import FakeHost
 from test.scripting.test_builtins_effects import execute
 from test.user_attributes_fakes import FakeDiscordMembers
@@ -215,7 +216,7 @@ def test_the_same_roles_give_the_same_enum() -> None:
 def test_scripts_and_libraries_are_compiled_again_when_the_role_keys_change() -> None:
     current = [NO_ROLES]
     scripts: Final = CompiledScripts(roles=lambda: current[0])
-    settings: Final = ScriptSettings.of([TriggerKind.COMMAND], permission=Permission.VIEWER, may_control_obs=False)
+    settings: Final = ScriptSettings.of([TriggerKind.COMMAND], may_control_obs=False)
     source: Final = 'import helpers;\nfunction main() { log("{helpers.everyone() == Role::Broadcaster}"); }\n'
     library: Final = "export function everyone() ~> Role { Role::Broadcaster }\n"
     lookup: Final = {"helpers": library}.get
@@ -245,17 +246,27 @@ function main(u: User) {
 
 
 def test_scripts_using_a_role() -> None:
+    v3: Final = LANGUAGE_VERSION
     scripts: Final = [
-        SimpleNamespace(
-            name="vip", language_version=LANGUAGE_VERSION, source_code="function f() ~> Role { Role::VIPs }"
-        ),
-        SimpleNamespace(name="old", language_version=2, source_code="Role::VIPs"),
-        SimpleNamespace(name="any", language_version=LANGUAGE_VERSION, source_code="function main() {}"),
-        SimpleNamespace(name="mods", language_version=LANGUAGE_VERSION, source_code="const R: Role = Role::VIPs;"),
+        SimpleNamespace(name="vip", language_version=v3, source_code="function f() ~> Role { Role::VIPs }"),
+        SimpleNamespace(name="old", language_version=2, source_code="Role::VIPs", permission="role:3"),
+        SimpleNamespace(name="any", language_version=v3, source_code="function main() {}"),
+        SimpleNamespace(name="mods", language_version=v3, source_code="const R: Role = Role::VIPs;"),
+        # Their permission setting holds the role (R9); saved before R9, as the old level.
+        SimpleNamespace(name="by_vips", language_version=v3, source_code="function main() {}", permission="role:3"),
+        SimpleNamespace(name="by_mods", language_version=v3, source_code="function main() {}", permission="moderator"),
     ]
-    app_state: Final = cast(AppState, SimpleNamespace(database=SimpleNamespace(get_scripts=lambda: scripts)))
-    assert scripts_using_role(app_state, "VIPs") == ["mods", "vip"]
-    assert scripts_using_role(app_state, "Moderators") == []
+    for script in scripts:
+        script.permission = getattr(script, "permission", "none")
+    database: Final = Database(Path(tempfile.mkdtemp()) / "roles.db")
+    SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    seed_builtin_roles(database)
+    app_state: Final = cast(
+        AppState, SimpleNamespace(database=SimpleNamespace(get_scripts=lambda: scripts, get_roles=database.get_roles))
+    )
+    assert scripts_using_role(app_state, "VIPs") == ["by_vips", "mods", "vip"]
+    assert scripts_using_role(app_state, "Moderators") == ["by_mods"]
+    assert scripts_using_role(app_state, "Subscribers") == []
 
 
 def test_stores_of_roles_keep_their_values_when_roles_are_added() -> None:

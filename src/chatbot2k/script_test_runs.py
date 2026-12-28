@@ -4,7 +4,7 @@ a fake trigger of one of the script's trigger kinds, and the result is a timelin
 The editor's **Test** section picks the trigger kind and fills its payload (`V3Test`):
 
 - a **chat command** with its arguments (parsed like chat arguments, on the sender's platform) and a **chat message**
-  for a chat pattern trigger, each from a chosen sender (`FakeSender`: name, platform, Twitch by default, and level), so
+  for a chat pattern trigger, each from a chosen sender (`FakeSender`: name, platform, Twitch by default, and roles), so
   the permission setting and the platform of `User` arguments can be tested;
 - a **call by another script** ("called by scripts"), with its arguments typed like a command's and the run tree's user
   (the sender), which the permission setting is checked against (§5.8);
@@ -19,9 +19,10 @@ recorded in the Event Log, and Twitch isn't involved. The timeline puts the reco
 (`log` lines, skipped waits, spawned runs, called scripts, signals) in the order they happened, followed by the store
 changes, the error and the redemption's decision.
 
-The sender's level is one seam (`sender_choices`, `sender_user`, `sender_facts`): the roles of #505 replace the fixed
-levels there (R9). Until then, the level becomes made-up facts of the sender's chat message (badges, a Discord
-administrator), which `users.*` and `has_role` read, and the permission setting is checked against.
+The sender is one seam (`sender_choices`, `sender_user`, `sender_facts`, #505 R9): a made-up account that is the
+broadcaster or not and has the roles chosen for it (`RunTree.caller_roles`). The permission setting and `has_role` go
+by those roles, not by the roles' rules; its chat message has no badges and its Discord member no roles, so the
+`users.*` functions that read them answer "no".
 """
 
 import asyncio
@@ -59,6 +60,10 @@ from chatbot2k.fake_redeems import effect_entry
 from chatbot2k.fake_redeems import live_effect_entry
 from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.roles.audiences import BROADCASTER_ONLY
+from chatbot2k.roles.audiences import audience_text
+from chatbot2k.roles.audiences import parse_audience
+from chatbot2k.roles.audiences import role_audience
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.script_runs.preview_effects import RecordedEffect
@@ -68,6 +73,7 @@ from chatbot2k.script_versions import callable_v3_scripts
 from chatbot2k.script_versions import diagnostics_message
 from chatbot2k.script_versions import library_lookup
 from chatbot2k.script_versions import managed_names
+from chatbot2k.script_versions import permission_audience
 from chatbot2k.scripting.builtins.host import Origin
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.builtins.users import user_value
@@ -78,7 +84,6 @@ from chatbot2k.scripting.printer import escape_text
 from chatbot2k.scripting.runtime.runs import CalledStart
 from chatbot2k.scripting.runtime.runs import ChatTargets
 from chatbot2k.scripting.runtime.runs import EventStart
-from chatbot2k.scripting.runtime.runs import Permission
 from chatbot2k.scripting.runtime.runs import RewardStart
 from chatbot2k.scripting.runtime.runs import RunStart
 from chatbot2k.scripting.runtime.runs import TestChatPatternStart
@@ -134,22 +139,18 @@ async def exclusive_test_run() -> AsyncGenerator[None]:
         yield
 
 
-# --- The sender (one seam: #505's roles replace the levels here) ---
+# --- The sender (one seam, #505 R9) ---
 
-# The levels a test's sender can have: (value, label).
-_SENDER_LEVELS: Final = (
-    ("Regular", "Viewer"),
-    ("Vip", "VIP"),
-    ("Moderator", "Moderator"),
-    ("Broadcaster", "Broadcaster"),
-)
-DEFAULT_SENDER_LEVEL: Final = "Broadcaster"
+# The value of the sender choice "the broadcaster" (the others are roles, `audience_text`).
+SENDER_BROADCASTER: Final = audience_text(BROADCASTER_ONLY)
 
 
-def sender_choices() -> list[tuple[str, str]]:
-    """The choices of the test sender's level (the editors' field is fed by this list, so the roles of #505 can take
-    the levels' place)."""
-    return list(_SENDER_LEVELS)
+def sender_choices(app_state: AppState) -> list[tuple[str, str]]:
+    """The choices of what the test sender is: the broadcaster, and each role (the editors' checkboxes are fed by this
+    list)."""
+    return [(SENDER_BROADCASTER, "Broadcaster")] + [
+        (audience_text(role_audience(role_id)), name) for role_id, name in app_state.roles.role_choices()
+    ]
 
 
 def platform_choices() -> list[tuple[str, str]]:
@@ -164,11 +165,31 @@ class FakeSender:
 
     name: str
     platform: Platform = Platform.TWITCH
-    level: str = DEFAULT_SENDER_LEVEL  # A value of `sender_choices()`.
+    is_broadcaster: bool = True
+    roles: frozenset[int] = frozenset()  # The IDs of the roles it has (besides the broadcaster's).
 
-    def label(self) -> str:
-        level: Final = dict(_SENDER_LEVELS).get(self.level, self.level)
-        return f"{self.name} on {self.platform.value} ({level.lower()})"
+    @staticmethod
+    def of_choices(name: str, platform: Platform, chosen: Sequence[str]) -> "FakeSender | str":
+        """The sender with the chosen values of `sender_choices`; the problem if one isn't a choice."""
+        roles: Final[set[int]] = set()
+        for value in chosen:
+            audience = parse_audience(value)
+            if audience is None or (audience.role_id is None and value != SENDER_BROADCASTER):
+                return f"Sender: {value!r} isn't a role."
+            if audience.role_id is not None:
+                roles.add(audience.role_id)
+        return FakeSender(
+            name=name, platform=platform, is_broadcaster=SENDER_BROADCASTER in chosen, roles=frozenset(roles)
+        )
+
+
+def sender_label(app_state: AppState, sender: FakeSender) -> str:
+    """The sender for the timeline, e.g. "Alice on Twitch (roles: Moderators, VIPs)"."""
+    chosen: Final = [name for role_id, name in app_state.roles.role_choices() if role_id in sender.roles]
+    what: Final = ["the broadcaster"] if sender.is_broadcaster else []
+    if chosen or not sender.is_broadcaster:
+        what.append(f"roles: {', '.join(chosen)}" if chosen else "no roles")
+    return f"{sender.name} on {sender.platform.value} ({'; '.join(what)})"
 
 
 def sender_user(sender: FakeSender) -> UserValue:
@@ -179,16 +200,14 @@ def sender_user(sender: FakeSender) -> UserValue:
 
 
 def sender_facts(sender: FakeSender) -> SenderFacts:
-    """The made-up facts of the sender's chat message for its level: on Twitch a moderator or VIP badge, on Discord a
-    server administrator, for "Moderator" and "Broadcaster". The broadcaster is told apart without the broadcaster
-    badge (`TestCommandStart.is_broadcaster`), so the made-up account is never taken for the broadcaster's own."""
-    moderates: Final = sender.level in ("Moderator", "Broadcaster")
+    """The facts of the sender's chat message: no badges on Twitch, no roles on Discord. What the sender is comes from
+    its roles (`FakeSender.roles`), not from made-up badges."""
     if sender.platform is Platform.DISCORD:
-        return DiscordMemberFacts(role_ids=frozenset(), is_administrator=moderates, member_since=None, is_booster=False)
+        return DiscordMemberFacts(role_ids=frozenset(), is_administrator=False, member_since=None, is_booster=False)
     return TwitchBadgeFacts(
         is_broadcaster=False,
-        is_moderator=moderates,
-        is_vip=sender.level == "Vip",
+        is_moderator=False,
+        is_vip=False,
         is_subscriber=False,
         sub_tier=None,
         sub_months=None,
@@ -196,14 +215,14 @@ def sender_facts(sender: FakeSender) -> SenderFacts:
     )
 
 
-def sender_problems(sender: FakeSender) -> list[str]:
+def sender_problems(app_state: AppState, sender: FakeSender) -> list[str]:
     problems: Final[list[str]] = []
     if not sender.name.strip():
         problems.append("Sender: enter a name.")
     elif len(sender.name.strip()) > MAX_SENDER_LENGTH:
         problems.append(f"Sender: use at most {MAX_SENDER_LENGTH} characters.")
-    if sender.level not in dict(_SENDER_LEVELS):
-        problems.append(f"Sender: the level {sender.level!r} is unknown.")
+    if any(app_state.roles.role_name(role_id) is None for role_id in sender.roles):
+        problems.append("Sender: a chosen role doesn't exist anymore.")
     return problems
 
 
@@ -253,11 +272,10 @@ def compile_for_test(
     libraries and the scripts it calls), but without refusing changes that break other scripts; or its problems."""
     if not kinds:
         return "The script needs a trigger."
-    try:
-        permission_: Final = Permission(permission)
-    except ValueError:
-        return f"The permission setting '{permission}' is unknown."
-    settings: Final = ScriptSettings.of(kinds, permission=permission_, may_control_obs=may_control_obs)
+    audience: Final = permission_audience(app_state, permission)
+    if isinstance(audience, str):
+        return audience
+    settings: Final = ScriptSettings.of(kinds, permission=audience, may_control_obs=may_control_obs)
     others: Final = {other: interface for other, interface in callable_v3_scripts(app_state).items() if other != name}
     entry: Final = compile_entry(
         name,
@@ -318,7 +336,7 @@ def prepare_test(app_state: AppState, script: V3Script, test: V3Test) -> Prepare
     sender: Final = test.sender
     match test.kind:
         case TriggerKind.COMMAND | TriggerKind.CALLED | TriggerKind.CHAT_PATTERN:
-            problems = sender_problems(sender)
+            problems = sender_problems(app_state, sender)
             words: list[str] = []
             try:
                 words = split_command_line(test.arguments)
@@ -335,7 +353,9 @@ def prepare_test(app_state: AppState, script: V3Script, test: V3Test) -> Prepare
             user = test.user or sender_user(sender)
             # The Run button's broadcaster is a real account: what's known about it is looked up.
             facts = None if test.user is not None else sender_facts(sender)
-            is_broadcaster = sender.level == "Broadcaster"
+            roles = None if test.user is not None else sender.roles
+            is_broadcaster = sender.is_broadcaster
+            label = sender_label(app_state, sender)
             if test.kind is TriggerKind.COMMAND:
                 command = test.command.strip().removeprefix("!") or script.name
                 arguments = test.arguments.strip()
@@ -348,13 +368,14 @@ def prepare_test(app_state: AppState, script: V3Script, test: V3Test) -> Prepare
                         time_ms=time_ms,
                         facts=facts,
                         is_broadcaster=is_broadcaster,
+                        roles=roles,
                     ),
                     entries=[
                         TimelineEntry(
                             EntryKind.COMMAND,
                             f"{sender.name.strip()} sends the command",
                             text=f"!{command} {arguments}".rstrip(),
-                            detail=_test_detail(test, f"From {sender.label()}."),
+                            detail=_test_detail(test, f"From {label}."),
                         )
                     ],
                     tts_user=sender.name.strip(),
@@ -367,13 +388,14 @@ def prepare_test(app_state: AppState, script: V3Script, test: V3Test) -> Prepare
                         time_ms=time_ms,
                         facts=facts,
                         is_broadcaster=is_broadcaster,
+                        roles=roles,
                     ),
                     entries=[
                         TimelineEntry(
                             EntryKind.CHAT,
                             f"{sender.name.strip()} writes in the chat",
                             text=test.message.strip(),
-                            detail=_test_detail(test, f"From {sender.label()}."),
+                            detail=_test_detail(test, f"From {label}."),
                         )
                     ],
                     tts_user=sender.name.strip(),
@@ -388,6 +410,7 @@ def prepare_test(app_state: AppState, script: V3Script, test: V3Test) -> Prepare
                     words=tuple(words),
                     facts=facts,
                     is_broadcaster=is_broadcaster,
+                    roles=roles,
                 ),
                 entries=[
                     TimelineEntry(
@@ -395,7 +418,7 @@ def prepare_test(app_state: AppState, script: V3Script, test: V3Test) -> Prepare
                         f"The script “{caller}” calls it",
                         text=f"scripts.{script.name}({arguments})" if arguments else None,
                         detail=_test_detail(
-                            test, f"Its run was started by {sender.label()}; the arguments are typed like in chat."
+                            test, f"Its run was started by {label}; the arguments are typed like in chat."
                         ),
                     )
                 ],

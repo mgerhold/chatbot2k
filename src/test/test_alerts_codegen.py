@@ -26,7 +26,6 @@ from chatbot2k.scripting.compiled_scripts import ScriptSettings
 from chatbot2k.scripting.compiled_scripts import compile_v3
 from chatbot2k.scripting.parser import parse
 from chatbot2k.scripting.printer import print_script
-from chatbot2k.scripting.runtime.runs import Permission
 from chatbot2k.stage.templates import BUILTIN_TEMPLATES
 from chatbot2k.stage.templates import StageTemplate
 from chatbot2k.stage.templates import TextNode
@@ -217,9 +216,7 @@ def _generate(document: AlertDocument, **kwargs: bool) -> GeneratedAlert:
 
 def _diagnostics(document: AlertDocument, generated: GeneratedAlert) -> list[str]:
     """What the v3 checker says about the generated script, with the names the publish would have."""
-    settings: Final = ScriptSettings.of(
-        [TriggerKind.for_event(document.event)], permission=Permission.VIEWER, may_control_obs=False
-    )
+    settings: Final = ScriptSettings.of([TriggerKind.for_event(document.event)], may_control_obs=False)
     names: Final[dict[str, frozenset[str]]] = {
         "Template": frozenset(template.name for template in generated.templates),
         "Asset": frozenset[str](),

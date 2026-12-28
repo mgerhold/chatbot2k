@@ -33,6 +33,7 @@ from chatbot2k.event_scripts import EventScriptsOutcome
 from chatbot2k.redemptions import REASON_FAILED
 from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.reward_scripts import RewardScriptForm
+from chatbot2k.roles.audiences import role_audience
 from chatbot2k.routes.admin_visual_scripts import include_scripting_v3_routes
 from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.effects import UnavailableEffects
@@ -50,7 +51,6 @@ from chatbot2k.script_versions import v3_trigger_kinds
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.compiled_scripts import CompiledScripts
 from chatbot2k.scripting.compiled_scripts import ScriptSettings
-from chatbot2k.scripting.runtime.runs import Permission
 from chatbot2k.scripting.runtime.runs import V3Script
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
@@ -173,7 +173,8 @@ def test_scripts_are_old_language_scripts_unless_saved_in_the_new_language(
     assert (old.language_version, is_new_language(old)) == (2, False)
     assert (new.language_version, is_new_language(new)) == (3, True)
     # The source, the settings and the language version; no compiled form.
-    assert (new.source_code, new.script_json, new.permission, new.may_control_obs) == (GREET, "", "moderator", False)
+    # A permission setting saved as an old level is saved as the audience (#505 R9): the Moderators role.
+    assert (new.source_code, new.script_json, new.permission, new.may_control_obs) == (GREET, "", "role:4", False)
 
 
 def test_saving_needs_the_developer_flag(app_state: _AppState, database: Database) -> None:
@@ -224,25 +225,23 @@ def test_saving_keeps_store_values_unless_their_type_changed(
 
 def test_the_cache_compiles_a_script_once_per_source_and_settings() -> None:
     cache: Final = CompiledScripts()
-    settings: Final = ScriptSettings.of([V3TriggerKind.COMMAND], permission=Permission.VIEWER, may_control_obs=False)
+    settings: Final = ScriptSettings.of([V3TriggerKind.COMMAND], may_control_obs=False)
     first: Final = cache.get("greet", GREET, settings)
     assert isinstance(first, V3Script)
     assert cache.get("greet", GREET, settings) is first
     # Another source, other settings: compiled again (other library versions: `test_libraries.py`).
     changed_source: Final = cache.get("greet", GREET.replace("Hello", "Hi"), settings)
     assert changed_source is not first
-    moderator: Final = ScriptSettings.of(
-        [V3TriggerKind.COMMAND], permission=Permission.MODERATOR, may_control_obs=False
-    )
+    moderator: Final = ScriptSettings.of([V3TriggerKind.COMMAND], permission=role_audience(4), may_control_obs=False)
     by_moderators: Final = cache.get("greet", GREET, moderator)
-    assert isinstance(by_moderators, V3Script) and by_moderators.permission is Permission.MODERATOR
+    assert isinstance(by_moderators, V3Script) and by_moderators.permission == role_audience(4)
     cache.forget("greet")
     assert cache.cached("greet") is None
 
 
 def test_the_cache_keeps_the_diagnostics_of_a_broken_script() -> None:
     cache: Final = CompiledScripts()
-    settings: Final = ScriptSettings.of([V3TriggerKind.COMMAND], permission=Permission.VIEWER, may_control_obs=False)
+    settings: Final = ScriptSettings.of([V3TriggerKind.COMMAND], may_control_obs=False)
     broken: Final = cache.get("broken", BROKEN, settings)
     assert isinstance(broken, tuple) and broken
     assert cache.get("broken", BROKEN, settings) is broken
@@ -378,12 +377,13 @@ async def test_the_permission_setting_is_checked_by_the_run(app_state: _AppState
     app_state.reload_command_handlers()
     handler: Final = app_state.lookup_command("greet")
     assert isinstance(handler, V3ScriptCommandHandler)
-    # The handler admits everyone; the run decides (`permits`), so the Commands page needs the setting.
+    # The handler admits everyone; the run decides (`caller_permitted`), so the Commands page needs the setting.
     assert handler.audience.is_unrestricted
-    assert handler.permission == "moderator"
+    assert handler.permission == "role:4"
+    assert handler.listed_audience == role_audience(4)
 
     viewer: Final = await _send(app_state, "!greet Bob")
-    moderator: Final = await _send(app_state, "!greet Bob", level="Moderator")
+    moderator: Final = await _send(app_state, "!greet Bob", level="Moderator", user_id="2")
 
     assert viewer.sent == []  # Silent, like every command without permission.
     assert moderator.sent == [("Hello, Bob!", True)]

@@ -19,9 +19,6 @@ from chatbot2k.scripting.runtime.values import variant_value
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
-from chatbot2k.types.sender_facts import DiscordMemberFacts
-from chatbot2k.types.sender_facts import SenderFacts
-from chatbot2k.types.sender_facts import TwitchBadgeFacts
 
 
 def user_value(platform: Platform, user_id: str, login: str, name: str) -> UserValue:
@@ -46,21 +43,6 @@ def chat_user_value(user: ChatUser) -> Optional[UserValue]:
     if platform is None:
         return None
     return user_value(platform, user.user_id, user.login, user.display_name)
-
-
-def level_of(facts: Optional[SenderFacts]) -> str:
-    """The old permission level a chat message tells, for the script's permission setting until it holds a role (#505,
-    R9; scripts don't see it): on Twitch the broadcaster, a moderator or a VIP from the badges; on Discord, server
-    administrators are moderators (not the broadcaster any more, #505). Everyone else is "Regular"."""
-    if isinstance(facts, TwitchBadgeFacts):
-        if facts.is_broadcaster:
-            return "Broadcaster"
-        if facts.is_moderator:
-            return "Moderator"
-        return "Vip" if facts.is_vip else "Regular"
-    if isinstance(facts, DiscordMemberFacts) and facts.is_administrator:
-        return "Moderator"
-    return "Regular"
 
 
 def sender_value(message: ChatMessage) -> Optional[UserValue]:

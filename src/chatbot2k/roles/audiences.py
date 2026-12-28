@@ -8,6 +8,10 @@ them.
 The built-in roles are created by the migration as if the broadcaster had made them by hand (decision 3), so they can
 be edited and deleted (R6). Code that needs one of them (the old scripting language's `PERMISSION moderator;`, the
 quote submitters setting) finds it by its key and falls back to the broadcaster if it's gone (fail closed).
+
+**As text** (`audience_text`, `parse_audience`): a setting stored in one string (a new-language script's permission
+setting, R9) holds the kind as the command audiences store it, with the role ID for a role: `none`, `broadcaster`,
+`role:<ID>`.
 """
 
 from dataclasses import dataclass
@@ -45,6 +49,28 @@ BROADCASTER_ONLY: Final = Audience(AudienceKind.BROADCASTER)
 
 def role_audience(role_id: int) -> Audience:
     return Audience(AudienceKind.ROLE, role_id)
+
+
+_ROLE_PREFIX: Final = f"{AudienceKind.ROLE.value}:"
+
+
+def audience_text(audience: Audience) -> str:
+    """The audience as one string (see the module's description)."""
+    if audience.role_id is not None:
+        return f"{_ROLE_PREFIX}{audience.role_id}"
+    return audience.kind.value
+
+
+def parse_audience(text: str) -> Optional[Audience]:
+    """An audience written by `audience_text`; `None` for any other text."""
+    if text == AudienceKind.NONE.value:
+        return NO_RESTRICTION
+    if text == AudienceKind.BROADCASTER.value:
+        return BROADCASTER_ONLY
+    role_id: Final = text.removeprefix(_ROLE_PREFIX)
+    if role_id == text or not role_id.isascii() or not role_id.isdigit():
+        return None
+    return role_audience(int(role_id))
 
 
 @final

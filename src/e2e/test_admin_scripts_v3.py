@@ -67,14 +67,14 @@ def test_add_a_command_script_with_the_live_check_and_format(page: Page, data: E
     expect(problems).to_contain_text("No problems found.")
 
     editor.get_by_label("Chat command").fill("!scene")
-    editor.get_by_label("Who may run it").select_option("moderator")
+    editor.get_by_label("Who may run it").select_option(label="Moderators (and the broadcaster)")
     editor.get_by_role("button", name="Add command").click()
     expect(page).to_have_url(re.compile(r"/admin/scripts/command/edit\?name=scene$"))
     expect(page.get_by_role("status").filter(has_text="!scene added.")).to_be_visible()
     script: Final = data.database.get_script("scene")
     assert script is not None
-    assert (script.language_version, script.permission, script.may_control_obs) == (3, "moderator", True)
-    expect(editor.get_by_label("Who may run it")).to_have_value("moderator")
+    assert (script.language_version, script.permission, script.may_control_obs) == (3, "role:4", True)
+    expect(editor.get_by_label("Who may run it")).to_have_value("role:4")
     expect(editor.get_by_label("May control OBS")).to_be_checked()
 
 
