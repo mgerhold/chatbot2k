@@ -41,6 +41,7 @@ from chatbot2k.personal_data import delete_role_membership_of_user
 from chatbot2k.personal_data import delete_store_value_of_user
 from chatbot2k.personal_data import export_personal_data
 from chatbot2k.personal_data import remove_clip_credit
+from chatbot2k.personal_data import role_membership_description
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.routes.auth_constants import SESSION_COOKIE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
@@ -330,18 +331,42 @@ async def privacy_delete_store_value(  # noqa: PLR0913
 
 
 @router.post("/role-memberships/delete", name="privacy_delete_role_membership")
-async def privacy_delete_role_membership(
+async def privacy_delete_role_membership(  # noqa: PLR0913
     request: Request,
     app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
     viewer: Annotated[Viewer, Depends(get_authenticated_viewer)],
     role_id: Annotated[int, Query()],
     platform: Annotated[str, Query()],
 ) -> Response:
-    """Remove the viewer (their Twitch or Discord account) from the hand-picked members of a role (#505)."""
+    """Remove the viewer (their Twitch or Discord account) from the hand-picked members of a role (#505). The
+    broadcaster picked them, so they are told, like for the other entries they set up."""
+    role_name: Final = next((role.name for role in app_state.database.get_roles() if role.id == role_id), str(role_id))
     if not delete_role_membership_of_user(app_state.database, viewer, role_id=role_id, platform=platform):
         return _back(request, PrivacyMessage.ALREADY_GONE)
     app_state.roles.reload()
+    account: Final = _account_of(viewer, platform)
+    if account is not None:
+        await _notify_broadcaster(
+            request,
+            app_state,
+            templates,
+            account[0],
+            [role_membership_description(role_name)],
+            deleted_everything=False,
+            platform=account[1],
+        )
     return _back(request, PrivacyMessage.ROLE_MEMBERSHIP_DELETED)
+
+
+def _account_of(viewer: Viewer, platform: str) -> Optional[tuple[UserInfo, str]]:
+    """The viewer's account on `platform` ("twitch" or "discord") as the notification names it, and its platform."""
+    if platform == "twitch" and viewer.twitch is not None:
+        return viewer.twitch, "Twitch"
+    if platform == "discord" and viewer.discord is not None:
+        discord: Final = viewer.discord
+        return UserInfo(id=discord.id, login=discord.username, display_name=discord.display_name), "Discord"
+    return None
 
 
 @router.post("/credited-clips/remove-name", name="privacy_remove_clip_credit")
@@ -367,7 +392,9 @@ async def privacy_delete_broadcaster_entry(
 ) -> Response:
     if not delete_broadcaster_entry(app_state.database, current_user.id, entry):
         return _back(request, PrivacyMessage.ALREADY_GONE)
-    await _notify_broadcaster(request, app_state, templates, current_user, [entry], deleted_everything=False)
+    await _notify_broadcaster(
+        request, app_state, templates, current_user, [entry.description], deleted_everything=False
+    )
     return _back(request, PrivacyMessage.ENTRY_DELETED)
 
 
@@ -385,6 +412,7 @@ async def privacy_delete_everything(
     button then; this is the check without it)."""
     if confirm_login.strip().lower() != viewer.login_name.lower():
         return _back(request, PrivacyMessage.NOT_CONFIRMED)
+    memberships: Final = collect_personal_data(app_state.database, viewer).role_memberships
     deleted_entries: Final = delete_personal_data(app_state.database, viewer)
     # Also the values scripts keep for the viewer in memory.
     if viewer.twitch is not None:
@@ -405,10 +433,16 @@ async def privacy_delete_everything(
     app_state.redemption_changes.notify()
     app_state.twitch_event_changes.notify()
     # Finding out who the broadcaster is needs the user's Twitch tokens, so the logins are ended last.
-    if viewer.twitch is not None:
+    # The broadcaster is told about what they set up: the entries and the hand-picked role memberships (#505).
+    deleted: Final = [entry.description for entry in deleted_entries] + [
+        role_membership_description(membership.role) for membership in memberships
+    ]
+    notified: Final = _account_of(viewer, "twitch") or _account_of(viewer, "discord")
+    if notified is not None:
         await _notify_broadcaster(
-            request, app_state, templates, viewer.twitch, deleted_entries, deleted_everything=True
+            request, app_state, templates, notified[0], deleted, deleted_everything=True, platform=notified[1]
         )
+    if viewer.twitch is not None:
         await revoke_and_delete_twitch_tokens(app_state, viewer.twitch.id)
     if viewer.discord is not None:
         app_state.database.delete_discord_login(discord_user_id=viewer.discord.id)
@@ -435,8 +469,7 @@ async def privacy_delete_everything(
     return response
 
 
-def _join(entries: list[BroadcasterEntry]) -> str:
-    descriptions: Final = [entry.description for entry in entries]
+def _join(descriptions: list[str]) -> str:
     if len(descriptions) == 1:
         return descriptions[0]
     return ", ".join(descriptions[:-1]) + " and " + descriptions[-1]
@@ -447,11 +480,13 @@ async def _notify_broadcaster(
     app_state: AppState,
     templates: Jinja2Templates,
     current_user: UserInfo,
-    entries: list[BroadcasterEntry],
+    entries: list[str],
     *,
     deleted_everything: bool,
+    platform: str = "Twitch",
 ) -> None:
-    """Tell the broadcaster which of the entries they set up the user deleted, so they don't set them up again."""
+    """Tell the broadcaster which of the entries they set up (`entries`: their descriptions) the user deleted, so
+    they don't set them up again. `current_user`: the user's account on `platform` ("Twitch" or "Discord")."""
     if not entries:
         return
     broadcaster_id: Final = await resolve_broadcaster_id(app_state, current_user.id)
@@ -469,6 +504,7 @@ async def _notify_broadcaster(
                 viewer_display_name=current_user.display_name,
                 viewer_login=current_user.login,
                 viewer_id=current_user.id,
+                viewer_platform=platform,
                 entries=_join(entries),
                 several_entries=len(entries) > 1,
                 deleted_everything=deleted_everything,
@@ -480,6 +516,7 @@ async def _notify_broadcaster(
                 viewer_display_name=current_user.display_name,
                 viewer_login=current_user.login,
                 viewer_id=current_user.id,
+                viewer_platform=platform,
                 entries=_join(entries),
                 several_entries=len(entries) > 1,
                 deleted_everything=deleted_everything,

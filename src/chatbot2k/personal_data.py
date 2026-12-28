@@ -780,6 +780,11 @@ def _role_memberships_of(database: Database, viewer: Viewer) -> list[RoleMembers
     ]
 
 
+def role_membership_description(role_name: str) -> str:
+    """How a hand-picked role membership is called in the broadcaster's notification."""
+    return f"their membership in the role {role_name}"
+
+
 def delete_role_membership_of_user(database: Database, viewer: Viewer, *, role_id: int, platform: str) -> bool:
     """Removes the viewer (their Twitch or Discord account) from a role's hand-picked members. Returns whether they
     were one. The caller reloads the roles (`RoleService.reload`)."""
