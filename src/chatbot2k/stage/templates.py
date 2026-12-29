@@ -30,6 +30,8 @@ The timeline (#577, for the alert editor #349): an element plays in three phases
   server: it shows the element, waits, and hides it.
 - A text node can have a `slot` name, so a script can fill several texts into one template (`overlay.show_texts`):
   the slot's text replaces the node's whole text, in one step, so a `{text}` in a viewer's text stays literal.
+- A text node can shrink its text to fit a box (`fit="shrink"`, #622), e.g. a viewer's text of any length in a fixed
+  area of an alert. The overlay does the fitting, since only it knows the font's measurements.
 
 The element-level `enter`/`exit` animations stay as they are and animate the whole element around its anchor; the
 built-in templates use only those.
@@ -214,6 +216,22 @@ class TextNode(_NodeBase):
     anchor_y: float = Field(default=0.0, ge=0.0, le=1.0)
     # The name scripts fill this text in by (`overlay.show_texts`, #560); `None`: it gets the script's single text.
     slot: Optional[Name] = None
+    # Fitting into a box (#622). "shrink": the text wraps at `max_width`, and its font size shrinks from `font_size`
+    # down to `min_font_size` until it fits into `max_width` x `max_height`. If it doesn't fit even then, the lines that
+    # don't fit are cut off, the last one shown ending with an ellipsis. "none": `font_size` as it is.
+    fit: Literal["none", "shrink"] = "none"
+    max_height: Optional[Size] = None
+    min_font_size: float = Field(default=12.0, ge=4.0, le=500.0)
+
+    @model_validator(mode="after")
+    def _check_fit(self) -> "TextNode":
+        if self.fit == "shrink":
+            if self.max_width is None or self.max_height is None:
+                raise ValueError("A text that shrinks to fit needs a box: set both max_width and max_height.")
+            if self.min_font_size > self.font_size:
+                smallest, size = f"{self.min_font_size:g}", f"{self.font_size:g}"
+                raise ValueError(f"The smallest font size ({smallest}) can't be larger than the font size ({size}).")
+        return self
 
 
 class _MediaNode(_NodeBase):

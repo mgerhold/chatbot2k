@@ -94,7 +94,35 @@ PROP_FIELDS: Final = (
         step="1",
         minimum=1,
         optional=True,
-        help="Empty: no wrapping.",
+        help="Empty: no wrapping. With “Shrink to fit”: the box's width.",
+    ),
+    PropField(
+        name="fit",
+        label="Fit",
+        input="select",
+        kinds=frozenset({"text"}),
+        choices=(("none", "Fixed size"), ("shrink", "Shrink to fit the box")),
+        help="Shrink to fit: a long text gets smaller, down to the smallest size, then it's cut off with “…”.",
+    ),
+    PropField(
+        name="max_height",
+        label="Box height",
+        input="number",
+        kinds=frozenset({"text"}),
+        step="1",
+        minimum=1,
+        optional=True,
+        help="Only with “Shrink to fit”.",
+    ),
+    PropField(
+        name="min_font_size",
+        label="Smallest size",
+        input="number",
+        kinds=frozenset({"text"}),
+        step="1",
+        minimum=4,
+        maximum=500,
+        help="Only with “Shrink to fit”.",
     ),
     PropField(name="width", label="Width", input="number", kinds=frozenset({"rect"}), step="1", minimum=1),
     PropField(name="height", label="Height", input="number", kinds=frozenset({"rect"}), step="1", minimum=1),
@@ -351,7 +379,27 @@ def element_props(form: FormValues, element: AlertElement) -> dict[str, Any]:
             old = old.lower()
         if value != old:
             props[field.name] = value
+    if props.get("fit") == "shrink":
+        _complete_box(props, current)
     return props
+
+
+# The box a text gets when it's switched to "Shrink to fit" without one (#622), so that the switch alone is valid.
+_DEFAULT_BOX_WIDTH: Final = 600.0
+_DEFAULT_BOX_HEIGHT: Final = 200.0
+
+
+def _complete_box(props: dict[str, Any], current: Mapping[str, Any]) -> None:
+    """Fills in what a text switched to "Shrink to fit" still lacks: a box, and a smallest size not above its size."""
+    merged: Final = {**current, **props}
+    if merged.get("max_width") is None:
+        props["max_width"] = _DEFAULT_BOX_WIDTH
+    if merged.get("max_height") is None:
+        props["max_height"] = _DEFAULT_BOX_HEIGHT
+    font_size: Final = merged.get("font_size")
+    min_font_size: Final = merged.get("min_font_size")
+    if isinstance(font_size, float | int) and isinstance(min_font_size, float | int) and min_font_size > font_size:
+        props["min_font_size"] = font_size
 
 
 def _default_props(kind: str, form: FormValues, assets: Mapping[AssetKind, list[str]]) -> dict[str, Any]:
