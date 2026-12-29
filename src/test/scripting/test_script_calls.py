@@ -88,8 +88,8 @@ def _add(app_state: _AppState, name: str, source: str, *, called: bool = True, p
     save_v3_script(app_state, name, source, kinds, permission=permission)
 
 
-def _start(level: str = "Regular") -> CommandStart:
-    return CommandStart(command=command("!caller", level=level), time_ms=0)
+def _start(level: str = "Regular", *, user_id: str = "1", vip: bool = False) -> CommandStart:
+    return CommandStart(command=command("!caller", level=level, user_id=user_id, vip=vip), time_ms=0)
 
 
 async def _bob_on_twitch(login: str) -> Optional[UserValue]:
@@ -161,9 +161,18 @@ def test_scripts_without_the_trigger_called_by_scripts_cant_be_called(app_state:
 def test_the_called_script_checks_its_permission_against_the_user_who_started_the_tree(app_state: _AppState) -> None:
     _add(app_state, "greet", GREET, permission="moderator")
     viewer: Final = _run(app_state, CALLER)
-    moderator: Final = _run(app_state, CALLER, _start("Moderator"))
-    assert viewer.log == ("RunResult::Rejected(\"Only moderators and above may run the script 'greet'.\")",)
+    moderator: Final = _run(app_state, CALLER, _start("Moderator", user_id="2"))
+    assert viewer.log == ("RunResult::Rejected(\"Only members of the role Moderators may run the script 'greet'.\")",)
     assert moderator.log == ("greeted 3", "RunResult::Finished")
+
+
+def test_the_called_scripts_permission_can_be_any_role(app_state: _AppState) -> None:
+    _add(app_state, "greet", GREET, permission="role:3")  # VIPs.
+    moderator: Final = _run(app_state, CALLER, _start("Moderator"))
+    vip: Final = _run(app_state, CALLER, _start(user_id="2", vip=True))
+    broadcaster: Final = _run(app_state, CALLER, _start("Broadcaster", user_id="3"))
+    assert moderator.log == ("RunResult::Rejected(\"Only members of the role VIPs may run the script 'greet'.\")",)
+    assert vip.log == broadcaster.log == ("greeted 3", "RunResult::Finished")
 
 
 def test_trees_started_by_events_count_as_permitted(app_state: _AppState) -> None:

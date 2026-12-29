@@ -2,9 +2,9 @@
 `CHATBOT2K_SCRIPTING_V3` (see `chatbot2k.script_versions`).
 
 The script runs with `run_v3_script()`, which also decides who may run it (the script's permission setting,
-`chatbot2k.scripting.runtime.runs.permits`, the one place that checks it): so this handler admits everyone, and a
-refused run stays silent like every command without permission. The script's messages go to the command's chat as it
-sends them (`chat.send`, `chat.reply`), not as the handler's responses.
+`chatbot2k.scripting.runtime.runs.caller_permitted`, the one place that checks it): so this handler admits everyone,
+and a refused run stays silent like every command without permission. The script's messages go to the command's chat
+as it sends them (`chat.send`, `chat.reply`), not as the handler's responses.
 """
 
 import logging
@@ -75,15 +75,15 @@ class V3ScriptCommandHandler(CommandHandler):
 
     @property
     def permission(self) -> str:
-        """The script's permission setting (`chatbot2k.scripting.runtime.runs.Permission`). The handler's audience
-        admits everyone: the run checks the setting (see the module's documentation)."""
+        """The script's permission setting as stored (an audience as text, `chatbot2k.roles.audiences`). The
+        handler's audience admits everyone: the run checks the setting (see the module's documentation)."""
         return self._permission
 
     @property
     def listed_audience(self) -> Audience:
         """Who the permission setting admits, for listing the command (e.g. on the Commands page). An unknown setting
         admits only the broadcaster."""
-        return self._app_state.roles.level_audience(self._permission)
+        return self._app_state.roles.setting_audience(self._permission)
 
     @property
     @override

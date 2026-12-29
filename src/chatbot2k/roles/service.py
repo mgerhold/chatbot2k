@@ -31,6 +31,7 @@ from chatbot2k.roles.audiences import NO_RESTRICTION
 from chatbot2k.roles.audiences import Audience
 from chatbot2k.roles.audiences import AudienceKind
 from chatbot2k.roles.audiences import BuiltinRole
+from chatbot2k.roles.audiences import parse_audience
 from chatbot2k.roles.audiences import role_audience
 from chatbot2k.roles.evaluator import RuleEvaluator
 from chatbot2k.roles.evaluator import RuleOutcome
@@ -160,7 +161,7 @@ class RoleService:
 
     def level_audience(self, level: str) -> Audience:
         """The audience of an old permission level ("viewer", "moderator", "broadcaster"), as the old scripting
-        language's `PERMISSION` declaration and the new language's permission setting (until R9) store it: no
+        language's `PERMISSION` declaration and the new language's permission setting (saved before R9) store it: no
         restriction, the Moderators role or the broadcaster. Anything else is broadcaster-only (fail closed)."""
         match level:
             case "viewer":
@@ -169,6 +170,25 @@ class RoleService:
                 return self.builtin_role_audience(BuiltinRole.MODERATORS)
             case _:
                 return BROADCASTER_ONLY
+
+    def setting_audience(self, stored: str) -> Audience:
+        """The audience of a setting stored as text (a new-language script's permission setting, R9): written by
+        `audience_text`, or an old level as saved before (`level_audience`). Anything else is broadcaster-only (fail
+        closed)."""
+        found: Final = parse_audience(stored)
+        return found if found is not None else self.level_audience(stored)
+
+    def role_choices(self) -> list[tuple[int, str]]:
+        """The roles a setting can hold, by ID (in the order of the `Role` enum): (ID, display name)."""
+        return [(role_id, self._names.get(role_id) or key) for key, role_id in self._roles.ids.items()]
+
+    def audience_label(self, audience: Audience) -> str:
+        """The audience for people: "everyone", "the broadcaster" or the role's display name."""
+        if audience.is_unrestricted:
+            return "everyone"
+        if audience.role_id is None:
+            return "the broadcaster"
+        return self.role_name(audience.role_id) or f"a role that doesn't exist anymore ({audience.role_id})"
 
     def command_audience(self, command_key: str) -> Audience:
         """The audience of a built-in chat command; broadcaster-only if it has none (fail closed)."""

@@ -71,6 +71,7 @@ from chatbot2k.stage.script_effects import element_request
 from chatbot2k.stage.templates import find_template
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.types.chat_platform import ChatPlatform
+from chatbot2k.types.sender_facts import SenderFacts
 from chatbot2k.user_attributes.attributes import Account
 from chatbot2k.user_attributes.attributes import Subject
 from chatbot2k.user_attributes.attributes import UserAttributes
@@ -90,6 +91,12 @@ TWITCH_LOOKUP_TIMEOUT_SECONDS: Final = 10.0
 
 type KnownUsers = Callable[[str, Platform], Optional[UserValue]]
 type TwitchLookup = Callable[[str], Awaitable[Optional[UserValue]]]
+
+
+def subject_of_user(attributes: UserAttributes, user: UserValue, facts: Optional[SenderFacts] = None) -> Subject:
+    """The subject of a `User` (#505), with the facts of its chat message if they are known."""
+    platform: Final = platform_of(cast(EnumValue, user[_PLATFORM_FIELD]))
+    return attributes.subject_of_account(Account(_CHAT_PLATFORMS[platform], str(user[_ID_FIELD])), facts=facts)
 
 
 async def ask_twitch(app_state: AppState, login: str) -> Optional[UserValue]:
@@ -260,10 +267,8 @@ class BotHost:
     def subject_of(self, user: UserValue) -> Subject:
         """The subject of a `User`: the run tree's caller with the facts of the chat message that started it."""
         tree: Final = self._tree
-        platform: Final = platform_of(cast(EnumValue, user[_PLATFORM_FIELD]))
-        account: Final = Account(_CHAT_PLATFORMS[platform], str(user[_ID_FIELD]))
         facts: Final = tree.caller_facts if tree.caller is not None and user == tree.caller else None
-        return self.attributes.subject_of_account(account, facts=facts)
+        return subject_of_user(self.attributes, user, facts)
 
     def _is_caller(self, subject: Subject) -> bool:
         caller: Final = self._tree.caller
@@ -287,13 +292,17 @@ class BotHost:
     async def has_role(self, subject: Subject, variant: str) -> bool:
         """Whether the subject has the role (`AttributeUnavailableError` if that's unknown). The role is found by its
         key: renaming the key of a role that a script mentions is refused (N6), so it's the one the script was checked
-        against. The broadcaster has `Role::Broadcaster`; other roles go by their rule, as in role rules."""
+        against. The broadcaster has `Role::Broadcaster`; other roles go by their rule, as in role rules, except for a
+        test run's made-up sender (`RunTree.caller_roles`)."""
         if variant == BROADCASTER:
             return self.is_broadcaster(subject)
         roles: Final = self._app_state.roles
         role_id: Final = roles.role_id(variant)
         if role_id is None:
             raise AttributeUnavailableError(f"there is no role `{variant}` anymore")
+        assumed: Final = self._tree.caller_roles
+        if assumed is not None and self._is_caller(subject):
+            return role_id in assumed  # A test run's made-up sender has the roles it was given (§7.7).
         result: Final = await roles.role_result(role_id, subject, cached=self.origin not in _TEST_ORIGINS)
         if result.outcome is RuleOutcome.UNKNOWN:
             raise AttributeUnavailableError(f"whether the user has the role `{variant}`: {result.reason or 'unknown'}")

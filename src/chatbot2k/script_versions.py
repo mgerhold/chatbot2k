@@ -45,6 +45,13 @@ from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.database.tables import Script
 from chatbot2k.database.tables import ScriptTrigger
+from chatbot2k.roles.audiences import BROADCASTER_ONLY
+from chatbot2k.roles.audiences import NO_RESTRICTION
+from chatbot2k.roles.audiences import Audience
+from chatbot2k.roles.audiences import BuiltinRole
+from chatbot2k.roles.audiences import audience_text
+from chatbot2k.roles.audiences import parse_audience
+from chatbot2k.roles.audiences import role_audience
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
@@ -245,17 +252,32 @@ def save_called_trigger(app_state: AppState, script_name: str, called: Optional[
         app_state.database.set_called_trigger(script_name, called=called)
 
 
-def permission_choices() -> list[tuple[str, str]]:
-    """The choices of a new-language script's permission setting (spec §5.9): (stored value, label). The editors'
-    permission field is fed by this list, so the roles of #505 can replace the fixed levels here."""
-    from chatbot2k.scripting.runtime.runs import Permission  # noqa: PLC0415 (see `TYPE_CHECKING` above)
+def permission_choices(app_state: AppState) -> list[tuple[str, str]]:
+    """The choices of a new-language script's permission setting (spec §5.9, #505 R9): (stored value, label). The
+    setting holds an audience (`chatbot2k.roles.audiences.audience_text`): no restriction, one of the roles (the
+    broadcaster passes them too) or the broadcaster only. The editors' permission field is fed by this list."""
+    choices: Final[list[tuple[str, str]]] = [(audience_text(NO_RESTRICTION), "Everyone (no restriction)")]
+    choices.extend(
+        (audience_text(role_audience(role_id)), f"{name} (and the broadcaster)")
+        for role_id, name in app_state.roles.role_choices()
+    )
+    choices.append((audience_text(BROADCASTER_ONLY), "Only the broadcaster"))
+    return choices
 
-    labels: Final = {
-        Permission.VIEWER: "Everyone",
-        Permission.MODERATOR: "Moderators and the broadcaster",
-        Permission.BROADCASTER: "Only the broadcaster",
-    }
-    return [(permission.value, labels[permission]) for permission in Permission]
+
+def permission_value(app_state: AppState, stored: Optional[str]) -> str:
+    """The choice of `permission_choices` that a stored permission setting is (`None`: a new script, no restriction).
+    Settings saved before R9 hold a level ("viewer", "moderator", "broadcaster")."""
+    return audience_text(NO_RESTRICTION if stored is None else _saved_audience(app_state, stored))
+
+
+def _saved_audience(app_state: AppState, stored: str) -> Audience:
+    """A saved permission setting's audience (`RoleService.setting_audience`; the roles aren't needed for no
+    restriction and the broadcaster)."""
+    found: Final = parse_audience(stored)
+    if found is not None and found.role_id is None:
+        return found
+    return NO_RESTRICTION if stored == "viewer" else app_state.roles.setting_audience(stored)
 
 
 def managed_names(app_state: AppState) -> dict[str, frozenset[str]]:
@@ -274,15 +296,28 @@ def managed_names(app_state: AppState) -> dict[str, frozenset[str]]:
     }
 
 
-def _settings(kinds: Iterable[V3TriggerKind], *, permission: str, may_control_obs: bool) -> ScriptSettings | str:
+def _settings(
+    app_state: AppState, kinds: Iterable[V3TriggerKind], *, permission: str, may_control_obs: bool
+) -> ScriptSettings:
+    """The settings of a saved script (its permission setting as `RoleService.setting_audience` reads it: one that
+    doesn't make sense admits only the broadcaster)."""
     from chatbot2k.scripting.compiled_scripts import ScriptSettings  # noqa: PLC0415 (see `TYPE_CHECKING` above)
-    from chatbot2k.scripting.runtime.runs import Permission  # noqa: PLC0415
 
-    try:
-        permission_: Final = Permission(permission)
-    except ValueError:
-        return f"The permission setting '{permission}' is unknown."
-    return ScriptSettings.of(kinds, permission=permission_, may_control_obs=may_control_obs)
+    audience: Final = _saved_audience(app_state, permission)
+    return ScriptSettings.of(kinds, permission=audience, may_control_obs=may_control_obs)
+
+
+def permission_audience(app_state: AppState, permission: str) -> Audience | str:
+    """The audience of a permission setting as an editor sent it (a value of `permission_choices`, or an old level);
+    why it can't be saved if it isn't one or its role doesn't exist."""
+    audience: Final = parse_audience(permission)
+    if audience is None:
+        if permission not in ("viewer", "moderator"):
+            return f"The permission setting '{permission}' is unknown."
+        return _saved_audience(app_state, permission)
+    if audience.role_id is not None and app_state.roles.role_name(audience.role_id) is None:
+        return "The role of the permission setting doesn't exist anymore. Choose another one."
+    return audience
 
 
 def library_lookup(app_state: AppState) -> Lookup:
@@ -318,9 +353,9 @@ def compiled_v3_script(
     )
     if not found_kinds:
         return "The script has no triggers."
-    settings: Final = _settings(found_kinds, permission=script.permission, may_control_obs=script.may_control_obs)
-    if isinstance(settings, str):
-        return settings
+    settings: Final = _settings(
+        app_state, found_kinds, permission=script.permission, may_control_obs=script.may_control_obs
+    )
     compiled: Final = app_state.v3_scripts.get(script.name, script.source_code, settings, library_lookup(app_state))
     return compiled if isinstance(compiled, V3Script) else diagnostics_message(compiled)
 
@@ -411,9 +446,7 @@ def _broken_callers(app_state: AppState, name: str, before: Interfaces, after: I
         kinds = v3_trigger_kinds(database.get_script_triggers(caller))
         if script is None or not kinds:  # Libraries' calls are checked when they run.
             continue
-        settings = _settings(kinds, permission=script.permission, may_control_obs=script.may_control_obs)
-        if isinstance(settings, str):
-            continue
+        settings = _settings(app_state, kinds, permission=script.permission, may_control_obs=script.may_control_obs)
         session = app_state.v3_scripts.session(library_lookup(app_state))
         now = compile_entry(caller, script.source_code, settings, session=session, scripts=_with_own(before, caller))
         if not isinstance(now.compiled, V3Script):  # Already broken: not because of this script.
@@ -559,15 +592,15 @@ def check_v3_script(
     """Checks a new-language script's code and settings for the trigger kinds it will have, before it is saved (and in
     the editor's live check), with the names that exist (`managed_names`, plus `extra_names`: names that will exist
     when it's saved); with `library`, it's a library (no trigger kinds). Settings that are `None` stay as saved; for a
-    script that isn't saved yet (no row with the name), they are the defaults (viewer, no OBS). Saving an existing row
-    (with any language version) makes it a new-language script. A script an alert generated is read-only: only that
-    alert's publishing (`alert`, its ID) may save it (#349). Every script that imports it (directly or not) is compiled
-    against the new code; if one that compiles now wouldn't anymore, saving is refused with the list (§5.5). Raises
-    `V3SaveError`."""
+    script that isn't saved yet (no row with the name), they are the defaults (no restriction, no OBS). Saving an
+    existing row (with any language version) makes it a new-language script. A script an alert generated is
+    read-only: only that alert's publishing (`alert`, its ID) may save it (#349). Every script that imports it
+    (directly or not) is compiled against the new code; if one that compiles now wouldn't anymore, saving is refused
+    with the list (§5.5). Raises `V3SaveError`."""
+    from chatbot2k.scripting.compiled_scripts import ScriptSettings  # noqa: PLC0415
     from chatbot2k.scripting.compiled_scripts import compile_entry  # noqa: PLC0415 (see `TYPE_CHECKING` above)
     from chatbot2k.scripting.libraries import BrokenLibrary  # noqa: PLC0415
     from chatbot2k.scripting.libraries import ImportRefused  # noqa: PLC0415
-    from chatbot2k.scripting.runtime.runs import Permission  # noqa: PLC0415
     from chatbot2k.scripting.runtime.runs import V3Script  # noqa: PLC0415
     from chatbot2k.scripting.runtime.scripts_calls import script_interface  # noqa: PLC0415
 
@@ -576,15 +609,19 @@ def check_v3_script(
     script: Final = app_state.database.get_script(name)
     if script is None or script.managed_by_alert_id != alert:
         refuse_if_managed_by_alert(script)
-    permission_: Final = (
-        permission if permission is not None else script.permission if script is not None else Permission.VIEWER.value
+    audience: Final = (
+        permission_audience(app_state, permission)
+        if permission is not None
+        else _saved_audience(app_state, script.permission)
+        if script is not None
+        else NO_RESTRICTION
     )
+    if isinstance(audience, str):
+        raise V3SaveError(audience)
     may_control_obs_: Final = (
         may_control_obs if may_control_obs is not None else script is not None and script.may_control_obs
     )
-    settings: Final = _settings(kinds, permission=permission_, may_control_obs=may_control_obs_)
-    if isinstance(settings, str):
-        raise V3SaveError(settings)
+    settings: Final = ScriptSettings.of(kinds, permission=audience, may_control_obs=may_control_obs_)
     if library and settings.kinds:
         raise V3SaveError("A library can't have triggers.")
     if not library and not settings.kinds:
@@ -654,16 +691,27 @@ def _import_graph(app_state: AppState) -> dict[str, tuple[str, ...]]:
 
 
 def scripts_using_role(app_state: AppState, key: str) -> list[str]:
-    """The saved new-language scripts (libraries included) whose code mentions the role with this key (`Role::<key>`),
-    by name: renaming the key of a role or deleting a role is refused while any uses it (#505, N6). Read from the
-    saved sources, like the imports (also of scripts that are disabled because they don't compile)."""
+    """The saved new-language scripts (libraries included) that use the role with this key, by name: their code
+    mentions it (`Role::<key>`), or their permission setting holds it (R9). Renaming the key of a role or deleting a
+    role is refused while any uses it (#505, N6). Read from the saved sources and settings, like the imports (also of
+    scripts that are disabled because they don't compile)."""
     from chatbot2k.scripting.parser import parse  # noqa: PLC0415 (see `TYPE_CHECKING` above)
     from chatbot2k.scripting.rules import mentioned_roles  # noqa: PLC0415
 
+    database: Final = app_state.database
+    role_id: Final = next((role.id for role in database.get_roles() if role.key == key), None)
+    # A setting saved before R9 as "moderator" holds the Moderators role (`RoleService.level_audience`).
+    held: Final = {audience_text(role_audience(role_id))} if role_id is not None else set[str]()
+    if key == BuiltinRole.MODERATORS.value:
+        held.add("moderator")
+
+    def uses(script: Script) -> bool:
+        if script.permission in held:
+            return True
+        return key in mentioned_roles(parse(script.source_code).script)
+
     return sorted(
-        script.name
-        for script in app_state.database.get_scripts()
-        if is_new_language(script) and key in mentioned_roles(parse(script.source_code).script)
+        script.name for script in app_state.database.get_scripts() if is_new_language(script) and uses(script)
     )
 
 
@@ -711,9 +759,7 @@ def _compile_importers(
             elif isinstance(before, Library) and isinstance(after, BrokenLibrary):
                 broken.append(BrokenImporter(name=importer, diagnostics=after.diagnostics))
             continue
-        settings = _settings(kinds, permission=script.permission, may_control_obs=script.may_control_obs)
-        if isinstance(settings, str):
-            continue
+        settings = _settings(app_state, kinds, permission=script.permission, may_control_obs=script.may_control_obs)
         entry = compile_entry(importer, script.source_code, settings, session=session)
         if isinstance(entry.compiled, V3Script):
             names.append(importer)
@@ -741,7 +787,7 @@ def store_v3_script(app_state: AppState, checked: CheckedV3Script, *, is_code_pu
     database.save_v3_script(
         name,
         source_code=checked.source_code,
-        permission=checked.settings.permission.value,
+        permission=audience_text(checked.settings.permission),
         may_control_obs=checked.settings.may_control_obs,
         is_code_public=is_code_public,
     )

@@ -43,7 +43,6 @@ from chatbot2k.scripting.libraries import ImportRefused
 from chatbot2k.scripting.libraries import Library
 from chatbot2k.scripting.libraries import LibraryCache
 from chatbot2k.scripting.parser import parse
-from chatbot2k.scripting.runtime.runs import Permission
 from chatbot2k.scripting.runtime.runs import V3Script
 from chatbot2k.scripting.runtime.values import NONE
 from chatbot2k.scripting.runtime.values import EnumValue
@@ -618,7 +617,7 @@ def test_deleting_an_imported_library_is_refused(app_state: _AppState, database:
 def test_the_cache_compiles_again_when_a_library_changes() -> None:
     sources: Final = {"greeting": GREETING}
     cache: Final = CompiledScripts()
-    settings: Final = ScriptSettings.of([K.COMMAND], permission=Permission.VIEWER, may_control_obs=False)
+    settings: Final = ScriptSettings.of([K.COMMAND], may_control_obs=False)
     first: Final = cache.get("hello", HELLO, settings, sources.get)
     assert isinstance(first, V3Script)
     assert cache.get("hello", HELLO, settings, sources.get) is first

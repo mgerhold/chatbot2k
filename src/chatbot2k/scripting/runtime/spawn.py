@@ -194,10 +194,13 @@ class RunTree:
     # event or a reward (no user-chosen command), which count as permitted.
     checks_permission: bool = True
     # What is known about `caller` besides the `User` value (#505): the facts of the chat message that started the tree
-    # (badges, Discord member; a test run's made-up ones), and whether the caller is known to be the broadcaster
+    # (badges, Discord member), and whether the caller is known to be the broadcaster
     # (events, rewards, daemons, the Run button, test runs; `None`: the roles decide, `RoleService.is_broadcaster`).
     caller_facts: Optional[SenderFacts] = None
     caller_is_broadcaster: Optional[bool] = None
+    # The role IDs a test run's made-up sender has (§7.7): the permission setting and `has_role` use them instead of the
+    # roles' rules. `None`: a real account.
+    caller_roles: Optional[frozenset[int]] = None
     # A new overlay for each further run (live runs); `None`: they use the first run's (previews).
     new_stage: Optional[Callable[[], StageEffects]] = None
     timeout_seconds: float = 30.0  # The script timeout of each run (General Settings).

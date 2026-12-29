@@ -20,6 +20,8 @@ from typing import Final
 from typing import Optional
 from typing import final
 
+from chatbot2k.roles.audiences import NO_RESTRICTION
+from chatbot2k.roles.audiences import Audience
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting import ast
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
@@ -35,7 +37,6 @@ from chatbot2k.scripting.libraries import imported_names
 from chatbot2k.scripting.libraries import no_libraries
 from chatbot2k.scripting.parser import parse
 from chatbot2k.scripting.runtime.run import Natives
-from chatbot2k.scripting.runtime.runs import Permission
 from chatbot2k.scripting.runtime.runs import V3Script
 from chatbot2k.scripting.runtime.runs import prepare_v3_script
 
@@ -48,11 +49,13 @@ class ScriptSettings:
     """What a script is compiled with besides its source."""
 
     kinds: tuple[TriggerKind, ...]  # The kinds of its triggers, in `TriggerKind` order, each once.
-    permission: Permission = Permission.VIEWER
+    permission: Audience = NO_RESTRICTION
     may_control_obs: bool = False
 
     @staticmethod
-    def of(kinds: Iterable[TriggerKind], *, permission: Permission, may_control_obs: bool) -> "ScriptSettings":
+    def of(
+        kinds: Iterable[TriggerKind], *, permission: Audience = NO_RESTRICTION, may_control_obs: bool = False
+    ) -> "ScriptSettings":
         order: Final = list(TriggerKind)
         return ScriptSettings(
             kinds=tuple(sorted(set(kinds), key=order.index)), permission=permission, may_control_obs=may_control_obs

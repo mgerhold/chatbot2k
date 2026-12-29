@@ -1,7 +1,7 @@
 """Test runs of new-language scripts in the script editors (#491, PR 20; spec §7.7, §6.3.11): the Test section's
 endpoint runs the editor's code with its unsaved settings for a fake trigger of every kind (chat command with arguments,
 call by another script, redemption with the moderator's decision, Twitch events, chat message), from a sender with a
-chosen platform and level, and answers with the timeline: effects, `log` lines, waits, spawned runs, called scripts,
+chosen platform and roles, and answers with the timeline: effects, `log` lines, waits, spawned runs, called scripts,
 signals, store changes and the decision. Only fakes: nothing reaches Twitch or Discord."""
 
 import re
@@ -44,9 +44,8 @@ _COMMAND_TEST: Final = {
     "test_trigger": "command",
     "sender_name": "Alice",
     "sender_platform": "Twitch",
-    "sender_level": "Regular",
     "test_mode": "preview",
-    "permission": "viewer",
+    "permission": "none",
 }
 
 
@@ -89,7 +88,7 @@ function main(name: String) {
     entries: Final = _entries(html)
     assert [kind for kind, _ in entries] == ["command", "log", "chat_message", "chat_message", "finished"]
     assert entries[0][1].startswith('Alice sends the command “!greet "Bob B"”')
-    assert "From Alice on Twitch (viewer)." in entries[0][1]
+    assert "From Alice on Twitch (no roles)." in entries[0][1]
     assert "greeting Bob B" in entries[1][1]
     assert entries[2][1] == "The script answers “Hello, Bob B!”"
     assert entries[3][1] == "The script sends a chat message “Welcome!”"
@@ -111,37 +110,52 @@ def test_an_unclosed_quote_or_a_script_with_errors_keeps_the_test_from_running(c
     assert len(errors) == 1 and errors[0].startswith("Script: Line 2, column 13:")
 
 
-def test_the_permission_setting_is_checked_against_the_senders_level(client: TestClient) -> None:
+def test_the_permission_setting_is_checked_against_the_senders_roles(client: TestClient) -> None:
     source: Final = 'function main() {\n    chat.send("Done.");\n}\n'
-    refused: Final = _entries(_test(client, source, permission="moderator", sender_level="Vip"))
+    refused: Final = _entries(_test(client, source, permission="role:4", sender_roles="role:3"))
     assert [kind for kind, _ in refused] == ["command", "refused"]
-    assert "Only moderators and above may run this script." in refused[1][1]
-    allowed: Final = _kinds(_test(client, source, permission="moderator", sender_level="Moderator"))
+    assert "Only members of the role Moderators may run this script." in refused[1][1]
+    assert "From Alice on Twitch (roles: VIPs)." in refused[0][1]
+    allowed: Final = _kinds(_test(client, source, permission="role:4", sender_roles=["role:3", "role:4"]))
     assert allowed == ["command", "chat_message", "finished"]
+    only_the_broadcaster: Final = _entries(_test(client, source, permission="broadcaster", sender_roles="role:4"))
+    assert "Only the broadcaster may run this script." in only_the_broadcaster[1][1]
+    broadcaster: Final = _entries(_test(client, source, permission="broadcaster", sender_roles="broadcaster"))
+    assert [kind for kind, _ in broadcaster] == ["command", "chat_message", "finished"]
+    assert "From Alice on Twitch (the broadcaster)." in broadcaster[0][1]
+
+
+def test_a_sender_role_that_isnt_one_keeps_the_test_from_running(client: TestClient) -> None:
+    source: Final = "function main() {}\n"
+    assert _errors(_test(client, source, sender_roles="moderator")) == ["Sender: 'moderator' isn't a role."]
+    assert _errors(_test(client, source, sender_roles="role:99")) == ["Sender: a chosen role doesn't exist anymore."]
+    assert _errors(_test(client, source, permission="role:99")) == [
+        "Script: The role of the permission setting doesn't exist anymore. Choose another one."
+    ]
 
 
 @pytest.mark.parametrize(
-    ("platform", "level", "facts"),
+    ("platform", "roles", "facts"),
     [
-        ("Twitch", "Broadcaster", "broadcaster true, moderator true, Discord admin false"),
-        ("Twitch", "Moderator", "broadcaster false, moderator true, Discord admin false"),
-        ("Twitch", "Vip", "broadcaster false, moderator false, Discord admin false"),
-        ("Discord", "Moderator", "broadcaster false, moderator false, Discord admin true"),
+        ("Twitch", ["broadcaster"], "broadcaster true, Twitch moderator false, Discord admin false"),
+        ("Twitch", ["role:4"], "broadcaster false, Twitch moderator false, Discord admin false"),
+        ("Discord", ["role:4"], "broadcaster false, Twitch moderator false, Discord admin false"),
     ],
 )
 def test_the_sender_is_the_runs_caller_on_the_chosen_platform(
-    client: TestClient, platform: str, level: str, facts: str
+    client: TestClient, platform: str, roles: list[str], facts: str
 ) -> None:
+    # Its roles don't come with made-up badges: `users.*` sees a viewer without any (`has_role`: `test_v3_runs.py`).
     source: Final = """\
 function main() {
     log("{run.caller():?} {run.origin():?}");
     if let u = run.caller() {
-        log("broadcaster {u.is_broadcaster()}, moderator {users.is_twitch_moderator(u)}, "
+        log("broadcaster {u.is_broadcaster()}, Twitch moderator {users.is_twitch_moderator(u)}, "
             + "Discord admin {users.is_discord_admin(u)}");
     }
 }
 """
-    html: Final = _test(client, source, sender_platform=platform, sender_level=level)
+    html: Final = _test(client, source, sender_platform=platform, sender_roles=roles)
     entries: Final = _entries(html)
     assert f"platform: Platform::{platform}" in entries[1][1]
     assert 'name: "Alice"' in entries[1][1] and "RunOrigin::TestPreview" in entries[1][1]
@@ -161,10 +175,7 @@ def test_user_arguments_are_looked_up_on_the_senders_platform(client: TestClient
     assert "Usage: !greet <target" in entries[1][1]
 
 
-def test_an_unknown_level_or_platform_is_refused(client: TestClient) -> None:
-    assert _errors(_test(client, "function main() {}\n", sender_level="Admin")) == [
-        "Sender: the level 'Admin' is unknown."
-    ]
+def test_an_unknown_platform_is_refused(client: TestClient) -> None:
     response: Final = client.post(
         "/admin/scripts/v3/test", data={**_COMMAND_TEST, "source_code": "", "sender_platform": "Irc"}, headers=_HTMX
     )
@@ -410,11 +421,20 @@ def test_the_editors_have_the_test_section_of_the_new_language(client: TestClien
         assert find_all_by_test_id(html, old) == []
 
 
-def test_the_fields_follow_the_chosen_trigger(client: TestClient) -> None:
+def test_the_fields_follow_the_chosen_trigger(client: TestClient, app_state: _AppState) -> None:
     command: Final = client.get("/admin/scripts/v3/test-fields", params={"test_trigger": "command"}).text
     assert 'name="sender_name"' in command and 'name="command_arguments"' in command
-    for value, label in sender_choices():  # The level field is fed by the list (#505's roles replace it).
-        assert f'<option value="{value}"' in command and label in command
+    choices: Final = sender_choices(app_state)
+    assert choices == [
+        ("broadcaster", "Broadcaster"),
+        ("role:1", "Everyone"),
+        ("role:2", "Subscribers"),
+        ("role:3", "VIPs"),
+        ("role:4", "Moderators"),
+    ]
+    for value, label in choices:  # The sender's checkboxes are fed by the list, the broadcaster checked.
+        checked = " checked" if value == "broadcaster" else ""
+        assert f'name="sender_roles" value="{value}"{checked}>' in command and label in command
     pattern: Final = client.get("/admin/scripts/v3/test-fields", params={"test_trigger": "chat_pattern"}).text
     assert 'name="chat_message"' in pattern
     raid: Final = client.get("/admin/scripts/v3/test-fields", params={"test_trigger": "raid"}).text
@@ -434,15 +454,22 @@ def test_without_the_flag_the_test_endpoints_dont_exist(client: TestClient, monk
 # --- Helpers ---
 
 
-def test_the_sender_is_a_fake_user_with_the_chosen_level_and_platform() -> None:
-    sender: Final = FakeSender(name="Some One", platform=Platform.DISCORD, level="Moderator")
+def test_the_sender_is_a_fake_user_with_the_chosen_roles_and_platform() -> None:
+    sender: Final = FakeSender.of_choices("Some One", Platform.DISCORD, ["role:4", "role:3"])
+    assert isinstance(sender, FakeSender)
+    assert sender == FakeSender(
+        name="Some One", platform=Platform.DISCORD, is_broadcaster=False, roles=frozenset({3, 4})
+    )
     user: Final = sender_user(sender)
     assert user == user_value(Platform.DISCORD, "test-some_one", "some_one", "Some One")
     assert value_text(user).endswith('name: "Some One" }')
     facts: Final = sender_facts(sender)
-    assert isinstance(facts, DiscordMemberFacts) and facts.is_administrator
-    badges: Final = sender_facts(FakeSender(name="x", level="Broadcaster"))
+    assert isinstance(facts, DiscordMemberFacts) and not facts.is_administrator  # No made-up facts (R9).
+    badges: Final = sender_facts(FakeSender(name="x"))
     assert isinstance(badges, TwitchBadgeFacts) and not badges.is_broadcaster  # Never taken for the real one.
+    assert not badges.is_moderator and not badges.is_vip
+    assert FakeSender.of_choices("x", Platform.TWITCH, ["broadcaster"]) == FakeSender(name="x")
+    assert FakeSender.of_choices("x", Platform.TWITCH, ["none"]) == "Sender: 'none' isn't a role."
 
 
 def test_values_show_in_their_debug_form() -> None:

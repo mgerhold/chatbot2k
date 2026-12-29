@@ -116,16 +116,18 @@ type _Checkbox = Annotated[Optional[str], Form()]
 type _Choices = Annotated[list[str], Form()]
 
 
-def _permission_badge(script: Script) -> Optional[str]:
-    """The badge of a script that not everyone may run: its permission ("viewer", "moderator" or "broadcaster"; an
-    unknown one admits only the broadcaster)."""
+def _permission_badge(app_state: AppState, script: Script) -> Optional[str]:
+    """The badge of a script that not everyone may run: the old language's permission ("viewer", "moderator" or
+    "broadcaster"; an unknown one admits only the broadcaster), or the role of the new language's setting (#505 R9)."""
     if is_new_language(script):
-        permission = script.permission
-    else:
-        try:
-            permission = ScriptAst.model_validate_json(script.script_json).permission.value
-        except ValidationError:
+        audience = app_state.roles.setting_audience(script.permission)
+        if audience.is_unrestricted:
             return None
+        return "Broadcaster" if audience.role_id is None else app_state.roles.audience_label(audience)
+    try:
+        permission: Final = ScriptAst.model_validate_json(script.script_json).permission.value
+    except ValidationError:
+        return None
     match permission:
         case "viewer":
             return None
@@ -146,7 +148,7 @@ def command_script_cards(app_state: AppState) -> list[CommandScriptCard]:
         CommandScriptCard(
             script_name=name,
             commands=sorted(commands[name], key=str.lower),
-            permission_badge=_permission_badge(script),
+            permission_badge=_permission_badge(app_state, script),
             is_code_public=script.is_code_public,
             is_from_url=script.source_code.strip().startswith(("http://", "https://")),
             compile_error=script.compile_error,

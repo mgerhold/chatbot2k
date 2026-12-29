@@ -25,7 +25,6 @@ from chatbot2k.scripting.migration.model import Conversion
 from chatbot2k.scripting.migration.model import LegacyScript
 from chatbot2k.scripting.migration.model import LegacyStore
 from chatbot2k.scripting.migration.model import LegacyTrigger
-from chatbot2k.scripting.runtime.runs import Permission
 
 OVERRIDE_SUFFIX: Final = ".v3"
 _OLD_LANGUAGE_VERSION: Final = 2
@@ -86,9 +85,7 @@ def check(conversion: Conversion, source: str) -> tuple[Diagnostic, ...]:
     (templates, assets, …) aren't checked against what exists."""
     if not source:
         return ()
-    settings: Final = ScriptSettings.of(
-        conversion.settings.kinds, permission=Permission(conversion.settings.permission), may_control_obs=False
-    )
+    settings: Final = ScriptSettings.of(conversion.settings.kinds)  # The permission setting doesn't change checks.
     compiled: Final = compile_v3(conversion.new_name, source, settings)
     return compiled if isinstance(compiled, tuple) else ()
 

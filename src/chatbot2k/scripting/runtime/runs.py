@@ -2,8 +2,9 @@
 
 Dark until the developer flag of PR 16: only tests use it. A run goes like this:
 
-1. **Who may run it** (§5.9): a chat command (and a chat pattern message) runs the script only if the sender has at
-   least the script's permission setting; otherwise nothing happens, like for every command.
+1. **Who may run it** (§5.9): a chat command (and a chat pattern message) runs the script only if the sender belongs
+   to the audience of the script's permission setting (#505, R9: no restriction, a role or the broadcaster;
+   `caller_permitted`); otherwise nothing happens, like for every command.
 2. **Command arguments** (§5.4) are parsed before the run (no lane, no budget). If they don't fit, the bot replies with
    what went wrong and the usage line, and the script doesn't run. `User` arguments are looked up on the trigger's
    platform: from Twitch among the Twitch users the bot knows (`known_users`), then on Twitch; from Discord among the
@@ -27,7 +28,6 @@ from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
 from datetime import datetime
-from enum import StrEnum
 from typing import Final
 from typing import Optional
 from typing import cast
@@ -43,6 +43,8 @@ from chatbot2k.lanes import LaneDroppedError
 from chatbot2k.lanes import LaneTicket
 from chatbot2k.models.discord_chat_message_metadata import DiscordChatMessageMetadata
 from chatbot2k.moderation.reviews import ReviewDecision
+from chatbot2k.roles.audiences import NO_RESTRICTION
+from chatbot2k.roles.audiences import Audience
 from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.live_effects import LiveEffects
@@ -65,7 +67,6 @@ from chatbot2k.scripting.builtins.chat import chat_message_value
 from chatbot2k.scripting.builtins.host import Origin
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.builtins.users import chat_user_value
-from chatbot2k.scripting.builtins.users import level_of
 from chatbot2k.scripting.builtins.users import sender_value
 from chatbot2k.scripting.builtins.users import user_value
 from chatbot2k.scripting.catalogue.records import BUILTIN_RECORDS
@@ -82,6 +83,7 @@ from chatbot2k.scripting.runtime.bot_host import BotHost
 from chatbot2k.scripting.runtime.bot_host import KnownUsers
 from chatbot2k.scripting.runtime.bot_host import TwitchLookup
 from chatbot2k.scripting.runtime.bot_host import ask_twitch
+from chatbot2k.scripting.runtime.bot_host import subject_of_user
 from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Natives
 from chatbot2k.scripting.runtime.run import Run
@@ -113,33 +115,33 @@ logger: Final = logging.getLogger(__name__)
 type SendText = Callable[[str], Awaitable[None]]
 
 
-@final
-class Permission(StrEnum):
-    """The script's permission setting (§5.9): who may run it from chat and call it. "viewer" admits everyone."""
-
-    VIEWER = "viewer"
-    MODERATOR = "moderator"
-    BROADCASTER = "broadcaster"
-
-
-# The lowest level each setting admits (until the setting holds a role, #505 R9).
-_LEVEL_ORDER: Final = {"Regular": 0, "Vip": 0, "Moderator": 1, "Broadcaster": 2}
-_PERMISSION_ORDER: Final = {Permission.VIEWER: 0, Permission.MODERATOR: 1, Permission.BROADCASTER: 2}
-
-
-def caller_level(tree: RunTree) -> Optional[str]:
-    """The old permission level of the run tree's caller (`None`: nobody), until the permission setting holds a role
-    (#505, R9): the broadcaster if known as such, otherwise what the chat message's facts tell (`users.level_of`)."""
-    if tree.caller is None:
-        return None
-    return "Broadcaster" if tree.caller_is_broadcaster else level_of(tree.caller_facts)
-
-
-def permits(permission: Permission, level: Optional[str]) -> bool:
-    """Whether the permission setting admits a caller of this level (`caller_level`; nobody: only "viewer")."""
-    if permission is Permission.VIEWER:
+async def caller_permitted(app_state: AppState, audience: Audience, tree: RunTree) -> bool:
+    """Whether the run tree's caller belongs to the audience of a script's permission setting (§5.9, #505 R9): the one
+    check of the setting, for runs from chat and for called runs (§5.8). Nobody belongs to a restricted audience
+    without a caller. A caller known to be the broadcaster belongs to every audience, one known not to be is checked
+    without the broadcaster's pass. A test run's made-up sender (`RunTree.caller_roles`) has only the roles it was
+    given; everyone else is checked by `RoleService.permits` (unknown counts as not belonging, decision 12)."""
+    if audience.is_unrestricted:
         return True
-    return level is not None and _LEVEL_ORDER[level] >= _PERMISSION_ORDER[permission]
+    caller: Final = tree.caller
+    if caller is None:
+        return False
+    if tree.caller_is_broadcaster:
+        return True
+    if tree.caller_roles is not None:
+        return audience.role_id is not None and audience.role_id in tree.caller_roles
+    roles: Final = app_state.roles
+    subject: Final = subject_of_user(app_state.user_attributes, caller, tree.caller_facts)
+    if tree.caller_is_broadcaster is None:
+        return await roles.permits(audience, subject, user=caller)
+    return audience.role_id is not None and await roles.has_role(audience.role_id, subject, user=caller)
+
+
+def refusal(app_state: AppState, audience: Audience, who: str) -> str:
+    """Why a caller may not run a script (`who`: "this script" or "the script 'x'")."""
+    if audience.role_id is None:
+        return f"Only the broadcaster may run {who}."
+    return f"Only members of the role {app_state.roles.audience_label(audience)} may run {who}."
 
 
 # --- Where chat messages go ---
@@ -238,7 +240,7 @@ class V3Script:
     compiled: CompiledScript
     trigger: Optional[EnumType]  # Its `Trigger` enum (`None`: a library, which can't run).
     signature: CommandSignature
-    permission: Permission = Permission.VIEWER
+    permission: Audience = NO_RESTRICTION  # Who may run it from chat and call it (§5.9).
     may_control_obs: bool = False
 
 
@@ -247,7 +249,7 @@ def prepare_v3_script(  # noqa: PLR0913
     source: str,
     kinds: Sequence[TriggerKind],
     *,
-    permission: Permission = Permission.VIEWER,
+    permission: Audience = NO_RESTRICTION,
     may_control_obs: bool = False,
     managed_names: Optional[Mapping[str, frozenset[str]]] = None,
     natives_: Optional[Natives] = None,
@@ -333,6 +335,7 @@ class CalledStart:
     # A test run's made-up sender (§7.7; a call by a script inherits these from its run tree instead).
     facts: Optional[SenderFacts] = None
     is_broadcaster: Optional[bool] = None
+    roles: Optional[frozenset[int]] = None  # As `RunTree.caller_roles`.
 
 
 @final
@@ -346,15 +349,17 @@ class DaemonStart:
 @final
 @dataclass(frozen=True, kw_only=True)
 class TestCommandStart:
-    """A test run's fake chat command (§7.7): typed in the editor, sent by a chosen user (platform and level)."""
+    """A test run's fake chat command (§7.7): typed in the editor, sent by a chosen user (platform and roles)."""
 
     name: str  # Without "!".
     words: tuple[str, ...]  # The command arguments, split like in chat.
     arguments: str  # The text after the command name, as typed.
     user: UserValue
     time_ms: int
-    facts: Optional[SenderFacts] = None  # The made-up facts of the sender's chat message (badges, Discord member).
+    facts: Optional[SenderFacts] = None  # The facts of the sender's chat message (badges, Discord member).
     is_broadcaster: bool = False
+    # The role IDs the made-up sender has (`RunTree.caller_roles`); `None`: a real account, checked by its rules.
+    roles: Optional[frozenset[int]] = None
 
 
 @final
@@ -367,6 +372,7 @@ class TestChatPatternStart:
     time_ms: int
     facts: Optional[SenderFacts] = None  # As `TestCommandStart`'s.
     is_broadcaster: bool = False
+    roles: Optional[frozenset[int]] = None  # As `TestCommandStart`'s.
 
 
 type RunStart = (
@@ -445,6 +451,7 @@ class _Prepared:
     platform: Platform
     caller_facts: Optional[SenderFacts] = None  # As `RunTree.caller_facts`.
     caller_is_broadcaster: Optional[bool] = None  # As `RunTree.caller_is_broadcaster`.
+    caller_roles: Optional[frozenset[int]] = None  # As `RunTree.caller_roles`.
     message: Optional[ChatMessage] = None
     command: Optional[str] = None  # The command's name (for the usage line).
     # The words parsed into the arguments of `main` (a command's; a test run's called run's).
@@ -489,6 +496,7 @@ def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: 
                 platform=_platform_of(user),
                 caller_facts=start.facts,
                 caller_is_broadcaster=start.is_broadcaster,
+                caller_roles=start.roles,
                 command=name,
                 words=words,
             )
@@ -500,6 +508,7 @@ def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: 
                 platform=_platform_of(user),
                 caller_facts=start.facts,
                 caller_is_broadcaster=start.is_broadcaster,
+                caller_roles=start.roles,
             )
         case ChatPatternStart(message=message, time_ms=time_ms):
             record = chat_message_value(message, time_ms)
@@ -544,6 +553,7 @@ def _prepare(app_state: AppState, start: RunStart) -> _Prepared | str:  # noqa: 
                 platform=platform,
                 caller_facts=start.facts,
                 caller_is_broadcaster=start.is_broadcaster,
+                caller_roles=start.roles,
                 arguments=arguments,
                 words=words,
             )
@@ -605,7 +615,9 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     prepared: Final = (
         prepared_or_refused
         if caller is None
-        else replace(prepared_or_refused, caller=caller, caller_facts=None, caller_is_broadcaster=True)
+        else replace(
+            prepared_or_refused, caller=caller, caller_facts=None, caller_is_broadcaster=True, caller_roles=None
+        )
     )
     live: Final = origin is Origin.LIVE
     command: Final = prepared.command
@@ -622,10 +634,10 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     # 1. Who may run it (§5.9): from chat, and when called by a script in a tree started from chat or by a daemon
     # (against the user who started the tree, §5.8).
     called_and_checked: Final = prepared.kind is TriggerKind.CALLED and tree_.checks_permission
-    if (from_chat or called_and_checked) and not permits(script.permission, caller_level(tree_)):
-        logger.info(f"Script {script.name!r}: the user may not run it (permission {script.permission.value}).")
+    if (from_chat or called_and_checked) and not await caller_permitted(app_state, script.permission, tree_):
+        logger.info(f"Script {script.name!r}: the user may not run it.")
         who: Final = "this script" if from_chat else f"the script '{script.name}'"
-        return V3RunResult(ran=False, refused=f"Only {script.permission.value}s and above may run {who}.")
+        return V3RunResult(ran=False, refused=refusal(app_state, script.permission, who))
 
     users: Final = known_users(app_state, prepared.message)
     run_effects: Final = tree_.effects if root else (effects or tree_.run_effects())
@@ -759,6 +771,7 @@ def _new_tree(
         platform=prepared.platform,
         caller_facts=prepared.caller_facts,
         caller_is_broadcaster=prepared.caller_is_broadcaster,
+        caller_roles=prepared.caller_roles,
         origin=origin,
         effects=effects,
         signals=Signals(preview=True) if origin is Origin.TEST_PREVIEW else app_state.script_signals,

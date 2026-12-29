@@ -28,7 +28,7 @@
     <div class="flex min-w-0 flex-wrap gap-1">{% for command in script.commands %}{{ command_chip(command) }}{% endfor %}</div>
     <div class="flex flex-wrap gap-2">
         {%- if script.is_switched_off %}{{ pill("Off") }}{% endif %}
-        {%- if script.permission_badge %}{{ pill(script.permission_badge, tone=("info" if script.permission_badge == "Mods" else "warning")) }}{% endif %}
+        {%- if script.permission_badge %}{{ pill(script.permission_badge, tone=("warning" if script.permission_badge == "Broadcaster" else "info")) }}{% endif %}
         {%- if not script.is_code_public %}{{ pill("Code hidden") }}{% endif %}
         {%- if script.is_from_url %}{{ pill("From a URL") }}{% endif %}
         {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
