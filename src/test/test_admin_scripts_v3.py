@@ -137,10 +137,10 @@ def test_a_new_script_in_the_new_language_gets_its_editor(
     assert "blocks_editor_v3.bundle.js" in html and "data-script-check" in html
     assert "data-script-format" in html
     # The permission field is fed by the list of choices (#505 R9): no restriction (chosen), the roles, the broadcaster.
+    # Not the Everyone role: its rule is the same for everyone, so it means no restriction (#630).
     choices: Final = permission_choices(app_state)
     assert choices == [
         ("none", "Everyone (no restriction)"),
-        ("role:1", "Everyone (and the broadcaster)"),
         ("role:2", "Subscribers (and the broadcaster)"),
         ("role:3", "VIPs (and the broadcaster)"),
         ("role:4", "Moderators (and the broadcaster)"),
@@ -149,6 +149,7 @@ def test_a_new_script_in_the_new_language_gets_its_editor(
     for value, label in choices:
         selected = " selected" if value == "none" else ""
         assert f'<option value="{value}"{selected}>' in html and label in html
+    assert "Everyone (and the broadcaster)" not in html
 
 
 def test_the_editor_of_a_saved_script_has_its_settings_and_other_triggers(
@@ -180,6 +181,25 @@ def test_the_editor_of_a_saved_script_has_its_settings_and_other_triggers(
     event_editor: Final = client.get("/admin/scripts/event/edit?name=greet").text
     assert 'data-triggers="command"' in event_editor
     assert 'data-trigger-inputs="input[name=&#34;event_kinds&#34;], input[data-called-trigger]"' in event_editor
+
+
+def test_a_script_that_the_everyone_role_may_run_keeps_it_as_its_choice(
+    client: TestClient, app_state: _AppState
+) -> None:
+    """The Everyone role isn't offered (#630), but a setting that holds it shows it until it's changed."""
+    app_state.database.add_script(command="greet", source_code="", script_json="", stores=[])
+    save_v3_script(
+        app_state,
+        "greet",
+        'function main() { chat.send("Hi!"); }',
+        [V3TriggerKind.COMMAND],
+        permission="role:1",
+        may_control_obs=False,
+    )
+
+    html: Final = client.get("/admin/scripts/command/edit?name=greet").text
+    assert '<option value="role:1" selected>Everyone (and the broadcaster)</option>' in html
+    assert '<option value="none">Everyone (no restriction)</option>' in html
 
 
 def test_a_converted_script_asks_to_be_reviewed_until_it_is_saved(client: TestClient, app_state: _AppState) -> None:
@@ -268,7 +288,10 @@ def test_saving_takes_the_settings_and_keeps_them_without_the_fields(client: Tes
             data={"name": "greet", "source_code": GREET, "is_code_public": "on", **fields},
             headers=_HTMX,
         )
-        assert response.status_code == 204, response.text
+        assert response.status_code == 200, response.text
+        # Nothing is swapped but the notices that saving clears (#631).
+        assert response.headers["HX-Reswap"] == "none"
+        assert response.text == '<div id="script-save-notices" class="contents" hx-swap-oob="true"></div>'
 
     update(v3_settings="1", permission="broadcaster", may_control_obs="on")
     script = app_state.database.get_script("greet")
@@ -354,7 +377,7 @@ def test_adding_and_saving_a_reward_script_in_the_new_language(
         data=_REWARD_FIELDS | {"source_code": source, "is_enabled": "on", "v3_settings": "1", "permission": "viewer"},
         headers=_HTMX,
     )
-    assert saved.status_code == 204, saved.text
+    assert saved.status_code == 200, saved.text
     updated: Final = app_state.database.get_reward_script(reward_script.id)
     assert updated is not None and updated.is_paused_for_tts and updated.is_paused
 
@@ -576,7 +599,7 @@ def test_called_by_scripts_is_set_in_the_editors(client: TestClient, app_state: 
     switched_off: Final = client.post(
         "/admin/scripts/command/update", data=_COMMAND_FIELDS | {"name": "greet", "command": "greet"}, headers=_HTMX
     )
-    assert switched_off.status_code == 204, switched_off.text
+    assert switched_off.status_code == 200, switched_off.text
     assert _kinds(app_state, "greet") == {"command"}
 
 
@@ -593,7 +616,7 @@ def test_an_event_script_can_be_called_by_scripts(client: TestClient, app_state:
     saved: Final = client.post(
         "/admin/scripts/event/update", data=fields | {"name": "alert", "event_kinds": ["follow"]}, headers=_HTMX
     )
-    assert saved.status_code == 204, saved.text
+    assert saved.status_code == 200, saved.text
     assert _kinds(app_state, "alert") == {"event"}
 
 

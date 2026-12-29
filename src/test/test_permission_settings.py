@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
+from twitchAPI.type import AuthScope
 
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.clip_handler import ClipHandler
@@ -39,6 +40,8 @@ from chatbot2k.routes import admin
 from chatbot2k.routes import commands
 from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
+from chatbot2k.script_versions import permission_choices
+from chatbot2k.script_versions import permission_choices_for
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
@@ -361,6 +364,20 @@ def test_grants_and_audiences_are_uses_of_their_roles(client: TestClient, databa
     assert "who may use !discord" in vips and "the permission clips.upload_without_review" in vips
 
 
+def test_a_missing_twitch_scope_links_to_the_twitch_channel_page(client: TestClient, fake: FakeRoles) -> None:
+    marker: Final = 'data-testid="role-scope-warning"'
+    assert marker not in client.get("/admin/roles").text
+    fake.helix.granted_scopes.discard(AuthScope.CHANNEL_READ_VIPS)
+
+    html: Final = client.get("/admin/roles").text
+
+    assert html.count(marker) == 1
+    warning: Final = html[html.index(marker) :].split("</section>", 1)[0]
+    assert "lacks the scope channel:read:vips, so users.is_vip" in warning
+    # Reconnecting there grants it (#632).
+    assert '<a class="link" href="/admin/twitch-channel">Twitch Channel</a>' in warning
+
+
 @pytest.mark.parametrize(
     ("rule", "constant"),
     [
@@ -384,7 +401,7 @@ def test_roles_whose_rule_is_the_same_for_everyone_cant_hold_permissions(
     database: Database, rule: str, constant: bool
 ) -> None:
     """The maintainer's decision (#505, R7): a grant must name a real group, so roles like Everyone (`true`) can't hold
-    permissions; commands can still use them as their audience."""
+    permissions. They aren't offered as audiences either (#630)."""
     role: Final = _add_role(database, "Helpers", rule)
 
     table: Final = load_roles(database)
@@ -392,3 +409,65 @@ def test_roles_whose_rule_is_the_same_for_everyone_cant_hold_permissions(
     assert (role in constant_roles(table)) == constant
     assert _EVERYONE_ID in constant_roles(table) and MODERATORS_ID not in constant_roles(table)
     assert (str(role) in {value for value, _ in trusted_role_choices(table)}) == (not constant)
+
+
+# Audience choices (#630): roles whose rule is the same for everyone mean "no restriction" or "only the broadcaster",
+# which are choices already.
+
+
+def test_roles_whose_rule_is_the_same_for_everyone_arent_offered_as_audiences(
+    database: Database, fake: FakeRoles
+) -> None:
+    nobody: Final = _add_role(database, "Nobody", "false")
+    fake.roles.reload()
+    app_state: Final = cast(AppState, SimpleNamespace(database=database, roles=fake.roles))
+
+    choices: Final = permission_choices_for(app_state)
+
+    assert choices(None) == [
+        ("none", "Everyone (no restriction)"),
+        (f"role:{SUBSCRIBERS_ID}", "Subscribers (and the broadcaster)"),
+        (f"role:{_VIPS_ID}", "VIPs (and the broadcaster)"),
+        (f"role:{MODERATORS_ID}", "Moderators (and the broadcaster)"),
+        ("broadcaster", "Only the broadcaster"),
+    ]
+    assert choices("none") == choices(f"role:{_VIPS_ID}") == choices("broadcaster") == choices(None)
+    # A setting that holds one keeps it as its own choice, in its place.
+    assert choices(f"role:{_EVERYONE_ID}")[:2] == [
+        ("none", "Everyone (no restriction)"),
+        (f"role:{_EVERYONE_ID}", "Everyone (and the broadcaster)"),
+    ]
+    assert (f"role:{nobody}", "Nobody (and the broadcaster)") in choices(f"role:{nobody}")
+    assert len(choices(f"role:{nobody}")) == len(choices(None)) + 1
+    assert permission_choices(app_state, f"role:{nobody}") == choices(f"role:{nobody}")
+
+
+def test_the_chat_commands_page_shows_a_constant_role_only_where_it_is_set(
+    client: TestClient, database: Database, fake: FakeRoles
+) -> None:
+    database.add_static_command(name="discord", response="Join us")
+    database.add_static_command(name="lurk", response="Enjoy")
+    database.set_command_audiences({user_command_key("discord"): ("role", _EVERYONE_ID)})
+    fake.roles.reload_settings()
+    html: Final = client.get("/admin/chat-commands").text
+
+    discord: Final = _select_of(html, user_command_key("discord"))
+    assert f'<option value="role:{_EVERYONE_ID}" selected>Everyone (and the broadcaster)</option>' in discord
+    assert discord.count("Everyone") == 2  # And "Everyone (no restriction)".
+    for key in (user_command_key("lurk"), BuiltinCommand.TTS.value):
+        field = _select_of(html, key)
+        assert f'value="role:{_EVERYONE_ID}"' not in field and field.count("Everyone") == 1, key
+    # Saved unchanged, it stays.
+    response: Final = client.post(
+        "/admin/chat-commands",
+        data={_field_of(html, user_command_key("discord")): f"role:{_EVERYONE_ID}"},
+        headers=_HTMX,
+    )
+    assert response.status_code == 200
+    assert _audiences(database)[user_command_key("discord")] == ("role", _EVERYONE_ID)
+
+
+def _select_of(html: str, key: str) -> str:
+    """The audience field of the command with the audience key `key`."""
+    marker: Final = f'data-command-key="{key}"'
+    return html[html.index(marker) :].split("</select>", 1)[0]

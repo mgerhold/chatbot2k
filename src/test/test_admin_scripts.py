@@ -216,7 +216,7 @@ def test_editing_keeps_the_stored_values(client: TestClient, app_state: _AppStat
     )
 
     # Saved: the page stays as it is.
-    assert response.status_code == 204, response.text
+    assert response.status_code == 200, response.text
     assert "changesSaved" in response.headers["HX-Trigger"]
     script: Final = app_state.database.get_script("counter")
     assert script is not None and not script.is_code_public
@@ -442,7 +442,7 @@ def test_editing_an_event_script_changes_its_events_and_keeps_the_stored_values(
     )
 
     # The page stays as it is: nothing is swapped.
-    assert response.status_code == 204, response.text
+    assert response.status_code == 200, response.text
     assert set(json.loads(response.headers["HX-Trigger"])) == {"toast", "changesSaved"}
     (event_script,) = app_state.database.get_event_scripts()
     assert event_script.event_kinds == ["follow", "raid"]
@@ -780,7 +780,7 @@ def test_every_editor_saves_the_lane_and_run_mode(client: TestClient, app_state:
             },
             headers=_HTMX,
         ).status_code
-        == 204
+        == 200
     )
     _add_reward(client)
     (reward_script,) = app_state.database.get_reward_scripts()
@@ -796,7 +796,7 @@ def test_every_editor_saves_the_lane_and_run_mode(client: TestClient, app_state:
         },
         headers=_HTMX,
     )
-    assert response.status_code == 204, response.text
+    assert response.status_code == 200, response.text
 
     saved: Final = {script.name: (script.run_mode, script.lane) for script in app_state.database.get_scripts()}
     assert saved == {

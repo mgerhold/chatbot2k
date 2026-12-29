@@ -11,6 +11,12 @@
     check (frontend/components/script-check.js, `role_rule_check`), a Discord role picker (role-rule.js), and for a
     saved role where it is used, its hand-picked members and "Check a user". -#}
 
+{#- Next to fields with labels: a label's space, so a button lines up with the fields (#632; not on phones, where it
+    goes below them). -#}
+{% macro _label_space() -%}
+<span class="field-label invisible hidden sm:flex" aria-hidden="true">&nbsp;</span>
+{%- endmacro %}
+
 {%- set is_new = role is none %}
 {% block title %}{{ bot_name }} — {{ "New role" if is_new else role.name }}{% endblock %}
 
@@ -69,17 +75,30 @@
             </div>
         </div>
 
-        <div class="flex flex-col gap-2 sm:flex-row sm:items-end" data-rule-insert-group>
-            {%- if discord_roles %}
-            {{ select_field("", "Discord role", discord_roles,
-                            id="role-discord-pick", class="flex-1",
-                            help="Inserts the role by its ID, so renaming it in Discord doesn't break the rule.") }}
-            {%- else %}
-            {{ text_field("", "Discord role ID", id="role-discord-pick", class="flex-1", mono=True,
-                          help="The bot can't reach Discord right now, so enter the role's ID (17 to 20 digits).") }}
-            {%- endif %}
-            {{ button("Insert into the rule", icon="plus", attrs={"data-rule-insert": "role-discord-pick",
-                                                                  "data-rule-target": "role-rule"}) }}
+        {#- Pick and insert (#632): the button sits on the picker's line and the picker stretches to its height (a button
+            is 2 px taller than a field); the help is below both. On narrow screens the button goes below the picker. #}
+        {%- set pick_help = "Inserts the role by its ID, so renaming it in Discord doesn't break the rule." if discord_roles
+                            else "The bot can't reach Discord right now, so enter the role's ID (17 to 20 digits)." %}
+        <div class="field" data-rule-insert-group>
+            <label class="field-label" for="role-discord-pick">{{ "Discord role" if discord_roles else "Discord role ID" }}</label>
+            <div class="flex flex-col gap-2 sm:flex-row">
+                {%- if discord_roles %}
+                <div class="select-wrapper min-w-0 flex-1">
+                    <select class="input h-full" id="role-discord-pick" aria-describedby="role-discord-pick-help">
+                        {%- for value, option_label in discord_roles %}
+                        <option value="{{ value }}">{{ option_label }}</option>
+                        {%- endfor %}
+                    </select>
+                    {{ icon("chevron", size="sm") }}
+                </div>
+                {%- else %}
+                <input class="input input-mono min-w-0 flex-1" type="text" id="role-discord-pick" autocomplete="off"
+                       aria-describedby="role-discord-pick-help">
+                {%- endif %}
+                {{ button("Insert into the rule", icon="plus", attrs={"data-rule-insert": "role-discord-pick",
+                                                                      "data-rule-target": "role-rule"}) }}
+            </div>
+            <p class="field-help" id="role-discord-pick-help">{{ pick_help }}</p>
         </div>
 
         <details class="text-small text-fg-secondary">
@@ -146,7 +165,7 @@
             {{ select_field("platform", "Platform", member_platforms, selected=errors.member_platform or "TWITCH", id="member-platform") }}
             {{ text_field("user", "Twitch name or Discord user ID", errors.member_user or "", id="member-user", required=True,
                           error=errors.member, class="flex-1", attrs={"autocomplete": "off", "autocapitalize": "off"}) }}
-            <div class="sm:pt-7">{{ button("Add member", type="submit", icon="plus") }}</div>
+            <div class="field">{{ _label_space() }}{{ button("Add member", type="submit", icon="plus") }}</div>
         </form>
     </section>
 
@@ -158,7 +177,7 @@
             {{ select_field("platform", "Platform", member_platforms, selected="TWITCH", id="check-platform") }}
             {{ text_field("user", "Twitch name or Discord user ID", id="check-user", required=True, class="flex-1",
                           attrs={"autocomplete": "off", "autocapitalize": "off"}) }}
-            <div class="sm:pt-7">{{ button("Check", type="submit", icon="search") }}</div>
+            <div class="field">{{ _label_space() }}{{ button("Check", type="submit", icon="search") }}</div>
         </form>
         <div id="role-check-result" aria-live="polite" data-testid="role-check-result"></div>
     </section>

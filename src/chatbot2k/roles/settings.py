@@ -3,7 +3,9 @@ which role holds each named permission.
 
 - **Audiences** (the Chat Commands page, and the soundboard clip editor): no restriction, one role or the broadcaster
   only (decision 4), for the built-in commands, `!quote add` (the quote submitters) and the commands made in chat or
-  on the soundboard page. Any role can be chosen. A form sends an audience as text (`audience_text`).
+  on the soundboard page. Any role can be chosen, except one whose rule is the same for everyone (`constant_roles`,
+  #630: it means no restriction or the broadcaster only; `chatbot2k.script_versions.permission_choices_for`). A form
+  sends an audience as text (`audience_text`).
 - **Grants** (the Permissions page): one role per named permission, or nobody but the broadcaster. Only trusted roles
   can be chosen (decision 16), and only real groups: not a role whose rule is the same for everyone, like the
   Everyone role's `true` (`constant_roles`). The broadcaster holds every permission anyway (decision 5).

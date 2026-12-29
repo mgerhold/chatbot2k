@@ -1427,10 +1427,10 @@ def _clip_editor_context(
 ) -> dict[str, object]:
     """The edit sheet's clip, with who may play it in chat (#505, R7: stored, or as chosen if it wasn't saved), and
     the choices for that."""
-    audience: Final = unsaved_audience or app_state.roles.user_command_audience(clip.command)
+    audience: Final = audience_text(unsaved_audience or app_state.roles.user_command_audience(clip.command))
     return {
-        "clip": clip.model_copy(update={"audience": audience_text(audience)}).model_dump(),
-        "audience_choices": permission_choices(app_state),
+        "clip": clip.model_copy(update={"audience": audience}).model_dump(),
+        "audience_choices": permission_choices(app_state, audience),
     }
 
 

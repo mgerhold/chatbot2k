@@ -126,7 +126,7 @@
 {%- endmacro %}
 
 {#- The settings of a new-language script (#491, spec §5.1) next to its triggers: who may run it (one permission
-    field, fed by `v3.permission_choices`: no restriction, a role or the broadcaster, #505 R9) and "may control OBS". The hidden
+    field, fed by `v3.permission_choices` for its value: no restriction, a role or the broadcaster, #505 R9) and "may control OBS". The hidden
     `v3_settings` field tells the server that the form has them. -#}
 {#- The settings of a new-language script (#491). "Called by scripts" (§5.8) is a trigger input (its value is the
     trigger kind, see `CALLED_TRIGGER_INPUT`), so the live check and the block editor follow it. With `name_field`,
@@ -143,7 +143,8 @@
                   help="Other scripts call it by this name (scripts.give_points()). Lowercase letters, digits and _. Empty: made from " ~ suggested_from ~ ". It can't be changed later.",
                   attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false"}) }}
     {%- endif %}
-    {{ permission_field(id_prefix ~ "-permission", v3.permission_value(form.permission or none), v3.permission_choices) }}
+    {%- set permission_audience = v3.permission_value(form.permission or none) %}
+    {{ permission_field(id_prefix ~ "-permission", permission_audience, v3.permission_choices(permission_audience)) }}
     {{ checkbox("may_control_obs", "May control OBS", checked=form.may_control_obs, id=id_prefix ~ "-obs",
                 help="Lets the script call obs.* functions (scenes, sources, recording).",
                 attrs={"data-may-control-obs": ""}) }}

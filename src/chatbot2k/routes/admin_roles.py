@@ -97,10 +97,10 @@ def _toasts(done: Optional[str]) -> Optional[list[dict[str, str]]]:
 
 
 def _scope_warnings(app_state: AppState) -> list[str]:
+    """The missing Twitch scopes that roles need; the page links each to the Twitch Channel page, which reconnects."""
     return [
         f"The Twitch channel connection lacks the scope {status.scope}, so {_SOURCE_FUNCTIONS[status.source]} "
-        + "can't be answered outside the chat, and a rule that needs it doesn't grant its role there. Reconnect the "
-        + "channel on the Twitch Channel page to grant it."
+        + "can't be answered outside the chat, and a rule that needs it doesn't grant its role there."
         for status in app_state.user_attributes.scope_statuses()
         if not status.is_granted and status.source in _SOURCE_FUNCTIONS
     ]
