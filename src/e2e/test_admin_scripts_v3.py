@@ -2,12 +2,14 @@
 with their positions (a position selects its place in the code), Format writes the canonical code, the settings feed
 the check, and saving creates the script."""
 
+import json
 import re
 from typing import Final
 
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.database.tables import Script
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 
@@ -90,3 +92,38 @@ def test_the_events_of_an_event_script_feed_the_live_check(page: Page, data: E2E
     script: Final = data.database.get_script("follow_alert")
     assert script is not None and (script.language_version, script.source_code) == (3, _FOLLOW)
     assert_accessible(page)
+
+
+def test_saving_a_converted_script_removes_its_notes_right_away(page: Page, data: E2EData) -> None:
+    """#631: the save answer removes the review notes of a converted script (and its compile error, which saving
+    clears, too) without reopening the editor; the Scripts page follows."""
+    page.goto("/admin/scripts/command/new")
+    editor: Final = page.get_by_test_id("command-script-editor")
+    editor.get_by_label("Chat command").fill("!greet")
+    editor.get_by_label("Script", exact=True).fill(_GREET)
+    editor.get_by_role("button", name="Add command").click()
+    expect(page).to_have_url(re.compile(r"/admin/scripts/command/edit\?name=greet$"))
+    # As the switch-over left it (migration c7e1a5d9b3f2).
+    with data.database._session() as session:  # type: ignore[reportPrivateUsage]
+        script = session.get(Script, "greet")
+        assert script is not None
+        script.migration_notes = json.dumps(["Line 2: The old `PRINT` replies now."])
+        session.add(script)
+        session.commit()
+    data.database.disable_script("greet", compile_error="Line 2: nope.")
+    page.goto("/admin/scripts?trigger=command")
+    expect(page.get_by_text("Converted: review it")).to_be_visible()
+
+    page.goto("/admin/scripts/command/edit?name=greet")
+    expect(editor.get_by_test_id("script-migration-notes")).to_contain_text("The old `PRINT` replies now.")
+    expect(editor.get_by_test_id("script-compile-error")).to_be_visible()
+    editor.get_by_role("button", name="Save command").click()
+    expect(page.get_by_role("status").filter(has_text="!greet saved.")).to_be_visible()
+    expect(editor.get_by_test_id("script-migration-notes")).to_have_count(0)
+    expect(editor.get_by_test_id("script-compile-error")).to_have_count(0)
+    # The rest of the editor stays as it was.
+    expect(editor.get_by_label("Script", exact=True)).to_have_value(_GREET)
+    assert_accessible(page)
+
+    page.goto("/admin/scripts?trigger=command")
+    expect(page.get_by_text("Converted: review it")).to_have_count(0)

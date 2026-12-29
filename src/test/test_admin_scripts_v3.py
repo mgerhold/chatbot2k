@@ -268,7 +268,10 @@ def test_saving_takes_the_settings_and_keeps_them_without_the_fields(client: Tes
             data={"name": "greet", "source_code": GREET, "is_code_public": "on", **fields},
             headers=_HTMX,
         )
-        assert response.status_code == 204, response.text
+        assert response.status_code == 200, response.text
+        # Nothing is swapped but the notices that saving clears (#631).
+        assert response.headers["HX-Reswap"] == "none"
+        assert response.text == '<div id="script-save-notices" class="contents" hx-swap-oob="true"></div>'
 
     update(v3_settings="1", permission="broadcaster", may_control_obs="on")
     script = app_state.database.get_script("greet")
@@ -354,7 +357,7 @@ def test_adding_and_saving_a_reward_script_in_the_new_language(
         data=_REWARD_FIELDS | {"source_code": source, "is_enabled": "on", "v3_settings": "1", "permission": "viewer"},
         headers=_HTMX,
     )
-    assert saved.status_code == 204, saved.text
+    assert saved.status_code == 200, saved.text
     updated: Final = app_state.database.get_reward_script(reward_script.id)
     assert updated is not None and updated.is_paused_for_tts and updated.is_paused
 
@@ -576,7 +579,7 @@ def test_called_by_scripts_is_set_in_the_editors(client: TestClient, app_state: 
     switched_off: Final = client.post(
         "/admin/scripts/command/update", data=_COMMAND_FIELDS | {"name": "greet", "command": "greet"}, headers=_HTMX
     )
-    assert switched_off.status_code == 204, switched_off.text
+    assert switched_off.status_code == 200, switched_off.text
     assert _kinds(app_state, "greet") == {"command"}
 
 
@@ -593,7 +596,7 @@ def test_an_event_script_can_be_called_by_scripts(client: TestClient, app_state:
     saved: Final = client.post(
         "/admin/scripts/event/update", data=fields | {"name": "alert", "event_kinds": ["follow"]}, headers=_HTMX
     )
-    assert saved.status_code == 204, saved.text
+    assert saved.status_code == 200, saved.text
     assert _kinds(app_state, "alert") == {"event"}
 
 

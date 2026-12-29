@@ -10,6 +10,7 @@ from typing import Optional
 from typing import cast
 
 from starlette.requests import Request
+from starlette.responses import HTMLResponse
 from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
@@ -36,6 +37,7 @@ from chatbot2k.types.template_contexts import AdminContext
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.utils.htmx import CHANGES_SAVED_EVENT
+from chatbot2k.utils.htmx import HX_RESWAP_HEADER
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
 from chatbot2k.utils.htmx import redirect_with_toast
@@ -222,9 +224,15 @@ def script_editor_page(
     )
 
 
+# What the save answer swaps in out of band (#631): saving clears the compile error and the review notes of a converted
+# script, so their cards (`#script-save-notices` in admin/partials/script_compile_error.html) go.
+SAVE_NOTICES_CLEARED: Final = '<div id="script-save-notices" class="contents" hx-swap-oob="true"></div>'
+
+
 def saved(toast: str) -> Response:
-    """Saved: the page stays as it is (no swap, so the block editor keeps its view)."""
-    response: Final = Response(status_code=204)
+    """Saved: the page stays as it is (no swap, so the block editor keeps its view), except for the notices that saving
+    clears (`SAVE_NOTICES_CLEARED`)."""
+    response: Final = HTMLResponse(SAVE_NOTICES_CLEARED, headers={HX_RESWAP_HEADER: "none"})
     trigger_event(response, CHANGES_SAVED_EVENT)
     return trigger_toast(response, Toast(kind=ToastKind.SUCCESS, message=toast))
 

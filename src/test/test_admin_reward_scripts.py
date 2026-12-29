@@ -192,7 +192,7 @@ def test_clearing_the_limits_switches_them_off(
         headers=_HTMX,
     )
 
-    assert cleared.status_code == 204, cleared.text
+    assert cleared.status_code == 200, cleared.text
     settings: Final = twitch.rewards["reward-1"]
     assert (settings.global_cooldown_seconds, settings.max_per_stream, settings.max_per_user_per_stream) == (
         None,
@@ -310,7 +310,7 @@ def test_editing_updates_the_reward(client: TestClient, database: Database, twit
     )
 
     # Saved: the page stays as it is.
-    assert response.status_code == 204
+    assert response.status_code == 200
     assert "changesSaved" in response.headers["HX-Trigger"]
     assert "HX-Redirect" not in response.headers
     reward_script: Final = database.get_reward_script(reward_script_id)
@@ -443,7 +443,7 @@ def _add_visible_tts_reward(client: TestClient, database: Database) -> str:
     response: Final = client.post(
         f"/admin/reward-scripts/{reward_script_id}/update", data=fields | {"is_enabled": "on"}, headers=_HTMX
     )
-    assert response.status_code == 204, response.text
+    assert response.status_code == 200, response.text
     return reward_script_id
 
 
