@@ -51,7 +51,7 @@
                                   max_length=max_prompt_length, error=errors.get("prompt"),
                                   help="Shown to viewers on Twitch, e.g. what the reward does.") }}
                 {{ checkbox("is_user_input_required", "Viewers enter a text", checked=form.is_user_input_required,
-                            id="reward-input", help="Scripts read it with 'redeem_input'().") }}
+                            id="reward-input", help="Scripts read it as redemption.input.") }}
             </fieldset>
 
             <fieldset class="flex flex-col gap-4">
@@ -76,14 +76,14 @@
 
             <fieldset class="flex flex-col gap-2" data-testid="reward-text-checks">
                 <legend class="mb-2 text-h3">Viewer's text</legend>
-                <p class="text-small text-fg-secondary">Checked before the script runs. <code>'tts_say'</code> always
+                <p class="text-small text-fg-secondary">Checked before the script runs. <code>tts.say</code> always
                     checks the text it reads out, whatever is set here.</p>
                 {{ checkbox("check_terms", "Check for blocked terms", checked=form.check_terms, id="reward-check-terms",
                             help="Texts with a blocked term are refunded; texts that may contain one wait for a moderator. "
                                  ~ "The terms are on the Text Moderation page.") }}
                 {{ checkbox("remove_links", "Remove links", checked=form.remove_links, id="reward-remove-links") }}
                 {{ checkbox("remove_noise", "Remove noise", checked=form.remove_noise, id="reward-remove-noise",
-                            help="Long runs of digits or symbols. 'redeem_input_raw'() still has the text as entered.") }}
+                            help="Long runs of digits or symbols. redemption.input_raw still has the text as entered.") }}
                 <div class="sm:max-w-xs">
                     {{ text_field("max_input_length", "Maximum length", value=form.max_input_length,
                                   id="reward-max-input-length", type="number", optional=True,

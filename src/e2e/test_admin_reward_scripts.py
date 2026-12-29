@@ -64,8 +64,10 @@ def test_add_edit_and_delete(page: Page, data: E2EData, e2e_state: E2EAppState) 
     sheet.get_by_label("Script", exact=True).fill(_NO_DECISION)
     assert_accessible(page)
 
-    # A script that doesn't decide is refused; nothing is created.
-    sheet.get_by_role("button", name="Add reward").click()
+    # A script that doesn't decide is refused; nothing is created. (The live check shows the problem too: wait for the
+    # answer of the save.)
+    with page.expect_response(re.compile(r"/admin/reward-scripts/add$")):
+        sheet.get_by_role("button", name="Add reward").click()
     expect(sheet.get_by_text("returns the redemption's decision")).to_be_visible()
     assert e2e_state.twitch_rewards.rewards == {}
 
@@ -216,7 +218,7 @@ def test_fake_redeem_in_the_editor(page: Page, data: E2EData, e2e_state: E2EAppS
     tests.get_by_role("button", name="Run test").click()
     result = tests.get_by_test_id("fake-redeem-result")
     expect(result).to_contain_text("Alice says: Hello stream!")
-    expect(result).to_contain_text("The script finished")
+    expect(result).to_contain_text("Fulfilled")
     assert_accessible(page)
 
     # The unsaved script is tested, problems and all; nothing was created on Twitch.

@@ -186,7 +186,7 @@ async def test_the_text_is_synthesized_but_not_read_out_on_stream(setup: _Setup)
     tts: Final = timeline[2]
     assert tts.text == "Alice says: " + _LONG_TEXT
     assert tts.detail is not None and tts.detail.startswith("English (detected), in 2 parts.")
-    assert "'tts_say' returns 'played'." in tts.detail
+    assert "tts.say returns TtsResult::Played." in tts.detail
     assert [chunk.text for chunk in tts.audio] == [
         "Alice says: Hello everyone in the stream, how are you all doing?",
         "I hope you all enjoy the stream today, everyone.",
@@ -275,7 +275,7 @@ async def test_tts_say_shows_why_it_did_not_read_a_text_out(setup: _Setup) -> No
     tts: Final = _only(timeline, EntryKind.TTS)
     assert tts.title == "Not read out: blocked term"
     assert tts.audio == ()
-    assert tts.detail is not None and "“fuck”" in tts.detail and "'tts_say' returns 'blocked'." in tts.detail
+    assert tts.detail is not None and "“fuck”" in tts.detail and "tts.say returns TtsResult::Blocked." in tts.detail
     assert _only(timeline, EntryKind.REFUNDED).text == "Sorry (blocked)."
     assert setup.engine.texts == []
 

@@ -147,7 +147,7 @@ _MESSAGE: Final = FakeEventField(
     "Viewer's text",
     FieldInput.TEXTAREA,
     "",
-    help="'tts_say' checks it against the blocked terms, like a real one.",
+    help="tts.say checks it against the blocked terms, like a real one.",
 )
 _LEVEL: Final = FakeEventField("level", "Level", FieldInput.NUMBER, "2", minimum=1)
 _POINTS: Final = FakeEventField("points", "Points in total", FieldInput.NUMBER, "1500")
