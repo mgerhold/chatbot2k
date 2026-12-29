@@ -1,5 +1,5 @@
 """End-to-end tests of the block editor of the new scripting language (#491, spec §8; PR 22), on the test-only page of
-`e2e.blocks_v3_page` (the real script editor gets it with the developer flag of PR 16).
+`e2e.blocks_v3_page` (the real script editors use the same bundle).
 
 The blocks show the code and lose nothing of it (every spec example and every construct, comments included), edits
 of the blocks write canonical code, the type picker, the pattern blocks, "add missing arms" and the naming help work,

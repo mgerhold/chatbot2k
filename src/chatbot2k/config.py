@@ -13,18 +13,18 @@ from chatbot2k.types.smtp_settings import SmtpCryptoKind
 from chatbot2k.types.smtp_settings import SmtpSettings
 
 DATABASE_FILE_ENV_VARIABLE = "DATABASE_FILE"
-# The developer flag of the new scripting language (#491, spec §11.1): `CHATBOT2K_SCRIPTING_V3=1` makes new-language
-# scripts (language version 3) reachable: their triggers fire and the block editor's endpoints exist. Off in
-# production; removed when the bot switches over to the new language.
-SCRIPTING_V3_ENV_VARIABLE: Final = "CHATBOT2K_SCRIPTING_V3"
+# The developer flag of the alert editor (#349, decided 2026-12-29 in #530): `CHATBOT2K_ALERTS=1` makes publishing an
+# alert's script, its preview and the alert pages reachable while they're unfinished. Off in production; removed when
+# the alerts are switched on (A10).
+ALERTS_ENV_VARIABLE: Final = "CHATBOT2K_ALERTS"
 
 load_dotenv()
 
 
-def is_scripting_v3_enabled() -> bool:
-    """Whether the developer flag of the new scripting language is on (`CHATBOT2K_SCRIPTING_V3=1`, also "true"). Read
-    on every call, so tests can switch it; the app's routes read it once when the app is built."""
-    return os.getenv(SCRIPTING_V3_ENV_VARIABLE, "").strip().lower() in ("1", "true")
+def is_alerts_enabled() -> bool:
+    """Whether the developer flag of the alert editor is on (`CHATBOT2K_ALERTS=1`, also "true"). Read on every call, so
+    tests can switch it."""
+    return os.getenv(ALERTS_ENV_VARIABLE, "").strip().lower() in ("1", "true")
 
 
 def get_environment_variable_or_raise(key: str) -> str:

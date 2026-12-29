@@ -13,8 +13,8 @@ script and the templates of an alert.
   now says it was converted) and the templates lose their mark and keep their names, and the alert with its history is
   deleted. The draft's unpublished changes are lost (the editor offers to publish them first).
 
-Everything needs the developer flag `CHATBOT2K_SCRIPTING_V3` (the checker refuses to save new-language scripts
-without it), until the switch-over.
+Publishing and converting need the developer flag `CHATBOT2K_ALERTS` (`ALERTS_FLAG_NEEDED`), until the alerts are
+switched on (A10).
 """
 
 from datetime import datetime
@@ -28,6 +28,7 @@ from chatbot2k.alerts.codegen import template_names
 from chatbot2k.alerts.document import AlertDocument
 from chatbot2k.alerts.operations import OperationError
 from chatbot2k.app_state import AppState
+from chatbot2k.config import is_alerts_enabled
 from chatbot2k.database.engine import AlertScriptRow
 from chatbot2k.database.tables import StageAlert
 from chatbot2k.lanes import RunMode
@@ -40,8 +41,17 @@ from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.stage.templates import is_builtin_template
 from chatbot2k.stage.templates import template_names as all_template_names
 
+# Why an alert can't be published, converted or previewed without the developer flag.
+ALERTS_FLAG_NEEDED: Final = "The alert editor is unfinished and needs the developer flag CHATBOT2K_ALERTS."
+
 # The settings of a generated script: event scripts run for everyone and don't control OBS.
 _PERMISSION: Final = "viewer"
+
+
+def refuse_without_flag() -> None:
+    """Refuses publishing, converting and previewing alerts without the developer flag. Raises `OperationError`."""
+    if not is_alerts_enabled():
+        raise OperationError(ALERTS_FLAG_NEEDED)
 
 
 @final
@@ -84,6 +94,7 @@ class AlertPublisher:
     def publish(self, row: StageAlert, document: AlertDocument, base_revision: int, now: datetime) -> str:
         """Publishes `document` (the draft at `base_revision`) and returns the script's name. Raises `PublishError`,
         and `ValueError`/`KeyError`/`StageAlertConflict` from the database."""
+        refuse_without_flag()
         generated: Final = self.generated(row, document)
         name: Final = self.script_name(row, document)
         for template in generated.templates:
@@ -130,6 +141,7 @@ class AlertPublisher:
 
     def convert(self, row: StageAlert, document: AlertDocument, base_revision: int) -> str:
         """Converts the published `document` into an ordinary script and returns its name. Raises `PublishError`."""
+        refuse_without_flag()
         name: Final = row.script_name
         script: Final = None if name is None else self._app_state.database.get_script(name)
         if name is None or script is None or script.managed_by_alert_id != row.id:

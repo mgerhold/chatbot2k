@@ -1,15 +1,13 @@
-"""End-to-end tests of the script editors with new-language scripts (#491, PR 19), with the developer flag
-`CHATBOT2K_SCRIPTING_V3` on: the live check lists the problems with their positions (a position selects its place in
-the code), Format writes the canonical code, the settings feed the check, and saving creates the script."""
+"""End-to-end tests of the script editors with new-language scripts (#491, PR 19): the live check lists the problems
+with their positions (a position selects its place in the code), Format writes the canonical code, the settings feed
+the check, and saving creates the script."""
 
 import re
 from typing import Final
 
-import pytest
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
-from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 
@@ -25,16 +23,8 @@ function main(trigger: Trigger) {
 """
 
 
-@pytest.fixture(autouse=True)
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flag is on (the e2e server runs in this process and reads it on every request)."""
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
-
-
 def test_add_a_command_script_with_the_live_check_and_format(page: Page, data: E2EData) -> None:
     page.goto("/admin/scripts/command/new")
-    page.get_by_test_id("script-language-switch").click()
-    expect(page).to_have_url(re.compile(r"/admin/scripts/command/new\?language=3$"))
     editor: Final = page.get_by_test_id("command-script-editor")
     code: Final = editor.get_by_label("Script", exact=True)
     problems: Final = editor.get_by_test_id("script-diagnostics")
@@ -79,7 +69,7 @@ def test_add_a_command_script_with_the_live_check_and_format(page: Page, data: E
 
 
 def test_the_events_of_an_event_script_feed_the_live_check(page: Page, data: E2EData) -> None:
-    page.goto("/admin/scripts/event/new?language=3")
+    page.goto("/admin/scripts/event/new")
     editor: Final = page.get_by_test_id("event-script-editor")
     problems: Final = editor.get_by_test_id("script-diagnostics")
     expect(problems).to_contain_text("The script needs a trigger.")

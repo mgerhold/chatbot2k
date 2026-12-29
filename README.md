@@ -265,21 +265,16 @@ uv run alembic downgrade -1
 
 ## Scripting Language
 
-The bot includes a custom scripting language for creating complex, stateful commands. Moderators can add script commands via chat using:
-
-```
-!command add-script !<command_name> "<script_code>"
-```
-
-The script code can also be a URL to fetch the code from. The broadcaster adds, edits, tests and deletes scripts on the
-admin page **Scripts**.
+The bot includes a custom scripting language for creating complex, stateful commands. The broadcaster adds, edits, tests
+and deletes scripts on the admin page **Scripts** (adding scripts from chat with `!command add-script` was switched off
+with the new scripting language).
 
 ### Scripts and Triggers
 
 Every script has **triggers**: what starts it. There are two kinds of triggers so far:
 
 - **Chat command** – the script runs when someone sends the command (e.g. `!counter`); its arguments are the script's
-  `PARAMS`. Scripts added with `!command add-script` have the command as their trigger and are named after it.
+  `PARAMS`.
 - **Channel point reward** – the script runs when a viewer redeems the reward (see
   [Reward Script Functions](#reward-script-functions)). The reward's settings (title, cost, ...) belong to the trigger.
 
@@ -338,7 +333,7 @@ who may run it: everyone sees the commands without a restriction, also without l
 only logged-in members of the role (e.g. the Moderators), and broadcaster-only commands only the broadcaster. The same
 holds for the other commands on the page. Commands above viewer level carry a badge ("Mods", "Broadcaster"). The code is shown only if the script's
 **Show the code publicly** setting (in the editor) is on. It is on by default for viewer scripts and off for the
-others; scripts added with `!command add-script` get the default. Reward scripts never appear there.
+others. Reward scripts never appear there.
 
 **Updates of the language.** The source code of a script is what counts; the bot saves the compiled form alongside.
 When an update of the bot changes the language, it compiles every script again from its source code at startup (stored

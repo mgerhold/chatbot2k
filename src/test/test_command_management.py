@@ -9,6 +9,7 @@ import pytest
 
 from chatbot2k.app_state import AppState
 from chatbot2k.chats.chat import Chat
+from chatbot2k.command_handlers.command_management_command import ADD_SCRIPT_SWITCHED_OFF
 from chatbot2k.command_handlers.command_management_command import CommandManagementCommand
 from chatbot2k.database.tables import StaticCommand
 from chatbot2k.translation_key import TranslationKey
@@ -306,21 +307,16 @@ def test_lookup_command_plain_name_still_works() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Static checks when a script is saved
+# Scripts from chat
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_command_scripts_must_not_use_reward_only_functions() -> None:
-    result: Final = await CommandManagementCommand._try_serialize_script(  # type: ignore[reportPrivateUsage]
-        cast(AppState, _MockAppState()), "!speak", "PRINT 'tts_say'('hi');"
-    )
-    assert result == "Script check failed: 'tts_say' can only be used in event scripts and reward scripts."
-
-
-@pytest.mark.asyncio
-async def test_command_scripts_can_still_be_saved() -> None:
-    result: Final = await CommandManagementCommand._try_serialize_script(  # type: ignore[reportPrivateUsage]
-        cast(AppState, _MockAppState()), "!counter", "STORE n = 1; n = n + 1; PRINT #n;"
-    )
-    assert not isinstance(result, str)
+async def test_scripts_can_t_be_added_from_chat_anymore() -> None:
+    """Since the switch-over to the new scripting language (#530), scripts are added on the Scripts page."""
+    app_state: Final = _MockAppState()
+    handler: Final = CommandManagementCommand(cast(AppState, app_state))
+    responses: Final = await handler.handle_command(_make_chat_command("add-script", "!counter", "PRINT 1;"))
+    assert responses is not None
+    assert [response.text for response in responses] == [ADD_SCRIPT_SWITCHED_OFF]
+    app_state.database.add_script.assert_not_called()

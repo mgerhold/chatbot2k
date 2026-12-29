@@ -355,7 +355,7 @@ class RedeemTimeline:
                         else TimelineEntry(
                             EntryKind.TEXT_CHECK,
                             "Not checked for blocked terms",
-                            detail="The check is off for this reward. 'tts_say' still checks the text it reads out.",
+                            detail="The check is off for this reward. tts.say still checks the text it reads out.",
                         )
                     )
         return CheckedText(cleaned=checked.cleaned, raw=checked.raw, approved_texts=approved_texts)
@@ -398,7 +398,7 @@ async def _run(
     timeline: Final = redeemed.entries
     checked: Final = redeemed.check_text(
         checks,
-        input_help="The script gets this text with 'redeem_input'(); 'redeem_input_raw'() has the text as entered.",
+        input_help="The script gets this text as redemption.input; redemption.input_raw has the text as entered.",
     )
     if checked is None:
         return timeline
@@ -581,7 +581,7 @@ def discord_entry(effect: DiscordMessageEffect, *, on_stream: bool) -> TimelineE
 
 
 def _tts_entry(effect: TtsEffect) -> TimelineEntry:
-    returned: Final = f"'tts_say' returns '{effect.outcome.value}'."
+    returned: Final = f"tts.say returns TtsResult::{effect.outcome.value.capitalize()}."
     preview: Final = effect.preview
     if preview is None:
         match effect.outcome:
@@ -713,7 +713,7 @@ def live_effect_entry(effect: RecordedEffect) -> TimelineEntry:
         case DiscordMessageEffect():
             return discord_entry(effect, on_stream=True)
         case TtsEffect(text=text, outcome=outcome, reason=None):
-            returned: Final = f"'tts_say' returned '{outcome.value}'."
+            returned: Final = f"tts.say returned TtsResult::{outcome.value.capitalize()}."
             match outcome:
                 case TtsSayOutcome.PLAYED:
                     return TimelineEntry(EntryKind.TTS, "Read out on stream", text=text, detail=returned)

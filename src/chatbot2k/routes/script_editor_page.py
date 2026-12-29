@@ -2,18 +2,18 @@
 script editors each provide their form (`editor_template`), the page puts it into the admin layout, with the whole
 window for the editor."""
 
+import json
 from collections.abc import Sequence
 from functools import partial
 from typing import Final
 from typing import Optional
-from urllib.parse import urlencode
+from typing import cast
 
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k.app_state import AppState
-from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.fake_events import FAKE_EVENT_FIELDS
 from chatbot2k.fake_events import MAX_FAKE_MESSAGE_LENGTH
 from chatbot2k.fake_events import MAX_FAKE_USER_LENGTH
@@ -28,7 +28,6 @@ from chatbot2k.script_versions import other_v3_trigger_kinds
 from chatbot2k.script_versions import permission_choices
 from chatbot2k.script_versions import permission_value
 from chatbot2k.script_versions import v3_trigger_kinds
-from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting_engine.triggers import TriggerKind
@@ -69,7 +68,6 @@ def run_settings_context(app_state: AppState) -> dict[str, object]:
 def v3_editor_context(  # noqa: PLR0913
     app_state: AppState,
     *,
-    new_language: bool,
     script_name: Optional[str],
     edited: TriggerKind,
     own_kinds: Sequence[V3TriggerKind] = (),
@@ -77,14 +75,12 @@ def v3_editor_context(  # noqa: PLR0913
     diagnostics: Sequence[Diagnostic] = (),
     test_kinds: Sequence[V3TriggerKind] = (),
 ) -> dict[str, object]:
-    """What an editor needs for a new-language script (#491; `v3` in components/script_editor.html): `v3` is `None`
-    for a script in the current language, and always without the developer flag (the editors are as before).
-    The trigger kinds the checker and the block editor use are the script's saved triggers of other kinds than
-    `edited`, `own_kinds`, and the checked inputs that `trigger_inputs` selects (the event editor's events).
+    """What an editor needs for a script (#491; `v3` in components/script_editor.html; since the switch-over, every
+    script is a new-language script). The trigger kinds the checker and the block editor use are the script's saved
+    triggers of other kinds than `edited`, `own_kinds`, and the checked inputs that `trigger_inputs` selects (the event
+    editor's events).
     `diagnostics`: the errors of the last save, with their positions. `test_kinds`: the trigger kinds the editor sets,
     which its Test section offers (with the saved ones and "called by scripts", `v3_test_context`)."""
-    if not new_language or not is_scripting_v3_enabled():
-        return {"v3": None}
     # "Called by scripts" comes from its checkbox.
     kinds: Final = [*own_kinds, *other_v3_trigger_kinds(app_state, script_name, edited, called=False)]
     return {
@@ -97,9 +93,20 @@ def v3_editor_context(  # noqa: PLR0913
             "permission_choices": permission_choices(app_state),
             "permission_value": partial(permission_value, app_state),
             "diagnostics": list(diagnostics),
+            "migration_notes": migration_notes(app_state, script_name),
             "test": v3_test_context(app_state, script_name, own_kinds, test_kinds),
         }
     }
+
+
+def migration_notes(app_state: AppState, script_name: Optional[str]) -> list[str]:
+    """What the switch-over to the new language asks to review in a script it converted (`Script.migration_notes`),
+    until the script is saved."""
+    script: Final = app_state.database.get_script(script_name) if script_name is not None else None
+    if script is None or script.migration_notes is None:
+        return []
+    notes: Final[object] = json.loads(script.migration_notes)
+    return [str(note) for note in cast(list[object], notes)] if isinstance(notes, list) else []
 
 
 # --- The Test section of a new-language script (§7.7, `chatbot2k.script_test_runs`) ---
@@ -167,28 +174,6 @@ def v3_test_fields_context(app_state: AppState, kind: V3TriggerKind, *, run_butt
             max_event_message_length=MAX_FAKE_MESSAGE_LENGTH,
         )
     return context
-
-
-# The language a new script is written in: `?language=3` in the editor's URL (only with the developer flag).
-LANGUAGE_PARAMETER: Final = "language"
-
-
-def is_new_language_request(language: Optional[str]) -> bool:
-    """Whether a new script (an editor's `language` field or URL parameter) is written in the new language (#491)."""
-    return language == str(LANGUAGE_VERSION) and is_scripting_v3_enabled()
-
-
-def language_switch(request: Request, route_name: str, *, new_language: bool) -> Optional[dict[str, str]]:
-    """On the page of a new script, with the developer flag: the link to the same editor in the other language."""
-    if not is_scripting_v3_enabled():
-        return None
-    url: Final = request.app.url_path_for(route_name)
-    if new_language:
-        return {"url": url, "label": "Use the current scripting language instead"}
-    return {
-        "url": f"{url}?{urlencode({LANGUAGE_PARAMETER: LANGUAGE_VERSION})}",
-        "label": "Use the new scripting language instead (developer preview)",
-    }
 
 
 def v3_form_settings(

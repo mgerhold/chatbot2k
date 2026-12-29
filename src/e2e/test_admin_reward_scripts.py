@@ -16,7 +16,8 @@ from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.server import E2EAppState
 
-_SCRIPT: Final = "PRINT 'redeem_fulfill'();"
+_SCRIPT: Final = "function main() ~> Decision {\n    Decision::Fulfill\n}\n"
+_NO_DECISION: Final = 'function main() {\n    chat.send("hello");\n}\n'
 
 
 def _connect_channel(page: Page) -> None:
@@ -60,12 +61,14 @@ def test_add_edit_and_delete(page: Page, data: E2EData, e2e_state: E2EAppState) 
     expect(sheet.get_by_label("Script", exact=True)).to_have_value(re.compile(r"tts\.say"))
     sheet.get_by_label("Title").fill("Hydrate!")
     sheet.get_by_label("Cost (channel points)").fill("100")
-    sheet.get_by_label("Script", exact=True).fill("PRINT 'hello';")
+    sheet.get_by_label("Script", exact=True).fill(_NO_DECISION)
     assert_accessible(page)
 
-    # A script that doesn't decide is refused; nothing is created.
-    sheet.get_by_role("button", name="Add reward").click()
-    expect(sheet.get_by_text("A reward script must call")).to_be_visible()
+    # A script that doesn't decide is refused; nothing is created. (The live check shows the problem too: wait for the
+    # answer of the save.)
+    with page.expect_response(re.compile(r"/admin/reward-scripts/add$")):
+        sheet.get_by_role("button", name="Add reward").click()
+    expect(sheet.get_by_text("returns the redemption's decision")).to_be_visible()
     assert e2e_state.twitch_rewards.rewards == {}
 
     sheet.get_by_label("Script", exact=True).fill(_SCRIPT)
@@ -208,37 +211,22 @@ def test_fake_redeem_in_the_editor(page: Page, data: E2EData, e2e_state: E2EAppS
     sheet.get_by_label("Cost (channel points)").fill("500")
     sheet.get_by_label("Viewers enter a text").check()
 
-    # The example script reads the text out: it is synthesized, and can be played here.
-    tests = sheet.get_by_test_id("fake-redeem")
+    # The example script reads the text out; the preview runs the unsaved script.
+    tests = sheet.get_by_test_id("script-v3-test")
     tests.get_by_label("Viewer", exact=True).fill("Alice")
     tests.get_by_label("Viewer's text").fill("Hello stream!")
-    tests.get_by_role("button", name="Redeem (test)").click()
+    tests.get_by_role("button", name="Run test").click()
     result = tests.get_by_test_id("fake-redeem-result")
-    entries = result.get_by_test_id("fake-redeem-entry")
-    expect(entries).to_have_count(4)
-    expect(entries.last).to_have_attribute("data-kind", "fulfilled")
-    expect(result.get_by_text("“Alice says: Hello stream!”")).to_be_visible()
-    expect(result.get_by_role("button", name="Play the text")).to_be_visible()
+    expect(result).to_contain_text("Alice says: Hello stream!")
+    expect(result).to_contain_text("Fulfilled")
     assert_accessible(page)
 
     # The unsaved script is tested, problems and all; nothing was created on Twitch.
-    sheet.get_by_label("Script", exact=True).fill("PRINT 'hello';")
-    tests.get_by_role("button", name="Redeem (test)").click()
-    expect(result.get_by_text("The fake redeem can't run")).to_be_visible()
-    expect(result.get_by_text("A reward script must call")).to_be_visible()
+    sheet.get_by_label("Script", exact=True).fill(_NO_DECISION)
+    tests.get_by_role("button", name="Run test").click()
+    expect(result).to_contain_text("returns the redemption's decision")
     assert e2e_state.twitch_rewards.rewards == {}
-
-    # On stream (#467): the script's chat message is sent; nothing happens on Twitch.
-    sheet.get_by_label("Script", exact=True).fill("PRINT 'chat_send'('Hi ' + redeem.user());\nredeem.fulfill();")
-    tests.get_by_label("On stream: for real").check()
-    tests.get_by_role("button", name="Redeem (test)").click()
-    expect(result).to_contain_text("The bot isn't running")
-    e2e_state.use_event_script_handler()
-    tests.get_by_role("button", name="Redeem (test)").click()
-    expect(result).to_contain_text("Would be fulfilled on Twitch")
-    expect(result).to_contain_text("The script sent a chat message")
-    assert e2e_state.sent_chat_messages == ["Hi Alice"]
-    assert e2e_state.twitch_rewards.rewards == {}
+    assert e2e_state.sent_chat_messages == []
     assert data.database.get_recent_reward_redemptions(limit=10) == []
 
 

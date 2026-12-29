@@ -638,12 +638,15 @@ class RewardScriptCard(BaseModel):
     compile_error: Optional[str] = None
     # Whether the script is switched off (#431, `Script.is_switched_off`).
     is_switched_off: bool = False
+    # Whether the switch-over to the new language converted the script and nobody saved it since
+    # (`Script.migration_notes`): the card asks to review it.
+    is_converted: bool = False
     # Whether the bot paused the reward because the script is switched off.
     is_paused_while_off: bool = False
     # The name of the reward's script (`Script.name`), for switching it off and on.
     script_name: str = ""
 
-    # Whether the card has the Run button (#491: a new-language script, with the developer flag).
+    # Whether the card has the Run button (#491: a new-language script that compiles).
     can_run: bool = False
 
     @computed_field
@@ -671,8 +674,11 @@ class CommandScriptCard(BaseModel):
     compile_error: Optional[str] = None
     # Whether the script is switched off (#431, `Script.is_switched_off`).
     is_switched_off: bool = False
+    # Whether the switch-over to the new language converted the script and nobody saved it since
+    # (`Script.migration_notes`): the card asks to review it.
+    is_converted: bool = False
 
-    # Whether the card has the Run button (#491: a new-language script, with the developer flag).
+    # Whether the card has the Run button (#491: a new-language script that compiles).
     can_run: bool = False
 
     @computed_field
@@ -708,8 +714,11 @@ class EventScriptCard(BaseModel):
     compile_error: Optional[str] = None
     # Whether the script is switched off (#431, `Script.is_switched_off`).
     is_switched_off: bool = False
+    # Whether the switch-over to the new language converted the script and nobody saved it since
+    # (`Script.migration_notes`): the card asks to review it.
+    is_converted: bool = False
 
-    # Whether the card has the Run button (#491: a new-language script, with the developer flag).
+    # Whether the card has the Run button (#491: a new-language script that compiles).
     can_run: bool = False
 
     @computed_field

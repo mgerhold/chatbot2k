@@ -2,11 +2,10 @@
 event of one of their kinds comes in (see `chatbot2k.event_scripts`). The editor tests them with fake events (#343, see
 `chatbot2k.fake_events`).
 
-The broadcaster names an event script when adding it. The name can't be changed afterwards: the script's stores are
-keyed by it, and other scripts call it by it (`'!sub-alert'()`).
+The broadcaster names an event script when adding it: a snake_case script name (spec §2.3, §5.8). The name can't be
+changed afterwards: the script's stores are keyed by it, and other scripts call it by it (`scripts.sub_alert()`).
 """
 
-import re
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -32,7 +31,6 @@ from chatbot2k.script_versions import CheckedV3Script
 from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import check_v3_script
 from chatbot2k.script_versions import forget_deleted_script
-from chatbot2k.script_versions import is_new_language
 from chatbot2k.script_versions import other_v3_trigger_kinds
 from chatbot2k.script_versions import remove_v3_triggers
 from chatbot2k.script_versions import save_called_trigger
@@ -50,14 +48,7 @@ from chatbot2k.twitch_events.models import TwitchEventKind
 
 # The longest name the editor accepts.
 MAX_NAME_LENGTH: Final = 50
-# Lowercase, since scripts are called by their name in lowercase.
-_NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]*")
-# The name of a new-language script (#491): a snake_case identifier (spec §2.3).
-
-# A starting point for new event scripts.
-NEW_EVENT_SCRIPT_SOURCE: Final = """LET who = event_user();
-chat.send('Thank you, ' + who + '!');"""
-# The same in the new language (#491): `main` without the trigger fits any events.
+# A starting point for new event scripts: `main` without the trigger fits any events.
 NEW_V3_EVENT_SCRIPT_SOURCE: Final = """function main() {
     chat.send("Thank you!");
 }
@@ -76,9 +67,7 @@ class EventScriptForm:
     # How the script's runs wait for each other (#342, see `chatbot2k.lanes`).
     run_mode: str = RunMode.PARALLEL.value
     lane: str = ""
-    # The new language (#491, only with the developer flag): a new script written in it, and the script's settings
-    # (`None`: as saved).
-    new_language: bool = False
+    # The script's settings (#491, `None`: as saved).
     permission: Optional[str] = None
     may_control_obs: Optional[bool] = None
     called: Optional[bool] = None  # "Called by scripts" (`scripts.<name>(…)`, §5.8).
@@ -91,7 +80,6 @@ class EventScriptForm:
             source_code=script.source_code,
             run_mode=script.run_mode,
             lane=script.lane or "",
-            new_language=is_new_language(script),
             permission=script.permission,
             may_control_obs=script.may_control_obs,
         )
@@ -136,18 +124,16 @@ def _trigger_kinds(app_state: AppState, script_name: Optional[str]) -> frozenset
     )
 
 
-def _validate_name(app_state: AppState, text: str, *, new_language: bool = False) -> str | dict[str, str]:
+def _validate_name(app_state: AppState, text: str) -> str | dict[str, str]:
     name: Final = text.strip()
     if not name:
         return {"name": "Enter a name."}
     if len(name) > MAX_NAME_LENGTH:
         return {"name": f"Use at most {MAX_NAME_LENGTH} characters."}
     # Spec §2.3, §5.8: names of new-language scripts appear in code (`scripts.sub_alert`).
-    problem: Final = script_name_problem(name) if new_language else None
+    problem: Final = script_name_problem(name)
     if problem is not None:
         return {"name": problem}
-    if not _NAME.fullmatch(name):
-        return {"name": "Use lowercase letters, digits, - and _ (starting with a letter or digit)."}
     if app_state.database.get_script(name) is not None:
         return {"name": "A script with this name already exists."}
     return name
@@ -164,7 +150,7 @@ def _validate_event_kinds(event_kinds: tuple[str, ...]) -> list[str] | dict[str,
 async def create(app_state: AppState, form: EventScriptForm) -> str:
     """Saves a new script with a Twitch event trigger per chosen kind of event. Returns its name. Raises
     `EventScriptError`."""
-    name: Final = _validate_name(app_state, form.name, new_language=form.new_language)
+    name: Final = _validate_name(app_state, form.name)
     kinds: Final = _validate_event_kinds(form.event_kinds)
     run_settings: Final = validate_run_settings(form.run_mode, form.lane)
     errors: Final = {
@@ -172,30 +158,7 @@ async def create(app_state: AppState, form: EventScriptForm) -> str:
         **(kinds if isinstance(kinds, dict) else {}),
         **(run_settings if isinstance(run_settings, dict) else {}),
     }
-    if form.new_language:
-        return _create_v3(app_state, form, name, kinds, run_settings, errors)
-    compiled: Final = await compile_script(
-        name if isinstance(name, str) else "new", form.source_code, _trigger_kinds(app_state, None), app_state
-    )
-    if isinstance(compiled, CompileError):
-        errors["source"] = "\n".join(compiled.messages)
-    if (
-        errors
-        or not isinstance(name, str)
-        or not isinstance(kinds, list)
-        or not isinstance(run_settings, RunSettings)
-        or isinstance(compiled, CompileError)
-    ):
-        raise EventScriptError(errors)
-    app_state.database.add_event_script(
-        name=name,
-        source_code=form.source_code,
-        script_json=compiled.script_json,
-        stores=compiled.stores,
-        event_kinds=kinds,
-    )
-    app_state.database.set_script_run_settings(name, run_mode=run_settings.mode.value, lane=run_settings.lane)
-    return name
+    return _create_v3(app_state, form, name, kinds, run_settings, errors)
 
 
 def _create_v3(  # noqa: PLR0913
@@ -251,40 +214,15 @@ async def update(app_state: AppState, script_name: str, form: EventScriptForm) -
         **(kinds if isinstance(kinds, dict) else {}),
         **(run_settings if isinstance(run_settings, dict) else {}),
     }
-    if is_new_language(script):
-        if not isinstance(kinds, list) or not isinstance(run_settings, RunSettings):
-            raise EventScriptError(errors)
-        _save_v3(app_state, script_name, form, kinds)
-        app_state.database.set_event_triggers(script_name, kinds)
-        app_state.database.set_script_run_settings(
-            script_name, run_mode=run_settings.mode.value, lane=run_settings.lane
-        )
-        return
-    compiled: Final = await compile_script(
-        script_name, form.source_code, _trigger_kinds(app_state, script_name), app_state
-    )
-    if isinstance(compiled, CompileError):
-        errors["source"] = "\n".join(compiled.messages)
-    if (
-        errors
-        or not isinstance(kinds, list)
-        or not isinstance(run_settings, RunSettings)
-        or isinstance(compiled, CompileError)
-    ):
+    if not isinstance(kinds, list) or not isinstance(run_settings, RunSettings):
         raise EventScriptError(errors)
-    app_state.database.update_script(
-        name=script_name,
-        source_code=form.source_code,
-        script_json=compiled.script_json,
-        stores=carry_over_store_values(app_state.database.get_script_stores(script_name), compiled),
-        is_code_public=script.is_code_public,
-    )
+    _save_v3(app_state, script_name, form, kinds)
     app_state.database.set_event_triggers(script_name, kinds)
     app_state.database.set_script_run_settings(script_name, run_mode=run_settings.mode.value, lane=run_settings.lane)
 
 
 def _save_v3(app_state: AppState, script_name: str, form: EventScriptForm, event_kinds: list[str]) -> None:
-    """Saves a new-language script (#491, only with the developer flag) with the chosen events and its other
+    """Saves the script with the chosen events and its other
     triggers. Raises `EventScriptError`."""
     kinds: Final = (
         *(V3TriggerKind(kind) for kind in event_kinds),

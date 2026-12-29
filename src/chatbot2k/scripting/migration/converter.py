@@ -98,10 +98,11 @@ def script_name(old_name: str) -> str:
     return converted if converted not in RESERVED_KEYWORDS else f"{converted}_script"
 
 
-def script_names(old_names: Iterable[str]) -> dict[str, str]:
-    """The new names of all scripts, unique."""
+def script_names(old_names: Iterable[str], taken_names: Iterable[str] = ()) -> dict[str, str]:
+    """The new names of all scripts, unique, and unlike `taken_names` (the scripts that are written in the new language
+    already)."""
     names: Final[dict[str, str]] = {}
-    taken: Final[set[str]] = set()
+    taken: Final[set[str]] = set(taken_names)
     for old in sorted(old_names):
         base = script_name(old)
         new = base
@@ -227,10 +228,16 @@ def _names(script: Script) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def called_name(literal: str) -> str:
+    """The name of the script that a call by a literal name reaches: the old engine left out a leading `!` and
+    lowercased it (`'!Counter'()` called the script `counter`)."""
+    return literal.removeprefix("!").lower()
+
+
 def called_scripts(script: Script) -> set[str]:
     """The old names of the scripts this script calls by a literal name (`'!x'(…)`)."""
     return {
-        expression.callee.value
+        called_name(expression.callee.value)
         for expression in _all_expressions(script)
         if isinstance(expression, CallOperationExpression)
         and isinstance(expression.callee, StringLiteralExpression)
@@ -794,9 +801,10 @@ def _ordered(notes: Iterable[ReviewNote]) -> list[ReviewNote]:
     return sorted(unique, key=lambda note: (note.line is not None, note.line or 0))
 
 
-def convert_scripts(scripts: Sequence[LegacyScript]) -> list[Conversion]:
-    """Converts all scripts of a bot: scripts that others call get the *called by scripts* trigger."""
-    names: Final = script_names(script.name for script in scripts)
+def convert_scripts(scripts: Sequence[LegacyScript], taken_names: Iterable[str] = ()) -> list[Conversion]:
+    """Converts all scripts of a bot: scripts that others call get the *called by scripts* trigger. `taken_names`: the
+    names of the scripts that are written in the new language already (the new names avoid them)."""
+    names: Final = script_names((script.name for script in scripts), taken_names)
     called: Final[set[str]] = set()
     for legacy in scripts:
         try:

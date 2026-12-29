@@ -47,11 +47,7 @@ from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.script_runs.preview_effects import TtsEffect
 from chatbot2k.script_runs.redemptions import Redemption
-from chatbot2k.script_runs.stores import StoreKey
-from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.reward_script_store import reward_script_name
-from chatbot2k.scripting_engine.types.value import NumberValue
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.types import TtsLanguage
 from test.fake_twitch_moderation import FakeTwitchModerationApi
@@ -59,10 +55,57 @@ from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 
 _NOW: Final = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
-_TTS_SCRIPT: Final = """LET result = 'tts_say'('redeem_input'());
-PRINT result == 'played'
-    ? 'redeem_fulfill'()
-    : 'redeem_refund'('Sorry, that did not work (' + result + ').');"""
+_FULFILL: Final = "function main() ~> Decision {\n    Decision::Fulfill\n}\n"
+# The outcomes of `tts.say` and `text.review` as the texts of the refunds.
+_TTS_OUTCOME: Final = """
+function tts_outcome(result: TtsResult) ~> String {
+    match result {
+        TtsResult::Played => "played",
+        TtsResult::Failed => "failed",
+        TtsResult::Rejected => "rejected",
+        TtsResult::Skipped => "skipped",
+        TtsResult::Blocked => "blocked",
+        TtsResult::Uncertain => "uncertain",
+    }
+}
+"""
+_REVIEW_OUTCOME: Final = """
+function review_outcome(result: ReviewResult) ~> String {
+    match result {
+        ReviewResult::Allowed => "allowed",
+        ReviewResult::Refused => "refused",
+        ReviewResult::Timeout => "timeout",
+        ReviewResult::Withdrawn => "withdrawn",
+    }
+}
+"""
+
+
+def _tts_script(text: str = "{redemption.input}", reason: str = "Sorry, that did not work ({result}).") -> str:
+    """Reads the text out; refunds with the reason if it wasn't played (`result`: the outcome)."""
+    return (
+        "function main(trigger: Trigger) ~> Decision {\n"
+        + "    let Trigger::Reward(redemption) = trigger;\n"
+        + f'    let result = tts_outcome(tts.say("{text}"));\n'
+        + f'    if result == "played" {{ Decision::Fulfill }} else {{ Decision::Refund("{reason}") }}\n'
+        + "}\n"
+        + _TTS_OUTCOME
+    )
+
+
+def _review_script(text: str, reason: str) -> str:
+    """Asks a moderator about the text; refunds with the reason unless allowed (`decision`: the outcome)."""
+    return (
+        "function main(trigger: Trigger) ~> Decision {\n"
+        + "    let Trigger::Reward(redemption) = trigger;\n"
+        + f'    let decision = review_outcome(text.review("{text}"));\n'
+        + f'    if decision == "allowed" {{ Decision::Fulfill }} else {{ Decision::Refund("{reason}") }}\n'
+        + "}\n"
+        + _REVIEW_OUTCOME
+    )
+
+
+_TTS_SCRIPT: Final = _tts_script()
 
 
 class _Clock:
@@ -268,7 +311,13 @@ async def test_a_refund_tells_the_chat_why(setup: _Setup) -> None:
 
 @pytest.mark.asyncio
 async def test_a_failing_script_refunds(setup: _Setup) -> None:
-    reward_script: Final = await setup.add_reward("PRINT '!missing'();\nPRINT 'redeem_fulfill'();")
+    reward_script: Final = await setup.add_reward(
+        "function main(trigger: Trigger) ~> Decision {\n"
+        + "    let Trigger::Reward(redemption) = trigger;\n"
+        + '    log("{100 / (redemption.cost - 500)}");\n'
+        + "    Decision::Fulfill\n"
+        + "}\n"
+    )
 
     setup.redeem(reward_script)
     await setup.handler.wait_until_idle()
@@ -277,40 +326,28 @@ async def test_a_failing_script_refunds(setup: _Setup) -> None:
     record: Final = setup.record()
     assert record.status == RedemptionStatus.REFUNDED
     assert record.reason == REASON_FAILED
-    assert record.error is not None and "missing" in record.error
+    assert record.error is not None and "division by zero" in record.error.lower()
     assert setup.chat == [f"@viewer Your “Read my message” redemption was refunded: {REASON_FAILED}"]
 
 
 @pytest.mark.asyncio
-async def test_a_decision_before_an_error_counts(setup: _Setup) -> None:
-    reward_script: Final = await setup.add_reward("PRINT 'redeem_fulfill'();\nPRINT '!missing'();")
-
-    setup.redeem(reward_script)
-    await setup.handler.wait_until_idle()
-
-    assert setup.twitch.completed == {"redemption-1": True}
-    record: Final = setup.record()
-    assert record.status == RedemptionStatus.FULFILLED
-    assert record.error is not None and "missing" in record.error
-
-
-@pytest.mark.asyncio
 async def test_the_reward_script_keeps_its_stores(setup: _Setup) -> None:
-    reward_script: Final = await setup.add_reward("STORE count = 0;\ncount = count + 1;\nPRINT 'redeem_fulfill'();")
+    reward_script: Final = await setup.add_reward(
+        "store count: Int = 0;\nfunction main() ~> Decision {\n    count += 1;\n    Decision::Fulfill\n}\n"
+    )
 
     setup.redeem(reward_script, "redemption-1")
     await setup.handler.wait_until_idle()
     setup.redeem(reward_script, "redemption-2")
     await setup.handler.wait_until_idle()
 
-    store: Final = DatabasePersistentStore(setup.database)
-    key: Final = StoreKey(reward_script_name(reward_script.id), "count")
-    assert store.read_values({key}) == {key: NumberValue(value=2)}
+    row: Final = setup.database.get_script_store(script_name=reward_script.script_name, store_name="count")
+    assert row is not None and '"value":2' in row.value_json
 
 
 @pytest.mark.asyncio
 async def test_other_rewards_and_repeated_redemptions_are_ignored(setup: _Setup) -> None:
-    reward_script: Final = await setup.add_reward("PRINT 'redeem_fulfill'();")
+    reward_script: Final = await setup.add_reward(_FULFILL)
 
     setup.handler.submit(
         Redemption(
@@ -337,7 +374,7 @@ async def test_other_rewards_and_repeated_redemptions_are_ignored(setup: _Setup)
 
 @pytest.mark.asyncio
 async def test_an_outcome_that_twitch_does_not_accept_is_sent_again_later(setup: _Setup) -> None:
-    reward_script: Final = await setup.add_reward("PRINT 'redeem_fulfill'();")
+    reward_script: Final = await setup.add_reward(_FULFILL)
     setup.twitch.error = "Twitch can't be reached right now. Try again later."
 
     setup.redeem(reward_script)
@@ -357,7 +394,7 @@ async def test_an_outcome_that_twitch_does_not_accept_is_sent_again_later(setup:
 
 @pytest.mark.asyncio
 async def test_missed_redemptions_are_refunded(setup: _Setup) -> None:
-    reward_script: Final = await setup.add_reward("PRINT 'redeem_fulfill'();")
+    reward_script: Final = await setup.add_reward(_FULFILL)
     assert reward_script.twitch_reward_id is not None
     # Redeemed while the bot was offline, and just now (EventSub may still deliver that one).
     setup.twitch.redeem(reward_script.twitch_reward_id, "old", _NOW - timedelta(minutes=30), "Hello")
@@ -376,7 +413,7 @@ async def test_missed_redemptions_are_refunded(setup: _Setup) -> None:
 
 @pytest.mark.asyncio
 async def test_a_redemption_that_was_running_when_the_bot_stopped_is_refunded(setup: _Setup) -> None:
-    reward_script: Final = await setup.add_reward("PRINT 'redeem_fulfill'();")
+    reward_script: Final = await setup.add_reward(_FULFILL)
     assert reward_script.twitch_reward_id is not None
     setup.twitch.redeem(reward_script.twitch_reward_id, "redemption-1", _NOW)
     setup.database.add_reward_redemption(
@@ -406,7 +443,7 @@ async def test_a_redemption_that_was_running_when_the_bot_stopped_is_refunded(se
 
 @pytest.mark.asyncio
 async def test_redemptions_wait_while_the_channel_is_not_connected(setup: _Setup) -> None:
-    reward_script: Final = await setup.add_reward("PRINT 'redeem_fulfill'();")
+    reward_script: Final = await setup.add_reward(_FULFILL)
     setup.is_connected = False
 
     setup.redeem(reward_script)
@@ -424,7 +461,7 @@ async def test_redemptions_wait_while_the_channel_is_not_connected(setup: _Setup
 
 @pytest.mark.asyncio
 async def test_nothing_is_reconciled_without_a_connected_channel(setup: _Setup) -> None:
-    reward_script: Final = await setup.add_reward("PRINT 'redeem_fulfill'();")
+    reward_script: Final = await setup.add_reward(_FULFILL)
     assert reward_script.twitch_reward_id is not None
     setup.twitch.redeem(reward_script.twitch_reward_id, "old", _NOW - timedelta(minutes=30))
     setup.is_connected = False
@@ -494,7 +531,12 @@ async def test_a_too_long_text_is_refunded(setup: _Setup) -> None:
 @pytest.mark.asyncio
 async def test_the_script_gets_the_cleaned_text_and_the_raw_one(setup: _Setup) -> None:
     reward_script: Final = await setup.add_reward(
-        "PRINT 'chat_send'('redeem_input'());\nPRINT 'chat_send'('redeem_input_raw'());\nPRINT 'redeem_fulfill'();"
+        "function main(trigger: Trigger) ~> Decision {\n"
+        + "    let Trigger::Reward(redemption) = trigger;\n"
+        + "    chat.send(redemption.input);\n"
+        + "    chat.send(redemption.input_raw);\n"
+        + "    Decision::Fulfill\n"
+        + "}\n"
     )
 
     setup.redeem(reward_script, user_input="Look at https://example.com/x !!!!!!!! 12345678901")
@@ -514,7 +556,7 @@ async def test_without_checks_the_script_still_cannot_read_out_blocked_terms(set
     setup.redeem(reward_script, user_input="fuck this")
     await setup.handler.wait_until_idle()
 
-    # 'tts_say' checks by itself: nothing is read out, and the script refunds.
+    # `tts.say` checks by itself: nothing is read out, and the script refunds.
     assert [effect.outcome for effect in setup.effects[0].recorded if isinstance(effect, TtsEffect)] == [
         TtsSayOutcome.BLOCKED
     ]
@@ -525,8 +567,7 @@ async def test_without_checks_the_script_still_cannot_read_out_blocked_terms(set
 async def test_an_uncertain_text_waits_for_a_moderator_who_allows_it(setup: _Setup) -> None:
     setup.add_terms()
     reward_script: Final = await setup.add_reward(
-        "LET result = 'tts_say'('redeem_user'() + ' says: ' + 'redeem_input'());\n"
-        + "PRINT result == 'played' ? 'redeem_fulfill'() : 'redeem_refund'(result);"
+        _tts_script("{redemption.user.name} says: {redemption.input}", "{result}")
     )
 
     setup.redeem(reward_script, user_input="No spoiler, please")
@@ -541,7 +582,7 @@ async def test_an_uncertain_text_waits_for_a_moderator_who_allows_it(setup: _Set
     assert setup.review_board.decide("redemption-1", allow=True, by="A_Mod")
     await setup.handler.wait_until_idle()
 
-    # The allowed text passes the check of 'tts_say', also as part of a longer text.
+    # The allowed text passes the check of `tts.say`, also as part of a longer text.
     assert setup.effects[0].recorded == [
         TtsEffect(text="Viewer says: No spoiler, please", language=None, outcome=TtsSayOutcome.PLAYED)
     ]
@@ -647,8 +688,7 @@ async def test_a_held_redemption_waits_again_after_a_restart(setup: _Setup) -> N
 @pytest.mark.asyncio
 async def test_the_script_can_ask_a_moderator(setup: _Setup) -> None:
     reward_script: Final = await setup.add_reward(
-        "LET decision = 'moderator_review'('Read this? ' + 'redeem_input'());\n"
-        + "PRINT decision == 'allowed' ? 'redeem_fulfill'() : 'redeem_refund'('Not allowed: ' + decision);"
+        _review_script("Read this? {redemption.input}", "Not allowed: {decision}")
     )
 
     setup.redeem(reward_script, user_input="Hi!")
@@ -663,10 +703,7 @@ async def test_the_script_can_ask_a_moderator(setup: _Setup) -> None:
 
 @pytest.mark.asyncio
 async def test_a_redemption_whose_script_waited_for_a_moderator_is_refunded_after_a_restart(setup: _Setup) -> None:
-    reward_script: Final = await setup.add_reward(
-        "LET decision = 'moderator_review'('redeem_input'());\n"
-        + "PRINT decision == 'allowed' ? 'redeem_fulfill'() : 'redeem_refund'(decision);"
-    )
+    reward_script: Final = await setup.add_reward(_review_script("{redemption.input}", "{decision}"))
     setup.redeem(reward_script)
     await setup.until_held()
     for task in list(setup.handler._tasks):  # type: ignore[reportPrivateUsage]

@@ -6,9 +6,9 @@
 - `operations`: every operation, each with a JSON schema (its argument model) and a named permission.
 - `service`: drafts, publishing, the revision history with undo and redo, and the revision check.
 - `codegen`: the v3 event script and the templates generated from a document.
-- `publish`: publishing, deleting and converting an alert's script and templates (behind `CHATBOT2K_SCRIPTING_V3`).
+- `publish`: publishing, deleting and converting an alert's script and templates (behind `CHATBOT2K_ALERTS`).
 - `preview`: running the generated script of a draft as a preview on a virtual clock, with the timed scene as the
-  result (behind `CHATBOT2K_SCRIPTING_V3`).
+  result (behind `CHATBOT2K_ALERTS`).
 
 The UI, a later LLM assistant and an MCP endpoint (#551) all go through the same operations.
 """

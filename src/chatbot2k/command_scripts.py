@@ -1,13 +1,9 @@
-"""Scripts with a chat command trigger, as the Scripts page adds, edits, tests and deletes them (#337). They can also be
-added from chat (`!command add-script`), which compiles them the same way (`compile_command_script`).
+"""Scripts with a chat command trigger, as the Scripts page adds, edits, tests and deletes them (#337).
 
-A script added here is named after its command, like one added from chat. The command can't be changed afterwards:
-the script's stores are keyed by its name.
-
-A new-language script (#491) is checked and saved with `chatbot2k.script_versions` (only with the developer flag),
-with its permission and "may control OBS" settings from the editor. It has a snake_case script name of its own (other
-scripts call it by it, `scripts.<name>(…)`, §5.8), made from the command unless one is entered, and the setting
-"Called by scripts".
+A script (#491) is checked and saved with `chatbot2k.script_versions`, with its permission and "may control OBS"
+settings from the editor. It has a snake_case script name of its own (other scripts call it by it, `scripts.<name>(…)`,
+§5.8), made from the command unless one is entered, and the setting "Called by scripts". The command can't be changed
+afterwards.
 """
 
 import asyncio
@@ -52,7 +48,6 @@ from chatbot2k.script_versions import CheckedV3Script
 from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import check_v3_script
 from chatbot2k.script_versions import forget_deleted_script
-from chatbot2k.script_versions import is_new_language
 from chatbot2k.script_versions import other_v3_trigger_kinds
 from chatbot2k.script_versions import remove_v3_triggers
 from chatbot2k.script_versions import save_called_trigger
@@ -92,9 +87,7 @@ class CommandScriptForm:
     # How the script's runs wait for each other (#342, see `chatbot2k.lanes`).
     run_mode: str = RunMode.PARALLEL.value
     lane: str = ""
-    # The new language (#491, only with the developer flag): a new script written in it, and the script's settings
-    # (`None`: as saved).
-    new_language: bool = False
+    # The script's settings (#491, `None`: as saved).
     permission: Optional[str] = None
     may_control_obs: Optional[bool] = None
     called: Optional[bool] = None  # "Called by scripts" (`scripts.<name>(…)`, §5.8).
@@ -109,7 +102,6 @@ class CommandScriptForm:
             is_code_public=script.is_code_public,
             run_mode=script.run_mode,
             lane=script.lane or "",
-            new_language=is_new_language(script),
             permission=script.permission,
             may_control_obs=script.may_control_obs,
         )
@@ -197,30 +189,7 @@ async def create(app_state: AppState, form: CommandScriptForm) -> str:
     run_settings: Final = validate_run_settings(form.run_mode, form.lane)
     if not isinstance(run_settings, RunSettings):
         errors.update(run_settings)
-    if form.new_language:
-        return _create_v3(app_state, form, command, run_settings, errors)
-    compiled: Final = await compile_command_script(
-        app_state, command if isinstance(command, str) else "new", form.source_code
-    )
-    if isinstance(compiled, CompileError):
-        errors["source"] = "\n".join(compiled.messages)
-    if (
-        errors
-        or not isinstance(command, str)
-        or not isinstance(run_settings, RunSettings)
-        or isinstance(compiled, CompileError)
-    ):
-        raise CommandScriptError(errors)
-    app_state.database.add_script(
-        command=command,
-        source_code=form.source_code,
-        script_json=compiled.script_json,
-        stores=compiled.stores,
-        is_code_public=form.is_code_public,
-    )
-    app_state.database.set_script_run_settings(command, run_mode=run_settings.mode.value, lane=run_settings.lane)
-    app_state.reload_command_handlers()
-    return command
+    return _create_v3(app_state, form, command, run_settings, errors)
 
 
 def _create_v3(
@@ -277,46 +246,25 @@ async def update(app_state: AppState, script_name: str, form: CommandScriptForm)
     if script is None:
         raise KeyError(script_name)
     run_settings: Final = validate_run_settings(form.run_mode, form.lane)
-    errors: Final = {} if isinstance(run_settings, RunSettings) else dict(run_settings)
-    if is_new_language(script):
-        if not isinstance(run_settings, RunSettings):
-            raise CommandScriptError(errors)
-        kinds: Final = (
-            V3TriggerKind.COMMAND,
-            *other_v3_trigger_kinds(app_state, script_name, TriggerKind.COMMAND, called=form.called),
-        )
-        try:
-            save_v3_script(
-                app_state,
-                script_name,
-                form.source_code,
-                kinds,
-                permission=form.permission,
-                may_control_obs=form.may_control_obs,
-                is_code_public=form.is_code_public,
-            )
-        except V3SaveError as e:
-            raise CommandScriptError({"source": str(e)}, e.diagnostics) from e
-        save_called_trigger(app_state, script_name, form.called)
-        app_state.database.set_script_run_settings(
-            script_name, run_mode=run_settings.mode.value, lane=run_settings.lane
-        )
-        app_state.reload_command_handlers()
-        return
-    compiled: Final = await compile_command_script(
-        app_state, script_name, form.source_code, _trigger_kinds(app_state, script_name)
+    if not isinstance(run_settings, RunSettings):
+        raise CommandScriptError(dict(run_settings))
+    kinds: Final = (
+        V3TriggerKind.COMMAND,
+        *other_v3_trigger_kinds(app_state, script_name, TriggerKind.COMMAND, called=form.called),
     )
-    if isinstance(compiled, CompileError):
-        errors["source"] = "\n".join(compiled.messages)
-    if errors or not isinstance(run_settings, RunSettings) or isinstance(compiled, CompileError):
-        raise CommandScriptError(errors)
-    app_state.database.update_script(
-        name=script_name,
-        source_code=form.source_code,
-        script_json=compiled.script_json,
-        stores=carry_over_store_values(app_state.database.get_script_stores(script_name), compiled),
-        is_code_public=form.is_code_public,
-    )
+    try:
+        save_v3_script(
+            app_state,
+            script_name,
+            form.source_code,
+            kinds,
+            permission=form.permission,
+            may_control_obs=form.may_control_obs,
+            is_code_public=form.is_code_public,
+        )
+    except V3SaveError as e:
+        raise CommandScriptError({"source": str(e)}, e.diagnostics) from e
+    save_called_trigger(app_state, script_name, form.called)
     app_state.database.set_script_run_settings(script_name, run_mode=run_settings.mode.value, lane=run_settings.lane)
     app_state.reload_command_handlers()
 

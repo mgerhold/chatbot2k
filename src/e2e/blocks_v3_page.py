@@ -1,8 +1,7 @@
 """A test-only page for the block editor of the new scripting language (#491, PR 22): the "Blocks | Code" tabs with the
 editor bundle `blocks_editor_v3.bundle.js`, a code field and trigger checkboxes, wired to `v3_router`.
 
-The new language is dark: the production app includes `v3_router` only with the developer flag
-(`CHATBOT2K_SCRIPTING_V3`); the script editors use it for new-language scripts (PR 19). The e2e server
+The script editors use `v3_router` (PR 19). The e2e server
 (`server.create_app`) includes `v3_router` and this page through `include_blocks_editor_v3()`.
 """
 

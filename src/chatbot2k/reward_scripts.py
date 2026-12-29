@@ -35,7 +35,6 @@ from chatbot2k.script_versions import CheckedV3Script
 from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import check_v3_script
 from chatbot2k.script_versions import forget_deleted_script
-from chatbot2k.script_versions import is_new_language
 from chatbot2k.script_versions import other_v3_trigger_kinds
 from chatbot2k.script_versions import save_called_trigger
 from chatbot2k.script_versions import script_name_problem
@@ -44,14 +43,9 @@ from chatbot2k.script_versions import suggested_script_name
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
-from chatbot2k.scripting_engine.analysis import reads_text_out
 from chatbot2k.scripting_engine.compiler import CompiledScript
-from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import carry_over_store_values
-from chatbot2k.scripting_engine.compiler import compile_script
-from chatbot2k.scripting_engine.reward_script_store import reward_script_name
 from chatbot2k.scripting_engine.triggers import TriggerKind
-from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.state import is_tts_reward
 from chatbot2k.tts.state import library_source
@@ -103,9 +97,7 @@ class RewardScriptForm:
     # How the script's runs wait for each other (#342, see `chatbot2k.lanes`).
     run_mode: str = RunMode.PARALLEL.value
     lane: str = ""
-    # The new language (#491, only with the developer flag): a new reward script written in it, and the script's
-    # settings (`None`: as saved).
-    new_language: bool = False
+    # The script's settings (#491, `None`: as saved).
     permission: Optional[str] = None
     may_control_obs: Optional[bool] = None
     called: Optional[bool] = None  # "Called by scripts" (`scripts.<name>(…)`, §5.8).
@@ -135,7 +127,6 @@ class RewardScriptForm:
             remove_noise=reward_script.remove_noise,
             run_mode=reward_script.run_mode,
             lane=reward_script.lane or "",
-            new_language=is_new_language(reward_script),
         )
 
 
@@ -319,20 +310,22 @@ class RewardScriptService:
             error=None,
         )
 
+    def _free_script_name(self, base: str) -> str:
+        """`base`, or `base_2`, `base_3`, … if a script has that name (two titles can make the same name)."""
+        name = base
+        suffix = 2
+        while self._database.get_script(name) is not None:
+            name = f"{base}_{suffix}"
+            suffix += 1
+        return name
+
     async def create(self, form: RewardScriptForm) -> RewardScript:
         """Creates the reward on Twitch (hidden from viewers until the broadcaster makes it visible) and saves the
         reward script. Raises `SaveError`."""
         reward_script_id: Final = uuid4().hex
-        script_name: Final = (
-            form.script_name.strip() or suggested_script_name(form.title)
-            if form.new_language
-            else reward_script_name(reward_script_id)
-        )
+        script_name: Final = form.script_name.strip() or self._free_script_name(suggested_script_name(form.title))
         settings, checks, run_settings, compiled = await self._validate(
-            script_name,
-            replace(form, is_enabled=False, is_paused=False),
-            new_language=form.new_language,
-            new_name=form.new_language,
+            script_name, replace(form, is_enabled=False, is_paused=False), new_name=True
         )
         try:
             reward: Final = await self._rewards_api.create_reward(settings)
@@ -352,19 +345,16 @@ class RewardScriptService:
             is_enabled=twitch_settings.is_enabled,
             is_paused=twitch_settings.is_paused,
             source_code=form.source_code,
-            script_json="" if isinstance(compiled, CheckedV3Script) else compiled.script_json,
+            script_json="",
             twitch_reward_id=reward.id,
             created_at=datetime.now(UTC),
             script_name=script_name,
         )
         _apply_text_checks(reward_script, checks)
-        if isinstance(compiled, CheckedV3Script):
-            self._database.add_reward_script(reward_script, [])
-            store_v3_script(self._app_state, compiled)
-            save_called_trigger(self._app_state, script_name, form.called)
-            reward_script.language_version = LANGUAGE_VERSION
-        else:
-            self._database.add_reward_script(reward_script, compiled.stores)
+        self._database.add_reward_script(reward_script, [])
+        store_v3_script(self._app_state, compiled)
+        save_called_trigger(self._app_state, script_name, form.called)
+        reward_script.language_version = LANGUAGE_VERSION
         self._save_run_settings(reward_script, run_settings)
         return reward_script
 
@@ -372,17 +362,11 @@ class RewardScriptService:
         """Updates the reward on Twitch and saves the reward script. Stores keep their values if their type stays the
         same. Raises `SaveError` and `KeyError` (if the reward script doesn't exist)."""
         reward_script: Final = self._get(reward_script_id)
-        settings, checks, run_settings, compiled = await self._validate(
-            reward_script.script_name, form, new_language=is_new_language(reward_script)
-        )
+        settings, checks, run_settings, compiled = await self._validate(reward_script.script_name, form)
         if reward_script.twitch_reward_id is None:
             raise SaveError({"twitch": "The reward doesn't exist on Twitch. Recreate it first."})
         # While TTS is off, visible TTS rewards stay paused (and are resumed when it is turned on again).
-        is_tts_reward: Final = (
-            reads_text_out_v3(compiled.source_code, library_source(self._database))
-            if isinstance(compiled, CheckedV3Script)
-            else reads_text_out(Script.model_validate_json(compiled.script_json))
-        )
+        is_tts_reward: Final = reads_text_out_v3(compiled.source_code, library_source(self._database))
         is_paused_for_tts: Final = (
             is_tts_reward
             and not is_tts_enabled(self._database)
@@ -409,15 +393,9 @@ class RewardScriptService:
         reward_script.is_paused_for_tts = is_paused_for_tts and not is_paused_while_off
         reward_script.is_paused_while_off = is_paused_while_off
         reward_script.source_code = form.source_code
-        if isinstance(compiled, CheckedV3Script):
-            self._database.update_reward_script(reward_script)
-            store_v3_script(self._app_state, compiled)
-            save_called_trigger(self._app_state, reward_script.script_name, form.called)
-        else:
-            reward_script.script_json = compiled.script_json
-            self._database.update_reward_script(
-                reward_script, keep_store_values(self._database, reward_script_id, compiled)
-            )
+        self._database.update_reward_script(reward_script)
+        store_v3_script(self._app_state, compiled)
+        save_called_trigger(self._app_state, reward_script.script_name, form.called)
         self._save_run_settings(reward_script, run_settings)
         return reward_script
 
@@ -482,8 +460,8 @@ class RewardScriptService:
         reward_script.lane = run_settings.lane
 
     async def _validate(
-        self, script_name: str, form: RewardScriptForm, *, new_language: bool = False, new_name: bool = False
-    ) -> tuple[RewardSettings, TextChecks, RunSettings, CompiledScript | CheckedV3Script]:
+        self, script_name: str, form: RewardScriptForm, *, new_name: bool = False
+    ) -> tuple[RewardSettings, TextChecks, RunSettings, CheckedV3Script]:
         """`new_name`: `script_name` is the name of a new new-language script, which must be snake_case and free."""
         settings: Final = validate_settings(form)
         errors: Final = {} if isinstance(settings, RewardSettings) else dict(settings)
@@ -502,14 +480,8 @@ class RewardScriptService:
             # Spec §5.3/§6.5: a redemption script can't also be called by scripts (its reward decision would be
             # meaningless there).
             errors["called_by_scripts"] = "A reward script can't be called by scripts."
-        compiled: Final = (
-            self._check_v3(script_name, form)
-            if new_language
-            else await compile_script(script_name, form.source_code, TriggerKind.REWARD, self._app_state)
-        )
+        compiled: Final = self._check_v3(script_name, form)
         diagnostics: Final = compiled.diagnostics if isinstance(compiled, V3SaveError) else ()
-        if isinstance(compiled, CompileError):
-            errors["source"] = "\n".join(compiled.messages)
         if isinstance(compiled, V3SaveError):
             errors["source"] = str(compiled)
         if (
@@ -517,13 +489,13 @@ class RewardScriptService:
             or not isinstance(settings, RewardSettings)
             or not isinstance(checks, TextChecks)
             or not isinstance(run_settings, RunSettings)
-            or isinstance(compiled, CompileError | V3SaveError)
+            or isinstance(compiled, V3SaveError)
         ):
             raise SaveError(errors, diagnostics)
         return settings, checks, run_settings, compiled
 
     def _check_v3(self, script_name: str, form: RewardScriptForm) -> CheckedV3Script | V3SaveError:
-        """A new-language script (#491, only with the developer flag) with its reward trigger and its other triggers;
+        """The script (#491) with its reward trigger and its other triggers;
         why it can't be saved otherwise."""
         kinds: Final = (
             V3TriggerKind.REWARD,

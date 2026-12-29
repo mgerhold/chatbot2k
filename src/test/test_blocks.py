@@ -1,14 +1,11 @@
 """Tests for `IF`/`ELSE IF`/`ELSE` and `WHILE` blocks with `BREAK` and `CONTINUE` (#330): syntax, block scope, the
-budgets of endless loops, the static checks of reward scripts, and event and reward scripts using blocks."""
+budgets of endless loops, the static checks of reward scripts, and reward scripts using blocks."""
 
-from pathlib import Path
 from typing import Final
 from typing import Optional
 
 import pytest
-from sqlmodel import SQLModel
 
-from chatbot2k.database.engine import Database
 from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_runs.preview_effects import PreviewEffects
@@ -35,12 +32,8 @@ from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.statements import IfStatement
 from chatbot2k.scripting_engine.types.statements import WhileStatement
 from chatbot2k.scripting_engine.types.value import NumberValue
-from chatbot2k.twitch_events.models import TwitchEventKind
 from test.mock_store import MockStore
 from test.test_call_statements import _run  # type: ignore[reportPrivateUsage]
-from test.test_event_scripts import _cheer  # type: ignore[reportPrivateUsage]
-from test.test_event_scripts import _follow  # type: ignore[reportPrivateUsage]
-from test.test_event_scripts import _Setup as _EventSetup  # type: ignore[reportPrivateUsage]
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 
 
@@ -457,36 +450,3 @@ async def test_a_failing_reward_script_reports_the_line_inside_a_block() -> None
     )
     assert result.decision is None
     assert result.error_line == 2
-
-
-# --- Event scripts ---
-
-
-@pytest.mark.asyncio
-async def test_an_event_script_branches_and_loops(tmp_path: Path) -> None:
-    database: Final = Database(tmp_path / "test.db")
-    SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
-    setup: Final = _EventSetup(database)
-    source: Final = """
-        IF event_type() == 'cheer' {
-            LET bits = $event_field('bits');
-            LET hearts = '';
-            WHILE length(hearts) < min(bits / 100, 3) {
-                hearts = hearts + '<3';
-                IF length(hearts) >= 4 { BREAK; }
-            }
-            chat.send('Thanks, ' + event_user() + ' ' + hearts);
-        } ELSE {
-            chat.send('Welcome, ' + event_user() + '!');
-        }
-    """
-    await setup.add("alert", source, TwitchEventKind.FOLLOW, TwitchEventKind.CHEER)
-
-    await setup.handler.handle(_follow())
-    await setup.handler.handle(_cheer())
-    await setup.handler.wait_until_idle()
-
-    assert setup.chat("follow-1", "alert") == ["Welcome, Cool_Viewer!"]
-    (cheer_message,) = setup.chat("cheer-1", "alert")
-    assert cheer_message.startswith("Thanks, ") and cheer_message.endswith("<3")
-    assert [run.error for run in setup.runs("cheer-1")] == [None]

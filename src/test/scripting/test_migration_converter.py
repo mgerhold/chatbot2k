@@ -409,8 +409,9 @@ def test_variables_of_sibling_blocks_stay_separate() -> None:
 def test_script_calls_become_scripts_calls_and_the_callee_gets_the_trigger() -> None:
     conversions: Final = convert_scripts(
         [
-            _legacy("PARAMS who;\nPRINT 'Hi ' + who;\n", COMMAND, name="!greet-user"),
-            _legacy("'!greet-user'('you');\nLET r = '!greet-user'(#5);\nPRINT 'got ' + r;\n", COMMAND, name="!caller"),
+            # The old engine saved names without `!` and called `'!Greet-User'()` as `greet-user`.
+            _legacy("PARAMS who;\nPRINT 'Hi ' + who;\n", COMMAND, name="greet-user"),
+            _legacy("'!greet-user'('you');\nLET r = 'Greet-User'(#5);\nPRINT 'got ' + r;\n", COMMAND, name="caller"),
         ]
     )
     greet, caller = conversions
@@ -541,6 +542,11 @@ def test_script_names_become_snake_case_and_unique() -> None:
     assert names["follow-alert"] == "follow_alert"
     assert {names["!Hello"], names["!hello"]} == {"hello", "hello_2"}
     assert names["match"] == "match_script"
+
+
+def test_new_names_avoid_the_scripts_in_the_new_language() -> None:
+    names: Final = script_names(["follow-alert", "greet"], taken_names=["follow_alert"])
+    assert names == {"follow-alert": "follow_alert_2", "greet": "greet"}
 
 
 def test_a_script_that_does_not_parse_is_reported() -> None:

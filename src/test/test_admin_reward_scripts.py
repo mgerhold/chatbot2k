@@ -6,37 +6,41 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Final
+from typing import cast
+from typing import override
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
+from chatbot2k.channel_connection import ChannelConnectionManager
 from chatbot2k.channel_connection import ChannelConnectionState
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
-from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
+from chatbot2k.routes.admin_visual_scripts import include_scripting_v3_routes
+from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.html_helpers import find_all_by_test_id
-from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
+from test.scripting.test_language_version import _AppState as LanguageAppState  # pyright: ignore[reportPrivateUsage]
 from test.tts_fakes import RecordingPlayer
 from test.web_access_fakes import grant_all_to_broadcaster
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _HTMX: Final = {"HX-Request": "true"}
-_SOURCE: Final = "PRINT 'redeem_fulfill'();"
+_SOURCE: Final = "function main() ~> Decision {\n    Decision::Fulfill\n}\n"
 _FIELDS: Final = {
     "title": "Hydrate!",
     "cost": "100",
@@ -57,12 +61,23 @@ class _ChannelConnection:
         return SimpleNamespace(state=self.state)
 
 
-class _AppState:
+class _AppState(LanguageAppState):
+    """With a channel connection whose state the tests change."""
+
     def __init__(self, database: Database) -> None:
-        self.database = database
-        self.channel_connection = _ChannelConnection()
-        self.review_board = ReviewBoard()
-        self.tts_player = RecordingPlayer().player
+        super().__init__(database)
+        self._channel_connection: Final = _ChannelConnection()
+        self._recording_player: Final = RecordingPlayer().player
+
+    @property
+    @override
+    def channel_connection(self) -> ChannelConnectionManager:
+        return cast(ChannelConnectionManager, self._channel_connection)
+
+    @property
+    @override
+    def tts_player(self) -> TtsPlayer:
+        return self._recording_player
 
 
 @pytest.fixture
@@ -89,7 +104,8 @@ def client(app_state: _AppState, twitch: FakeTwitchRewardsApi) -> TestClient:
     app.include_router(viewer.router)
     app.include_router(commands_routes.router)
     app.include_router(moderation.router)
-    service: Final = RewardScriptService(database=app_state.database, rewards_api=twitch, app_state=_app_state())
+    include_scripting_v3_routes(app)
+    service: Final = RewardScriptService(database=app_state.database, rewards_api=twitch, app_state=app_state)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
     grant_all_to_broadcaster(app)
@@ -135,7 +151,7 @@ def test_the_page_lists_the_reward_scripts(client: TestClient, twitch: FakeTwitc
 
 
 def test_the_page_asks_for_connecting_the_channel(client: TestClient, app_state: _AppState) -> None:
-    app_state.channel_connection.state = ChannelConnectionState.NOT_CONNECTED
+    app_state._channel_connection.state = ChannelConnectionState.NOT_CONNECTED  # type: ignore[reportPrivateUsage]
 
     response: Final = client.get("/admin/reward-scripts")
 
@@ -149,20 +165,9 @@ def test_the_new_editor_starts_with_an_example_script(client: TestClient) -> Non
 
     assert response.status_code == 200
     assert "Add reward" in response.text
-    assert "redeem_fulfill" in response.text
+    assert "Decision::Fulfill" in response.text
     # Visibility is only offered once the reward exists.
     assert 'name="is_enabled"' not in response.text
-
-
-def test_the_editor_has_a_fake_redeem_section(client: TestClient) -> None:
-    response: Final = client.get("/admin/reward-scripts/new")
-
-    assert response.status_code == 200
-    (section,) = find_all_by_test_id(response.text, "fake-redeem")
-    assert section["data-testid"] == "fake-redeem"
-    assert 'name="fake_user"' in response.text and 'value="TestViewer"' in response.text
-    assert 'hx-post="/admin/reward-scripts/fake-redeem"' in response.text
-    assert 'name="test_mode" value="on_stream"' in response.text
 
 
 def test_each_limit_has_a_no_limit_button(client: TestClient) -> None:
@@ -227,7 +232,7 @@ def test_the_new_editor_discloses_the_computer_voice_and_its_script_compiles(
         assert f'name="{name}" value="on" checked' in response.text
     added: Final = client.post(
         "/admin/reward-scripts/add",
-        data=_FIELDS | {"source_code": admin_reward_scripts.NEW_REWARD_SCRIPT_SOURCE},
+        data=_FIELDS | {"source_code": admin_reward_scripts.NEW_V3_REWARD_SCRIPT_SOURCE},
         headers=_HTMX,
     )
     assert added.status_code == 204, added.text
@@ -258,7 +263,7 @@ def test_the_text_checks_are_saved(client: TestClient, database: Database) -> No
 def test_invalid_fields_come_back_in_the_editor(client: TestClient, database: Database) -> None:
     response: Final = client.post(
         "/admin/reward-scripts/add",
-        data=_FIELDS | {"title": "", "cost": "0", "source_code": "PRINT 'hello';"},
+        data=_FIELDS | {"title": "", "cost": "0", "source_code": _SOURCE},
         headers=_HTMX,
     )
 
@@ -270,11 +275,13 @@ def test_invalid_fields_come_back_in_the_editor(client: TestClient, database: Da
 
 def test_a_script_without_a_decision_is_refused(client: TestClient, database: Database) -> None:
     response: Final = client.post(
-        "/admin/reward-scripts/add", data=_FIELDS | {"source_code": "PRINT 'hello';"}, headers=_HTMX
+        "/admin/reward-scripts/add",
+        data=_FIELDS | {"source_code": 'function main() {\n    chat.send("hello");\n}\n'},
+        headers=_HTMX,
     )
 
     assert response.status_code == 422
-    assert "A reward script must call" in response.text
+    assert "returns the redemption&#39;s decision" in response.text
     assert database.get_reward_scripts() == []
 
 
@@ -426,10 +433,7 @@ def test_the_page_lists_recent_redemptions(client: TestClient, database: Databas
     assert "Something broke." in only_the_list.text
 
 
-_TTS_SOURCE: Final = (
-    "LET result = 'tts_say'('redeem_input'());\n"
-    + "PRINT result == 'played' ? 'redeem_fulfill'() : 'redeem_refund'(result);"
-)
+_TTS_SOURCE: Final = 'function main() ~> Decision {\n    let _ = tts.say("hi");\n    Decision::Fulfill\n}\n'
 
 
 def _add_visible_tts_reward(client: TestClient, database: Database) -> str:

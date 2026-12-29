@@ -36,7 +36,6 @@ from chatbot2k.channel_rewards import TwitchRewardsError
 from chatbot2k.command_handlers.loader import make_script_caller
 from chatbot2k.command_handlers.script_command_handler import script_max_steps
 from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
-from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
@@ -61,13 +60,10 @@ from chatbot2k.script_runs.redemptions import Redemption
 from chatbot2k.script_runs.redemptions import RedemptionDecisionKind
 from chatbot2k.script_runs.runs import RewardScriptResult
 from chatbot2k.script_switch import switched_off_message
-from chatbot2k.script_versions import FLAG_NEEDED
+from chatbot2k.script_versions import OLD_LANGUAGE
 from chatbot2k.script_versions import compiled_v3_script
 from chatbot2k.script_versions import disabled_message
 from chatbot2k.script_versions import is_new_language
-from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
-from chatbot2k.scripting_engine.runner import run_reward_script
-from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.stage.script_effects import LiveStageEffects
 from chatbot2k.translation_key import TranslationKey
@@ -410,9 +406,10 @@ class RedemptionHandler:
             )
             return
 
-        if is_new_language(reward_script) and not is_scripting_v3_enabled():
-            logger.warning(f"The reward script of “{reward_script.title}” didn't run: {FLAG_NEEDED}")
-            await self._finish(record, fulfill=False, reason=REASON_FAILED, error=FLAG_NEEDED)
+        if not is_new_language(reward_script):
+            # Since the switch-over, the old language doesn't run (`chatbot2k.script_versions`).
+            logger.warning(f"The reward script of “{reward_script.title}” didn't run: {OLD_LANGUAGE}")
+            await self._finish(record, fulfill=False, reason=REASON_FAILED, error=OLD_LANGUAGE)
             return
 
         async def request_review(text: str) -> ReviewDecision:
@@ -428,23 +425,7 @@ class RedemptionHandler:
             user=redemption.user_display_name,
         )
         try:
-            if is_new_language(reward_script):
-                result = await self._run_v3_script(
-                    reward_script, redemption, record, request_review, approved_texts, lane
-                )
-            else:
-                result = await run_reward_script(
-                    Script.model_validate_json(reward_script.script_json),
-                    redemption=redemption,
-                    effects=self._make_effects(request_review, record),
-                    persistent_store=DatabasePersistentStore(self._database),
-                    call_script=self._call_script,
-                    app_state=self._app_state,
-                    timeout_seconds=self._timeout_seconds(),
-                    max_steps=self._max_steps(),
-                    approved_texts=approved_texts,
-                    lane=lane,
-                )
+            result = await self._run_v3_script(reward_script, redemption, record, request_review, approved_texts, lane)
             decision = result.decision
             error = result.error
             dropped = result.dropped

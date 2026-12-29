@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Final
 
 from chatbot2k.scripting.migration.dry_run import dry_run
-from chatbot2k.scripting.migration.dry_run import load_scripts
+from chatbot2k.scripting.migration.dry_run import read_database
 from chatbot2k.scripting.migration.dry_run import write_report
 
 
@@ -25,8 +25,9 @@ def main(arguments: list[str]) -> int:
     if not database.is_file():
         print(f"There is no database at {database}.", file=sys.stderr)  # noqa: T201
         return 2
-    scripts: Final = load_scripts(database)
-    results: Final = dry_run(scripts, parsed.overrides)
+    stored: Final = read_database(database)
+    scripts: Final = stored.legacy
+    results: Final = dry_run(scripts, parsed.overrides, stored.taken)
     report: Final = write_report(results, scripts, parsed.out)
     compiling: Final = sum(result.compiles for result in results)
     print(f"{len(results)} scripts, {compiling} compile. Report: {report}")  # noqa: T201

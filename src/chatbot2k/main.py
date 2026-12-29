@@ -26,7 +26,6 @@ from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 
-from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.constants import STATIC_FILES_DIRECTORY
 from chatbot2k.core import run_main_loop
 from chatbot2k.dependencies import NotAuthenticatedException
@@ -232,9 +231,8 @@ app.include_router(auth.router)
 app.include_router(auth_discord.router)
 app.include_router(admin.router)
 app.include_router(viewer.router)
-if is_scripting_v3_enabled():
-    # The new scripting language (#491), dark until the switch-over: only with the developer flag.
-    admin_visual_scripts.include_scripting_v3_routes(app)
+# The endpoints of the scripting language's block editor and script editors (#491).
+admin_visual_scripts.include_scripting_v3_routes(app)
 app.mount(
     "/static",
     StaticFiles(directory="static"),

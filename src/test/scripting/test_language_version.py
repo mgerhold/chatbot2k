@@ -1,9 +1,8 @@
-"""Language versions, storage and the developer flag (PR 16, spec §7.1, §11.1): new-language scripts (language
-version 3) are saved as source and settings, compiled into a cache in memory, compiled again at startup, and run by
-the dispatchers of commands, events and rewards, all only with `CHATBOT2K_SCRIPTING_V3`. Without the flag, old-language
-scripts work as before."""
+"""Language versions and storage (PR 16, spec §7.1, §11.1) since the switch-over (PR 24): new-language scripts
+(language version 3) are saved as source and settings, compiled into a cache in memory, compiled again at startup, and
+run by the dispatchers of commands, events and rewards. Old-language scripts (which the migration converts) don't run,
+and saving one in an editor turns it into a new-language script."""
 
-import asyncio
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
@@ -20,13 +19,11 @@ from chatbot2k import event_script_editing
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.loader import load_commands
 from chatbot2k.command_handlers.loader import make_script_caller
-from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
 from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
 from chatbot2k.command_scripts import CommandScriptError
 from chatbot2k.command_scripts import CommandScriptForm
-from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
-from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.database.engine import Database
+from chatbot2k.database.tables import Script
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.event_script_editing import EventScriptForm
 from chatbot2k.event_scripts import EventScriptsOutcome
@@ -40,11 +37,10 @@ from chatbot2k.script_runs.effects import UnavailableEffects
 from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_runs.preview_effects import ChatMessageEffect
 from chatbot2k.script_runs.stores import AlwaysEmptyPersistentStore
-from chatbot2k.script_versions import FLAG_NEEDED
+from chatbot2k.script_versions import OLD_LANGUAGE
 from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import compiled_v3_script
 from chatbot2k.script_versions import is_new_language
-from chatbot2k.script_versions import recompile_outdated_scripts
 from chatbot2k.script_versions import recompile_v3_scripts
 from chatbot2k.script_versions import save_v3_script
 from chatbot2k.script_versions import v3_trigger_kinds
@@ -52,10 +48,7 @@ from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.compiled_scripts import CompiledScripts
 from chatbot2k.scripting.compiled_scripts import ScriptSettings
 from chatbot2k.scripting.runtime.runs import V3Script
-from chatbot2k.scripting_engine.compiler import CompileError
-from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.tts.state import is_tts_reward
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from test.scripting.v3_runs import FakeChat
@@ -103,20 +96,8 @@ def app_state(database: Database) -> _AppState:
     return _AppState(database)
 
 
-@pytest.fixture
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flag is on."""
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
-
-
-@pytest.fixture(autouse=True)
-def no_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flag is off unless a test asks for it (the environment of the test run doesn't count)."""
-    monkeypatch.delenv(SCRIPTING_V3_ENV_VARIABLE, raising=False)
-
-
 def _add_v3_command(app_state: _AppState, name: str, source: str, *, permission: str = "viewer") -> None:
-    """A script with the chat command `name`, saved in the new language (needs the flag)."""
+    """A script with the chat command `name`, saved in the new language."""
     app_state.database.add_script(command=name, source_code="", script_json="", stores=[])
     save_v3_script(app_state, name, source, [V3TriggerKind.COMMAND], permission=permission)
 
@@ -137,15 +118,7 @@ async def _send(app_state: _AppState, text: str, **options: object) -> FakeChat:
     return chat
 
 
-# --- The developer flag ---
-
-
-@pytest.mark.parametrize(("value", "enabled"), [("1", True), ("true", True), ("0", False), ("", False)])
-def test_the_developer_flag_is_read_from_the_environment(
-    monkeypatch: pytest.MonkeyPatch, value: str, enabled: bool
-) -> None:
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, value)
-    assert is_scripting_v3_enabled() is enabled
+# --- The endpoints ---
 
 
 def test_the_block_editor_endpoints_are_included_for_the_broadcaster() -> None:
@@ -162,7 +135,7 @@ def test_the_block_editor_endpoints_are_included_for_the_broadcaster() -> None:
 
 
 def test_scripts_are_old_language_scripts_unless_saved_in_the_new_language(
-    app_state: _AppState, database: Database, flag: None
+    app_state: _AppState, database: Database
 ) -> None:
     database.add_script(command="old", source_code="PRINT 1;", script_json="{}", stores=[])
     _add_v3_command(app_state, "greet", GREET, permission="moderator")
@@ -177,13 +150,7 @@ def test_scripts_are_old_language_scripts_unless_saved_in_the_new_language(
     assert (new.source_code, new.script_json, new.permission, new.may_control_obs) == (GREET, "", "role:4", False)
 
 
-def test_saving_needs_the_developer_flag(app_state: _AppState, database: Database) -> None:
-    database.add_script(command="greet", source_code="", script_json="", stores=[])
-    with pytest.raises(V3SaveError, match="developer flag CHATBOT2K_SCRIPTING_V3"):
-        save_v3_script(app_state, "greet", GREET, [V3TriggerKind.COMMAND])
-
-
-def test_a_script_with_errors_is_not_saved(app_state: _AppState, database: Database, flag: None) -> None:
+def test_a_script_with_errors_is_not_saved(app_state: _AppState, database: Database) -> None:
     database.add_script(command="greet", source_code="PRINT 1;", script_json="{}", stores=[])
     with pytest.raises(V3SaveError, match=r"^Line 1, column \d+: "):
         save_v3_script(app_state, "greet", BROKEN, [V3TriggerKind.COMMAND])
@@ -191,22 +158,20 @@ def test_a_script_with_errors_is_not_saved(app_state: _AppState, database: Datab
     assert script is not None and (script.language_version, script.source_code) == (2, "PRINT 1;")
 
 
-def test_an_unknown_permission_setting_is_refused(app_state: _AppState, database: Database, flag: None) -> None:
+def test_an_unknown_permission_setting_is_refused(app_state: _AppState, database: Database) -> None:
     database.add_script(command="greet", source_code="", script_json="", stores=[])
     with pytest.raises(V3SaveError, match="The permission setting 'regulars' is unknown."):
         save_v3_script(app_state, "greet", GREET, [V3TriggerKind.COMMAND], permission="regulars")
 
 
-def test_the_source_is_saved_as_typed(app_state: _AppState, database: Database, flag: None) -> None:
+def test_the_source_is_saved_as_typed(app_state: _AppState, database: Database) -> None:
     typed: Final = "function   main(name: String)   {\n  chat.reply(name);   // as typed\n}\n"
     _add_v3_command(app_state, "echo", typed)
     script: Final = database.get_script("echo")
     assert script is not None and script.source_code == typed
 
 
-def test_saving_keeps_store_values_unless_their_type_changed(
-    app_state: _AppState, database: Database, flag: None
-) -> None:
+def test_saving_keeps_store_values_unless_their_type_changed(app_state: _AppState, database: Database) -> None:
     _add_v3_command(app_state, "count", COUNTER)
     assert _store_value(database, "count", "count") == '{"type":"Int","value":0}'
     database.update_script_store_value(script_name="count", store_name="count", value_json='{"type":"Int","value":7}')
@@ -247,7 +212,7 @@ def test_the_cache_keeps_the_diagnostics_of_a_broken_script() -> None:
     assert cache.get("broken", BROKEN, settings) is broken
 
 
-def test_the_trigger_kinds_are_part_of_the_check(app_state: _AppState, database: Database, flag: None) -> None:
+def test_the_trigger_kinds_are_part_of_the_check(app_state: _AppState, database: Database) -> None:
     _add_v3_command(app_state, "greet", GREET)
     script: Final = database.get_script("greet")
     assert script is not None
@@ -257,7 +222,7 @@ def test_the_trigger_kinds_are_part_of_the_check(app_state: _AppState, database:
     assert isinstance(error, str) and error.startswith("Line 1, column")
 
 
-def test_saving_caches_the_compiled_script(app_state: _AppState, flag: None) -> None:
+def test_saving_caches_the_compiled_script(app_state: _AppState) -> None:
     _add_v3_command(app_state, "greet", GREET)
     assert isinstance(app_state.v3_scripts.cached("greet"), V3Script)
 
@@ -280,7 +245,7 @@ def test_the_trigger_kinds_of_saved_triggers(app_state: _AppState, database: Dat
 
 @pytest.mark.asyncio
 async def test_startup_compiles_new_language_scripts_and_disables_broken_ones(
-    app_state: _AppState, database: Database, flag: None
+    app_state: _AppState, database: Database
 ) -> None:
     _add_v3_command(app_state, "greet", GREET)
     _add_v3_command(app_state, "count", COUNTER)
@@ -304,52 +269,20 @@ async def test_startup_compiles_new_language_scripts_and_disables_broken_ones(
     assert enabled is not None and enabled.compile_error is None
 
 
-@pytest.mark.asyncio
-async def test_startup_leaves_new_language_scripts_alone_without_the_flag(
-    app_state: _AppState, database: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
-    _add_v3_command(app_state, "greet", GREET)
-    database.save_v3_script("greet", source_code=BROKEN, permission="viewer", may_control_obs=False)
-    monkeypatch.delenv(SCRIPTING_V3_ENV_VARIABLE)
-
-    v3_summary: Final = await recompile_v3_scripts(app_state)
-    old_summary: Final = await recompile_outdated_scripts(app_state)
-
-    assert v3_summary.recompiled == v3_summary.disabled == []
-    # The old language's recompile doesn't take their empty AST for an outdated one.
-    assert old_summary.recompiled == old_summary.kept == old_summary.disabled == []
-    script: Final = database.get_script("greet")
-    assert script is not None and script.compile_error is None
-
-
 # --- Chat commands ---
 
 
-def test_new_language_commands_are_only_loaded_with_the_flag(
-    app_state: _AppState, database: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    compiled: Final = asyncio.run(compile_script("old", "PRINT 'old';", TriggerKind.COMMAND, app_state))
-    assert not isinstance(compiled, CompileError)
-    database.add_script(command="old", source_code="PRINT 'old';", script_json=compiled.script_json, stores=[])
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
+def test_old_language_commands_are_not_loaded(app_state: _AppState, database: Database) -> None:
+    database.add_script(command="old", source_code="PRINT 'old';", script_json="{}", stores=[])
     _add_v3_command(app_state, "greet", GREET)
 
-    with_flag: Final = load_commands(app_state)
-    monkeypatch.delenv(SCRIPTING_V3_ENV_VARIABLE)
-    without_flag: Final = load_commands(app_state)
-
-    assert sorted((type(handler).__name__, handler.name) for handler in with_flag) == [
-        (ScriptCommandHandler.__name__, "old"),
-        (V3ScriptCommandHandler.__name__, "greet"),
-    ]
-    assert [(type(handler).__name__, handler.name) for handler in without_flag] == [
-        (ScriptCommandHandler.__name__, "old")
+    assert [(type(handler).__name__, handler.name) for handler in load_commands(app_state)] == [
+        (V3ScriptCommandHandler.__name__, "greet")
     ]
 
 
 @pytest.mark.asyncio
-async def test_a_new_language_command_runs_and_answers_in_its_chat(app_state: _AppState, flag: None) -> None:
+async def test_a_new_language_command_runs_and_answers_in_its_chat(app_state: _AppState) -> None:
     _add_v3_command(app_state, "greet", GREET)
     app_state.reload_command_handlers()
 
@@ -359,7 +292,7 @@ async def test_a_new_language_command_runs_and_answers_in_its_chat(app_state: _A
 
 
 @pytest.mark.asyncio
-async def test_the_stores_of_a_command_are_live_and_saved(app_state: _AppState, database: Database, flag: None) -> None:
+async def test_the_stores_of_a_command_are_live_and_saved(app_state: _AppState, database: Database) -> None:
     _add_v3_command(app_state, "count", COUNTER)
     app_state.reload_command_handlers()
 
@@ -372,7 +305,7 @@ async def test_the_stores_of_a_command_are_live_and_saved(app_state: _AppState, 
 
 
 @pytest.mark.asyncio
-async def test_the_permission_setting_is_checked_by_the_run(app_state: _AppState, flag: None) -> None:
+async def test_the_permission_setting_is_checked_by_the_run(app_state: _AppState) -> None:
     _add_v3_command(app_state, "greet", GREET, permission="moderator")
     app_state.reload_command_handlers()
     handler: Final = app_state.lookup_command("greet")
@@ -390,7 +323,7 @@ async def test_the_permission_setting_is_checked_by_the_run(app_state: _AppState
 
 
 @pytest.mark.asyncio
-async def test_old_language_scripts_cant_call_new_language_ones(app_state: _AppState, flag: None) -> None:
+async def test_old_language_scripts_cant_call_new_language_ones(app_state: _AppState) -> None:
     _add_v3_command(app_state, "greet", GREET)
     call_script: Final = make_script_caller(app_state)
     environment: Final = ExecutionEnvironment(
@@ -401,9 +334,7 @@ async def test_old_language_scripts_cant_call_new_language_ones(app_state: _AppS
 
 
 @pytest.mark.asyncio
-async def test_the_command_editor_saves_a_new_language_script(
-    app_state: _AppState, database: Database, flag: None
-) -> None:
+async def test_the_command_editor_saves_a_new_language_script(app_state: _AppState, database: Database) -> None:
     _add_v3_command(app_state, "count", COUNTER)
     database.update_script_store_value(script_name="count", store_name="count", value_json='{"type":"Int","value":3}')
     changed: Final = COUNTER.replace('"{count}"', '"Count: {count}"')
@@ -420,21 +351,21 @@ async def test_the_command_editor_saves_a_new_language_script(
 
 
 @pytest.mark.asyncio
-async def test_without_the_flag_the_editor_refuses_to_save_a_new_language_script(
-    app_state: _AppState, monkeypatch: pytest.MonkeyPatch
+async def test_the_editor_saves_an_old_language_script_in_the_new_language(
+    app_state: _AppState, database: Database
 ) -> None:
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
-    _add_v3_command(app_state, "greet", GREET)
-    monkeypatch.delenv(SCRIPTING_V3_ENV_VARIABLE)
+    database.add_script(command="greet", source_code="PRINT 'old';", script_json="{}", stores=[])
 
-    with pytest.raises(CommandScriptError) as error:
-        await command_scripts.update(app_state, "greet", CommandScriptForm(command="greet", source_code=GREET))
-    assert error.value.errors == {"source": FLAG_NEEDED}
+    await command_scripts.update(app_state, "greet", CommandScriptForm(command="greet", source_code=GREET))
+
+    script: Final = database.get_script("greet")
+    assert script is not None and (script.language_version, script.source_code) == (3, GREET)
+    assert isinstance(app_state.lookup_command("greet"), V3ScriptCommandHandler)
 
 
 @pytest.mark.asyncio
 async def test_deleting_a_script_forgets_its_live_stores_and_compiled_form(
-    app_state: _AppState, database: Database, flag: None
+    app_state: _AppState, database: Database
 ) -> None:
     _add_v3_command(app_state, "count", COUNTER)
     app_state.reload_command_handlers()
@@ -460,7 +391,7 @@ async def _add_v3_event_script(setup: _EventSetup, source: str = WELCOME) -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_new_language_event_script_runs_for_its_event(database: Database, flag: None) -> None:
+async def test_a_new_language_event_script_runs_for_its_event(database: Database) -> None:
     setup: Final = _EventSetup(database)
     await _add_v3_event_script(setup)
 
@@ -474,7 +405,7 @@ async def test_a_new_language_event_script_runs_for_its_event(database: Database
 
 
 @pytest.mark.asyncio
-async def test_a_failing_new_language_event_script_records_its_error(database: Database, flag: None) -> None:
+async def test_a_failing_new_language_event_script_records_its_error(database: Database) -> None:
     setup: Final = _EventSetup(database)
     await _add_v3_event_script(setup, 'function main() {\n  let zero = 0;\n  log("{1 / zero}");\n}')
 
@@ -487,22 +418,22 @@ async def test_a_failing_new_language_event_script_records_its_error(database: D
 
 
 @pytest.mark.asyncio
-async def test_without_the_flag_new_language_event_scripts_dont_run(
-    database: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_old_language_event_scripts_dont_run(database: Database) -> None:
     setup: Final = _EventSetup(database)
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
-    await _add_v3_event_script(setup)
-    monkeypatch.delenv(SCRIPTING_V3_ENV_VARIABLE)
+    setup.database.add_event_script(
+        name="alert", source_code="PRINT 'hi';", script_json="{}", stores=[], event_kinds=["follow"]
+    )
 
     await setup.handler.handle(_follow())
     await setup.handler.wait_until_idle()
 
-    assert setup.runs("follow-1") == []
+    assert setup.outcome("follow-1") == EventScriptsOutcome.FAILED
+    (run,) = setup.runs("follow-1")
+    assert run.error == OLD_LANGUAGE
 
 
 @pytest.mark.asyncio
-async def test_the_event_editor_saves_a_new_language_script(database: Database, flag: None) -> None:
+async def test_the_event_editor_saves_a_new_language_script(database: Database) -> None:
     setup: Final = _EventSetup(database)
     await _add_v3_event_script(setup)
     raid: Final = 'function main(trigger: Trigger) {\n  match trigger {\n    _ => log("hi"),\n  }\n}'
@@ -527,10 +458,9 @@ FULFILL: Final = 'function main() ~> Decision { chat.send("Thanks!"); Decision::
 
 
 @pytest.mark.asyncio
-async def test_a_new_language_reward_script_decides_about_the_redemption(database: Database, flag: None) -> None:
+async def test_a_new_language_reward_script_decides_about_the_redemption(database: Database) -> None:
     setup: Final = _RewardSetup(database)
-    reward_script: Final = await setup.add_reward("PRINT 'redeem_fulfill'();")
-    save_v3_script(setup.app_state, reward_script.script_name, FULFILL, [V3TriggerKind.REWARD])
+    reward_script: Final = await setup.add_reward(FULFILL)
 
     setup.redeem(reward_script)
     await setup.handler.wait_until_idle()
@@ -541,15 +471,9 @@ async def test_a_new_language_reward_script_decides_about_the_redemption(databas
 
 
 @pytest.mark.asyncio
-async def test_a_new_language_reward_script_refunds_with_its_reason(database: Database, flag: None) -> None:
+async def test_a_new_language_reward_script_refunds_with_its_reason(database: Database) -> None:
     setup: Final = _RewardSetup(database)
-    reward_script: Final = await setup.add_reward("PRINT 'redeem_fulfill'();")
-    save_v3_script(
-        setup.app_state,
-        reward_script.script_name,
-        'function main() ~> Decision { Decision::Refund("Not today.") }',
-        [V3TriggerKind.REWARD],
-    )
+    reward_script: Final = await setup.add_reward('function main() ~> Decision { Decision::Refund("Not today.") }')
 
     setup.redeem(reward_script)
     await setup.handler.wait_until_idle()
@@ -559,28 +483,30 @@ async def test_a_new_language_reward_script_refunds_with_its_reason(database: Da
 
 
 @pytest.mark.asyncio
-async def test_without_the_flag_a_new_language_reward_script_is_refunded(
-    database: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_an_old_language_reward_script_is_refunded(database: Database) -> None:
     setup: Final = _RewardSetup(database)
-    reward_script: Final = await setup.add_reward("PRINT 'redeem_fulfill'();")
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
-    save_v3_script(setup.app_state, reward_script.script_name, FULFILL, [V3TriggerKind.REWARD])
-    monkeypatch.delenv(SCRIPTING_V3_ENV_VARIABLE)
+    reward_script: Final = await setup.add_reward(FULFILL)
+    # A script the switch-over didn't reach (it converts every old script, #530).
+    with database._session() as session:  # type: ignore[reportPrivateUsage]
+        script = session.get(Script, reward_script.script_name)
+        assert script is not None
+        script.language_version = 2
+        script.source_code = "PRINT 'redeem_fulfill'();"
+        session.add(script)
+        session.commit()
 
     setup.redeem(reward_script)
     await setup.handler.wait_until_idle()
 
     record: Final = setup.record()
-    assert (record.status, record.reason, record.error) == (RedemptionStatus.REFUNDED, REASON_FAILED, FLAG_NEEDED)
+    assert (record.status, record.reason, record.error) == (RedemptionStatus.REFUNDED, REASON_FAILED, OLD_LANGUAGE)
     assert setup.effects == []
 
 
 @pytest.mark.asyncio
-async def test_the_reward_editor_saves_a_new_language_script(database: Database, flag: None) -> None:
+async def test_the_reward_editor_saves_a_new_language_script(database: Database) -> None:
     setup: Final = _RewardSetup(database)
-    reward_script: Final = await setup.add_reward("PRINT 'redeem_fulfill'();")
-    save_v3_script(setup.app_state, reward_script.script_name, FULFILL, [V3TriggerKind.REWARD])
+    reward_script: Final = await setup.add_reward(FULFILL)
     refund: Final = 'function main() ~> Decision { Decision::Refund("No.") }'
 
     updated: Final = await setup.service.update(

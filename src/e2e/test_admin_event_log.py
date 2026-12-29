@@ -13,9 +13,8 @@ from playwright.sync_api import expect
 
 from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.event_log import record_of_event
-from chatbot2k.scripting_engine.compiler import CompileError
-from chatbot2k.scripting_engine.compiler import compile_script
-from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.script_versions import save_v3_script
+from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import FollowEvent
 from chatbot2k.twitch_events.models import TwitchEvent
@@ -145,25 +144,25 @@ def test_the_event_scripts_outcome_is_shown(page: Page, e2e_state: E2EAppState) 
     assert_accessible(page)
 
 
-_REPLAY_ALERT: Final = "PRINT 'chat_send'('Welcome, ' + 'event_user'() + '!');\nPRINT 'done';"
+_REPLAY_ALERT: Final = """function main(trigger: Trigger) {
+    let Trigger::Follow(follow) = trigger;
+    chat.send("Welcome, {follow.user.name}!");
+    log("done");
+}
+"""
 
 
 @pytest.mark.usefixtures("data")
 def test_a_late_event_is_replayed_after_confirming(page: Page, e2e_state: E2EAppState) -> None:
     e2e_state.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
-    assert e2e_state.server_loop is not None
-    compiled = asyncio.run_coroutine_threadsafe(
-        compile_script("welcome", _REPLAY_ALERT, TriggerKind.EVENT, e2e_state),  # type: ignore[arg-type]
-        e2e_state.server_loop,
-    ).result(timeout=5)
-    assert not isinstance(compiled, CompileError)
-    e2e_state.database.add_event_script(
-        name="welcome",
-        source_code=_REPLAY_ALERT,
-        script_json=compiled.script_json,
-        stores=compiled.stores,
-        event_kinds=["follow"],
-    )
+
+    def add_welcome() -> None:
+        e2e_state.database.add_event_script(
+            name="welcome", source_code="", script_json="", stores=[], event_kinds=["follow"]
+        )
+        save_v3_script(e2e_state, "welcome", _REPLAY_ALERT, [V3TriggerKind.FOLLOW])  # type: ignore[arg-type]
+
+    _in_server(e2e_state, add_welcome)
     follow = parse_notification(
         subscription_type="channel.follow",
         subscription_version="2",

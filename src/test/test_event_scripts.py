@@ -3,6 +3,7 @@ and the handler that runs the scripts for incoming Twitch events (late events, s
 event log)."""
 
 import asyncio
+import json
 from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Iterator
@@ -13,6 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Final
 from typing import Optional
+from typing import override
 
 import pytest
 from sqlmodel import SQLModel
@@ -37,9 +39,9 @@ from chatbot2k.script_runs.preview_effects import ChatMessageEffect
 from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.script_runs.preview_effects import TtsEffect
 from chatbot2k.script_runs.runs import EventScriptResult
+from chatbot2k.script_versions import save_v3_script
+from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting_engine.analysis import check_script
-from chatbot2k.scripting_engine.compiler import CompileError
-from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.scripting_engine.event_data import EVENT_FIELDS
 from chatbot2k.scripting_engine.event_data import event_fields
@@ -49,7 +51,6 @@ from chatbot2k.scripting_engine.runner import run_event_script
 from chatbot2k.scripting_engine.runner import run_script
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
-from chatbot2k.scripting_engine.types.value import NumberValue
 from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
 from chatbot2k.twitch_events.models import CheerEvent
@@ -383,6 +384,45 @@ def test_unknown_fields_and_parameters_are_found_when_saving() -> None:
 # --- The handler ---
 
 
+_WAIT: Final = "(waits)"
+
+
+def _v3(body: str, *, declarations: str = "") -> str:
+    """An event script in the new language: `body` is the code of `main(trigger: Trigger)`."""
+    parameter: Final = "trigger: Trigger" if "trigger" in body else ""
+    return f"{declarations}function main({parameter}) {{\n{body}\n}}\n"
+
+
+def _log(text: str) -> str:
+    return _v3(f'    log("{text}");')
+
+
+def _send(text: str) -> str:
+    return _v3(f'    chat.send("{text}");')
+
+
+_WELCOME: Final = _v3(
+    '    let Trigger::Follow(event) = trigger;\n    chat.send("Welcome, {event.user.name}!");\n    log("done");'
+)
+# Sends `_WAIT`, which waits until the test releases it (`_WaitingEffects`), then logs "done".
+_WAITS: Final = _v3(f'    chat.send("{_WAIT}");\n    log("done");')
+
+
+class _WaitingEffects(PreviewEffects):  # pyright: ignore[reportGeneralTypeIssues]
+    """Records the effects; sending the chat message `_WAIT` waits until `release` is set, like a script that waits
+    for its TTS."""
+
+    def __init__(self, release: asyncio.Event) -> None:
+        super().__init__()
+        self._release: Final = release
+
+    @override
+    async def send_chat_message(self, text: str) -> None:
+        if text == _WAIT:
+            await self._release.wait()
+        await super().send_chat_message(text)
+
+
 class _Setup:
     """A handler with recorded effects, a database and a clock."""
 
@@ -404,7 +444,7 @@ class _Setup:
         self.release.set()
 
         def make_effects(info: TtsRequestInfo) -> Effects:
-            effects: Final = PreviewEffects()
+            effects: Final = _WaitingEffects(self.release)
             self.effects[f"{info.redemption_id}/{info.reward_title}"] = effects
             return effects
 
@@ -425,15 +465,11 @@ class _Setup:
         )
 
     async def add(self, name: str, source: str, *kinds: TwitchEventKind) -> None:
-        compiled = await compile_script(name, source, TriggerKind.EVENT, self.app_state)
-        assert not isinstance(compiled, CompileError), compiled
+        """Adds an event script in the new language (since the switch-over, #530, the only one that runs)."""
         self.database.add_event_script(
-            name=name,
-            source_code=source,
-            script_json=compiled.script_json,
-            stores=compiled.stores,
-            event_kinds=[kind.value for kind in kinds],
+            name=name, source_code="", script_json="", stores=[], event_kinds=[kind.value for kind in kinds]
         )
+        save_v3_script(self.app_state, name, source, [V3TriggerKind(kind.value) for kind in kinds])
 
     def chat(self, message_id: str, script_name: str) -> list[str]:
         effects: Final = self.effects.get(f"{message_id}/{script_name}")
@@ -476,26 +512,27 @@ def setup(database: Database) -> _Setup:
 
 @pytest.mark.asyncio
 async def test_an_event_runs_its_script_with_real_effects(setup: _Setup) -> None:
-    await setup.add(
-        "follow-alert", "PRINT 'chat_send'('Welcome, ' + 'event_user'() + '!'); PRINT 'done';", TwitchEventKind.FOLLOW
-    )
+    await setup.add("follow_alert", _WELCOME, TwitchEventKind.FOLLOW)
     dispatcher: Final = TwitchEventDispatcher()
     setup.handler.subscribe(dispatcher)
 
     await dispatcher.publish(_follow())
     await setup.handler.wait_until_idle()
 
-    assert setup.chat("follow-1", "follow-alert") == ["Welcome, Cool_Viewer!"]
+    assert setup.chat("follow-1", "follow_alert") == ["Welcome, Cool_Viewer!"]
     assert setup.outcome("follow-1") == EventScriptsOutcome.RAN
     runs: Final = setup.runs("follow-1")
     assert [(run.script_name, run.output, run.error, run.finished_at is not None) for run in runs] == [
-        ("follow-alert", "done", None, True)
+        ("follow_alert", "done", None, True)
     ]
 
 
 @pytest.mark.asyncio
 async def test_a_run_with_a_missing_asset_ends_with_warnings(setup: _Setup) -> None:
-    await setup.add("follow-alert", "sound.play('fanfare'); PRINT 'done';", TwitchEventKind.FOLLOW)
+    # The asset is deleted after the script was saved (saving checks the names of the assets).
+    setup.database.put_stage_asset(name="fanfare", kind="sound", filename="fanfare.wav", size_bytes=1, uploaded_at=_NOW)
+    await setup.add("follow_alert", _v3('    sound.play("fanfare");\n    log("done");'), TwitchEventKind.FOLLOW)
+    setup.database.remove_stage_asset("fanfare")
 
     await setup.handler.handle(_follow())
     await setup.handler.wait_until_idle()
@@ -503,16 +540,19 @@ async def test_a_run_with_a_missing_asset_ends_with_warnings(setup: _Setup) -> N
     assert setup.outcome("follow-1") == EventScriptsOutcome.RAN
     (run,) = setup.runs("follow-1")
     assert (run.output, run.error) == ("done", None)
-    assert run.warnings == "'sound_play': the asset 'fanfare' doesn't exist, so no sound plays."
+    assert run.warnings == "`sound.play`: the asset 'fanfare' doesn't exist, so no sound plays."
 
 
 @pytest.mark.asyncio
 async def test_every_script_of_the_kind_runs_and_others_do_not(setup: _Setup) -> None:
-    await setup.add(
-        "alert", "PRINT 'chat_send'('Alert: ' + 'event_type'());", TwitchEventKind.FOLLOW, TwitchEventKind.CHEER
+    alert: Final = _v3(
+        '    match trigger {\n        Trigger::Follow(_) => chat.send("Alert: follow"),\n'
+        + '        Trigger::Cheer(_) => chat.send("Alert: cheer"),\n    }'
     )
-    await setup.add("counter", "STORE follows = 0; follows = follows + 1; PRINT follows;", TwitchEventKind.FOLLOW)
-    await setup.add("raid-alert", "PRINT 'chat_send'('Raid!');", TwitchEventKind.RAID)
+    await setup.add("alert", alert, TwitchEventKind.FOLLOW, TwitchEventKind.CHEER)
+    counter: Final = _v3('    follows += 1;\n    log("{follows}");', declarations="store follows: Int = 0;\n")
+    await setup.add("counter", counter, TwitchEventKind.FOLLOW)
+    await setup.add("raid_alert", _send("Raid!"), TwitchEventKind.RAID)
 
     await setup.handler.handle(_follow())
     await setup.handler.handle(_follow("follow-2"))
@@ -524,17 +564,17 @@ async def test_every_script_of_the_kind_runs_and_others_do_not(setup: _Setup) ->
     assert [run.script_name for run in setup.runs("follow-1")] == ["alert", "counter"]
     assert [run.output for run in setup.runs("follow-2")] == [None, "2"]
     assert [run.script_name for run in setup.runs("cheer-1")] == ["alert"]
-    assert not any(key.endswith("/raid-alert") for key in setup.effects)
+    assert not any(key.endswith("/raid_alert") for key in setup.effects)
     store: Final = setup.database.get_script_store(script_name="counter", store_name="follows")
     assert store is not None
-    assert NumberValue.model_validate_json(store.value_json).value == 2
+    assert json.loads(store.value_json) == {"type": "Int", "value": 2}
 
 
 @pytest.mark.asyncio
 async def test_the_handler_returns_before_the_scripts_finish(setup: _Setup) -> None:
     # A script that waits (e.g. for its TTS) doesn't hold up the dispatcher, or the other scripts.
-    await setup.add("slow", "PRINT '!helper'();", TwitchEventKind.FOLLOW)
-    await setup.add("quick", "PRINT 'chat_send'('quick');", TwitchEventKind.FOLLOW)
+    await setup.add("slow", _WAITS, TwitchEventKind.FOLLOW)
+    await setup.add("quick", _send("quick"), TwitchEventKind.FOLLOW)
     setup.release.clear()
 
     await setup.handler.handle(_follow())
@@ -557,7 +597,7 @@ async def test_the_handler_returns_before_the_scripts_finish(setup: _Setup) -> N
 
 @pytest.mark.asyncio
 async def test_late_events_are_recorded_but_run_no_scripts(setup: _Setup) -> None:
-    await setup.add("alert", "PRINT 'chat_send'('Hi!');", TwitchEventKind.FOLLOW)
+    await setup.add("alert", _send("Hi!"), TwitchEventKind.FOLLOW)
     setup.now = _NOW + LATE_TOLERANCE + timedelta(seconds=1)
 
     await setup.handler.handle(_follow())
@@ -584,7 +624,7 @@ async def test_late_events_without_scripts_are_marked_too(setup: _Setup) -> None
 
 @pytest.mark.asyncio
 async def test_a_redelivered_event_runs_no_scripts_again(setup: _Setup, database: Database) -> None:
-    await setup.add("alert", "PRINT 'chat_send'('Hi!');", TwitchEventKind.FOLLOW)
+    await setup.add("alert", _send("Hi!"), TwitchEventKind.FOLLOW)
     await setup.handler.handle(_follow())
     await setup.handler.wait_until_idle()
 
@@ -600,8 +640,8 @@ async def test_a_redelivered_event_runs_no_scripts_again(setup: _Setup, database
 
 @pytest.mark.asyncio
 async def test_a_failing_script_is_recorded_with_its_error_and_line(setup: _Setup) -> None:
-    await setup.add("broken", "LET field = 'no' + 'pe';\nPRINT 'event_field'(field);", TwitchEventKind.CHEER)
-    await setup.add("fine", "PRINT 'fine';", TwitchEventKind.CHEER)
+    await setup.add("broken", _v3('    let zero = 0;\n    log("{1 / zero}");'), TwitchEventKind.CHEER)
+    await setup.add("fine", _log("fine"), TwitchEventKind.CHEER)
 
     await setup.handler.handle(_cheer())
     await setup.handler.wait_until_idle()
@@ -610,13 +650,13 @@ async def test_a_failing_script_is_recorded_with_its_error_and_line(setup: _Setu
     runs: Final = {run.script_name: run for run in setup.runs("cheer-1")}
     assert runs["broken"].output is None
     assert runs["broken"].error is not None
-    assert runs["broken"].error_line == 2
+    assert runs["broken"].error_line == 3  # The division, below `function main() {`.
     assert runs["fine"].output == "fine"
 
 
 @pytest.mark.asyncio
 async def test_runs_interrupted_by_a_restart_are_marked_as_failed(setup: _Setup, database: Database) -> None:
-    await setup.add("slow", "PRINT '!helper'();", TwitchEventKind.FOLLOW)
+    await setup.add("slow", _WAITS, TwitchEventKind.FOLLOW)
     setup.release.clear()
     running: Final = asyncio.create_task(setup.handler.run())
     await setup.handler.handle(_follow())
@@ -650,7 +690,7 @@ async def test_runs_interrupted_by_a_restart_are_marked_as_failed(setup: _Setup,
 
 @pytest.mark.asyncio
 async def test_deleting_an_event_deletes_its_runs(setup: _Setup, database: Database) -> None:
-    await setup.add("alert", "PRINT 'hi';", TwitchEventKind.FOLLOW)
+    await setup.add("alert", _log("hi"), TwitchEventKind.FOLLOW)
     await setup.handler.handle(_follow())
     await setup.handler.wait_until_idle()
     assert len(setup.runs("follow-1")) == 1
@@ -663,7 +703,9 @@ def _cheer_with(message: str) -> CheerEvent:
     return replace(_cheer(), message=message)
 
 
-_CHEER_SCRIPT: Final = "PRINT 'chat_send'('[' + 'event_field'('message') + ']|' + 'event_field'('message_raw'));"
+_CHEER_SCRIPT: Final = _v3(
+    '    let Trigger::Cheer(event) = trigger;\n    chat.send("[{event.message}]|{event.message_raw}");'
+)
 
 
 @pytest.mark.asyncio
@@ -677,15 +719,15 @@ async def test_a_cheer_message_loses_the_channels_own_cheermotes_but_the_raw_tex
         return frozenset({"cheer", "myprefix"})
 
     setup: Final = _Setup(database, cheermote_prefixes=cheermote_prefixes)
-    await setup.add("cheer-alert", _CHEER_SCRIPT, TwitchEventKind.CHEER)
-    await setup.add("follow-alert", "PRINT 'done';", TwitchEventKind.FOLLOW)
+    await setup.add("cheer_alert", _CHEER_SCRIPT, TwitchEventKind.CHEER)
+    await setup.add("follow_alert", _log("done"), TwitchEventKind.FOLLOW)
     message: Final = "MyPrefix1000 great stream cheer50"
 
     await setup.handler.handle(_cheer_with(message))
     await setup.handler.handle(_follow())
     await setup.handler.wait_until_idle()
 
-    assert setup.chat("cheer-1", "cheer-alert") == [f"[great stream]|{message}"]
+    assert setup.chat("cheer-1", "cheer_alert") == [f"[great stream]|{message}"]
     record: Final = database.get_twitch_event("cheer-1")
     assert record is not None
     assert record.user_message == message
@@ -699,12 +741,12 @@ async def test_a_cheer_message_loses_the_default_cheermotes_if_getting_the_prefi
         raise RuntimeError("Twitch can't be reached")
 
     setup: Final = _Setup(database, cheermote_prefixes=cheermote_prefixes)
-    await setup.add("cheer-alert", _CHEER_SCRIPT, TwitchEventKind.CHEER)
+    await setup.add("cheer_alert", _CHEER_SCRIPT, TwitchEventKind.CHEER)
 
     await setup.handler.handle(_cheer_with("Cheer100 Kappa5 hi myprefix10"))
     await setup.handler.wait_until_idle()
 
-    assert setup.chat("cheer-1", "cheer-alert") == ["[hi myprefix10]|Cheer100 Kappa5 hi myprefix10"]
+    assert setup.chat("cheer-1", "cheer_alert") == ["[hi myprefix10]|Cheer100 Kappa5 hi myprefix10"]
     assert setup.outcome("cheer-1") == EventScriptsOutcome.RAN
 
 
@@ -732,9 +774,7 @@ def _parsed_follow(message_id: str = "follow-1", *, at: datetime = _NOW) -> Twit
 
 @pytest.mark.asyncio
 async def test_a_late_event_can_be_replayed(setup: _Setup) -> None:
-    await setup.add(
-        "alert", "PRINT 'chat_send'('Welcome, ' + 'event_user'() + '!'); PRINT 'done';", TwitchEventKind.FOLLOW
-    )
+    await setup.add("alert", _WELCOME, TwitchEventKind.FOLLOW)
     setup.now = _LATER
     await setup.handler.handle(_parsed_follow())
     assert setup.outcome("follow-1") == EventScriptsOutcome.SKIPPED_LATE
@@ -749,10 +789,10 @@ async def test_a_late_event_can_be_replayed(setup: _Setup) -> None:
 
 @pytest.mark.asyncio
 async def test_a_replay_adds_runs_with_the_scripts_as_they_are_now(setup: _Setup) -> None:
-    await setup.add("alert", "PRINT 'first';", TwitchEventKind.FOLLOW)
+    await setup.add("alert", _log("first"), TwitchEventKind.FOLLOW)
     await setup.handler.handle(_parsed_follow())
     await setup.handler.wait_until_idle()
-    await setup.add("counter", "PRINT 'second';", TwitchEventKind.FOLLOW)
+    await setup.add("counter", _log("second"), TwitchEventKind.FOLLOW)
 
     assert setup.handler.replay("follow-1")
     await setup.handler.wait_until_idle()
@@ -766,7 +806,7 @@ async def test_a_replay_adds_runs_with_the_scripts_as_they_are_now(setup: _Setup
 
 @pytest.mark.asyncio
 async def test_the_runs_of_a_replay_are_marked_with_its_time(setup: _Setup) -> None:
-    await setup.add("alert", "PRINT 'hi';", TwitchEventKind.FOLLOW)
+    await setup.add("alert", _log("hi"), TwitchEventKind.FOLLOW)
     await setup.handler.handle(_parsed_follow())
     await setup.handler.wait_until_idle()
     setup.now = _LATER
@@ -790,12 +830,12 @@ async def test_a_replay_without_scripts_runs_nothing(setup: _Setup) -> None:
 
 @pytest.mark.asyncio
 async def test_events_that_are_missing_running_or_unreadable_are_not_replayed(setup: _Setup) -> None:
-    await setup.add("alert", "PRINT 'x';", TwitchEventKind.FOLLOW)
+    await setup.add("alert", _log("x"), TwitchEventKind.FOLLOW)
     with pytest.raises(ReplayError, match="isn't in the Event Log"):
         setup.handler.replay("unknown")
 
     setup.release.clear()
-    await setup.add("waits", "PRINT 'other'();", TwitchEventKind.FOLLOW)
+    await setup.add("waits", _WAITS, TwitchEventKind.FOLLOW)
     await setup.handler.handle(_parsed_follow())
     with pytest.raises(ReplayError, match="still running"):
         setup.handler.replay("follow-1")
@@ -814,11 +854,13 @@ async def test_events_that_are_missing_running_or_unreadable_are_not_replayed(se
 
 @pytest.mark.asyncio
 async def test_queued_event_scripts_wait_for_each_other_in_their_lane(setup: _Setup) -> None:
-    await setup.add(
-        "alert", "LET x = '!helper'(); PRINT 'chat_send'('Alert: ' + 'event_user'());", TwitchEventKind.FOLLOW
+    alert: Final = _v3(
+        f'    let Trigger::Follow(event) = trigger;\n    chat.send("{_WAIT}");\n'
+        + '    chat.send("Alert: {event.user.name}");'
     )
+    await setup.add("alert", alert, TwitchEventKind.FOLLOW)
     setup.database.set_script_run_settings("alert", run_mode="queue", lane="alerts")
-    await setup.add("confetti", "PRINT 'chat_send'('Confetti');", TwitchEventKind.FOLLOW)
+    await setup.add("confetti", _send("Confetti"), TwitchEventKind.FOLLOW)
     setup.release.clear()
 
     await setup.handler.handle(_follow())
@@ -835,14 +877,14 @@ async def test_queued_event_scripts_wait_for_each_other_in_their_lane(setup: _Se
     setup.release.set()
     await setup.handler.wait_until_idle()
 
-    assert setup.chat("follow-1", "alert") == ["Alert: Cool_Viewer"]
-    assert setup.chat("follow-2", "alert") == ["Alert: Cool_Viewer"]
+    assert setup.chat("follow-1", "alert") == [_WAIT, "Alert: Cool_Viewer"]
+    assert setup.chat("follow-2", "alert") == [_WAIT, "Alert: Cool_Viewer"]
     assert setup.outcome("follow-2") == EventScriptsOutcome.RAN
 
 
 @pytest.mark.asyncio
 async def test_an_event_script_dropped_from_its_busy_lane_shows_why_in_the_event_log(setup: _Setup) -> None:
-    await setup.add("alert", "LET x = '!helper'(); PRINT 'done';", TwitchEventKind.FOLLOW)
+    await setup.add("alert", _WAITS, TwitchEventKind.FOLLOW)
     setup.database.set_script_run_settings("alert", run_mode="drop_if_busy", lane="alerts")
     setup.release.clear()
 

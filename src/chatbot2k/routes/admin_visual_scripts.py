@@ -100,10 +100,9 @@ async def visual_script_to_code(request: Request) -> JSONResponse:
     return JSONResponse({"code": generated.code, "problems": generated.problems})
 
 
-# The block editor of the new scripting language (#491, spec §8; PR 21). The new language is dark until the
-# switch-over: `v3_router` is only included with the developer flag `CHATBOT2K_SCRIPTING_V3` (`main.py`) and in the e2e
-# server, both through `include_scripting_v3_routes()`. The frontend (PR 22) uses these endpoints. All of them take and
-# return JSON; the code stays the truth, as above.
+# The block editor of the new scripting language (#491, spec §8; PR 21). `v3_router` is included by `main.py` and the
+# e2e server, both through `include_scripting_v3_routes()`. The frontend (PR 22) uses these endpoints. All of them take
+# and return JSON; the code stays the truth, as above.
 
 v3_router: Final = APIRouter()
 

@@ -3,7 +3,8 @@ writes a report with the old and new source side by side, the review notes, the 
 result compiles.
 
 The maintainer reviews the report and may write an **override file** per script (`<overrides>/<new name>.v3`): the
-switch-over migration (PR 24) takes it instead of the generated source, and the dry run already checks it. The
+switch-over migration (`switch_over`, from the directory of `SCRIPT_MIGRATION_OVERRIDES`) takes it instead of the
+generated source, and the dry run already checks it. The
 generated sources are written next to the report (`generated/<new name>.v3`), as a starting point for overrides.
 """
 
@@ -17,50 +18,35 @@ from typing import Final
 from typing import Optional
 from typing import final
 
+from chatbot2k.scripting.compiled_scripts import Compiled
 from chatbot2k.scripting.compiled_scripts import ScriptSettings
 from chatbot2k.scripting.compiled_scripts import compile_v3
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.migration.converter import convert_scripts
 from chatbot2k.scripting.migration.model import Conversion
 from chatbot2k.scripting.migration.model import LegacyScript
-from chatbot2k.scripting.migration.model import LegacyStore
-from chatbot2k.scripting.migration.model import LegacyTrigger
+from chatbot2k.scripting.migration.switch_over import StoredScripts
+from chatbot2k.scripting.migration.switch_over import override_path
+from chatbot2k.scripting.migration.switch_over import read_override
+from chatbot2k.scripting.migration.switch_over import read_scripts
 
-OVERRIDE_SUFFIX: Final = ".v3"
-_OLD_LANGUAGE_VERSION: Final = 2
+
+def _connect(database: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+
+
+def read_database(database: Path) -> StoredScripts:
+    """The scripts of the database as the migration reads them (`switch_over.read_scripts`), read-only."""
+    connection: Final = _connect(database)
+    try:
+        return read_scripts(lambda sql, parameters: connection.execute(sql, tuple(parameters)).fetchall())
+    finally:
+        connection.close()
 
 
 def load_scripts(database: Path) -> list[LegacyScript]:
     """The old-language scripts of the database, read-only (scripts of the new language are skipped)."""
-    connection: Final = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
-    try:
-        columns: Final = {row[1] for row in connection.execute("PRAGMA table_info(script)")}
-        lanes: Final = "run_mode, lane" if "run_mode" in columns else "'parallel', NULL"
-        versions: Final = f" WHERE language_version = {_OLD_LANGUAGE_VERSION}" if "language_version" in columns else ""
-        rows: Final = connection.execute(
-            f"SELECT name, source_code, {lanes} FROM script{versions} ORDER BY name"  # noqa: S608 (fixed parts)
-        ).fetchall()
-        scripts: Final[list[LegacyScript]] = []
-        for name, source, run_mode, lane in rows:
-            triggers = connection.execute(
-                "SELECT kind, argument FROM scripttrigger WHERE script_name = ? ORDER BY id", (name,)
-            ).fetchall()
-            stores = connection.execute(
-                "SELECT store_name, value_json FROM scriptstore WHERE script_name = ? ORDER BY store_name", (name,)
-            ).fetchall()
-            scripts.append(
-                LegacyScript(
-                    name=name,
-                    source=source,
-                    triggers=tuple(LegacyTrigger(kind, argument) for kind, argument in triggers),
-                    run_mode=run_mode or "parallel",
-                    lane=lane,
-                    stores=tuple(LegacyStore(name=store, value_json=value) for store, value in stores),
-                )
-            )
-        return scripts
-    finally:
-        connection.close()
+    return read_database(database).legacy
 
 
 @final
@@ -76,28 +62,36 @@ class DryRunResult:
         return bool(self.source) and not self.diagnostics
 
 
-def override_path(overrides: Path, conversion: Conversion) -> Path:
-    return overrides / f"{conversion.new_name}{OVERRIDE_SUFFIX}"
+def compile_converted(conversion: Conversion, source: str) -> Compiled:
+    """`source` compiled with the converted settings: the script, or its diagnostics. Name literals (templates,
+    assets, …) aren't checked against what exists, and neither are calls of other scripts."""
+    settings: Final = ScriptSettings.of(conversion.settings.kinds)  # The permission setting doesn't change checks.
+    return compile_v3(conversion.new_name, source, settings)
 
 
 def check(conversion: Conversion, source: str) -> tuple[Diagnostic, ...]:
-    """The diagnostics of compiling `source` with the converted settings (empty: it compiles). Name literals
-    (templates, assets, …) aren't checked against what exists."""
+    """The diagnostics of compiling `source` with the converted settings (empty: it compiles)."""
     if not source:
         return ()
-    settings: Final = ScriptSettings.of(conversion.settings.kinds)  # The permission setting doesn't change checks.
-    compiled: Final = compile_v3(conversion.new_name, source, settings)
+    compiled: Final = compile_converted(conversion, source)
     return compiled if isinstance(compiled, tuple) else ()
 
 
-def dry_run(scripts: Sequence[LegacyScript], overrides: Optional[Path] = None) -> list[DryRunResult]:
+def dry_run(
+    scripts: Sequence[LegacyScript], overrides: Optional[Path] = None, taken_names: Sequence[str] = ()
+) -> list[DryRunResult]:
+    """`taken_names`: the names of the new-language scripts of the database (the new names avoid them)."""
     results: Final[list[DryRunResult]] = []
-    for conversion in convert_scripts(scripts):
-        path = None if overrides is None else override_path(overrides, conversion)
-        override = path is not None and path.is_file()
-        source = path.read_text(encoding="utf-8") if path is not None and override else conversion.source
+    for conversion in convert_scripts(scripts, taken_names):
+        override = read_override(overrides, conversion)
+        source = override if override is not None else conversion.source
         results.append(
-            DryRunResult(conversion=conversion, source=source, override=override, diagnostics=check(conversion, source))
+            DryRunResult(
+                conversion=conversion,
+                source=source,
+                override=override is not None,
+                diagnostics=check(conversion, source),
+            )
         )
     return results
 

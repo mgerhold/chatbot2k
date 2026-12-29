@@ -152,15 +152,24 @@ class Script(SQLModel, table=True):
     # "drop_if_busy" (don't run while its lane is busy). `lane` is the lane's name; `None` for "parallel".
     run_mode: str = Field(default="parallel", sa_column_kwargs={"server_default": text("'parallel'")})
     lane: Optional[str] = None
-    # The scripting language of `source_code` (see `chatbot2k.script_versions`): 2 for the current language (whose
-    # compiled form is `script_json`, an AST with its own version), 3 for the new one (#491; `script_json` is empty,
-    # the compiled form is rebuilt from the source and cached in memory). Version 3 scripts only run with the
-    # developer flag `CHATBOT2K_SCRIPTING_V3`.
+    # The scripting language of `source_code` (see `chatbot2k.script_versions`): 2 for the old language (whose
+    # compiled form was `script_json`, an AST with its own version), 3 for the new one (#491; `script_json` is empty,
+    # the compiled form is rebuilt from the source and cached in memory). Since the switch-over (#530), every script is
+    # written in the new language: the old one doesn't run anymore.
     language_version: int = Field(default=2, sa_column_kwargs={"server_default": text("2")})
     # Settings of new-language scripts (spec §5.1); old-language scripts ignore them. `permission`: who may run the
     # script from chat and call it ("viewer", "moderator" or "broadcaster"; a string, so that a role fits later, #505).
     permission: str = Field(default="viewer", sa_column_kwargs={"server_default": text("'viewer'")})
     may_control_obs: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+    # What the switch-over to the new language (#530, `chatbot2k.scripting.migration.switch_over`) converted: the old
+    # source, the old name and the old store rows (JSON), for reference and the downgrade (`None`: not converted).
+    # Dropped in a later release.
+    legacy_source: Optional[str] = None
+    legacy_name: Optional[str] = None
+    legacy_stores: Optional[str] = None
+    # The review notes of the conversion (JSON, a list of texts), shown until the script is saved once (spec §9.1
+    # step 4); `None`: nothing to review.
+    migration_notes: Optional[str] = None
     # The alert (#349, `chatbot2k.alerts`) whose code generation wrote the script (`None`: written by hand, or by an
     # alert converted to a script). Such a script is read-only: saving it in an editor is refused; publishing the alert
     # writes it.
@@ -352,6 +361,9 @@ class RewardScript:
     compile_error: Optional[str] = None
     # Whether the script is switched off (`Script.is_switched_off`). Not saved from here.
     is_switched_off: bool = False
+    # Whether the switch-over converted the script and nobody saved it since (`Script.migration_notes`). Not saved
+    # from here.
+    is_converted: bool = False
     # How the script's runs wait for each other (`Script.run_mode`, `Script.lane`). Not saved from here (see
     # `Database.set_script_run_settings()`).
     run_mode: str = "parallel"

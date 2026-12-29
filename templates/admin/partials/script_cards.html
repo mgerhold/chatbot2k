@@ -32,6 +32,7 @@
         {%- if not script.is_code_public %}{{ pill("Code hidden") }}{% endif %}
         {%- if script.is_from_url %}{{ pill("From a URL") }}{% endif %}
         {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
+        {%- if script.is_converted %}{{ pill("Converted: review it", tone="warning") }}{% endif %}
     </div>
     {%- if script.can_run %}<div>{{ script_run_button(script.script_name, script.commands[0], variant="ghost") }}</div>{% endif %}
     {{ _switch(script.dom_id, script.script_name, script.commands[0], script.is_switched_off,
@@ -50,7 +51,8 @@
     <div class="flex flex-wrap gap-2">
         {%- if script.is_switched_off %}{{ pill("Off") }}{% endif %}
         {%- for event in script.events %}{{ pill(event, tone="info") }}{% endfor %}
-        {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}</div>
+        {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
+        {%- if script.is_converted %}{{ pill("Converted: review it", tone="warning") }}{% endif %}</div>
     {%- if script.can_run %}<div>{{ script_run_button(script.script_name, script.script_name, variant="ghost") }}</div>{% endif %}
     {{ _switch(script.dom_id, script.script_name, script.script_name, script.is_switched_off,
                "Off: it doesn't run for events") }}
@@ -77,6 +79,7 @@
         {%- else %}{{ pill("Hidden") }}{% endif %}
         {%- if reward.is_tts %}{{ pill("Reads texts out", icon_name="volume") }}{% endif %}
         {%- if reward.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
+        {%- if reward.is_converted %}{{ pill("Converted: review it", tone="warning") }}{% endif %}
         {%- if reward.sync == "changed_on_twitch" %}{{ pill("Changed on Twitch", tone="warning", icon_name="alert") }}
         {%- elif reward.sync == "missing_on_twitch" %}{{ pill("Missing on Twitch", tone="danger", icon_name="alert") }}
         {%- endif %}

@@ -1,41 +1,25 @@
-import asyncio
 from functools import cache
 from typing import Final
-from typing import NamedTuple
 from typing import Optional
 from typing import final
 from typing import override
 
-import requests
 from greenery import Pattern  # type: ignore[reportMissingTypeStubs]
 
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
-from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.roles.audiences import BuiltinCommand
 from chatbot2k.script_versions import forget_deleted_script
-from chatbot2k.scripting_engine.compiler import CompileError
-from chatbot2k.scripting_engine.compiler import compile_script
-from chatbot2k.scripting_engine.triggers import TriggerKind
-from chatbot2k.scripting_engine.types.ast import ScriptPermission
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.utils.regular_expressions import is_regex_pattern
 from chatbot2k.utils.regular_expressions import parse_regular_expression
 
-
-@final
-class _SerializedScript(NamedTuple):
-    script_json: str
-    store_data: list[ScriptStoreData]
-    # The script's `PERMISSION` declaration: the code of viewer scripts is public by default.
-    permission: ScriptPermission
-
-
-type _ErrorMessage = str
+# The answer to `!command add-script`, which the switch-over to the new scripting language switched off (#530).
+ADD_SCRIPT_SWITCHED_OFF: Final = "Scripts can't be added from chat anymore. Add them on the Scripts page."
 
 
 @cache
@@ -83,11 +67,10 @@ class CommandManagementCommand(CommandHandler):
                     chat_command,
                     is_update=False,
                 )
-            case CommandManagementCommand._ADD_SCRIPT_SUBCOMMAND if argc >= 3:
-                success, response = await CommandManagementCommand._add_script_command(
-                    self._app_state,
-                    chat_command,
-                )
+            case CommandManagementCommand._ADD_SCRIPT_SUBCOMMAND:
+                # Since the switch-over to the new scripting language (#530), scripts are added on the Scripts page,
+                # where their permission setting is chosen.
+                success, response = False, ADD_SCRIPT_SWITCHED_OFF
             case CommandManagementCommand._UPDATE_SUBCOMMAND if argc >= 3:
                 success, response = CommandManagementCommand._add_or_update_command(
                     self._app_state,
@@ -119,14 +102,14 @@ class CommandManagementCommand(CommandHandler):
     @property
     @override
     def usages(self) -> list[str]:
-        return ["!command [add|add-script|update|remove] <parameters>..."]
+        return ["!command [add|update|remove] <parameters>..."]
 
     @property
     @override
     def description(self) -> str:
         return (
             "Manage custom commands. Use `!command add` to add a new command, to add "
-            + "a soundboard command, `!command add-script` to add a script command, `!command update` to "
+            + "a soundboard command, `!command update` to "
             + "update an existing command, and `!command remove` to delete a command."
         )
 
@@ -217,82 +200,6 @@ class CommandManagementCommand(CommandHandler):
                 TranslationKey.COMMAND_UPDATED if is_update else TranslationKey.COMMAND_ADDED
             ),
         )
-
-    @staticmethod
-    async def _add_script_command(
-        app_state: AppState,
-        chat_command: ChatCommand,
-    ) -> tuple[bool, str]:
-        """Add a script command by parsing the source code and storing it in the database.
-
-        Args:
-            app_state: Application state containing database and other services
-            chat_command: The chat command containing arguments: [subcommand, name, source_code]
-
-        Returns:
-            Tuple of (success: bool, response_message: str)
-        """
-        name: Final = chat_command.arguments[1].lstrip("!")
-        name_regex: Final = parse_regular_expression(name)
-        source_code: Final = chat_command.arguments[2]
-
-        # Check if command already exists.
-        if any(triggers_overlap(name_regex, handler.regular_expression) for handler in app_state.command_handlers):
-            return (
-                False,
-                app_state.translations_manager.get_translation(TranslationKey.COMMAND_ALREADY_EXISTS),
-            )
-
-        serialized_script = await CommandManagementCommand._try_serialize_script(app_state, name, source_code)
-
-        if isinstance(serialized_script, str):
-            # Parsing did not work. Let's try to interpret the source code as a URL to a script file.
-            try:
-                response: Final = await asyncio.to_thread(requests.get, source_code)
-            except Exception as e:
-                return (
-                    False,
-                    f"Failed to fetch script from URL: {e}",
-                )
-            serialized_script = await CommandManagementCommand._try_serialize_script(app_state, name, response.text)
-
-        match serialized_script:
-            case str():
-                return (
-                    False,
-                    serialized_script,
-                )
-            case _SerializedScript(script_json, store_data, permission):
-                if app_state.database.get_script(name) is not None:
-                    # A script of that name without this chat command (e.g. one that only has a reward trigger).
-                    return (
-                        False,
-                        app_state.translations_manager.get_translation(TranslationKey.COMMAND_ALREADY_EXISTS),
-                    )
-                # Add to database: a script named after the command, with that chat command as its trigger.
-                app_state.database.add_script(
-                    command=name,
-                    source_code=source_code,
-                    script_json=script_json,
-                    stores=store_data,
-                    is_code_public=permission == ScriptPermission.VIEWER,
-                )
-
-                return (
-                    True,
-                    app_state.translations_manager.get_translation(TranslationKey.COMMAND_ADDED),
-                )
-
-    @staticmethod
-    async def _try_serialize_script(
-        app_state: AppState,
-        name: str,
-        source_code: str,
-    ) -> _SerializedScript | _ErrorMessage:
-        compiled: Final = await compile_script(name, source_code, TriggerKind.COMMAND, app_state)
-        if isinstance(compiled, CompileError):
-            return str(compiled)
-        return _SerializedScript(compiled.script_json, compiled.stores, compiled.script.permission)
 
     @staticmethod
     def _remove_command(app_state: AppState, chat_command: ChatCommand) -> tuple[bool, str]:

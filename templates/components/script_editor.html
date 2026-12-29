@@ -34,7 +34,7 @@
 {%- endmacro %}
 
 {#- The Run button of a saved new-language script (#491, spec §5.3, `chatbot2k.script_run_button`): opens the dialog
-    of `script_run_dialog` (on the same page) for one of the script's triggers. Only with the developer flag. -#}
+    of `script_run_dialog` (on the same page) for one of the script's triggers. -#}
 {% macro script_run_button(script_name, label, variant="secondary") -%}
 {{ button("Run", variant=variant, icon="play",
           attrs={"hx-get": request.app.url_path_for("v3_script_run_dialog") ~ "?name=" ~ (script_name | urlencode),
@@ -194,13 +194,6 @@
 {%- from "components/forms.html" import select_field -%}
 {{ select_field("permission", "Who may run it", choices, selected=selected, id=id,
                 help="From chat (through a chat command), and when another script calls it: then the user who started the run counts.") }}
-{%- endmacro %}
-
-{#- On the page of a new script, with the developer flag: the link to the editor in the other language. -#}
-{% macro language_switch_link(language_switch) -%}
-{%- if language_switch %}
-<p class="text-small"><a class="link" href="{{ language_switch.url }}" data-testid="script-language-switch">{{ language_switch.label }}</a></p>
-{%- endif %}
 {%- endmacro %}
 
 {#- The help on the blocks, at the end of the side panel. -#}
