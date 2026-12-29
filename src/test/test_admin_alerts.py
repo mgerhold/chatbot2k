@@ -1,0 +1,566 @@
+"""Tests for the Alerts pages (#627, #349 A7): the list (`/admin/alerts`), creating an alert, and the alert editor,
+whose htmx forms each post one operation with the draft's revision (variants, conditions, elements and their
+properties, motions and tweens, sounds, TTS, the hold, the chat message, publishing, undo and redo), the read-only
+generated code and the test event's preview. Everything is behind the developer flag `CHATBOT2K_ALERTS`."""
+
+from collections.abc import Iterator
+from datetime import UTC
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from typing import Final
+from typing import cast
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from httpx2 import Response
+from sqlmodel import SQLModel
+
+from chatbot2k.admin_navigation import ADMIN_NAV_GROUPS
+from chatbot2k.alerts.preview import AlertPreviewer
+from chatbot2k.alerts.publish import AlertPublisher
+from chatbot2k.alerts.service import AlertService
+from chatbot2k.alerts.service import load_document
+from chatbot2k.config import ALERTS_ENV_VARIABLE
+from chatbot2k.database.engine import Database
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.routes import admin
+from chatbot2k.routes import commands
+from chatbot2k.routes import moderation
+from chatbot2k.routes import viewer
+from chatbot2k.routes.admin_alerts import get_alert_service
+from chatbot2k.stage.templates import TextNode
+from chatbot2k.tts.player import TtsPlayer
+from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
+from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.user_info import UserInfo
+from test.html_helpers import find_all_by_test_id
+from test.html_helpers import find_by_test_id
+from test.scripting.test_language_version import _AppState  # pyright: ignore[reportPrivateUsage]
+from test.test_alerts_preview import _FakeTts  # pyright: ignore[reportPrivateUsage]
+from test.test_alerts_service import counting_ids
+from test.web_access_fakes import grant_all_to_broadcaster
+
+
+def _props(**values: str) -> dict[str, Any]:
+    """The properties form with these fields (`present` lists them)."""
+    return {**values, "present": list(values)}
+
+
+_BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
+_HTMX: Final = {"HX-Request": "true"}
+_NOW: Final = datetime(2026, 12, 29, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def database(tmp_path: Path) -> Iterator[Database]:
+    database = Database(tmp_path / "test.db")
+    SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
+    database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
+    for name, kind in (("chime", "sound"), ("fanfare", "sound"), ("sparkle", "gif")):
+        database.put_stage_asset(name=name, kind=kind, filename=f"{name}.bin", size_bytes=10, uploaded_at=_NOW)
+    yield database
+
+
+@pytest.fixture(autouse=True)
+def flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The developer flag is on unless a test turns it off."""
+    monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
+
+
+@pytest.fixture
+def service(database: Database) -> AlertService:
+    app_state: Final = _AppState(database)
+    context: Final = counting_ids()
+    return AlertService(
+        database,
+        context=lambda: context,
+        now=lambda: _NOW,
+        publisher=AlertPublisher(app_state),
+        previewer=AlertPreviewer(app_state, tts_player=cast(TtsPlayer, _FakeTts())),
+    )
+
+
+@pytest.fixture
+def client(database: Database, service: AlertService) -> TestClient:
+    app = FastAPI()
+    app.include_router(commands.router)
+    app.include_router(admin.router)
+    app.include_router(moderation.router)
+    app.include_router(viewer.router)
+    app.dependency_overrides[get_app_state] = lambda: _AppState(database)
+    app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
+    app.dependency_overrides[get_alert_service] = lambda: service
+    grant_all_to_broadcaster(app)
+    app.dependency_overrides[get_common_context] = lambda: CommonContext(
+        bot_name="TestBot",
+        author_name="Tester",
+        copyright_year=2026,
+        current_user=_BROADCASTER,
+        profile_image_url=None,
+        is_broadcaster=True,
+        pending_clips_count=0,
+        unread_notifications_count=0,
+        total_notifications_count=0,
+    )
+    return TestClient(app, follow_redirects=False)
+
+
+def _create(client: TestClient, name: str = "Cheers", event: str = "cheer") -> str:
+    response: Final = client.post("/admin/alerts/new", data={"name": name, "event": event})
+    assert response.status_code == 303
+    location: Final = response.headers["location"]
+    assert location.startswith("/admin/alerts/al_")
+    return location.removeprefix("/admin/alerts/")
+
+
+class _Editor:
+    """Sends the editor's forms like htmx does, with the current revision and selection."""
+
+    def __init__(self, client: TestClient, database: Database, alert: str) -> None:
+        self.client: Final = client
+        self.database: Final = database
+        self.alert: Final = alert
+        self.variant = self.document().variants[0].id
+        self.element = ""
+
+    def revision(self) -> int:
+        row: Final = self.database.get_stage_alert(self.alert)
+        assert row is not None
+        return row.draft_revision
+
+    def document(self) -> Any:  # noqa: ANN401
+        row: Final = self.database.get_stage_alert(self.alert)
+        assert row is not None
+        return load_document(row.draft_json)
+
+    def post(self, op: str, data: dict[str, Any] | None = None, *, revision: int | None = None) -> Response:
+        form: Final = {
+            "base_revision": str(self.revision() if revision is None else revision),
+            "variant": self.variant,
+            "element": self.element,
+            **(data or {}),
+        }
+        response: Final = self.client.post(f"/admin/alerts/{self.alert}/operations/{op}", data=form, headers=_HTMX)
+        if response.status_code == 200:
+            # Keep what the editor selected afterwards (the URL it replaces the address with).
+            url = response.headers["HX-Replace-Url"]
+            query = dict(part.split("=") for part in url.partition("?")[2].split("&") if part)
+            self.variant = query.get("variant", self.variant)
+            self.element = query.get("element", "")
+        return response
+
+
+def _toast(response: Response) -> str:
+    return response.headers.get("HX-Trigger", "")
+
+
+# --- The flag, the menu and the list ---
+
+
+def test_without_the_flag_the_pages_dont_exist(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    alert: Final = _create(client)
+    monkeypatch.delenv(ALERTS_ENV_VARIABLE)
+    assert client.get("/admin/alerts").status_code == 404
+    assert client.get(f"/admin/alerts/{alert}").status_code == 404
+    assert client.post("/admin/alerts/new", data={"name": "X", "event": "follow"}).status_code == 404
+    entry: Final = next(entry for group in ADMIN_NAV_GROUPS for entry in group.entries if entry.page == "alerts")
+    assert not entry.is_shown()
+    assert 'href="/admin/alerts"' not in client.get("/admin/assets").text
+
+
+def test_the_menu_has_an_alerts_entry_in_the_live_group(client: TestClient) -> None:
+    live: Final = next(group for group in ADMIN_NAV_GROUPS if group.key == "live")
+    entry: Final = next(entry for entry in live.entries if entry.page == "alerts")
+    assert entry.route_name == "admin_alerts"
+    assert entry.is_shown()
+    assert 'href="/admin/alerts"' in client.get("/admin/alerts").text
+
+
+def test_the_list_starts_empty(client: TestClient) -> None:
+    html: Final = client.get("/admin/alerts").text
+    assert "No alerts yet" in html
+    assert find_all_by_test_id(html, "alert-row") == []
+    assert find_by_test_id(html, "new-alert-form")
+
+
+def test_creating_an_alert_opens_its_editor_and_lists_it(client: TestClient) -> None:
+    alert: Final = _create(client)
+    html: Final = client.get("/admin/alerts").text
+    rows: Final = find_all_by_test_id(html, "alert-row")
+    assert [row["data-alert"] for row in rows] == [alert]
+    assert "Cheers" in html
+    assert "Cheers · 1 variant · lane alerts (queue)" in " ".join(html.split())
+    assert "Not published" in html
+    editor: Final = client.get(f"/admin/alerts/{alert}").text
+    assert find_by_test_id(editor, "alert-name")
+    assert "The last variant plays when none above matches" in editor
+
+
+def test_creating_an_alert_with_a_taken_name_is_refused(client: TestClient) -> None:
+    _create(client)
+    response: Final = client.post("/admin/alerts/new", data={"name": "Cheers", "event": "follow"}, headers=_HTMX)
+    assert response.status_code == 422
+    assert response.headers["HX-Reswap"] == "none"
+    assert "There already is an alert named" in _toast(response)
+
+
+def test_creating_with_htmx_redirects_to_the_editor(client: TestClient) -> None:
+    response: Final = client.post("/admin/alerts/new", data={"name": "Raids", "event": "raid"}, headers=_HTMX)
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"].startswith("/admin/alerts/al_")
+
+
+def test_the_list_warns_about_several_live_alerts_on_one_event(client: TestClient, database: Database) -> None:
+    for name in ("Follows", "More follows"):
+        editor = _Editor(client, database, _create(client, name, "follow"))
+        editor.post("add_element", {"kind": "text"})
+        assert editor.post("publish").status_code == 200
+    html: Final = " ".join(client.get("/admin/alerts").text.split())
+    assert "2 alerts react to follows (Follows, More follows): all of them play, one after the other." in html
+    assert html.count('class="pill pill-success">Live') == 2
+
+
+def test_an_unknown_alert_is_not_found(client: TestClient) -> None:
+    assert client.get("/admin/alerts/al_nope").status_code == 404
+    assert client.post("/admin/alerts/al_nope/operations/undo", data={"base_revision": "1"}).status_code == 404
+
+
+# --- Variants and conditions ---
+
+
+def test_adding_a_variant_selects_it_and_keeps_otherwise_last(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    otherwise: Final = editor.variant
+    response: Final = editor.post("add_variant", {"copy_from": otherwise})
+    assert response.status_code == 200
+    document: Final = editor.document()
+    assert [variant.id for variant in document.variants][-1] == otherwise
+    assert editor.variant == document.variants[0].id
+    assert find_by_test_id(response.text, "alert-status")
+    assert "Added the variant" in response.text
+    assert len(find_all_by_test_id(response.text, "alert-variant")) == 2
+
+
+def test_conditions_are_added_changed_and_removed(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_variant", {})
+    response = editor.post("set_conditions", {"add_field": "bits", "add": "1"})
+    assert response.status_code == 200
+    assert editor.document().variant(editor.variant).when[0].model_dump() == {"field": "bits", "op": ">=", "value": 1}
+    assert len(find_all_by_test_id(response.text, "alert-condition")) == 1
+
+    editor.post("set_conditions", {"field": "bits", "op": ">", "value": "99", "add_field": "is_anonymous", "add": "1"})
+    when: Final = [condition.model_dump() for condition in editor.document().variant(editor.variant).when]
+    assert when == [
+        {"field": "bits", "op": ">", "value": 99},
+        {"field": "is_anonymous", "op": "==", "value": True},
+    ]
+    # "is not" anonymous.
+    editor.post("set_conditions", {"field": ["bits", "is_anonymous"], "op": [">", "!="], "value": ["99", "true"]})
+    assert editor.document().variant(editor.variant).when[1].op == "!="
+
+    response = editor.post(
+        "set_conditions", {"field": ["bits", "is_anonymous"], "op": [">", "!="], "value": ["99", "true"], "remove": "0"}
+    )
+    assert [condition.field for condition in editor.document().variant(editor.variant).when] == ["is_anonymous"]
+
+
+def test_a_condition_value_that_isnt_a_number_is_refused(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_variant", {})
+    editor.post("set_conditions", {"add_field": "bits", "add": "1"})
+    revision: Final = editor.revision()
+    response: Final = editor.post("set_conditions", {"field": "bits", "op": ">=", "value": "many"})
+    assert response.status_code == 422
+    assert response.headers["HX-Reswap"] == "none"
+    assert "enter a whole number" in _toast(response)
+    assert editor.revision() == revision
+
+
+def test_variants_are_renamed_moved_switched_off_and_removed(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_variant", {})
+    first: Final = editor.variant
+    editor.post("add_variant", {})
+    second: Final = editor.variant
+    assert [variant.id for variant in editor.document().variants][:2] == [first, second]
+    editor.post("rename_variant", {"label": "Big"})
+    editor.post("move_variant", {"variant": second, "position": "0"})
+    assert [variant.id for variant in editor.document().variants][:2] == [second, first]
+    editor.post("set_plays", {})
+    assert not editor.document().variant(second).plays
+    editor.post("remove_variant", {})
+    assert second not in {variant.id for variant in editor.document().variants}
+    assert editor.variant == first
+
+
+# --- Elements ---
+
+
+def test_elements_are_added_selected_and_their_properties_changed(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    response = editor.post("add_element", {"kind": "text"})
+    assert editor.element
+    assert find_by_test_id(response.text, "alert-element-card")
+    props: Final = _props(
+        text="{user} cheered {bits} bits!",
+        font="sans",
+        font_size="46",
+        font_weight="700",
+        align="left",
+        max_width="",
+        fill="#FFFFFF",
+        stroke="#000000",
+        stroke_width="0",
+        shadow="",
+        x="-260",
+        y="0",
+        anchor_x="0",
+        anchor_y="0.5",
+        scale="1",
+        rotation="0",
+        alpha="1",
+    )
+    response = editor.post("set_element_props", props)
+    assert response.status_code == 200
+    node: Final = editor.document().variants[0].scene.elements[0].node
+    assert isinstance(node, TextNode)
+    assert (node.text, node.font_size, node.x, node.anchor_y, node.stroke) == (
+        "{user} cheered {bits} bits!",
+        46,
+        -260,
+        0.5,
+        None,
+    )
+    # Only what changed is sent: the history names it.
+    assert "Changed anchor_y, font_size, text, x of" in response.text
+
+    revision: Final = editor.revision()
+    response = editor.post("set_element_props", props)
+    assert response.status_code == 200
+    assert "Nothing changed." in response.text
+    assert editor.revision() == revision
+
+    response = editor.post("set_element_props", {**props, "stroke_on": "on", "stroke": "#8B5CF6", "shadow": "on"})
+    node_after: Final = editor.document().variants[0].scene.elements[0].node
+    assert isinstance(node_after, TextNode)
+    assert (node_after.stroke, node_after.shadow) == ("#8b5cf6", True)
+
+
+def test_a_text_with_an_unknown_placeholder_is_refused(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client, "Follows", "follow"))
+    editor.post("add_element", {"kind": "text"})
+    revision: Final = editor.revision()
+    response: Final = editor.post("set_element_props", _props(text="{user} cheered {bits}"))
+    assert response.status_code == 422
+    assert "bits" in _toast(response)
+    assert editor.revision() == revision
+
+
+def test_media_elements_take_the_first_asset_of_their_kind(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "gif"})
+    assert editor.document().variants[0].scene.elements[0].node.model_dump()["asset"] == "sparkle"
+    response: Final = editor.post("add_element", {"kind": "image"})
+    assert response.status_code == 422
+    assert "There is no image asset yet" in _toast(response)
+
+
+def test_elements_are_grouped_reordered_and_removed(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "rect"})
+    card: Final = editor.element
+    editor.post("add_element", {"kind": "group"})
+    group: Final = editor.element
+    editor.post("add_element", {"kind": "text"})
+    text: Final = editor.element
+    editor.post("reorder_element", {"parent": group})
+    elements = editor.document().variants[0].scene.elements
+    assert [element.id for element in elements] == [card, group]
+    assert [child.id for child in elements[1].children] == [text]
+
+    editor.element = group
+    editor.post("reorder_element", {"direction": "up"})
+    assert [element.id for element in editor.document().variants[0].scene.elements] == [group, card]
+    editor.post("ungroup_element", {})
+    assert [element.id for element in editor.document().variants[0].scene.elements] == [text, card]
+    editor.element = card
+    editor.post("rename_element", {"name": "Card"})
+    assert editor.document().variants[0].scene.elements[1].name == "Card"
+    editor.post("remove_element", {})
+    assert editor.element == ""
+    assert [element.id for element in editor.document().variants[0].scene.elements] == [text]
+
+
+def test_motions_and_tweens(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "text"})
+    editor.post("set_motion", {"phase": "enter", "preset": "pop", "at": "0.15", "duration": "0.45", "easing": ""})
+    motion = editor.document().variants[0].scene.elements[0].motion
+    assert motion.enter is not None
+    assert (motion.enter.preset.value, motion.enter.at_ms, motion.enter.duration_ms) == ("pop", 150, 450)
+    editor.post("set_motion", {"phase": "enter", "preset": "", "at": "0", "duration": "0.4"})
+    assert editor.document().variants[0].scene.elements[0].motion.enter is None
+
+    tween_form: Final = {"property": "scale", "to": "1.15", "at": "1", "duration": "0.25", "easing": "backOut"}
+    editor.post("add_tween", {**tween_form, "yoyo": "on"})
+    tween = editor.document().variants[0].scene.elements[0].motion.tweens[0]
+    assert (tween.tween.to, tween.tween.at_ms, tween.tween.yoyo) == (1.15, 1000, True)
+    editor.post("update_tween", {**tween_form, "tween": tween.id, "to": "2"})
+    tween = editor.document().variants[0].scene.elements[0].motion.tweens[0]
+    assert (tween.tween.to, tween.tween.yoyo) == (2, False)
+    editor.post("remove_tween", {**tween_form, "tween": tween.id})
+    assert editor.document().variants[0].scene.elements[0].motion.tweens == []
+
+
+# --- Sound, TTS, hold, chat, settings ---
+
+
+def test_sounds_tts_hold_and_chat(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_sound", {"asset": "chime", "at": "0", "volume": "100"})
+    sound = editor.document().variants[0].sounds[0]
+    editor.post("update_sound", {"sound": sound.id, "asset": "fanfare", "at": "0.5", "volume": "80"})
+    sound = editor.document().variants[0].sounds[0]
+    assert (sound.asset, sound.at_ms, sound.volume) == ("fanfare", 500, 0.8)
+    editor.post("remove_sound", {"sound": sound.id, "asset": "fanfare", "at": "0.5", "volume": "80"})
+    assert editor.document().variants[0].sounds == []
+
+    editor.post("set_tts", {"enabled": "on", "text": "{user} says: {message}", "only_with_message": "on"})
+    tts = editor.document().variants[0].tts
+    assert tts is not None
+    assert (tts.text, tts.only_with_message, tts.language) == ("{user} says: {message}", True, None)
+    editor.post("set_hold", {"mode": "until_tts", "min_seconds": "4", "seconds": "4"})
+    assert editor.document().variants[0].hold.model_dump() == {"mode": "until_tts", "min_ms": 4000}
+    editor.post("set_tts", {"text": "{user} says: {message}"})
+    assert editor.document().variants[0].tts is None
+
+    editor.post("set_chat_message", {"text": "Thanks for the {bits} bits, {user}!"})
+    assert editor.document().variants[0].chat == "Thanks for the {bits} bits, {user}!"
+    editor.post("set_chat_message", {"text": "  "})
+    assert editor.document().variants[0].chat is None
+
+
+def test_the_alert_settings(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("rename_alert", {"name": "Bits"})
+    editor.post("set_lane", {"lane": "big-alerts", "run_mode": "drop_if_busy"})
+    editor.post("set_anonymous_name", {"text": "Someone"})
+    editor.post("set_anchor", {"x": "100", "y": "200"})
+    document: Final = editor.document()
+    assert (document.name, document.lane.name, document.lane.run_mode.value) == ("Bits", "big-alerts", "drop_if_busy")
+    assert document.anonymous_name == "Someone"
+    assert (document.variants[0].scene.anchor.x, document.variants[0].scene.anchor.y) == (100, 200)
+
+
+# --- Revisions, publishing, the code ---
+
+
+def test_a_stale_revision_reloads_the_editor_with_a_warning(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    stale: Final = editor.revision()
+    editor.post("add_element", {"kind": "text"})
+    response: Final = editor.post("rename_alert", {"name": "Other"}, revision=stale)
+    assert response.status_code == 200
+    assert "changed meanwhile" in _toast(response)
+    assert editor.document().name == "Cheers"
+    assert find_by_test_id(response.text, "alert-editor")["data-revision"] == str(editor.revision())
+
+
+def test_undo_and_redo(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    html = client.get(f"/admin/alerts/{editor.alert}").text
+    assert "disabled" in html.split('data-testid="alert-undo"')[0].rsplit("<button", 1)[1]
+    editor.post("rename_alert", {"name": "Bits"})
+    editor.post("undo")
+    assert editor.document().name == "Cheers"
+    response: Final = editor.post("redo")
+    assert editor.document().name == "Bits"
+    assert response.status_code == 200
+
+
+def test_publishing_writes_the_script_and_shows_the_code(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "text"})
+    editor.post("set_element_props", _props(text="{user} cheered {bits} bits!"))
+    html = client.get(f"/admin/alerts/{editor.alert}").text
+    code: Final = html.split('data-testid="alert-code"')[1]
+    assert "// Generated from the alert &#34;Cheers&#34;." in code
+    assert "let Trigger::Cheer(event) = trigger;" in code
+    assert "{event.bits} bits!" in code
+    response: Final = editor.post("publish")
+    assert response.status_code == 200
+    assert "Published revision" in _toast(response)
+    script: Final = database.get_script("alert_cheers")
+    assert script is not None
+    assert script.managed_by_alert_id == editor.alert
+    assert "alert_cheers" in response.text
+    editor.post("set_enabled", {"enabled": "false"})
+    assert database.get_script("alert_cheers").is_switched_off  # type: ignore[union-attr]
+    html = client.get("/admin/alerts").text
+    assert "Switched off" in html
+    editor.post("rename_alert", {"name": "Bits"})
+    assert "Unpublished changes" in client.get("/admin/alerts").text
+    editor.post("discard_draft")
+    assert editor.document().name == "Cheers"
+
+
+def test_duplicate_and_delete(client: TestClient, database: Database) -> None:
+    alert: Final = _create(client)
+    response = client.post(f"/admin/alerts/{alert}/duplicate", data={"name": "Follows", "event": "follow"})
+    assert response.status_code == 303
+    copy: Final = response.headers["location"].removeprefix("/admin/alerts/")
+    copied: Final = database.get_stage_alert(copy)
+    assert copied is not None
+    assert (copied.name, copied.event_kind) == ("Follows", "follow")
+    response = client.post(f"/admin/alerts/{alert}/delete", data={"base_revision": "1"}, headers=_HTMX)
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"] == "/admin/alerts"
+    assert database.get_stage_alert(alert) is None
+
+
+def test_forms_work_without_htmx(client: TestClient, database: Database) -> None:
+    alert: Final = _create(client)
+    response: Final = client.post(
+        f"/admin/alerts/{alert}/operations/rename_alert", data={"base_revision": "1", "name": "Bits"}
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/admin/alerts/{alert}"
+    assert database.get_stage_alert(alert).name == "Bits"  # type: ignore[union-attr]
+
+
+def test_an_operation_without_a_form_is_not_found(client: TestClient) -> None:
+    alert: Final = _create(client)
+    response: Final = client.post(f"/admin/alerts/{alert}/operations/convert_to_script", data={"base_revision": "1"})
+    assert response.status_code == 404
+
+
+# --- The test event ---
+
+
+def test_the_test_event_previews_the_draft(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "text"})
+    editor.post("set_element_props", _props(text="{user} cheered {bits} bits!"))
+    editor.post("set_chat_message", {"text": "Thanks, {user}!"})
+    editor.post("add_variant", {})
+    editor.post("rename_variant", {"label": "Big"})
+    editor.post("set_plays", {})
+    editor.post("set_conditions", {"add_field": "bits", "add": "1"})
+    editor.post("set_conditions", {"field": "bits", "op": ">=", "value": "100"})
+
+    response = client.post(
+        f"/admin/alerts/{editor.alert}/preview", data={"test_user": "Ada", "test_bits": "50", "test_message": ""}
+    )
+    assert response.status_code == 200
+    text: Final = " ".join(response.text.split())
+    assert 'The variant <strong data-testid="alert-preview-variant">Otherwise</strong> plays' in text
+    assert "Ada cheered 50 bits!" in text
+    assert "Thanks, Ada!" in text
+
+    response = client.post(f"/admin/alerts/{editor.alert}/preview", data={"test_user": "Ada", "test_bits": "500"})
+    assert "No alert plays" in response.text

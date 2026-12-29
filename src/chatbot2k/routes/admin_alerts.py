@@ -1,0 +1,685 @@
+"""The Alerts pages (#349, A7): the list of the broadcaster's alerts (`/admin/alerts`) and the alert editor
+(`/admin/alerts/{id}`).
+
+- Every change goes through an operation of `chatbot2k.alerts.operations`, run by the `AlertService`: the editor's
+  htmx forms each post one operation with the draft's revision they were rendered from (`alerts.web` turns the
+  fields into the operation's arguments). The answer is the editor again (`admin/partials/alert_editor.html`), since
+  every form carries the new revision; the selected variant and element are kept in the URL.
+- A refused operation answers 422 with an error toast and swaps nothing, so what was typed stays; a revision conflict
+  (another tab changed the alert) reloads the editor with a warning.
+- Edits change the draft; "Publish" runs A5's publish (code generation, the v3 checker, the script and templates).
+  The generated code is shown read-only, generated from the draft.
+- The test event runs the operation `preview` (A6) for a fake event and lists what would happen. The canvas and the
+  timeline come with A8, "Test on stream" and "Convert to script" with A9.
+
+Everything here is behind the developer flag `CHATBOT2K_ALERTS` (`is_alerts_enabled`, decided 2026-12-29): without
+it, the routes answer 404 and the menu has no Alerts entry. Included in the admin router (broadcaster only).
+"""
+
+from collections.abc import Mapping
+from typing import Annotated
+from typing import Any
+from typing import Final
+from typing import Optional
+from typing import get_args
+from urllib.parse import urlencode
+
+from fastapi import APIRouter
+from fastapi import Depends
+from fastapi import HTTPException
+from starlette.requests import Request
+from starlette.responses import RedirectResponse
+from starlette.responses import Response
+from starlette.templating import Jinja2Templates
+
+from chatbot2k.alerts.document import AlertDocument
+from chatbot2k.alerts.document import FixedHold
+from chatbot2k.alerts.document import condition_text
+from chatbot2k.alerts.document import walk_elements
+from chatbot2k.alerts.operations import Actor
+from chatbot2k.alerts.operations import EditContext
+from chatbot2k.alerts.operations import OperationError
+from chatbot2k.alerts.operations import OperationKind
+from chatbot2k.alerts.operations import apply_edit
+from chatbot2k.alerts.operations import find_operation
+from chatbot2k.alerts.placeholders import ConditionKind
+from chatbot2k.alerts.placeholders import PlaceholderKind
+from chatbot2k.alerts.placeholders import condition_fields
+from chatbot2k.alerts.placeholders import find_condition_field
+from chatbot2k.alerts.placeholders import has_message
+from chatbot2k.alerts.placeholders import placeholders
+from chatbot2k.alerts.preview import AlertPreviewer
+from chatbot2k.alerts.publish import AlertPublisher
+from chatbot2k.alerts.service import AlertService
+from chatbot2k.alerts.service import OperationRequest
+from chatbot2k.alerts.service import OperationResult
+from chatbot2k.alerts.service import RevisionConflict
+from chatbot2k.alerts.service import UnknownAlert
+from chatbot2k.alerts.service import load_document
+from chatbot2k.alerts.web import ELEMENT_KINDS
+from chatbot2k.alerts.web import FORM_OPERATIONS
+from chatbot2k.alerts.web import media_kind
+from chatbot2k.alerts.web import operation_args
+from chatbot2k.alerts.web import prop_fields
+from chatbot2k.alerts.web import selected_element
+from chatbot2k.alerts.web import selected_variant
+from chatbot2k.app_state import AppState
+from chatbot2k.config import is_alerts_enabled
+from chatbot2k.database.tables import StageAlert
+from chatbot2k.dependencies import get_app_state
+from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.dependencies import get_common_context
+from chatbot2k.dependencies import get_templates
+from chatbot2k.dependencies import get_web_access
+from chatbot2k.event_log import KIND_LABELS
+from chatbot2k.event_script_editing import event_kind_choices
+from chatbot2k.fake_events import FAKE_EVENT_FIELDS
+from chatbot2k.fake_events import MAX_FAKE_MESSAGE_LENGTH
+from chatbot2k.fake_events import MAX_FAKE_USER_LENGTH
+from chatbot2k.fake_events import fake_event_defaults
+from chatbot2k.lanes import RUN_MODE_CHOICES
+from chatbot2k.roles.web import WebAccess
+from chatbot2k.stage.animations import AnimationPreset
+from chatbot2k.stage.animations import EasingName
+from chatbot2k.stage.assets import AssetKind
+from chatbot2k.stage.assets import asset_resolver
+from chatbot2k.stage.templates import BUILTIN_FONTS
+from chatbot2k.twitch_events.models import TwitchEventKind
+from chatbot2k.types.template_contexts import AdminAlertEditorContext
+from chatbot2k.types.template_contexts import AdminAlertsContext
+from chatbot2k.types.template_contexts import AdminDashboardActivePage
+from chatbot2k.types.template_contexts import AlertListEntry
+from chatbot2k.types.template_contexts import CommonContext
+from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.htmx import Toast
+from chatbot2k.utils.htmx import ToastKind
+from chatbot2k.utils.htmx import htmx_error_response
+from chatbot2k.utils.htmx import is_htmx_request
+from chatbot2k.utils.htmx import redirect_with_toast
+from chatbot2k.utils.htmx import trigger_toast
+
+
+async def _require_flag() -> None:
+    if not is_alerts_enabled():
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+router: Final = APIRouter(prefix="/alerts", dependencies=[Depends(_require_flag)])
+
+# The prefix of the test event's fields in the preview form (`test_bits`), as in the event script editor.
+_TEST_FIELD_PREFIX: Final = "test_"
+_OPERATOR_LABELS: Final = {"==": "=", "!=": "≠", "<": "<", "<=": "≤", ">": ">", ">=": "≥"}
+_FLAG_LABELS: Final = (("==", "is"), ("!=", "is not"))
+_EASINGS: Final = get_args(EasingName.__value__)
+_TWEEN_PROPERTIES: Final = (("x", "X"), ("y", "Y"), ("scale", "Scale"), ("rotation", "Rotation"), ("alpha", "Opacity"))
+_KIND_LABELS: Final = dict(ELEMENT_KINDS)
+
+
+def get_alert_service(app_state: Annotated[AppState, Depends(get_app_state)]) -> AlertService:
+    """The alert service with code generation (publish) and previews, and the assets and layers for its checks."""
+    database: Final = app_state.database
+
+    def context() -> EditContext:
+        return EditContext(
+            assets=asset_resolver(database),
+            layers=frozenset(layer.name for layer in database.get_stage_layers()),
+        )
+
+    return AlertService(
+        database, context=context, publisher=AlertPublisher(app_state), previewer=AlertPreviewer(app_state)
+    )
+
+
+def get_actor(
+    user: Annotated[UserInfo, Depends(get_broadcaster_user)],
+    access: Annotated[WebAccess, Depends(get_web_access)],
+) -> Actor:
+    """Who runs the operations: the broadcaster, with the named permissions they hold (#505)."""
+    return Actor(user_id=user.id, is_broadcaster=access.is_broadcaster, permissions=access.permissions)
+
+
+def _event_label(event: str) -> str:
+    try:
+        return KIND_LABELS[TwitchEventKind(event)]
+    except ValueError:
+        return event
+
+
+# --- The list ---
+
+
+def _list_entries(app_state: AppState, service: AlertService, actor: Actor) -> list[AlertListEntry]:
+    summaries: Final = service.execute(actor, OperationRequest(op="list_alerts")).data
+    rows: Final = {row.id: row for row in app_state.database.get_stage_alerts()}
+    entries: Final[list[AlertListEntry]] = []
+    for summary in summaries:
+        row = rows.get(summary["alert"])
+        if row is None:
+            continue
+        document = load_document(row.draft_json)
+        entries.append(
+            AlertListEntry(
+                id=row.id,
+                name=row.name,
+                event=row.event_kind,
+                event_label=_event_label(row.event_kind),
+                variant_count=len(document.variants),
+                lane=document.lane.name,
+                run_mode=document.lane.run_mode.label,
+                is_published=row.published_revision is not None,
+                has_unpublished_changes=bool(summary["has_unpublished_changes"]),
+                is_enabled=summary["is_enabled"],
+            )
+        )
+    return entries
+
+
+def _list_warnings(entries: list[AlertListEntry]) -> list[str]:
+    """Several alerts on one event kind all play, one after the other (decision 2 of 2026-12-27)."""
+    counts: Final[dict[str, list[AlertListEntry]]] = {}
+    for entry in entries:
+        if entry.is_published and entry.is_enabled is not False:
+            counts.setdefault(entry.event, []).append(entry)
+    return [
+        f"{len(same)} alerts react to {same[0].event_label.lower()} ({', '.join(entry.name for entry in same)}): "
+        + "all of them play, one after the other."
+        for same in counts.values()
+        if len(same) > 1
+    ]
+
+
+@router.get("", name="admin_alerts")
+async def admin_alerts(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    actor: Annotated[Actor, Depends(get_actor)],
+    service: Annotated[AlertService, Depends(get_alert_service)],
+) -> Response:
+    entries: Final = _list_entries(app_state, service, actor)
+    context: Final = AdminAlertsContext(
+        **common_context.model_dump(),
+        active_page=AdminDashboardActivePage.ALERTS,
+        alerts=entries,
+        warnings=_list_warnings(entries),
+        event_kinds=event_kind_choices(),
+    )
+    return templates.TemplateResponse(request=request, name="admin/alerts.html", context=context.model_dump())
+
+
+def _editor_url(request: Request, alert_id: str, variant: Optional[str] = None, element: Optional[str] = None) -> str:
+    query: Final = {key: value for key, value in (("variant", variant), ("element", element)) if value}
+    base: Final = request.app.url_path_for("alert_editor", alert_id=alert_id)
+    return f"{base}?{urlencode(query)}" if query else str(base)
+
+
+def _form_values(form: Any) -> dict[str, list[str]]:  # noqa: ANN401
+    values: Final[dict[str, list[str]]] = {}
+    for key, value in form.multi_items():
+        if isinstance(value, str):
+            values.setdefault(key, []).append(value)
+    return values
+
+
+def _first(values: Mapping[str, list[str]], name: str) -> str:
+    found: Final = values.get(name)
+    return found[-1].strip() if found else ""
+
+
+@router.post("/new", name="create_alert")
+async def create_alert(
+    request: Request,
+    actor: Annotated[Actor, Depends(get_actor)],
+    service: Annotated[AlertService, Depends(get_alert_service)],
+) -> Response:
+    form: Final = _form_values(await request.form())
+    try:
+        result = service.execute(
+            actor,
+            OperationRequest(op="create_alert", args={"name": _first(form, "name"), "event": _first(form, "event")}),
+        )
+    except OperationError as error:
+        return htmx_error_response(str(error), status_code=422)
+    return _go_to_editor(request, result, f"Created the alert '{_first(form, 'name')}'.")
+
+
+def _go_to_editor(request: Request, result: OperationResult, message: str) -> Response:
+    if result.created is None:
+        raise AssertionError("a create operation names what it created")
+    url: Final = _editor_url(request, result.created)
+    if not is_htmx_request(request):
+        return RedirectResponse(url, status_code=303)
+    return redirect_with_toast(Response(status_code=204), url, Toast(kind=ToastKind.SUCCESS, message=message))
+
+
+# --- The editor ---
+
+
+def _row(app_state: AppState, alert_id: str) -> StageAlert:
+    row: Final = app_state.database.get_stage_alert(alert_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"There is no alert '{alert_id}' (any more).")
+    return row
+
+
+def _assets(app_state: AppState) -> dict[AssetKind, list[str]]:
+    found: Final[dict[AssetKind, list[str]]] = {kind: [] for kind in AssetKind}
+    for asset in asset_resolver(app_state.database).all():
+        found[asset.kind].append(asset.name)
+    return found
+
+
+def _seconds(ms: int) -> str:
+    return f"{ms / 1000:g}"
+
+
+def _conditions_view(document: AlertDocument, variant_id: str) -> list[dict[str, Any]]:
+    variant: Final = document.variant(variant_id)
+    rows: Final[list[dict[str, Any]]] = []
+    for index, condition in enumerate(variant.when):
+        field = find_condition_field(document.event, condition.field)
+        kind = ConditionKind.NUMBER if field is None else field.kind
+        op, value = condition.op, condition.value
+        if kind is ConditionKind.FLAG:
+            # Shown as "is" / "is not": `== false` is "is not".
+            if value is False:
+                op = "!=" if op == "==" else "=="
+            value = "true"
+            operators = list(_FLAG_LABELS)
+        else:
+            operators = [(item, _OPERATOR_LABELS[item]) for item in (() if field is None else field.operators)]
+        rows.append(
+            {
+                "index": index,
+                "field": condition.field,
+                "label": condition.field.replace("_", " "),
+                "kind": kind.value,
+                "op": op,
+                "value": str(value),
+                "operators": operators,
+                "choices": [] if field is None else list(field.choices),
+                "text": condition_text(condition),
+            }
+        )
+    return rows
+
+
+def _element_rows(document: AlertDocument, variant_id: str, element_id: Optional[str]) -> list[dict[str, Any]]:
+    rows: Final[list[dict[str, Any]]] = []
+
+    def add(elements: list[Any], depth: int) -> None:
+        for index, element in enumerate(elements):
+            rows.append(
+                {
+                    "id": element.id,
+                    "name": element.name,
+                    "kind": element.kind,
+                    "kind_label": _KIND_LABELS.get(element.kind, element.kind),
+                    "depth": depth,
+                    "is_first": index == 0,
+                    "is_last": index == len(elements) - 1,
+                    "is_selected": element.id == element_id,
+                }
+            )
+            add(element.children, depth + 1)
+
+    add(document.variant(variant_id).scene.elements, 0)
+    return rows
+
+
+def _group_choices(document: AlertDocument, variant_id: str, element_id: str) -> list[tuple[str, str]]:
+    """Where the element can go: the top level or a group that isn't the element or inside it."""
+    variant: Final = document.variant(variant_id)
+    element: Final = selected_element(variant, element_id)
+    inside: Final[set[str]] = set() if element is None else {child.id for child in walk_elements([element])}
+    groups: Final = [
+        (group.id, group.name)
+        for group in walk_elements(variant.scene.elements)
+        if group.is_group and group.id not in inside
+    ]
+    return [("", "Top level"), *groups]
+
+
+def _parent_of(document: AlertDocument, variant_id: str, element_id: str) -> str:
+    for group in walk_elements(document.variant(variant_id).scene.elements):
+        if any(child.id == element_id for child in group.children):
+            return group.id
+    return ""
+
+
+def _generated_code(app_state: AppState, row: StageAlert, document: AlertDocument) -> tuple[str, Optional[str]]:
+    try:
+        return AlertPublisher(app_state).generated(row, document).source, None
+    except (ValueError, KeyError) as error:
+        return "", str(error)
+
+
+def _editor_view(
+    app_state: AppState,
+    service: AlertService,
+    actor: Actor,
+    alert_id: str,
+    variant_id: Optional[str],
+    element_id: Optional[str],
+) -> dict[str, Any]:
+    """Everything the editor shows, for `admin/partials/alert_editor.html`."""
+    try:
+        data: Final = service.execute(actor, OperationRequest(op="get_alert", alert=alert_id)).data
+    except UnknownAlert:
+        raise HTTPException(status_code=404, detail=f"There is no alert '{alert_id}' (any more).") from None
+    database: Final = app_state.database
+    row: Final = _row(app_state, alert_id)
+    document: Final = load_document(row.draft_json)
+    variant: Final = selected_variant(document, variant_id)
+    element: Final = selected_element(variant, element_id)
+    event: Final = document.event
+    assets: Final = _assets(app_state)
+    current: Final = database.get_stage_alert_revision(alert_id, row.draft_revision)
+    code, code_error = _generated_code(app_state, row, document)
+    known_fields: Final = condition_fields(event)
+    used_fields: Final = {condition.field for condition in variant.when}
+    element_view: Optional[dict[str, Any]] = None
+    if element is not None:
+        kind = media_kind(element.kind)
+        element_view = {
+            **element.model_dump(mode="json"),
+            "kind": element.kind,
+            "kind_label": _KIND_LABELS.get(element.kind, element.kind),
+            "is_group": element.is_group,
+            "fields": [field.__dict__ | {"kinds": sorted(field.kinds)} for field in prop_fields(element.kind)],
+            "assets": [] if kind is None else [(name, name) for name in assets[kind]],
+            "parent": _parent_of(document, variant.id, element.id),
+            "groups": _group_choices(document, variant.id, element.id),
+        }
+    return {
+        "alert": {key: value for key, value in data.items() if key not in ("document", "warnings")},
+        "event_label": _event_label(event.value),
+        "document": document.model_dump(mode="json"),
+        "warnings": data["warnings"],
+        "variant": variant.model_dump(mode="json"),
+        "variant_index": document.variants.index(variant),
+        "is_otherwise": variant is document.otherwise,
+        "conditions": _conditions_view(document, variant.id),
+        "condition_fields": [
+            (field.name, field.name.replace("_", " "), field.description)
+            for field in known_fields
+            if field.name not in used_fields
+        ],
+        "has_condition_fields": bool(known_fields),
+        "elements": _element_rows(document, variant.id, None if element is None else element.id),
+        "element": element_view,
+        "element_kinds": list(ELEMENT_KINDS),
+        "placeholders": [{"name": item.name, "description": item.description} for item in placeholders(event)],
+        "has_anonymous": any(item.kind is PlaceholderKind.OPTIONAL_USER for item in placeholders(event)),
+        "has_message": has_message(event),
+        "sound_assets": [(name, name) for name in assets[AssetKind.SOUND]],
+        "fonts": [
+            *((font, font.capitalize()) for font in BUILTIN_FONTS),
+            *((name, name) for name in assets[AssetKind.FONT]),
+        ],
+        "media_assets": {kind.value: names for kind, names in assets.items()},
+        "layers": [("", "Default (where the overlay's sounds go)")]
+        + [(layer.name, layer.name) for layer in database.get_stage_layers()],
+        "run_modes": RUN_MODE_CHOICES,
+        "presets": [(preset.value, preset.value.replace("-", " ").capitalize()) for preset in AnimationPreset],
+        "easings": [(easing, easing) for easing in _EASINGS],
+        "tween_properties": list(_TWEEN_PROPERTIES),
+        "hold_seconds": _seconds(variant.hold.ms if isinstance(variant.hold, FixedHold) else variant.hold.min_ms),
+        "code": code,
+        "code_error": code_error,
+        "can_undo": current is not None and current.parent_revision is not None,
+        "can_redo": database.get_stage_alert_redo_revision(alert_id, row.draft_revision) is not None,
+        "test_fields": [field.__dict__ for field in FAKE_EVENT_FIELDS[event]],
+        "test_values": fake_event_defaults(event),
+        "max_user_length": MAX_FAKE_USER_LENGTH,
+        "max_message_length": MAX_FAKE_MESSAGE_LENGTH,
+        "event_kinds": event_kind_choices(),
+    }
+
+
+def _render_editor(
+    request: Request,
+    templates: Jinja2Templates,
+    view: dict[str, Any],
+    *,
+    status: Optional[str] = None,
+    status_code: int = 200,
+) -> Response:
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/alert_editor.html",
+        context={"editor": view, "status": status},
+        status_code=status_code,
+    )
+    response.headers["HX-Replace-Url"] = _editor_url(
+        request,
+        view["alert"]["alert"],
+        view["variant"]["id"],
+        None if view["element"] is None else view["element"]["id"],
+    )
+    return response
+
+
+@router.get("/{alert_id}", name="alert_editor")
+async def alert_editor(
+    request: Request,
+    alert_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    common_context: Annotated[CommonContext, Depends(get_common_context)],
+    actor: Annotated[Actor, Depends(get_actor)],
+    service: Annotated[AlertService, Depends(get_alert_service)],
+    variant: Optional[str] = None,
+    element: Optional[str] = None,
+) -> Response:
+    """The editor; with htmx (choosing a variant or an element) only its content."""
+    view: Final = _editor_view(app_state, service, actor, alert_id, variant, element)
+    if is_htmx_request(request):
+        return _render_editor(request, templates, view)
+    context: Final = AdminAlertEditorContext(
+        **common_context.model_dump(),
+        active_page=AdminDashboardActivePage.ALERTS,
+        editor=view,
+    )
+    return templates.TemplateResponse(request=request, name="admin/alert_editor.html", context=context.model_dump())
+
+
+def _selection_after(op: str, result: OperationResult, variant: str, element: str) -> tuple[Optional[str], str]:
+    """The variant and element selected after an operation: what it created, nothing for what it removed."""
+    match op:
+        case "add_variant":
+            return result.created, ""
+        case "remove_variant":
+            return None, ""
+        case "add_element":
+            return variant, result.created or ""
+        case "remove_element" | "ungroup_element":
+            return variant, ""
+        case _:
+            return variant, element
+
+
+def _changes_nothing(
+    op: str, args: dict[str, Any], document: AlertDocument, base_revision: int, row: StageAlert
+) -> bool:
+    """Whether an edit leaves the draft as it is (a field changed and changed back), so no revision is stored. Raises
+    `OperationError` as the operation would."""
+    operation: Final = find_operation(op)
+    if operation.kind is not OperationKind.EDIT or base_revision != row.draft_revision:
+        return False
+    return apply_edit(document, op, args, EditContext()).document == document
+
+
+@router.post("/{alert_id}/operations/{op}", name="alert_operation")
+async def alert_operation(
+    request: Request,
+    alert_id: str,
+    op: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    actor: Annotated[Actor, Depends(get_actor)],
+    service: Annotated[AlertService, Depends(get_alert_service)],
+) -> Response:
+    """Runs the operation of one of the editor's forms and answers with the editor (or, without htmx, a redirect)."""
+    if op not in FORM_OPERATIONS:
+        raise HTTPException(status_code=404, detail=f"There is no form for the operation '{op}'.")
+    form: Final = _form_values(await request.form())
+    variant: Final = _first(form, "variant")
+    element: Final = _first(form, "element")
+    row: Final = _row(app_state, alert_id)
+    try:
+        base_revision = int(_first(form, "base_revision"))
+    except ValueError:
+        base_revision = row.draft_revision
+    status: Optional[str] = None
+    toast: Optional[Toast] = None
+    try:
+        document = load_document(row.draft_json)
+        args = operation_args(op, form, document, _assets(app_state))
+        if args is None or _changes_nothing(op, args, document, base_revision, row):
+            result = None
+            status = "Nothing changed"
+        else:
+            result = service.execute(
+                actor, OperationRequest(op=op, alert=alert_id, base_revision=base_revision, args=args)
+            )
+    except RevisionConflict as conflict:
+        result = None
+        toast = Toast(kind=ToastKind.WARNING, message=str(conflict))
+    except OperationError as error:
+        return htmx_error_response(str(error), status_code=422)
+    selection: Final = (variant or None, element) if result is None else _selection_after(op, result, variant, element)
+    if result is not None:
+        status = result.summary
+        if result.warnings:
+            toast = Toast(kind=ToastKind.WARNING, message=" ".join(result.warnings))
+        elif op == "publish":
+            toast = Toast(kind=ToastKind.SUCCESS, message=f"{result.summary}.")
+    if not is_htmx_request(request):
+        return RedirectResponse(_editor_url(request, alert_id, selection[0], selection[1] or None), status_code=303)
+    view: Final = _editor_view(app_state, service, actor, alert_id, selection[0], selection[1] or None)
+    response: Final = _render_editor(request, templates, view, status=status)
+    return response if toast is None else trigger_toast(response, toast)
+
+
+@router.post("/{alert_id}/duplicate", name="duplicate_alert")
+async def duplicate_alert(
+    request: Request,
+    alert_id: str,
+    actor: Annotated[Actor, Depends(get_actor)],
+    service: Annotated[AlertService, Depends(get_alert_service)],
+) -> Response:
+    form: Final = _form_values(await request.form())
+    name: Final = _first(form, "name")
+    try:
+        result = service.execute(
+            actor,
+            OperationRequest(
+                op="duplicate_alert", alert=alert_id, args={"name": name, "event": _first(form, "event") or None}
+            ),
+        )
+    except OperationError as error:
+        return htmx_error_response(str(error), status_code=422)
+    message: Final = " ".join((f"Copied the alert as '{name}'.", *result.warnings))
+    return _go_to_editor(request, result, message)
+
+
+@router.post("/{alert_id}/delete", name="delete_alert")
+async def delete_alert(
+    request: Request,
+    alert_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    actor: Annotated[Actor, Depends(get_actor)],
+    service: Annotated[AlertService, Depends(get_alert_service)],
+) -> Response:
+    form: Final = _form_values(await request.form())
+    row: Final = _row(app_state, alert_id)
+    try:
+        base_revision = int(_first(form, "base_revision"))
+    except ValueError:
+        base_revision = row.draft_revision
+    try:
+        result = service.execute(
+            actor, OperationRequest(op="delete_alert", alert=alert_id, base_revision=base_revision)
+        )
+    except OperationError as error:
+        return htmx_error_response(str(error), status_code=422)
+    url: Final = str(request.app.url_path_for("admin_alerts"))
+    if not is_htmx_request(request):
+        return RedirectResponse(url, status_code=303)
+    return redirect_with_toast(
+        Response(status_code=204), url, Toast(kind=ToastKind.SUCCESS, message=f"{result.summary}.")
+    )
+
+
+def _preview_lines(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The timed scene of a preview as lines for people: what shows, plays, is read out or sent, and when."""
+    lines: Final[list[dict[str, Any]]] = []
+    for event in data["events"]:
+        at = _seconds(int(event["t_ms"]))
+        if "element_show" in event:
+            texts = _texts(event["element_show"].get("root", {}))
+            lines.append({"at": at, "kind": "Shows", "text": " · ".join(texts) or event["element_show"]["template"]})
+        elif "element_hide" in event:
+            lines.append({"at": at, "kind": "Hides", "text": ""})
+        elif "sound" in event:
+            lines.append({"at": at, "kind": "Sound", "text": event["sound"]["asset"]})
+        elif "tts" in event:
+            lines.append({"at": at, "kind": "TTS", "text": event["tts"]["text"]})
+        elif "chat" in event:
+            lines.append({"at": at, "kind": "Chat", "text": event["chat"]["text"]})
+        elif "warning" in event:
+            lines.append({"at": at, "kind": "Warning", "text": event["warning"]})
+    return lines
+
+
+def _texts(node: Mapping[str, Any]) -> list[str]:
+    found: Final = [str(node["text"])] if node.get("type") == "text" else []
+    for child in node.get("children", []):
+        found.extend(_texts(child))
+    return found
+
+
+@router.post("/{alert_id}/preview", name="preview_alert")
+async def preview_alert(
+    request: Request,
+    alert_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    actor: Annotated[Actor, Depends(get_actor)],
+    service: Annotated[AlertService, Depends(get_alert_service)],
+) -> Response:
+    """Runs the draft's script for the test event (the operation `preview`, nothing leaves the page) and lists what
+    would happen."""
+    form: Final = _form_values(await request.form())
+    event: Final = {
+        key.removeprefix(_TEST_FIELD_PREFIX): values[-1]
+        for key, values in form.items()
+        if key.startswith(_TEST_FIELD_PREFIX)
+    }
+    row: Final = _row(app_state, alert_id)
+    document: Final = load_document(row.draft_json)
+    errors: list[str] = []
+    data: Optional[Mapping[str, Any]] = None
+    try:
+        result = await service.preview(actor, OperationRequest(op="preview", alert=alert_id, args={"event": event}))
+        data = result.data
+    except OperationError as error:
+        errors = list(error.messages) or [str(error)]
+    variant_label: Optional[str] = None
+    if data is not None and data["variant"] is not None:
+        variant_label = next(
+            (variant.label for variant in document.variants if variant.id == data["variant"]), data["variant"]
+        )
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/alert_preview_result.html",
+        context={
+            "errors": errors,
+            "preview": data,
+            "variant_label": variant_label,
+            "lines": [] if data is None else _preview_lines(data),
+            "duration": None if data is None else _seconds(int(data["duration_ms"])),
+        },
+    )

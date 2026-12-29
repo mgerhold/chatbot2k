@@ -5,9 +5,16 @@ the entries inside each group. The sidebar and the phone's "More" sheet show the
 one group open; the overview page lists its section tiles under the same headings.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 from typing import Optional
+
+from chatbot2k.config import is_alerts_enabled
+
+
+def _always() -> bool:
+    return True
 
 
 @dataclass(frozen=True)
@@ -17,6 +24,8 @@ class AdminNavEntry:
     label: str
     route_name: str
     icon: str
+    # Whether the menu shows it (asked on every page, e.g. for a developer flag).
+    is_shown: Callable[[], bool] = _always
 
 
 @dataclass(frozen=True)
@@ -42,6 +51,8 @@ ADMIN_NAV_GROUPS: Final = (
             AdminNavEntry("event_log", "Event Log", "admin_event_log", "inbox"),
             AdminNavEntry("stage", "Stage", "admin_stage", "layers"),
             AdminNavEntry("assets", "Assets", "admin_assets", "image"),
+            # Behind the developer flag `CHATBOT2K_ALERTS` until the alerts are switched on (#349, A10).
+            AdminNavEntry("alerts", "Alerts", "admin_alerts", "bell", is_shown=is_alerts_enabled),
         ),
     ),
     AdminNavGroup(

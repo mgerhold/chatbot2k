@@ -56,6 +56,7 @@ from chatbot2k.roles.audiences import audience_text
 from chatbot2k.roles.audiences import user_command_key
 from chatbot2k.roles.permissions import Permission
 from chatbot2k.roles.settings import parse_audience_choice
+from chatbot2k.routes import admin_alerts
 from chatbot2k.routes import admin_assets
 from chatbot2k.routes import admin_components
 from chatbot2k.routes import admin_discord_channels
@@ -231,6 +232,14 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
             "assets",
         ),
         _section_summary(
+            AdminDashboardActivePage.ALERTS,
+            "Alerts",
+            "admin_alerts",
+            len(database.get_stage_alerts()),
+            "alert",
+            "alerts",
+        ),
+        _section_summary(
             AdminDashboardActivePage.GENERAL_SETTINGS,
             "General Settings",
             "admin_general_settings",
@@ -377,7 +386,7 @@ def _admin_section_groups(app_state: AppState, pending_clips_count: int) -> list
     return [
         AdminSectionGroup(
             label=group.label,
-            sections=[summaries[entry.page] for entry in group.entries if entry.page in summaries],
+            sections=[summaries[entry.page] for entry in group.entries if entry.page in summaries and entry.is_shown()],
         )
         for group in ADMIN_NAV_GROUPS
     ]
@@ -3142,6 +3151,7 @@ router.include_router(admin_components.router)
 router.include_router(admin_mixer.router)
 router.include_router(admin_stage.router)
 router.include_router(admin_assets.router)
+router.include_router(admin_alerts.router)
 router.include_router(admin_twitch_channel.router)
 router.include_router(admin_reward_scripts.router)
 router.include_router(admin_scripts.router)

@@ -22,6 +22,7 @@ from chatbot2k.admin_navigation import ADMIN_NAV_GROUPS
 from chatbot2k.admin_navigation import ADMIN_NAV_OVERVIEW
 from chatbot2k.admin_navigation import admin_nav_group_of
 from chatbot2k.app_state import AppState
+from chatbot2k.config import is_alerts_enabled
 from chatbot2k.globals import Globals
 from chatbot2k.live_badge import live_badge
 from chatbot2k.roles.permissions import Permission
@@ -77,6 +78,7 @@ def get_templates() -> Jinja2Templates:
     templates.env.globals["admin_nav_overview"] = ADMIN_NAV_OVERVIEW  # type: ignore[reportArgumentType]
     templates.env.globals["admin_nav_groups"] = ADMIN_NAV_GROUPS  # type: ignore[reportArgumentType]
     templates.env.globals["admin_nav_group_of"] = admin_nav_group_of  # type: ignore[reportArgumentType]
+    templates.env.globals["is_alerts_enabled"] = is_alerts_enabled  # type: ignore[reportArgumentType]
     return templates
 
 
