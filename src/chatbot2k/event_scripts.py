@@ -17,9 +17,8 @@ time of the replay (#418).
 Scripts the broadcaster switched off (#431, `Script.is_switched_off`) don't run, also not for a replay: the event log
 shows the event without a run of them.
 
-New-language scripts (#491, see `chatbot2k.script_versions`) run with `run_v3_script()`, and only with the developer
-flag `CHATBOT2K_SCRIPTING_V3`; without it, they don't run (like switched-off ones). Their `log` lines are the run's
-output in the event log.
+The scripts are new-language scripts (#491, see `chatbot2k.script_versions`) and run with `run_v3_script()`; since the
+switch-over, an old-language script fails (`OLD_LANGUAGE`). Their `log` lines are the run's output in the event log.
 """
 
 import asyncio

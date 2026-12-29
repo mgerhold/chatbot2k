@@ -1,7 +1,7 @@
 """The script editors' endpoints for new-language scripts (#491, spec §7.1, §2.2): the live check of the code while it
 is typed, and the Format action. Like the block editor's endpoints of the new language
-(`chatbot2k.routes.admin_visual_scripts.v3_router`), they are only included with the developer flag
-`CHATBOT2K_SCRIPTING_V3`, through `include_scripting_v3_routes()`, for the broadcaster.
+(`chatbot2k.routes.admin_visual_scripts.v3_router`), they are included through `include_scripting_v3_routes()`, for
+the broadcaster.
 
 The live check runs what saving runs (`chatbot2k.script_versions.check_v3_script`: parse, check with the names that
 exist, compute the constants and store initial values), with the editor's unsaved settings, and answers with the

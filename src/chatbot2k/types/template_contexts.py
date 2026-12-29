@@ -646,7 +646,7 @@ class RewardScriptCard(BaseModel):
     # The name of the reward's script (`Script.name`), for switching it off and on.
     script_name: str = ""
 
-    # Whether the card has the Run button (#491: a new-language script, with the developer flag).
+    # Whether the card has the Run button (#491: a new-language script that compiles).
     can_run: bool = False
 
     @computed_field
@@ -678,7 +678,7 @@ class CommandScriptCard(BaseModel):
     # (`Script.migration_notes`): the card asks to review it.
     is_converted: bool = False
 
-    # Whether the card has the Run button (#491: a new-language script, with the developer flag).
+    # Whether the card has the Run button (#491: a new-language script that compiles).
     can_run: bool = False
 
     @computed_field
@@ -718,7 +718,7 @@ class EventScriptCard(BaseModel):
     # (`Script.migration_notes`): the card asks to review it.
     is_converted: bool = False
 
-    # Whether the card has the Run button (#491: a new-language script, with the developer flag).
+    # Whether the card has the Run button (#491: a new-language script that compiles).
     can_run: bool = False
 
     @computed_field

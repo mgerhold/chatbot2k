@@ -106,7 +106,7 @@ def make_script_caller(app_state: AppState) -> ScriptCaller:
         if database_script.is_switched_off:
             raise ExecutionError(switched_off_message(script_name))
         if is_new_language(database_script):
-            # Until the switch-over, the two languages don't call each other (new-language calls come with PR 18).
+            # The two languages don't call each other (old-language scripts don't run since the switch-over).
             raise ExecutionError(f"The script '{script_name}' is written in the new scripting language.")
         script: Final = Script.model_validate_json(database_script.script_json)
         # Note: `Script.execute()` performs an arity check.

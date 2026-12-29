@@ -1,6 +1,6 @@
 """Running a new-language script for one trigger (spec §5.2–§5.4, §5.9, §7.5, §7.6): `run_v3_script()`.
 
-Dark until the developer flag of PR 16: only tests use it. A run goes like this:
+Every trigger of a script runs through it. A run goes like this:
 
 1. **Who may run it** (§5.9): a chat command (and a chat pattern message) runs the script only if the sender belongs
    to the audience of the script's permission setting (#505, R9: no restriction, a role or the broadcaster;

@@ -1,5 +1,4 @@
-"""The chat command trigger of a new-language script (#491): only loaded with the developer flag
-`CHATBOT2K_SCRIPTING_V3` (see `chatbot2k.script_versions`).
+"""The chat command trigger of a new-language script (#491, see `chatbot2k.script_versions`).
 
 The script runs with `run_v3_script()`, which also decides who may run it (the script's permission setting,
 `chatbot2k.scripting.runtime.runs.caller_permitted`, the one place that checks it): so this handler admits everyone,
