@@ -700,7 +700,8 @@ class ExpressionConverter:
         return self.not_converted("dynamic call", STRING, "a call through a computed name with arguments")
 
     def script_call(self, old_name: str, arguments: Sequence[Expression]) -> Expr:
-        new_name: Final = self.context.script_names.get(old_name)
+        # The old engine called `'!x'()` as the script `x` (`converter.called_name`).
+        new_name: Final = self.context.script_names.get(old_name.removeprefix("!").lower())
         converted: Final = [self.coerce(self.convert(argument), STRING) for argument in arguments]
         if new_name is None:
             return self.not_converted(old_name, STRING, f"there is no script '{old_name}' to call")

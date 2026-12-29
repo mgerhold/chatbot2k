@@ -2,7 +2,7 @@
 {% from "components/forms.html" import text_field, checkbox, radio_group %}
 {% from "components/badges.html" import command_chip %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_run_dialog, script_code_editor, blocks_help, run_settings, v3_settings, v3_test_section, language_switch_link with context %}
+{% from "components/script_editor.html" import script_editor_header, script_run_dialog, script_code_editor, blocks_help, run_settings, v3_settings, v3_test_section with context %}
 {#- The chat command script editor on its page (#436, admin/script_editor.html): adding (`script_name` is none) or
     editing. The layout is the one of the event script editor: the header, the code editor ("Blocks | Code") and the
     side panel (trigger, Commands page, test, help). Saving keeps the page (adding goes on to the new script's page);
@@ -29,8 +29,7 @@
 
         <aside class="script-editor-side" aria-label="Script settings and test">
             {%- if editing %}<input type="hidden" name="name" value="{{ script_name }}">
-            {%- else %}{{ language_switch_link(language_switch | default(none)) }}
-            {%- if v3 %}<input type="hidden" name="language" value="3">{% endif %}{% endif %}
+            {%- endif %}
             {% include "admin/partials/script_compile_error.html" %}
 
             <fieldset class="flex flex-col gap-4" data-testid="script-triggers">
@@ -89,7 +88,7 @@
             <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="command-script-help-heading">
                 <h2 class="text-h3 text-fg" id="command-script-help-heading">Help</h2>
                 {%- if v3 %}
-                <p id="command-script-source-help">The code, in the new scripting language (developer preview). The
+                <p id="command-script-source-help">The code, in the scripting language. The
                     parameters of <code>main</code> are the command's arguments. Who may run it is set under
                     Permission.</p>
                 {%- else %}

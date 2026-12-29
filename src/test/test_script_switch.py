@@ -11,8 +11,6 @@ import pytest
 from sqlmodel import SQLModel
 
 from chatbot2k import command_scripts
-from chatbot2k.command_handlers.loader import load_commands
-from chatbot2k.command_handlers.loader import make_script_caller
 from chatbot2k.command_scripts import CommandScriptForm
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardScript
@@ -21,39 +19,36 @@ from chatbot2k.moderator_activity import Moderator
 from chatbot2k.redemptions import REASON_SWITCHED_OFF
 from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.reward_scripts import RewardScriptForm
-from chatbot2k.script_runs.budget import ExecutionBudget
-from chatbot2k.script_runs.effects import UnavailableEffects
-from chatbot2k.script_runs.errors import ExecutionError
-from chatbot2k.script_runs.stores import AlwaysEmptyPersistentStore
 from chatbot2k.script_switch import set_switched_off
-from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.tts_switch import TtsSwitch
 from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
+from test.scripting.test_language_version import _AppState as LanguageAppState  # pyright: ignore[reportPrivateUsage]
 from test.test_event_scripts import _follow  # type: ignore[reportPrivateUsage]
 from test.test_event_scripts import _parsed_follow  # type: ignore[reportPrivateUsage]
 from test.test_event_scripts import _Setup as _EventSetup  # type: ignore[reportPrivateUsage]
-from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 from test.test_redemptions import _TTS_SCRIPT  # type: ignore[reportPrivateUsage]
 from test.test_redemptions import _Setup as _RewardSetup  # type: ignore[reportPrivateUsage]
 from test.tts_fakes import RecordingPlayer
 
-_COUNTER: Final = "STORE count = 0; count = count + 1; PRINT count;"
-_FULFILL: Final = "PRINT 'redeem_fulfill'();"
+_COUNTER: Final = 'store count: Int = 0;\nfunction main() {\n    count += 1;\n    chat.reply("{count}");\n}\n'
+_FULFILL: Final = "function main() ~> Decision {\n    Decision::Fulfill\n}\n"
+
+
+def _says(text: str) -> str:
+    return f'function main() {{\n    chat.send("{text}");\n}}\n'
+
+
 _BY: Final = Moderator.in_chat("A_Moderator")
 
 
-class _AppState:
-    def __init__(self, database: Database) -> None:
-        self.database = database
-        self.config = _app_state(database).config
-        self.reloads = 0
-        self.command_handlers = load_commands(self)  # type: ignore[arg-type]
+class _AppState(LanguageAppState):
+    """With the chat commands loaded from the database."""
 
-    def reload_command_handlers(self) -> None:
-        self.reloads += 1
-        self.command_handlers = load_commands(self)  # type: ignore[arg-type]
+    def __init__(self, database: Database) -> None:
+        super().__init__(database)
+        self.reload_command_handlers()
 
 
 @pytest.fixture
@@ -68,12 +63,6 @@ def app_state(database: Database) -> _AppState:
     return _AppState(database)
 
 
-def _environment() -> ExecutionEnvironment:
-    return ExecutionEnvironment(
-        persistent_store=AlwaysEmptyPersistentStore(), effects=UnavailableEffects(), budget=ExecutionBudget()
-    )
-
-
 # --- Chat commands ---
 
 
@@ -82,7 +71,7 @@ async def test_a_switched_off_command_is_not_loaded_and_cannot_be_called(
     app_state: _AppState, database: Database
 ) -> None:
     await command_scripts.create(app_state, CommandScriptForm(command="counter", source_code=_COUNTER))  # type: ignore[arg-type]
-    await command_scripts.create(app_state, CommandScriptForm(command="other", source_code="PRINT 'other';"))  # type: ignore[arg-type]
+    await command_scripts.create(app_state, CommandScriptForm(command="other", source_code=_says("other")))  # type: ignore[arg-type]
     stores_before: Final = [(store.store_name, store.value_json) for store in database.get_script_stores("counter")]
 
     result: Final = await set_switched_off(app_state, "counter", True, FakeTwitchRewardsApi())  # type: ignore[arg-type]
@@ -92,8 +81,6 @@ async def test_a_switched_off_command_is_not_loaded_and_cannot_be_called(
     assert script is not None and script.is_switched_off and script.compile_error is None
     # Like an unknown command: not loaded at all.
     assert [handler.name for handler in app_state.command_handlers] == ["other"]
-    with pytest.raises(ExecutionError, match="switched off"):
-        await make_script_caller(app_state)("!counter", environment=_environment())  # type: ignore[arg-type]
     # The stores keep their values.
     assert [(store.store_name, store.value_json) for store in database.get_script_stores("counter")] == stores_before
 
@@ -104,10 +91,10 @@ async def test_a_switched_off_command_is_not_loaded_and_cannot_be_called(
 
 @pytest.mark.asyncio
 async def test_saving_a_switched_off_script_keeps_it_switched_off(app_state: _AppState, database: Database) -> None:
-    await command_scripts.create(app_state, CommandScriptForm(command="greet", source_code="PRINT 'hi';"))  # type: ignore[arg-type]
+    await command_scripts.create(app_state, CommandScriptForm(command="greet", source_code=_says("hi")))  # type: ignore[arg-type]
     await set_switched_off(app_state, "greet", True, FakeTwitchRewardsApi())  # type: ignore[arg-type]
 
-    await command_scripts.update(app_state, "greet", CommandScriptForm(command="greet", source_code="PRINT 'hello';"))  # type: ignore[arg-type]
+    await command_scripts.update(app_state, "greet", CommandScriptForm(command="greet", source_code=_says("hello")))  # type: ignore[arg-type]
 
     script: Final = database.get_script("greet")
     assert script is not None and script.is_switched_off
@@ -126,8 +113,8 @@ async def test_switching_an_unknown_script_fails(app_state: _AppState) -> None:
 @pytest.mark.asyncio
 async def test_a_switched_off_event_script_does_not_run(database: Database) -> None:
     setup: Final = _EventSetup(database)
-    await setup.add("alert", "PRINT 'chat_send'('Hi');", TwitchEventKind.FOLLOW)
-    await setup.add("other", "PRINT 'chat_send'('Hello');", TwitchEventKind.FOLLOW)
+    await setup.add("alert", _says("Hi"), TwitchEventKind.FOLLOW)
+    await setup.add("other", _says("Hello"), TwitchEventKind.FOLLOW)
     database.set_script_switched_off("alert", True)
 
     await setup.handler.handle(_follow())
@@ -143,7 +130,7 @@ async def test_a_switched_off_event_script_does_not_run(database: Database) -> N
 @pytest.mark.asyncio
 async def test_an_event_whose_scripts_are_all_switched_off_runs_nothing(database: Database) -> None:
     setup: Final = _EventSetup(database)
-    await setup.add("alert", "PRINT 'chat_send'('Hi');", TwitchEventKind.FOLLOW)
+    await setup.add("alert", _says("Hi"), TwitchEventKind.FOLLOW)
     database.set_script_switched_off("alert", True)
 
     await setup.handler.handle(_parsed_follow())

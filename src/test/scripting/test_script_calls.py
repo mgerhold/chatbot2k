@@ -16,7 +16,6 @@ from sqlmodel import SQLModel
 
 from chatbot2k import command_scripts
 from chatbot2k.command_scripts import CommandScriptError
-from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
 from chatbot2k.database.engine import Database
 from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.script_versions import V3SaveError
@@ -74,8 +73,7 @@ def database(tmp_path: Path) -> Iterator[Database]:
 
 
 @pytest.fixture
-def app_state(database: Database, monkeypatch: pytest.MonkeyPatch) -> _AppState:
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
+def app_state(database: Database) -> _AppState:
     return _AppState(database)
 
 

@@ -99,13 +99,22 @@ def _dump(connection: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]
     }
 
 
+def _upgrade_to_before_the_switch_over(config: Config, connection: sqlite3.Connection) -> None:
+    """Up to the migration before the switch-over to the new language (c7e1a5d9b3f2), which converts the scripts, with
+    the columns it adds: `Database` reads the current tables."""
+    command.upgrade(config, "b4f8d2a6c0e3")
+    for column in ("legacy_source", "legacy_name", "legacy_stores", "migration_notes"):
+        connection.execute(f"ALTER TABLE script ADD COLUMN {column} VARCHAR")
+    connection.commit()
+
+
 def test_command_scripts_become_scripts_with_a_command_trigger(
     connection: sqlite3.Connection, config: Config, database_file: Path
 ) -> None:
     _fill_old_tables(connection)
 
     command.upgrade(config, _REVISION)
-    command.upgrade(config, "head")  # `Database` reads the current tables.
+    _upgrade_to_before_the_switch_over(config, connection)
 
     database: Final = Database(database_file)
     commands: Final = {
@@ -133,7 +142,7 @@ def test_reward_scripts_become_scripts_with_a_reward_trigger(
     _fill_old_tables(connection)
 
     command.upgrade(config, _REVISION)
-    command.upgrade(config, "head")  # `Database` reads the current tables.
+    _upgrade_to_before_the_switch_over(config, connection)
 
     database: Final = Database(database_file)
     (reward_script,) = database.get_reward_scripts()

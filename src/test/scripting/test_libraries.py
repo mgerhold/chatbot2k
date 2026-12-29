@@ -18,7 +18,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
-from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.routes.admin_visual_scripts import v3_router
@@ -71,12 +70,6 @@ def database(tmp_path: Path) -> Iterator[Database]:
 @pytest.fixture
 def app_state(database: Database) -> _AppState:
     return _AppState(database)
-
-
-@pytest.fixture
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flag is on."""
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
 
 
 ADA: Final = user_value(Platform.TWITCH, "1", "ada", "Ada")
@@ -513,7 +506,7 @@ def test_trigger_rules_look_through_library_functions() -> None:
 
 
 def _add_library(app_state: _AppState, name: str, source: str) -> None:
-    """A library (a script without triggers), saved in the new language (needs the flag)."""
+    """A library (a script without triggers), saved in the new language."""
     app_state.database.add_event_script(name=name, source_code="", script_json="", stores=[], event_kinds=[])
     save_v3_script(app_state, name, source, [], library=True)
 
@@ -531,14 +524,14 @@ export function greet(name: String) ~> String { "{GREETING}, {name}!" }
 HELLO: Final = "import greeting;\nfunction main(name: String) { chat.reply(greeting.greet(name)); }\n"
 
 
-def test_a_command_uses_a_saved_library(app_state: _AppState, flag: None) -> None:
+def test_a_command_uses_a_saved_library(app_state: _AppState) -> None:
     _add_library(app_state, "greeting", GREETING)
     _add_command(app_state, "hello", HELLO)
     chat: Final = asyncio.run(_send(app_state, "!hello Ada"))
     assert chat.sent == [("Hello, Ada!", True)]
 
 
-def test_saving_a_library_recompiles_its_importers(app_state: _AppState, flag: None) -> None:
+def test_saving_a_library_recompiles_its_importers(app_state: _AppState) -> None:
     _add_library(app_state, "greeting", GREETING)
     _add_command(app_state, "hello", HELLO)
     before: Final = app_state.v3_scripts.cached("hello")
@@ -548,7 +541,7 @@ def test_saving_a_library_recompiles_its_importers(app_state: _AppState, flag: N
     assert asyncio.run(_send(app_state, "!hello Ada")).sent == [("Hi, Ada!", True)]
 
 
-def test_saving_a_library_that_would_break_an_importer_is_refused(app_state: _AppState, flag: None) -> None:
+def test_saving_a_library_that_would_break_an_importer_is_refused(app_state: _AppState) -> None:
     _add_library(app_state, "greeting", GREETING)
     _add_command(app_state, "hello", HELLO)
     with pytest.raises(V3SaveError) as raised:
@@ -561,7 +554,7 @@ def test_saving_a_library_that_would_break_an_importer_is_refused(app_state: _Ap
     assert script is not None and script.source_code == GREETING  # Not saved.
 
 
-def test_importers_through_other_libraries_are_checked_too(app_state: _AppState, flag: None) -> None:
+def test_importers_through_other_libraries_are_checked_too(app_state: _AppState) -> None:
     _add_library(app_state, "greeting", GREETING)
     _add_library(
         app_state,
@@ -581,21 +574,21 @@ def test_importers_through_other_libraries_are_checked_too(app_state: _AppState,
     assert asyncio.run(_send(app_state, "!hello Bo")).sent == [("Hey, Bo!", True)]
 
 
-def test_an_importer_that_was_broken_before_doesnt_block_saving(app_state: _AppState, flag: None) -> None:
+def test_an_importer_that_was_broken_before_doesnt_block_saving(app_state: _AppState) -> None:
     _add_library(app_state, "greeting", GREETING)
     _add_command(app_state, "hello", HELLO)
     app_state.database.save_v3_script("hello", source_code=HELLO + "x", permission="viewer", may_control_obs=False)
     save_v3_script(app_state, "greeting", "export function other() {}\n", [], library=True)
 
 
-def test_a_library_with_errors_isnt_saved(app_state: _AppState, flag: None) -> None:
+def test_a_library_with_errors_isnt_saved(app_state: _AppState) -> None:
     app_state.database.add_event_script(name="lib", source_code="", script_json="", stores=[], event_kinds=[])
     with pytest.raises(V3SaveError) as raised:
         save_v3_script(app_state, "lib", "function main() {}\n", [], library=True)
     assert raised.value.diagnostics and raised.value.diagnostics[0].code is C.MAIN_IN_LIBRARY
 
 
-def test_giving_an_imported_library_triggers_is_refused(app_state: _AppState, flag: None) -> None:
+def test_giving_an_imported_library_triggers_is_refused(app_state: _AppState) -> None:
     _add_library(app_state, "greeting", GREETING)
     _add_command(app_state, "hello", HELLO)
     with pytest.raises(V3SaveError) as raised:
@@ -603,7 +596,7 @@ def test_giving_an_imported_library_triggers_is_refused(app_state: _AppState, fl
     assert [importer.name for importer in raised.value.broken_importers] == ["hello"]
 
 
-def test_deleting_an_imported_library_is_refused(app_state: _AppState, database: Database, flag: None) -> None:
+def test_deleting_an_imported_library_is_refused(app_state: _AppState, database: Database) -> None:
     _add_library(app_state, "greeting", GREETING)
     _add_command(app_state, "hello", HELLO)
     with pytest.raises(V3SaveError, match="The library 'greeting' can't be deleted: hello imports it."):
@@ -629,7 +622,7 @@ def test_the_cache_compiles_again_when_a_library_changes() -> None:
     assert isinstance(cache.get("hello", HELLO, settings, sources.get), tuple)
 
 
-def test_a_run_keeps_the_library_version_it_started_with(app_state: _AppState, flag: None) -> None:
+def test_a_run_keeps_the_library_version_it_started_with(app_state: _AppState) -> None:
     _add_library(app_state, "greeting", GREETING)
     _add_command(app_state, "hello", HELLO)
     script: Final = app_state.database.get_script("hello")
@@ -645,9 +638,7 @@ def test_a_run_keeps_the_library_version_it_started_with(app_state: _AppState, f
     assert host.output == ["Hello, Ada!", "Hi, Ada!"]
 
 
-def test_library_stores_are_live_and_keep_their_values_when_the_library_is_saved(
-    app_state: _AppState, flag: None
-) -> None:
+def test_library_stores_are_live_and_keep_their_values_when_the_library_is_saved(app_state: _AppState) -> None:
     library: Final = "export enum Kind { A, B }\nexport store last: Kind = Kind::A;\nexport store count: Int = 0;\n"
     _add_library(app_state, "state", library)
     _add_command(
@@ -668,9 +659,7 @@ def test_library_stores_are_live_and_keep_their_values_when_the_library_is_saved
     assert row is not None and '"value":2' in row.value_json
 
 
-def test_startup_compiles_libraries_and_disables_broken_ones(
-    app_state: _AppState, database: Database, flag: None
-) -> None:
+def test_startup_compiles_libraries_and_disables_broken_ones(app_state: _AppState, database: Database) -> None:
     _add_library(app_state, "greeting", GREETING)
     _add_command(app_state, "hello", HELLO)
     database.save_v3_script("greeting", source_code="export function f( {", permission="viewer", may_control_obs=False)
@@ -703,7 +692,7 @@ def test_the_palette_offers_the_exported_functions_of_imported_libraries() -> No
     assert {"NAMESPACE": "m", "NAME": "sum"} in calls
 
 
-def test_the_palette_endpoint_loads_the_saved_libraries(app_state: _AppState, flag: None) -> None:
+def test_the_palette_endpoint_loads_the_saved_libraries(app_state: _AppState) -> None:
     _add_library(app_state, "greeting", GREETING)
     app: Final = FastAPI()
     app.include_router(v3_router)

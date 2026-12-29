@@ -18,7 +18,6 @@ from chatbot2k.alerts.service import AlertService
 from chatbot2k.alerts.service import OperationRequest
 from chatbot2k.app_state import AppState
 from chatbot2k.config import ALERTS_ENV_VARIABLE
-from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from e2e.overlay import OverlayPage
 from e2e.server import E2EAppState
@@ -32,8 +31,7 @@ _TIMES_MS: Final = (0, 100, 300, 400, 650, 1200, _HIDE_MS, 1750, 1850, 2000, 220
 
 @pytest.fixture(autouse=True)
 def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flags are on (the e2e server runs in this process and reads it on every request)."""
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
+    """The developer flag is on (the e2e server runs in this process and reads it on every request)."""
     monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
 
 

@@ -186,6 +186,7 @@ def _reward_script(trigger: ScriptTrigger, reward: RewardTrigger, script: Script
         script_name=script.name,
         compile_error=script.compile_error,
         is_switched_off=script.is_switched_off,
+        is_converted=script.migration_notes is not None,
         run_mode=script.run_mode,
         lane=script.lane,
         language_version=script.language_version,
@@ -783,8 +784,9 @@ class Database:
         is_code_public: Optional[bool] = None,
     ) -> None:
         """Saves a new-language script's code and settings (`chatbot2k.script_versions.save_v3_script`, which checked
-        them): language version 3, no AST, enabled. Its stores are saved separately
-        (`chatbot2k.scripting.stores.save_stores`). Raises `KeyError`."""
+        them): language version 3, no AST, enabled, nothing left to review from the switch-over
+        (`Script.migration_notes`). Its stores are saved separately (`chatbot2k.scripting.stores.save_stores`). Raises
+        `KeyError`."""
         with self._session() as s:
             script_object: Final = s.get(Script, name)
             if script_object is None:
@@ -793,6 +795,7 @@ class Database:
             script_object.source_code = source_code
             script_object.script_json = ""
             script_object.compile_error = None
+            script_object.migration_notes = None
             script_object.permission = permission
             script_object.may_control_obs = may_control_obs
             if is_code_public is not None:

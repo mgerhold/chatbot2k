@@ -1,6 +1,7 @@
-"""Every script example the project has must compile: the code blocks of the README's section "Scripting Language",
-the starting points of new scripts in the editors, and the scenarios of the script benchmark. Changes of the language
-must keep existing scripts working (language v2, #327); these examples stand in for the scripts in use."""
+"""Every script example the project has must compile: the starting points of new scripts in the editors and the
+templates of event scripts in the new language (#491), and, in the old language until they are rewritten (PR 26 and
+the removal of the old engine, PR 25), the code blocks of the README's section "Scripting Language" and the old
+scenarios of the script benchmark."""
 
 import importlib.util
 import re
@@ -9,10 +10,13 @@ from typing import Final
 
 import pytest
 
-from chatbot2k.event_script_editing import NEW_EVENT_SCRIPT_SOURCE
+from chatbot2k.event_script_editing import NEW_V3_EVENT_SCRIPT_SOURCE
 from chatbot2k.event_script_templates import EVENT_SCRIPT_TEMPLATES
-from chatbot2k.routes.admin_reward_scripts import NEW_REWARD_SCRIPT_SOURCE
-from chatbot2k.routes.admin_scripts import NEW_COMMAND_SCRIPT_SOURCE
+from chatbot2k.routes.admin_reward_scripts import NEW_V3_REWARD_SCRIPT_SOURCE
+from chatbot2k.routes.admin_scripts import NEW_V3_COMMAND_SCRIPT_SOURCE
+from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
+from chatbot2k.scripting.compiled_scripts import ScriptSettings
+from chatbot2k.scripting.compiled_scripts import compile_v3
 from chatbot2k.scripting_engine.compiler import CompileError
 from chatbot2k.scripting_engine.compiler import compile_script
 from chatbot2k.scripting_engine.triggers import TriggerKind
@@ -54,13 +58,16 @@ def _trigger(source_code: str) -> TriggerKind:
     return TriggerKind.COMMAND
 
 
-_EXAMPLES: Final = [
-    *_readme_examples(),
-    NEW_COMMAND_SCRIPT_SOURCE,
-    NEW_REWARD_SCRIPT_SOURCE,
-    NEW_EVENT_SCRIPT_SOURCE,
-    *(template.source_code for template in EVENT_SCRIPT_TEMPLATES),
-    *_benchmark_scenarios(),
+_EXAMPLES: Final = [*_readme_examples(), *_benchmark_scenarios()]
+# The new-language examples with their trigger kinds.
+_V3_EXAMPLES: Final = [
+    (NEW_V3_COMMAND_SCRIPT_SOURCE, (V3TriggerKind.COMMAND,)),
+    (NEW_V3_REWARD_SCRIPT_SOURCE, (V3TriggerKind.REWARD,)),
+    (NEW_V3_EVENT_SCRIPT_SOURCE, (V3TriggerKind.FOLLOW, V3TriggerKind.RAID)),
+    *(
+        (template.source_code, tuple(V3TriggerKind(kind.value) for kind in template.event_kinds))
+        for template in EVENT_SCRIPT_TEMPLATES
+    ),
 ]
 
 
@@ -76,3 +83,9 @@ def test_the_readme_has_examples_of_every_kind() -> None:
 async def test_every_example_compiles(source_code: str) -> None:
     compiled: Final = await compile_script("example", source_code, _trigger(source_code), _app_state())
     assert not isinstance(compiled, CompileError), f"{compiled}\n\n{source_code}"
+
+
+@pytest.mark.parametrize(("source_code", "kinds"), _V3_EXAMPLES)
+def test_every_new_language_example_compiles(source_code: str, kinds: tuple[V3TriggerKind, ...]) -> None:
+    compiled: Final = compile_v3("example", source_code, ScriptSettings.of(kinds))
+    assert not isinstance(compiled, tuple), f"{compiled}\n\n{source_code}"

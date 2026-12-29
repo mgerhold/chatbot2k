@@ -4,13 +4,12 @@ deleting scripts with a chat command trigger or Twitch event triggers (#340), wi
 import json
 import re
 from collections.abc import Iterator
-from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from typing import Final
 from typing import Optional
 from typing import cast
+from typing import override
 from urllib.parse import quote
 
 import pytest
@@ -19,15 +18,13 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from sqlmodel import SQLModel
 
+from chatbot2k.channel_connection import ChannelConnectionManager
 from chatbot2k.channel_connection import ChannelConnectionState
-from chatbot2k.command_handlers.command_handler import CommandHandler
-from chatbot2k.command_handlers.loader import load_commands
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.event_script_templates import EVENT_SCRIPT_TEMPLATES
-from chatbot2k.moderation.reviews import ReviewBoard
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.routes import admin
 from chatbot2k.routes import admin_event_log
@@ -35,27 +32,22 @@ from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
-from chatbot2k.script_runs.effects import Effects
-from chatbot2k.script_runs.preview_effects import ChatMessageEffect
-from chatbot2k.script_runs.preview_effects import PreviewEffects
-from chatbot2k.script_runs.stores import StoreKey
-from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
-from chatbot2k.scripting_engine.types.value import NumberValue
-from chatbot2k.tts.player import TtsRequestInfo
-from chatbot2k.twitch_events.models import TwitchEvent
+from chatbot2k.routes.admin_visual_scripts import include_scripting_v3_routes
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
-from chatbot2k.visual_scripts.code_to_blocks import code_to_blocks
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
 from test.html_helpers import find_all_by_test_id
-from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
-from test.tts_fakes import RecordingPlayer
+from test.scripting.test_language_version import _AppState as LanguageAppState  # pyright: ignore[reportPrivateUsage]
 from test.web_access_fakes import grant_all_to_broadcaster
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _HTMX: Final = {"HX-Request": "true"}
-_COUNTER: Final = "STORE count = 0; count = count + 1; PRINT 'Count: '; PRINT count;"
+_COUNTER: Final = 'store count: Int = 0;\nfunction main() {\n    count += 1;\n    chat.reply("Count: {count}");\n}\n'
+_FULFILL: Final = "function main() ~> Decision {\n    Decision::Fulfill\n}\n"
+# Test runs of the old language (`/admin/scripts/command/test`, `/admin/scripts/event/test`) stay until PR 25 (#531);
+# the editors' Test section runs new-language scripts (test_script_test_runs).
+_HI: Final = 'function main() {\n    chat.reply("hi");\n}\n'
 
 
 class _ChannelConnection:
@@ -63,18 +55,13 @@ class _ChannelConnection:
         return SimpleNamespace(state=ChannelConnectionState.CONNECTED)
 
 
-class _AppState:
-    def __init__(self, database: Database) -> None:
-        self.database = database
-        self.channel_connection = _ChannelConnection()
-        self.review_board = ReviewBoard()
-        self.tts_player = RecordingPlayer().player
-        self.command_handlers: list[CommandHandler] = []
-        self.config = SimpleNamespace(twitch_channel="streamer")
-        self.event_script_handler = None
+class _AppState(LanguageAppState):
+    """With the chat commands loaded from the database, and a connected channel."""
 
-    def reload_command_handlers(self) -> None:
-        self.command_handlers = load_commands(self)  # type: ignore[arg-type]
+    @property
+    @override
+    def channel_connection(self) -> ChannelConnectionManager:
+        return cast(ChannelConnectionManager, _ChannelConnection())
 
 
 @pytest.fixture
@@ -102,7 +89,8 @@ def client(app_state: _AppState, twitch: FakeTwitchRewardsApi) -> TestClient:
     app.include_router(viewer.router)
     app.include_router(commands_routes.router)
     app.include_router(moderation.router)
-    service: Final = RewardScriptService(database=app_state.database, rewards_api=twitch, app_state=_app_state())
+    include_scripting_v3_routes(app)
+    service: Final = RewardScriptService(database=app_state.database, rewards_api=twitch, app_state=app_state)
     app.dependency_overrides[get_app_state] = lambda: app_state
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
     grant_all_to_broadcaster(app)
@@ -138,7 +126,7 @@ def _add_reward(client: TestClient, title: str = "Hydrate!") -> None:
             "title": title,
             "cost": "100",
             "background_color": "#00c7ac",
-            "source_code": "PRINT 'redeem_fulfill'();",
+            "source_code": _FULFILL,
         },
         headers=_HTMX,
     )
@@ -180,8 +168,7 @@ def test_adding_a_command_script_loads_it_as_a_command(client: TestClient, app_s
     [
         ("", _COUNTER, "Enter a command."),
         ("two words", _COUNTER, "A command can&#39;t contain spaces."),
-        ("counter", "PRINT 'redeem_fulfill'();", "can only be used in reward scripts"),
-        ("counter", "PRINT", "Expected"),
+        ("counter", "function main() {\n    let x = ;\n}\n", "Line 2, column"),
     ],
 )
 def test_problems_come_back_in_the_editor(client: TestClient, command: str, source_code: str, message: str) -> None:
@@ -204,17 +191,27 @@ def test_a_command_can_only_be_added_once(client: TestClient) -> None:
     assert "A command with this name already exists." in response.text
 
 
+def _set_count(app_state: _AppState, script_name: str, value: int) -> None:
+    app_state.database.update_script_store_value(
+        script_name=script_name, store_name="count", value_json=json.dumps({"type": "Int", "value": value})
+    )
+
+
+def _count(app_state: _AppState, script_name: str) -> Optional[int]:
+    row: Final = app_state.database.get_script_store(script_name=script_name, store_name="count")
+    return None if row is None else json.loads(row.value_json)["value"]
+
+
 def test_editing_keeps_the_stored_values(client: TestClient, app_state: _AppState) -> None:
     _add_command(client)
-    store: Final = DatabasePersistentStore(app_state.database)
-    store.store_values({StoreKey("counter", "count"): NumberValue(value=41)})
+    _set_count(app_state, "counter", 41)
 
     editor: Final = client.get("/admin/scripts/command/edit?name=counter", headers=_HTMX)
     assert editor.status_code == 200
     assert "Edit !counter" in editor.text
     response: Final = client.post(
         "/admin/scripts/command/update",
-        data={"name": "counter", "source_code": "PERMISSION moderator; " + _COUNTER},
+        data={"name": "counter", "source_code": _COUNTER, "v3_settings": "1", "permission": "role:4"},
         headers=_HTMX,
     )
 
@@ -223,9 +220,9 @@ def test_editing_keeps_the_stored_values(client: TestClient, app_state: _AppStat
     assert "changesSaved" in response.headers["HX-Trigger"]
     script: Final = app_state.database.get_script("counter")
     assert script is not None and not script.is_code_public
-    assert store.read_values({StoreKey("counter", "count")}) == {StoreKey("counter", "count"): NumberValue(value=41)}
+    assert _count(app_state, "counter") == 41
     page: Final = client.get("/admin/scripts").text
-    assert "Mods" in page and "Code hidden" in page
+    assert "Moderators" in page and "Code hidden" in page
 
 
 def test_adding_a_command_goes_on_to_its_editor_page(client: TestClient) -> None:
@@ -255,16 +252,6 @@ def test_the_editors_open_with_the_tab_used_last(client: TestClient, path: str) 
     assert initial_view() == "code"
 
 
-def test_each_editor_offers_the_functions_of_its_trigger(client: TestClient) -> None:
-    for path, trigger in (
-        ("/admin/scripts/command/new", "command"),
-        ("/admin/scripts/event/new", "event"),
-        ("/admin/reward-scripts/new", "reward"),
-    ):
-        (editor,) = find_all_by_test_id(client.get(path).text, "blocks-editor")
-        assert str(editor["data-palette-url"]).endswith(f"?trigger={trigger}")
-
-
 def test_scripts_named_like_patterns_can_be_edited(client: TestClient, app_state: _AppState) -> None:
     app_state.database.add_script(command=r"anders\+\+", source_code="PRINT 1;", script_json="{}", stores=[])
 
@@ -285,24 +272,6 @@ def test_deleting_removes_the_script_and_the_command(client: TestClient, app_sta
     assert response.headers["HX-Redirect"] == "/admin/scripts?trigger=command"
     assert app_state.database.get_scripts() == []
     assert app_state.command_handlers == []
-
-
-def test_a_test_run_shows_the_answer_and_keeps_the_stored_values(client: TestClient, app_state: _AppState) -> None:
-    _add_command(client)
-    store: Final = DatabasePersistentStore(app_state.database)
-    store.store_values({StoreKey("counter", "count"): NumberValue(value=41)})
-
-    response: Final = client.post(
-        "/admin/scripts/command/test",
-        data={"name": "counter", "source_code": _COUNTER, "test_arguments": ""},
-        headers=_HTMX,
-    )
-
-    assert response.status_code == 200
-    entries: Final = find_all_by_test_id(response.text, "fake-redeem-entry")
-    assert [entry["data-kind"] for entry in entries] == ["command", "store_changes", "chat_message"]
-    assert "Count: 42" in response.text
-    assert store.read_values({StoreKey("counter", "count")}) == {StoreKey("counter", "count"): NumberValue(value=41)}
 
 
 def test_a_test_run_of_a_new_script_passes_the_arguments(client: TestClient) -> None:
@@ -326,38 +295,6 @@ def test_a_test_run_reports_problems(client: TestClient) -> None:
     assert "expects 1 arguments" in response.text
 
 
-def test_a_test_run_on_stream_sends_the_messages_and_the_answer(client: TestClient, app_state: _AppState) -> None:
-    """#467: like the event scripts' test runs on stream."""
-    handler: Final = _LiveHandler()
-    client.app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: handler  # type: ignore[attr-defined]
-    _add_command(client, source_code="STORE count = 0; count = count + 1; PRINT 'chat_send'('hi'); PRINT count;")
-
-    response: Final = client.post(
-        "/admin/scripts/command/test",
-        data={
-            "name": "counter",
-            "source_code": "STORE count = 0; count = count + 1; PRINT 'chat_send'('hi'); PRINT count;",
-            "test_mode": "on_stream",
-        },
-        headers=_HTMX,
-    )
-
-    assert response.status_code == 200, response.text
-    assert 'aria-label="What happened"' in response.text
-    # The script's own effects, then the answer (sent with effects of its own, like a real run's answer).
-    (_, script_name, script_effects), (_, _, answer_effects) = handler.effects
-    assert script_name == "!counter (test)"
-    assert script_effects.recorded == [ChatMessageEffect(text="hi")]
-    assert answer_effects.recorded == [ChatMessageEffect(text="1")]
-    entries: Final = find_all_by_test_id(response.text, "fake-redeem-entry")
-    assert [entry["data-kind"] for entry in entries] == ["command", "chat_message", "store_changes", "chat_message"]
-    assert "The script sent a chat message" in response.text
-    assert "The bot answered" in response.text
-    assert DatabasePersistentStore(app_state.database).read_values({StoreKey("counter", "count")}) == {
-        StoreKey("counter", "count"): NumberValue(value=0)
-    }
-
-
 def test_a_test_run_on_stream_needs_the_running_bot(client: TestClient) -> None:
     client.app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: None  # type: ignore[attr-defined]
 
@@ -378,7 +315,8 @@ def test_the_command_editor_offers_tests_on_stream(client: TestClient) -> None:
 
 # --- Scripts with Twitch event triggers (#340) ---
 
-_ALERT: Final = "STORE count = 0; count = count + 1; PRINT 'chat_send'('Thanks, ' + 'event_user'() + '!');"
+_ALERT: Final = 'store count: Int = 0;\nfunction main() {\n    count += 1;\n    chat.send("Thanks!");\n}\n'
+_OLD_ALERT: Final = "STORE count = 0; count = count + 1; PRINT 'chat_send'('Thanks, ' + 'event_user'() + '!');"
 
 
 def _add_event_script(
@@ -396,7 +334,7 @@ def test_adding_an_event_script_adds_a_trigger_per_kind_of_event(client: TestCli
     # The editor is a page of its own (#436), in the menu's Automation group.
     editor: Final = client.get("/admin/scripts/event/new")
     assert editor.status_code == 200
-    assert "LET who = event_user();" in editor.text
+    assert "chat.send(&#34;Thank you!&#34;)" in editor.text
     assert "Add event script</title>" in editor.text
     assert 'href="/admin/scripts?trigger=event"' in editor.text
 
@@ -430,12 +368,10 @@ def test_adding_an_event_script_adds_a_trigger_per_kind_of_event(client: TestCli
     ("name", "kinds", "source_code", "message"),
     [
         ("", ("follow",), _ALERT, "Enter a name."),
-        ("Sub Alert", ("follow",), _ALERT, "Use lowercase letters"),
+        ("Sub Alert", ("follow",), _ALERT, "A script name is snake_case"),
         ("alert", (), _ALERT, "Choose at least one event."),
         ("alert", ("nonsense",), _ALERT, "Choose at least one event."),
-        ("alert", ("follow",), "PRINT 'redeem_user'();", "can only be used in reward scripts"),
-        ("alert", ("follow",), "PRINT 'event_field'('month');", "Events have no field"),
-        ("alert", ("follow",), "PARAMS who; PRINT who;", "can&#39;t have PARAMS"),
+        ("alert", ("follow",), "function main() {\n    let x = ;\n}\n", "Line 2, column"),
     ],
 )
 def test_problems_with_an_event_script_come_back_in_the_editor(
@@ -489,23 +425,11 @@ def test_an_event_script_name_can_only_be_used_once(client: TestClient) -> None:
     assert "A script with this name already exists." in response.text
 
 
-def test_chat_command_scripts_cannot_use_the_event_functions(client: TestClient) -> None:
-    response: Final = client.post(
-        "/admin/scripts/command/add",
-        data={"command": "who", "source_code": "PRINT 'event_user'();"},
-        headers=_HTMX,
-    )
-
-    assert response.status_code == 422
-    assert "can only be used in event scripts" in response.text
-
-
 def test_editing_an_event_script_changes_its_events_and_keeps_the_stored_values(
     client: TestClient, app_state: _AppState
 ) -> None:
     _add_event_script(client)
-    store: Final = DatabasePersistentStore(app_state.database)
-    store.store_values({StoreKey("alert", "count"): NumberValue(value=41)})
+    _set_count(app_state, "alert", 41)
     trigger_ids: Final = {trigger.argument: trigger.id for trigger in app_state.database.get_script_triggers("alert")}
 
     editor: Final = client.get("/admin/scripts/event/edit?name=alert", headers=_HTMX)
@@ -513,7 +437,7 @@ def test_editing_an_event_script_changes_its_events_and_keeps_the_stored_values(
     assert "Edit alert" in editor.text
     response: Final = client.post(
         "/admin/scripts/event/update",
-        data={"name": "alert", "event_kinds": ["follow", "raid"], "source_code": _ALERT + " PRINT count;"},
+        data={"name": "alert", "event_kinds": ["follow", "raid"], "source_code": _ALERT + "// Counted.\n"},
         headers=_HTMX,
     )
 
@@ -522,12 +446,12 @@ def test_editing_an_event_script_changes_its_events_and_keeps_the_stored_values(
     assert set(json.loads(response.headers["HX-Trigger"])) == {"toast", "changesSaved"}
     (event_script,) = app_state.database.get_event_scripts()
     assert event_script.event_kinds == ["follow", "raid"]
-    assert event_script.script.source_code.endswith("PRINT count;")
+    assert event_script.script.source_code.endswith("// Counted.\n")
     # The trigger that stayed keeps its ID.
     assert {trigger.argument: trigger.id for trigger in app_state.database.get_script_triggers("alert")}[
         "follow"
     ] == trigger_ids["follow"]
-    assert store.read_values({StoreKey("alert", "count")}) == {StoreKey("alert", "count"): NumberValue(value=41)}
+    assert _count(app_state, "alert") == 41
 
 
 def test_an_event_script_needs_an_event_when_it_is_saved(client: TestClient, app_state: _AppState) -> None:
@@ -557,27 +481,10 @@ def test_deleting_an_event_script_removes_it(client: TestClient, app_state: _App
 # --- Tests with fake events (#343) ---
 
 
-class _LiveHandler:
-    """Stands in for the event script handler: its "real" effects are recorded."""
-
-    def __init__(self) -> None:
-        self.effects: list[tuple[str, str, PreviewEffects]] = []
-
-    def live_effects(self, event: TwitchEvent, script_name: str) -> Effects:
-        effects: Final = PreviewEffects()
-        self.effects.append((event.kind.value, script_name, effects))
-        return effects
-
-    def live_effects_for(self, info: TtsRequestInfo) -> Effects:
-        effects: Final = PreviewEffects()
-        self.effects.append((info.user_display_name, info.reward_title, effects))
-        return effects
-
-
 def _test(client: TestClient, **fields: str | list[str]) -> str:
     response: Final = client.post(
         "/admin/scripts/event/test",
-        data={"name": "alert", "event_kinds": ["cheer"], "source_code": _ALERT, "test_kind": "cheer"} | fields,
+        data={"name": "alert", "event_kinds": ["cheer"], "source_code": _OLD_ALERT, "test_kind": "cheer"} | fields,
         headers=_HTMX,
     )
     assert response.status_code == 200, response.text
@@ -606,23 +513,6 @@ def test_choosing_another_kind_loads_its_fields(client: TestClient) -> None:
     assert "no fields to fill in" in offline.text
 
 
-def test_a_preview_shows_what_would_happen_and_keeps_the_stored_values(
-    client: TestClient, app_state: _AppState
-) -> None:
-    _add_event_script(client, kinds=("cheer",))
-    store: Final = DatabasePersistentStore(app_state.database)
-    store.store_values({StoreKey("alert", "count"): NumberValue(value=41)})
-
-    text: Final = _test(client, test_user="Alice", test_bits="250", test_message="Hi", test_mode="preview")
-
-    entries: Final = find_all_by_test_id(text, "fake-redeem-entry")
-    assert [entry["data-kind"] for entry in entries] == ["event", "chat_message", "store_changes", "finished"]
-    assert "Alice cheered 250 bits" in text
-    assert "Thanks, Alice!" in text
-    assert "41 → 42" in text
-    assert store.read_values({StoreKey("alert", "count")}) == {StoreKey("alert", "count"): NumberValue(value=41)}
-
-
 def test_a_new_script_can_be_tested_before_it_is_saved(client: TestClient, app_state: _AppState) -> None:
     text: Final = _test(client, name="new-alert", source_code="PRINT 'event_type'();", test_kind="raid")
 
@@ -639,21 +529,6 @@ def test_a_test_reports_problems_with_the_script_and_the_fields(client: TestClie
     assert "Bits: enter a whole number." in text
 
 
-def test_on_stream_the_effects_happen_for_real(client: TestClient) -> None:
-    handler: Final = _LiveHandler()
-    client.app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: handler  # type: ignore[attr-defined]
-    _add_event_script(client, kinds=("cheer",))
-
-    text: Final = _test(client, test_user="Alice", test_mode="on_stream")
-
-    assert "What happened" in text, text
-    ((kind, script_name, effects),) = handler.effects
-    assert (kind, script_name) == ("cheer", "alert")
-    assert effects.recorded == [ChatMessageEffect(text="Thanks, Alice!")]
-    assert "The script sent a chat message" in text
-    assert "What happened" in text
-
-
 def test_on_stream_needs_the_running_bot(client: TestClient) -> None:
     client.app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: None  # type: ignore[attr-defined]
 
@@ -663,8 +538,8 @@ def test_on_stream_needs_the_running_bot(client: TestClient) -> None:
 
 
 def test_disabled_scripts_are_flagged_in_the_list_and_the_editor(client: TestClient, app_state: _AppState) -> None:
-    _add_command(client, "greet", "PRINT 'hi';")
-    _add_command(client, "fine", "PRINT 'fine';")
+    _add_command(client, "greet", _HI)
+    _add_command(client, "fine", _HI)
     app_state.database.disable_script("greet", compile_error="Script parsing error: nope")
 
     page: Final = client.get("/admin/scripts?trigger=command").text
@@ -738,18 +613,18 @@ def _switch_labels(html: str) -> list[Optional[str]]:
 
 def test_switched_off_scripts_are_listed_after_the_switched_on_ones(client: TestClient, app_state: _AppState) -> None:
     for command in ("alpha", "bravo", "charlie", "delta"):
-        _add_command(client, command, "PRINT 'hi';")
-    _add_event_script(client, "event-a", ("follow",))
-    _add_event_script(client, "event-b", ("follow",))
+        _add_command(client, command, _HI)
+    _add_event_script(client, "event_a", ("follow",))
+    _add_event_script(client, "event_b", ("follow",))
     _add_reward(client, "Reward A")
     _add_reward(client, "Reward B")
     reward_a: Final = next(script for script in app_state.database.get_reward_scripts() if script.title == "Reward A")
-    for name in ("alpha", "charlie", "event-a", reward_a.script_name):
+    for name in ("alpha", "charlie", "event_a", reward_a.script_name):
         _switch(client, name, on=False)
 
     # In every filter; inside each group, the order stays (commands, events and rewards by their own order).
     commands: Final = ["Active: !bravo", "Active: !delta", "Active: !alpha", "Active: !charlie"]
-    events: Final = ["Active: event-b", "Active: event-a"]
+    events: Final = ["Active: event_b", "Active: event_a"]
     rewards: Final = ["Active: Reward B", "Active: Reward A"]
     assert _switch_labels(client.get("/admin/scripts").text) == commands + events + rewards
     assert _switch_labels(client.get("/admin/scripts?trigger=command").text) == commands
@@ -834,26 +709,6 @@ def test_switching_an_unknown_script_fails(client: TestClient) -> None:
 # --- Posting to Discord (#367) ---
 
 
-def test_a_chat_command_script_may_not_post_to_discord(client: TestClient, app_state: _AppState) -> None:
-    """Viewers can't post to Discord with a chat command: saving and testing such a script is refused."""
-    source: Final = "PRINT 'discord_send'('announcements', 'We are live!');"
-    saved: Final = client.post(
-        "/admin/scripts/command/add", data={"command": "announce", "source_code": source}, headers=_HTMX
-    )
-    assert saved.status_code == 422
-    message: Final = "'discord_send' can only be used in event scripts and reward scripts."
-    assert message in unescape(saved.text)
-    assert app_state.database.get_scripts() == []
-
-    tested: Final = client.post(
-        "/admin/scripts/command/test",
-        data={"command": "announce", "source_code": source, "test_arguments": ""},
-        headers=_HTMX,
-    )
-    assert message in unescape(tested.text)
-    assert find_all_by_test_id(tested.text, "fake-redeem-entry") == []
-
-
 def test_an_event_test_for_stream_offline_shows_what_would_be_posted_to_discord(
     client: TestClient, app_state: _AppState
 ) -> None:
@@ -876,60 +731,6 @@ def test_an_event_test_for_stream_offline_shows_what_would_be_posted_to_discord(
     assert "Thanks for watching!" in response.text
 
 
-def _two_stacks(source_code: str) -> str:
-    """The blocks of a script with two statements as the editor sends them: in two stacks."""
-    workspace: Final = code_to_blocks(source_code)
-    blocks: Final = cast(list[dict[str, Any]], cast(dict[str, Any], workspace["blocks"])["blocks"])
-    second: Final = blocks[0].pop("next")["block"]
-    second["x"], second["y"] = 500, 40
-    blocks.append(second)
-    return json.dumps(workspace)
-
-
-def test_saving_keeps_where_the_blocks_are(client: TestClient, app_state: _AppState) -> None:
-    source: Final = "PRINT 'a';\nPRINT 'b';"
-    _add_command(client, "two", source, blocks_layout=_two_stacks(source))
-
-    script: Final = app_state.database.get_script("two")
-    assert script is not None and script.blocks_layout is not None
-    (editor,) = find_all_by_test_id(client.get("/admin/scripts/command/edit?name=two").text, "blocks-editor")
-    assert editor["data-blocks-layout"] == script.blocks_layout
-    # The blocks open as they were left.
-    opened: Final = client.post(
-        "/admin/scripts/blocks/from-code", data={"source_code": source, "layout": script.blocks_layout}
-    )
-    assert [(block["x"], block["y"]) for block in opened.json()["workspace"]["blocks"]["blocks"]] == [
-        (24, 24),
-        (500, 40),
-    ]
-
-    # Saved without the blocks (they weren't opened): the layout stays.
-    client.post("/admin/scripts/command/update", data={"name": "two", "source_code": source}, headers=_HTMX)
-    unchanged: Final = app_state.database.get_script("two")
-    assert unchanged is not None and unchanged.blocks_layout == script.blocks_layout
-    # Saved with blocks that don't stand for the code: there is no layout anymore.
-    client.post(
-        "/admin/scripts/command/update",
-        data={"name": "two", "source_code": "PRINT 'c';", "blocks_layout": _two_stacks(source)},
-        headers=_HTMX,
-    )
-    changed: Final = app_state.database.get_script("two")
-    assert changed is not None and changed.blocks_layout is None
-
-
-def test_a_form_with_errors_keeps_where_the_blocks_are(client: TestClient) -> None:
-    source: Final = "PRINT 'a';\nPRINT 'b';"
-    response: Final = client.post(
-        "/admin/scripts/event/add",
-        data={"name": "alert", "source_code": source, "blocks_layout": _two_stacks(source)},
-        headers=_HTMX,
-    )
-
-    assert response.status_code == 422
-    (editor,) = find_all_by_test_id(response.text, "blocks-editor")
-    assert '"statements":1' in str(editor["data-blocks-layout"])
-
-
 def test_event_scripts_can_start_from_a_template(client: TestClient, app_state: _AppState) -> None:
     page: Final = client.get("/admin/scripts?trigger=event").text
     (templates,) = find_all_by_test_id(page, "event-script-templates")
@@ -938,8 +739,8 @@ def test_event_scripts_can_start_from_a_template(client: TestClient, app_state: 
         assert f'href="/admin/scripts/event/new?template={template.id}"' in page
     assert find_all_by_test_id(client.get("/admin/scripts?trigger=command").text, "event-script-templates") == []
 
-    editor: Final = client.get("/admin/scripts/event/new?template=cheer-tiers").text
-    assert 'value="cheer-tiers"' in editor
+    editor: Final = client.get("/admin/scripts/event/new?template=cheer_tiers").text
+    assert 'value="cheer_tiers"' in editor
     assert 'value="cheer" checked' in editor
     assert "bits &gt;= 1000" in editor
     assert client.get("/admin/scripts/event/new?template=nope").status_code == 404
@@ -989,7 +790,7 @@ def test_every_editor_saves_the_lane_and_run_mode(client: TestClient, app_state:
             "title": "Hydrate!",
             "cost": "100",
             "background_color": "#00c7ac",
-            "source_code": "PRINT 'redeem_fulfill'();",
+            "source_code": _FULFILL,
             "run_mode": "queue",
             "lane": "rewards",
         },

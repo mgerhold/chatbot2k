@@ -1,15 +1,13 @@
-"""End-to-end tests of the Test section of new-language scripts (#491, PR 20; spec §7.7), with the developer flag
-`CHATBOT2K_SCRIPTING_V3` on: a fake command from a chosen sender (the permission setting is checked against its roles),
-a fake event whose fields follow the chosen trigger, the preview timeline, and a test on stream through the fake bot.
+"""End-to-end tests of the Test section of new-language scripts (#491, PR 20; spec §7.7): a fake command from a
+chosen sender (the permission setting is checked against its roles), a fake event whose fields follow the chosen
+trigger, the preview timeline, and a test on stream through the fake bot.
 Only fakes: nothing reaches Twitch or Discord."""
 
 from typing import Final
 
-import pytest
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
-from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
@@ -39,15 +37,9 @@ function main(trigger: Trigger) {
 """
 
 
-@pytest.fixture(autouse=True)
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flag is on (the e2e server runs in this process and reads it on every request)."""
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
-
-
 def test_a_command_script_is_tested_with_a_fake_sender(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
     data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
-    page.goto("/admin/scripts/command/new?language=3")
+    page.goto("/admin/scripts/command/new")
     editor: Final = page.get_by_test_id("command-script-editor")
     editor.get_by_label("Chat command").fill("!greet")
     editor.get_by_label("Script", exact=True).fill(_GREET)
@@ -92,7 +84,7 @@ def test_a_command_script_is_tested_with_a_fake_sender(page: Page, data: E2EData
 
 def test_an_event_script_is_tested_with_a_fake_event(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
     data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
-    page.goto("/admin/scripts/event/new?language=3")
+    page.goto("/admin/scripts/event/new")
     editor: Final = page.get_by_test_id("event-script-editor")
     editor.get_by_label("Script", exact=True).fill(_RAID)
     editor.get_by_label("Follows", exact=True).check()
@@ -124,7 +116,7 @@ def test_the_run_button_runs_the_saved_script_for_real_after_asking(
     page: Page, data: E2EData, e2e_state: E2EAppState
 ) -> None:
     data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
-    page.goto("/admin/scripts/command/new?language=3")
+    page.goto("/admin/scripts/command/new")
     editor = page.get_by_test_id("command-script-editor")
     expect(editor.get_by_test_id("script-run-button")).to_have_count(0)  # Not saved yet.
     editor.get_by_label("Chat command").fill("!greet")

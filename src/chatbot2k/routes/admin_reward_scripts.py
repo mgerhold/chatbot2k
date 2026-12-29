@@ -61,8 +61,6 @@ from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
 from chatbot2k.routes.script_editor_page import REVIEW_DECISION_CHOICES
 from chatbot2k.routes.script_editor_page import TEST_MODES
 from chatbot2k.routes.script_editor_page import form_blocks_layout
-from chatbot2k.routes.script_editor_page import is_new_language_request
-from chatbot2k.routes.script_editor_page import language_switch
 from chatbot2k.routes.script_editor_page import run_settings_context
 from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
@@ -71,7 +69,6 @@ from chatbot2k.routes.script_editor_page import script_editor_page
 from chatbot2k.routes.script_editor_page import v3_editor_context
 from chatbot2k.routes.script_editor_page import v3_form_settings
 from chatbot2k.script_versions import can_run
-from chatbot2k.script_versions import is_new_language
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting_engine.compiler import CompileError
@@ -99,16 +96,7 @@ router: Final = APIRouter(prefix="/reward-scripts")
 _RECENT_REDEMPTIONS: Final = 20
 
 # A starting point for new reward scripts: reads the viewer's text out after their name (so it's clear who wrote it, and
-# that a computer voice reads it), in the text's language, and refunds if that didn't work.
-NEW_REWARD_SCRIPT_SOURCE: Final = """LET language = text.language(redeem.input());
-LET says = language == 'de' ? ' sagt: ' : ' says: ';
-LET result = tts.say(redeem.user() + says + redeem.input(), language);
-IF result == 'played' {
-    redeem.fulfill();
-} ELSE {
-    redeem.refund('Sorry, that did not work (' + result + ').');
-}"""
-# The same in the new language (#491): `main` returns the decision (spec §7.6).
+# that a computer voice reads it), and refunds if that didn't work. `main` returns the decision (spec §7.6).
 NEW_V3_REWARD_SCRIPT_SOURCE: Final = """function main(trigger: Trigger) ~> Decision {
     let Trigger::Reward(redemption) = trigger;
     match tts.say("{redemption.user.name} says: {redemption.input}") {
@@ -154,6 +142,7 @@ def _card(reward_script: RewardScript, sync: str, differences: list[str], *, is_
         is_paused_for_tts=reward_script.is_paused_for_tts,
         compile_error=reward_script.compile_error,
         is_switched_off=reward_script.is_switched_off,
+        is_converted=reward_script.is_converted,
         is_paused_while_off=reward_script.is_paused_while_off,
         script_name=reward_script.script_name,
         can_run=can_run(reward_script),
@@ -223,7 +212,6 @@ def _form(
     run_mode: str = "",
     lane: str = "",
     *,
-    new_language: bool = False,
     v3_settings: tuple[Optional[str], Optional[bool], Optional[bool]] = (None, None, None),
     script_name: str = "",
 ) -> RewardScriptForm:
@@ -246,7 +234,6 @@ def _form(
         remove_noise=remove_noise is not None,
         run_mode=run_mode or RunMode.PARALLEL.value,
         lane=lane,
-        new_language=new_language,
         permission=v3_settings[0],
         may_control_obs=v3_settings[1],
         called=v3_settings[2],
@@ -272,7 +259,6 @@ def _editor_context(  # noqa: PLR0913
     diagnostics: Sequence[Diagnostic] = (),
     compile_error: Optional[str] = None,
     is_switched_off: bool = False,
-    language_switch: Optional[dict[str, str]] = None,
 ) -> dict[str, object]:
     """The editor's form: adding (`reward_script_id=None`) or editing, with inline errors. `compile_error`: why the
     script is disabled (`Script.compile_error`); `is_switched_off`: `Script.is_switched_off`."""
@@ -289,10 +275,8 @@ def _editor_context(  # noqa: PLR0913
         "max_fake_user_length": MAX_FAKE_USER_LENGTH,
         "test_modes": TEST_MODES,
         "review_decisions": REVIEW_DECISION_CHOICES,
-        "language_switch": language_switch,
         **v3_editor_context(
             app_state,
-            new_language=form.new_language,
             script_name=_saved_script_name(app_state, reward_script_id),
             edited=TriggerKind.REWARD,
             own_kinds=(V3TriggerKind.REWARD,),
@@ -387,10 +371,8 @@ async def new_reward_script_editor(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
-    language: Optional[str] = None,
 ) -> Response:
-    """The editor of a new reward; `?language=3`: its script in the new language (only with the developer flag)."""
-    new_language: Final = is_new_language_request(language)
+    """The editor of a new reward."""
     return script_editor_page(
         request,
         templates,
@@ -403,10 +385,8 @@ async def new_reward_script_editor(
             reward_script_id=None,
             form=RewardScriptForm(
                 prompt=NEW_REWARD_PROMPT,
-                source_code=NEW_V3_REWARD_SCRIPT_SOURCE if new_language else NEW_REWARD_SCRIPT_SOURCE,
-                new_language=new_language,
+                source_code=NEW_V3_REWARD_SCRIPT_SOURCE,
             ),
-            language_switch=language_switch(request, "new_reward_script_editor", new_language=new_language),
         ),
     )
 
@@ -465,7 +445,6 @@ async def add_reward_script(
     run_mode: _Text = "",
     lane: _Text = "",
     blocks_layout: _Text = "",
-    language: _Text = "",
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
@@ -492,7 +471,6 @@ async def add_reward_script(
         remove_noise,
         run_mode,
         lane,
-        new_language=is_new_language_request(language),
         v3_settings=v3_form_settings(v3_settings, permission, may_control_obs, called_by_scripts),
         script_name=script_name,
     )
@@ -567,7 +545,6 @@ async def update_reward_script(
         remove_noise,
         run_mode,
         lane,
-        new_language=is_new_language(existing),
         v3_settings=v3_form_settings(v3_settings, permission, may_control_obs, called_by_scripts),
     )
     try:

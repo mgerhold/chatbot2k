@@ -475,7 +475,7 @@ def create_app(app_state: E2EAppState, clips_directory: Path, static_directory: 
     app.include_router(live_badge.router)
     app.include_router(overlay.router)
     app.include_router(moderation.router)
-    # The block editor of the new scripting language: in the real app only with the developer flag.
+    # The block editor of the new scripting language and the endpoints of the script editors.
     include_blocks_editor_v3(app)
     app.mount("/static/soundboard", StaticFiles(directory=clips_directory), name="clips")
     app.mount("/static", StaticFiles(directory=static_directory), name="static")

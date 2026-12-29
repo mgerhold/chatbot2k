@@ -2,7 +2,7 @@
 {% from "components/feedback.html" import alert %}
 {% from "components/forms.html" import text_field, textarea_field, checkbox, select_field, radio_group %}
 {% from "components/overlays.html" import confirm_dialog %}
-{% from "components/script_editor.html" import script_editor_header, script_run_dialog, script_code_editor, blocks_help, run_settings, v3_settings, v3_test_section, language_switch_link with context %}
+{% from "components/script_editor.html" import script_editor_header, script_run_dialog, script_code_editor, blocks_help, run_settings, v3_settings, v3_test_section with context %}
 {#- The reward script editor on its page (#436, admin/script_editor.html): adding (`reward_script_id` is none) or
     editing. The layout is the one of the other script editors: the header, the code editor ("Blocks | Code") and the
     side panel (the reward's settings, the test, help). Saving creates or updates the reward on Twitch and keeps the
@@ -30,8 +30,6 @@
             <p class="text-fg-secondary">
                 {%- if editing %}Saving updates the reward on Twitch too.
                 {%- else %}The bot creates the reward on Twitch. It starts hidden, so viewers can't redeem it yet.{% endif %}</p>
-            {%- if not editing %}{{ language_switch_link(language_switch | default(none)) }}
-            {%- if v3 %}<input type="hidden" name="language" value="3">{% endif %}{% endif %}
             {% include "admin/partials/script_compile_error.html" %}
             {%- if errors.get("twitch") %}
             <div data-testid="reward-script-twitch-error">{{ alert("Twitch didn't accept the change", errors.get("twitch"), tone="danger", urgent=True) }}</div>
@@ -149,7 +147,7 @@
                 <h2 class="text-h3 text-fg" id="reward-script-help-heading">Help</h2>
                 {%- if v3 %}
                 <p id="reward-script-source-help">The script runs when a viewer redeems the reward. It's written in
-                    the new scripting language (developer preview): <code>main</code> returns the decision,
+                    the scripting language: <code>main</code> returns the decision,
                     <code>Decision::Fulfill</code> or <code>Decision::Refund(reason)</code>.</p>
                 {%- else %}
                 <p id="reward-script-source-help">The script runs when a viewer redeems the reward. It must call

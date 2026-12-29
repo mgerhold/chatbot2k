@@ -1,8 +1,8 @@
 """The script editors with new-language scripts (#491, PR 19; spec §5.1, §7.1, §7.5, §2.2): creating and saving them
-behind the developer flag `CHATBOT2K_SCRIPTING_V3`, with their settings (triggers, permission, "may control OBS")
-feeding the checker, the diagnostics with their positions, the live check, the Format action, and the names that
-exist (assets, clips, templates, layers). Without the flag, the editors are as before."""
+with their settings (triggers, permission, "may control OBS") feeding the checker, the diagnostics with their
+positions, the live check, the Format action, and the names that exist (assets, clips, templates, layers)."""
 
+import json
 import re
 from collections.abc import Iterator
 from html import unescape
@@ -14,8 +14,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
-from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
 from chatbot2k.database.engine import Database
+from chatbot2k.database.tables import Script
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
@@ -25,6 +25,7 @@ from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
+from chatbot2k.routes.admin_scripts import command_script_cards
 from chatbot2k.routes.admin_visual_scripts import include_scripting_v3_routes
 from chatbot2k.script_versions import managed_names
 from chatbot2k.script_versions import permission_choices
@@ -62,17 +63,6 @@ def database(tmp_path: Path) -> Iterator[Database]:
 @pytest.fixture
 def app_state(database: Database) -> _AppState:
     return _AppState(database)
-
-
-@pytest.fixture(autouse=True)
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flag is on (tests of the editors without it switch it off)."""
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
-
-
-@pytest.fixture
-def no_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(SCRIPTING_V3_ENV_VARIABLE, raising=False)
 
 
 @pytest.fixture
@@ -140,15 +130,10 @@ def _check(client: TestClient, source: str, *triggers: str, **fields: str) -> st
 def test_a_new_script_in_the_new_language_gets_its_editor(
     client: TestClient, app_state: _AppState, path: str, source: str
 ) -> None:
-    current: Final = client.get(path).text
-    assert find_all_by_test_id(current, "script-v3-settings") == []
-    assert 'href="' + path + '?language=3"' in current  # The switch to the new language.
-
-    html: Final = client.get(f"{path}?language=3").text
+    html: Final = client.get(path).text
     assert source in html
     assert len(find_all_by_test_id(html, "script-v3-settings")) == 1
-    assert '<input type="hidden" name="language" value="3">' in html
-    assert 'href="' + path + '"' in html  # And back.
+    assert "?language=" not in html  # Since the switch-over, there is no switch back to the old language.
     assert "blocks_editor_v3.bundle.js" in html and "data-script-check" in html
     assert "data-script-format" in html
     # The permission field is fed by the list of choices (#505 R9): no restriction (chosen), the roles, the broadcaster.
@@ -164,17 +149,6 @@ def test_a_new_script_in_the_new_language_gets_its_editor(
     for value, label in choices:
         selected = " selected" if value == "none" else ""
         assert f'<option value="{value}"{selected}>' in html and label in html
-
-
-@pytest.mark.usefixtures("no_flag")
-@pytest.mark.parametrize(
-    "path", ["/admin/scripts/command/new", "/admin/scripts/event/new", "/admin/reward-scripts/new"]
-)
-def test_without_the_flag_the_editors_are_as_before(client: TestClient, path: str) -> None:
-    html: Final = client.get(f"{path}?language=3").text
-    assert find_all_by_test_id(html, "script-v3-settings") == []
-    assert find_all_by_test_id(html, "script-language-switch") == []
-    assert "data-script-check" not in html and "blocks_editor_v3" not in html and 'name="language"' not in html
 
 
 def test_the_editor_of_a_saved_script_has_its_settings_and_other_triggers(
@@ -206,6 +180,36 @@ def test_the_editor_of_a_saved_script_has_its_settings_and_other_triggers(
     event_editor: Final = client.get("/admin/scripts/event/edit?name=greet").text
     assert 'data-triggers="command"' in event_editor
     assert 'data-trigger-inputs="input[name=&#34;event_kinds&#34;], input[data-called-trigger]"' in event_editor
+
+
+def test_a_converted_script_asks_to_be_reviewed_until_it_is_saved(client: TestClient, app_state: _AppState) -> None:
+    app_state.database.add_script(command="greet", source_code="", script_json="", stores=[])
+    save_v3_script(
+        app_state,
+        "greet",
+        'function main() { chat.send("Hi!"); }',
+        [V3TriggerKind.COMMAND],
+        permission="none",
+        may_control_obs=False,
+    )
+    # The switch-over to the new language (migration c7e1a5d9b3f2) leaves notes to review.
+    with app_state.database._session() as session:  # type: ignore[reportPrivateUsage]
+        script = session.get(Script, "greet")
+        assert script is not None
+        script.migration_notes = json.dumps(["Line 2: The old `PRINT` replies now."])
+        session.add(script)
+        session.commit()
+
+    assert [card.is_converted for card in command_script_cards(app_state)] == [True]
+    editor: Final = client.get("/admin/scripts/command/edit?name=greet").text
+    assert len(find_all_by_test_id(editor, "script-migration-notes")) == 1
+    assert "<li>Line 2: The old `PRINT` replies now.</li>" in unescape(editor)
+    # Saving removes the notes.
+    app_state.database.save_v3_script(
+        "greet", source_code='function main() { chat.send("Hi!"); }', permission="none", may_control_obs=False
+    )
+    assert [card.is_converted for card in command_script_cards(app_state)] == [False]
+    assert not find_all_by_test_id(client.get("/admin/scripts/command/edit?name=greet").text, "script-migration-notes")
 
 
 # --- Saving ---
@@ -251,7 +255,6 @@ def test_saving_shows_every_diagnostic_with_its_position(client: TestClient, app
     ]
     assert re.search(r'data-diagnostic-line="3"\s+data-diagnostic-column="16"', response.text)
     assert re.search(r'id="command-script-source"[^>]*aria-invalid="true"', response.text)
-    assert 'name="language" value="3"' in response.text  # Still the new language.
     assert app_state.database.get_script("broken") is None
 
 
@@ -362,18 +365,6 @@ def test_adding_and_saving_a_reward_script_in_the_new_language(
     )
     assert broken.status_code == 422
     assert [diagnostic.split(":")[0] for diagnostic in _diagnostics(broken.text)] == ["Line 2, column 13"]
-
-
-@pytest.mark.usefixtures("no_flag")
-def test_without_the_flag_a_new_language_script_isnt_created(client: TestClient, app_state: _AppState) -> None:
-    response: Final = client.post(
-        "/admin/scripts/command/add",
-        data={"command": "greet", "source_code": "PRINT 'hi';", "language": "3"},
-        headers=_HTMX,
-    )
-    assert response.status_code == 204, response.text
-    script: Final = app_state.database.get_script("greet")
-    assert script is not None and script.language_version == 2  # The `language` field doesn't count.
 
 
 # --- The live check and Format ---

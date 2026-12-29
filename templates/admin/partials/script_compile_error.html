@@ -1,10 +1,24 @@
 {% from "components/feedback.html" import alert %}
 {#- In a script editor: why the script is disabled (`compile_error`, see `chatbot2k.script_versions`), if it is, and
-    whether the broadcaster switched it off (`is_switched_off`, #431). -#}
+    whether the broadcaster switched it off (`is_switched_off`, #431), and what to review after the switch-over to
+    the new language converted it (`v3.migration_notes`). -#}
 {%- if compile_error is defined and compile_error %}
 <div data-testid="script-compile-error">{{ alert("This script is disabled",
     "It doesn't compile anymore after a change of the scripting language, so its triggers don't fire and other scripts "
     ~ "can't call it: " ~ compile_error ~ " Saving it with code that compiles enables it again.", tone="danger") }}</div>
+{%- endif %}
+{%- if v3 is defined and v3.migration_notes %}
+<div data-testid="script-migration-notes">
+    {%- call alert("Converted from the old scripting language", tone="warning") %}
+    The switch-over to the new language converted this script. Check these points, then save it; saving removes this
+    note.
+    <ul class="list-disc pl-5">
+        {%- for note in v3.migration_notes %}
+        <li>{{ note }}</li>
+        {%- endfor %}
+    </ul>
+    {%- endcall %}
+</div>
 {%- endif %}
 {%- if is_switched_off is defined and is_switched_off %}
 <div data-testid="script-switched-off">

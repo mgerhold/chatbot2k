@@ -27,7 +27,6 @@ from chatbot2k.alerts.service import OperationRequest
 from chatbot2k.alerts.service import OperationResult
 from chatbot2k.alerts.service import PermissionDenied
 from chatbot2k.config import ALERTS_ENV_VARIABLE
-from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
 from chatbot2k.database.engine import Database
 from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.tts.player import TtsPreview
@@ -85,7 +84,6 @@ def app_state(database: Database) -> _AppState:
 
 @pytest.fixture(autouse=True)
 def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
     monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
 
 

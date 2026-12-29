@@ -26,7 +26,7 @@ from e2e.helpers import assert_accessible
 from e2e.helpers import dismiss_toasts
 from e2e.server import E2EAppState
 
-_COUNTER: Final = "STORE count = 0;\ncount = count + 1;\nPRINT count;"
+_COUNTER: Final = 'store count: Int = 0;\nfunction main() {\n    count += 1;\n    chat.reply("{count}");\n}\n'
 _QUEUE: Final = RunSettings(RunMode.QUEUE, "alerts")
 
 
@@ -125,9 +125,9 @@ def _open_command_editor(page: Page, data: E2EData) -> tuple[Locator, str]:
 def _open_event_editor(page: Page, data: E2EData) -> tuple[Locator, str]:
     page.goto("/admin/scripts/event/new")
     editor = page.get_by_test_id("event-script-editor")
-    editor.get_by_label("Name").fill("cheer-alert")
+    editor.get_by_label("Name").fill("cheer_alert")
     editor.get_by_label("Cheers").check()
-    editor.get_by_label("Script", exact=True).fill(_COUNTER)
+    editor.get_by_label("Script", exact=True).fill('function main() {\n    chat.send("Thanks!");\n}\n')
     return editor, "Add event script"
 
 
@@ -139,7 +139,7 @@ def _open_reward_editor(page: Page, data: E2EData) -> tuple[Locator, str]:
     editor = page.get_by_test_id("reward-script-editor")
     editor.get_by_label("Title").fill("Hydrate!")
     editor.get_by_label("Cost (channel points)").fill("100")
-    editor.get_by_label("Script", exact=True).fill("PRINT 'redeem_fulfill'();")
+    editor.get_by_label("Script", exact=True).fill("function main() ~> Decision {\n    Decision::Fulfill\n}\n")
     return editor, "Add reward"
 
 

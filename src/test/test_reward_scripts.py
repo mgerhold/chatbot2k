@@ -16,14 +16,10 @@ from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.reward_scripts import SaveError
 from chatbot2k.reward_scripts import SyncState
 from chatbot2k.reward_scripts import validate_settings
-from chatbot2k.script_runs.stores import StoreKey
-from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
-from chatbot2k.scripting_engine.reward_script_store import reward_script_name
-from chatbot2k.scripting_engine.types.value import NumberValue
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
-from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
+from test.scripting.test_language_version import _AppState as LanguageAppState  # pyright: ignore[reportPrivateUsage]
 
-_SOURCE: Final = "PRINT 'tts_say'('redeem_input'()) == 'played' ? 'redeem_fulfill'() : 'redeem_refund'('TTS failed.');"
+_SOURCE: Final = "function main() ~> Decision {\n" + '    let _ = tts.say("hi");\n' + "    Decision::Fulfill\n" + "}\n"
 _FORM: Final = RewardScriptForm(
     title="Read my message",
     cost="500",
@@ -49,7 +45,7 @@ def twitch() -> FakeTwitchRewardsApi:
 
 @pytest.fixture
 def service(database: Database, twitch: FakeTwitchRewardsApi) -> RewardScriptService:
-    return RewardScriptService(database=database, rewards_api=twitch, app_state=_app_state())
+    return RewardScriptService(database=database, rewards_api=twitch, app_state=LanguageAppState(database))
 
 
 def test_validate_settings() -> None:
@@ -99,8 +95,8 @@ async def test_create_makes_a_hidden_reward_on_twitch(
     assert (settings.is_enabled, settings.is_paused) == (False, False)
     stored: Final = database.get_reward_script(reward_script.id)
     assert stored is not None
-    assert stored.source_code == _SOURCE
-    assert json.loads(stored.script_json)["name"] == reward_script_name(reward_script.id)
+    assert (stored.source_code, stored.language_version, stored.script_json) == (_SOURCE, 3, "")
+    assert stored.script_name == "read_my_message"
 
 
 @pytest.mark.asyncio
@@ -108,12 +104,11 @@ async def test_create_shows_every_problem_and_creates_nothing(
     service: RewardScriptService, twitch: FakeTwitchRewardsApi, database: Database
 ) -> None:
     with pytest.raises(SaveError) as error:
-        await service.create(replace(_FORM, title="", source_code="PRINT 'hi';"))
+        await service.create(replace(_FORM, title="", source_code='function main() {\n    chat.send("hi");\n}\n'))
 
-    assert error.value.errors == {
-        "title": "Enter a title.",
-        "source": "A reward script must call 'redeem_fulfill'() or 'redeem_refund'(reason).",
-    }
+    assert set(error.value.errors) == {"title", "source"}
+    assert error.value.errors["title"] == "Enter a title."
+    assert "returns the redemption's decision" in error.value.errors["source"]
     assert twitch.rewards == {}
     assert database.get_reward_scripts() == []
 
@@ -121,7 +116,7 @@ async def test_create_shows_every_problem_and_creates_nothing(
 @pytest.mark.asyncio
 async def test_syntax_errors_are_shown(service: RewardScriptService) -> None:
     with pytest.raises(SaveError) as error:
-        await service.create(replace(_FORM, source_code="PRINT"))
+        await service.create(replace(_FORM, source_code="function main() ~> Decision {"))
     assert set(error.value.errors) == {"source"}
 
 
@@ -136,6 +131,17 @@ async def test_twitch_errors_are_shown_and_nothing_is_saved(
 
     assert error.value.errors == {"twitch": "Your channel already has a reward with this title. Choose another title."}
     assert len(database.get_reward_scripts()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_script_name_made_from_the_title_is_free(service: RewardScriptService) -> None:
+    await service.create(_FORM)
+    await service.create(replace(_FORM, title="Read my message!"))
+
+    assert sorted(script.script_name for script in service._database.get_reward_scripts()) == [  # type: ignore[reportPrivateUsage]
+        "read_my_message",
+        "read_my_message_2",
+    ]
 
 
 @pytest.mark.asyncio
@@ -184,25 +190,32 @@ async def test_update_of_a_reward_deleted_on_twitch(service: RewardScriptService
     assert error.value.errors == {"twitch": "The reward was deleted on Twitch. Recreate it first."}
 
 
+def _value(database: Database, script_name: str, store_name: str) -> object:
+    row: Final = database.get_script_store(script_name=script_name, store_name=store_name)
+    assert row is not None
+    return json.loads(row.value_json)
+
+
 @pytest.mark.asyncio
 async def test_stores_keep_their_values_if_their_type_stays(service: RewardScriptService, database: Database) -> None:
-    decide: Final = " PRINT 'redeem_fulfill'();"
-    created: Final = await service.create(replace(_FORM, source_code="STORE count = 0; STORE label = 'x';" + decide))
-    name: Final = reward_script_name(created.id)
-    store: Final = DatabasePersistentStore(database)
-    store.store_values({StoreKey(name, "count"): NumberValue(value=41)})
+    decide: Final = "function main() ~> Decision {\n    Decision::Fulfill\n}\n"
+    created: Final = await service.create(
+        replace(_FORM, source_code='store count: Int = 0;\nstore label: String = "x";\n' + decide)
+    )
+    name: Final = created.script_name
+    database.update_script_store_value(
+        script_name=name, store_name="count", value_json=json.dumps({"type": "Int", "value": 41})
+    )
 
     # `count` keeps its value; `label` becomes a number and starts over; `new` is added.
     await service.update(
-        created.id, replace(_FORM, source_code="STORE count = 0; STORE label = 7; STORE new = 1;" + decide)
+        created.id,
+        replace(_FORM, source_code="store count: Int = 0;\nstore label: Int = 7;\nstore new: Int = 1;\n" + decide),
     )
 
-    values: Final = store.read_values({StoreKey(name, "count"), StoreKey(name, "label"), StoreKey(name, "new")})
-    assert values == {
-        StoreKey(name, "count"): NumberValue(value=41),
-        StoreKey(name, "label"): NumberValue(value=7),
-        StoreKey(name, "new"): NumberValue(value=1),
-    }
+    assert _value(database, name, "count") == {"type": "Int", "value": 41}
+    assert _value(database, name, "label") == {"type": "Int", "value": 7}
+    assert _value(database, name, "new") == {"type": "Int", "value": 1}
 
 
 @pytest.mark.asyncio

@@ -5,12 +5,11 @@ from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.parameterized_response_command import ParameterizedResponseCommand
-from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
 from chatbot2k.command_handlers.static_response_command import StaticResponseCommand
 from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
-from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_switch import switched_off_message
+from chatbot2k.script_versions import OLD_LANGUAGE
 from chatbot2k.script_versions import disabled_message
 from chatbot2k.script_versions import is_new_language
 from chatbot2k.scripting_engine.environment import ExecutionEnvironment
@@ -63,8 +62,6 @@ def load_commands(app_state: AppState) -> list[CommandHandler]:
             )
         )
 
-    call_script: Final = make_script_caller(app_state)
-
     # One handler per chat command trigger (a script can have several).
     for command_script in app_state.database.get_command_scripts():
         if command_script.command.lower() in (command.name.lower() for command in result):
@@ -77,31 +74,17 @@ def load_commands(app_state: AppState) -> list[CommandHandler]:
             # Switched off by the broadcaster (#431): the command answers like an unknown one.
             logging.info(f"Not loading the script command !{command_script.command}: it is switched off.")
             continue
-        if is_new_language(command_script.script):
-            if not is_scripting_v3_enabled():
-                logging.info(
-                    f"Not loading the script command !{command_script.command}: it's written in the new scripting "
-                    + "language, which needs the developer flag."
-                )
-                continue
-            logging.info(f"Loaded new-language script command: !{command_script.command}")
-            result.append(
-                V3ScriptCommandHandler(
-                    app_state=app_state,
-                    name=command_script.command,
-                    script_name=command_script.script.name,
-                    permission=command_script.script.permission,
-                )
-            )
+        if not is_new_language(command_script.script):
+            # Since the switch-over, the old language doesn't run (`chatbot2k.script_versions`).
+            logging.warning(f"Not loading the script command !{command_script.command}: {OLD_LANGUAGE}")
             continue
         logging.info(f"Loaded script command: !{command_script.command}")
         result.append(
-            ScriptCommandHandler(
+            V3ScriptCommandHandler(
                 app_state=app_state,
                 name=command_script.command,
                 script_name=command_script.script.name,
-                script_json=command_script.script.script_json,
-                call_script=call_script,
+                permission=command_script.script.permission,
             )
         )
 

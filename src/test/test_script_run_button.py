@@ -36,7 +36,6 @@ from test.html_helpers import find_by_test_id
 from test.scripting.test_language_version import _AppState as _BaseAppState  # pyright: ignore[reportPrivateUsage]
 
 database = editors.database
-flag = editors.flag
 twitch = editors.twitch
 client = editors.client
 

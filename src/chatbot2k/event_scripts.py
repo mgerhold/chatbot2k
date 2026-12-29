@@ -41,7 +41,6 @@ from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.loader import make_script_caller
 from chatbot2k.command_handlers.script_command_handler import script_max_steps
 from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
-from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import EventScript
 from chatbot2k.database.tables import Script as ScriptRow
@@ -54,12 +53,10 @@ from chatbot2k.script_runs.budget import DEFAULT_MAX_STEPS
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.live_effects import LiveEffects
 from chatbot2k.script_runs.runs import EventScriptResult
+from chatbot2k.script_versions import OLD_LANGUAGE
 from chatbot2k.script_versions import compiled_v3_script
 from chatbot2k.script_versions import disabled_message
 from chatbot2k.script_versions import is_new_language
-from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
-from chatbot2k.scripting_engine.runner import run_event_script
-from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.stage.script_effects import LiveStageEffects
 from chatbot2k.tts.player import TtsRequestInfo
@@ -101,15 +98,10 @@ class ReplayError(Exception):
 
 
 def active_event_scripts(database: Database, event_kind: str) -> list[EventScript]:
-    """The scripts that run for an event of the kind: those with a trigger for it, unless they are switched off (#431)
-    or written in the new language without the developer flag. Scripts that don't compile anymore run (and fail, so
-    that the event log shows why)."""
-    v3_enabled: Final = is_scripting_v3_enabled()
-    return [
-        script
-        for script in database.get_event_scripts(event_kind)
-        if not script.script.is_switched_off and (v3_enabled or not is_new_language(script.script))
-    ]
+    """The scripts that run for an event of the kind: those with a trigger for it, unless they are switched off (#431).
+    Scripts that don't compile anymore (or are written in the old language) run (and fail, so that the event log shows
+    why)."""
+    return [script for script in database.get_event_scripts(event_kind) if not script.script.is_switched_off]
 
 
 @final
@@ -297,21 +289,11 @@ class EventScriptHandler:
             if compile_error is not None:
                 # Disabled after a change of the language (see `chatbot2k.script_versions`).
                 result = EventScriptResult(output=None, error=disabled_message(name, compile_error))
-            elif is_new_language(event_script.script):
-                result = await self._run_v3_script(event_script.script, event, effects, cheermote_prefixes, lane())
+            elif not is_new_language(event_script.script):
+                # Since the switch-over, the old language doesn't run (`chatbot2k.script_versions`).
+                result = EventScriptResult(output=None, error=OLD_LANGUAGE)
             else:
-                result = await run_event_script(
-                    Script.model_validate_json(event_script.script.script_json),
-                    event=event,
-                    effects=effects,
-                    persistent_store=DatabasePersistentStore(self._database),
-                    call_script=self._call_script,
-                    app_state=self._app_state,
-                    timeout_seconds=self._timeout_seconds(),
-                    max_steps=self._max_steps(),
-                    cheermote_prefixes=cheermote_prefixes,
-                    lane=lane(),
-                )
+                result = await self._run_v3_script(event_script.script, event, effects, cheermote_prefixes, lane())
         except Exception as e:
             logger.exception(f"Running the event script “{name}” failed.")
             result = EventScriptResult(output=None, error=str(e))

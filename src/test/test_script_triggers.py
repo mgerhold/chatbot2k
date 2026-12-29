@@ -4,15 +4,11 @@
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Final
-from typing import cast
 
 import pytest
 from sqlmodel import SQLModel
 
-from chatbot2k.app_state import AppState
-from chatbot2k.command_handlers.command_management_command import CommandManagementCommand
 from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
 from chatbot2k.database.engine import Database
 from chatbot2k.script_runs.budget import ExecutionBudget
@@ -30,7 +26,6 @@ from chatbot2k.scripting_engine.runner import run_script
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.scripting_engine.types.ast import ScriptPermission
-from chatbot2k.types.chat_command import ChatCommand
 from test.mock_store import MockStore
 from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 
@@ -202,25 +197,3 @@ def test_removing_the_command_removes_the_script_and_its_stores(database: Databa
 
     assert database.get_scripts() == []
     assert database.get_script_triggers() == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("level", "is_public"), [("viewer", True), ("moderator", False), ("broadcaster", False)])
-async def test_scripts_added_from_chat_show_their_code_publicly_only_for_viewers(
-    database: Database, level: str, is_public: bool
-) -> None:
-    app_state: Final = SimpleNamespace(
-        database=database,
-        command_handlers=[],
-        translations_manager=SimpleNamespace(get_translation=str),
-    )
-    command: Final = SimpleNamespace(arguments=["add-script", "secret", f"PERMISSION {level}; PRINT 'psst';"])
-
-    success, _ = await CommandManagementCommand._add_script_command(  # type: ignore[reportPrivateUsage]
-        cast(AppState, app_state), cast(ChatCommand, command)
-    )
-
-    assert success
-    script: Final = database.get_script("secret")
-    assert script is not None
-    assert script.is_code_public == is_public

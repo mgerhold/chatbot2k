@@ -26,7 +26,6 @@ from chatbot2k.alerts.publish import PublishError
 from chatbot2k.alerts.service import AlertService
 from chatbot2k.config import ALERTS_ENV_VARIABLE
 from chatbot2k.config import DATABASE_FILE_ENV_VARIABLE
-from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
 from chatbot2k.config import is_alerts_enabled
 from chatbot2k.database.engine import Database
 from chatbot2k.event_script_editing import EventScriptError
@@ -67,8 +66,7 @@ def app_state(database: Database) -> _AppState:
 
 @pytest.fixture(autouse=True)
 def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flags are on unless a test turns one off."""
-    monkeypatch.setenv(SCRIPTING_V3_ENV_VARIABLE, "1")
+    """The developer flag is on unless a test turns it off."""
     monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
 
 
@@ -261,7 +259,7 @@ def test_converting_makes_the_script_and_templates_ordinary(
     assert len(database.get_stored_templates()) == 2
     # Now an ordinary script: the editor saves it.
     form: Final = EventScriptForm(
-        name=name, event_kinds=("cheer",), source_code="function main() {}\n", run_mode="parallel", new_language=True
+        name=name, event_kinds=("cheer",), source_code="function main() {}\n", run_mode="parallel"
     )
     asyncio.run(event_script_editing.update(app_state, name, form))
     saved: Final = database.get_script(name)
@@ -279,7 +277,7 @@ def test_the_editors_refuse_to_save_or_delete_a_managed_script(
     source: Final = database.get_script(name)
     assert source is not None
     form: Final = EventScriptForm(
-        name=name, event_kinds=("cheer",), source_code="function main() {}\n", run_mode="parallel", new_language=True
+        name=name, event_kinds=("cheer",), source_code="function main() {}\n", run_mode="parallel"
     )
     with pytest.raises(EventScriptError) as raised:
         asyncio.run(event_script_editing.update(app_state, name, form))

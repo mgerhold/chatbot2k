@@ -12,7 +12,6 @@ from typing import Final
 import pytest
 from fastapi.testclient import TestClient
 
-from chatbot2k.config import SCRIPTING_V3_ENV_VARIABLE
 from chatbot2k.script_test_runs import FakeSender
 from chatbot2k.script_test_runs import sender_choices
 from chatbot2k.script_test_runs import sender_facts
@@ -30,10 +29,9 @@ from test.html_helpers import find_all_by_test_id
 from test.html_helpers import find_by_test_id
 from test.scripting.test_language_version import _AppState  # pyright: ignore[reportPrivateUsage]
 
-# The fixtures of the editors' tests: the app with the new language's routes, its database and the developer flag.
+# The fixtures of the editors' tests: the app with the new language's routes and its database.
 database = editors.database
 app_state = editors.app_state
-flag = editors.flag
 twitch = editors.twitch
 client = editors.client
 
@@ -442,13 +440,6 @@ def test_the_fields_follow_the_chosen_trigger(client: TestClient, app_state: _Ap
     reward: Final = client.get("/admin/scripts/v3/test-fields", params={"test_trigger": "reward"}).text
     assert 'name="fake_review"' in reward
     assert client.get("/admin/scripts/v3/test-fields", params={"test_trigger": "nope"}).status_code == 422
-
-
-def test_without_the_flag_the_test_endpoints_dont_exist(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(SCRIPTING_V3_ENV_VARIABLE, raising=False)
-    html: Final = client.get("/admin/scripts/command/new").text
-    assert find_all_by_test_id(html, "script-v3-test") == []
-    assert len(find_all_by_test_id(html, "command-script-test")) == 1
 
 
 # --- Helpers ---

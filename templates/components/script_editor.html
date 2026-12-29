@@ -196,13 +196,6 @@
                 help="From chat (through a chat command), and when another script calls it: then the user who started the run counts.") }}
 {%- endmacro %}
 
-{#- On the page of a new script, with the developer flag: the link to the editor in the other language. -#}
-{% macro language_switch_link(language_switch) -%}
-{%- if language_switch %}
-<p class="text-small"><a class="link" href="{{ language_switch.url }}" data-testid="script-language-switch">{{ language_switch.label }}</a></p>
-{%- endif %}
-{%- endmacro %}
-
 {#- The help on the blocks, at the end of the side panel. -#}
 {% macro blocks_help() -%}
 <p class="hidden lg:block">Blocks: each change of the blocks updates the code; saving and testing use the code. Code
