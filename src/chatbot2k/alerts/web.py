@@ -512,6 +512,13 @@ _PARSERS: Final[Mapping[str, _Parser]] = {
         "name": _value(form, "name"),
     },
     "reorder_element": lambda form, document, assets: _reorder(form, document),
+    # The canvas (A8): an element dragged to a new place (relative to its group or the anchor).
+    "move_element": lambda form, document, assets: {
+        "variant": _variant_id(form),
+        "element": _element_id(form),
+        "x": _number(form, "x", "X"),
+        "y": _number(form, "y", "Y"),
+    },
     "ungroup_element": lambda form, document, assets: {"variant": _variant_id(form), "element": _element_id(form)},
     "set_anchor": lambda form, document, assets: {
         "variant": _variant_id(form),

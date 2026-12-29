@@ -7,6 +7,7 @@
 //   a generic error toast is shown here, so failures are never silent.
 import htmx from "htmx.org";
 
+import { initAlertEditorContent } from "./components/alert-editor.js";
 import { initBlocksEditorContent } from "./components/blocks-editor.js";
 import { initBroadcastPreviewContent } from "./components/broadcast-preview.js";
 import { initBusyRequests } from "./components/busy-request.js";
@@ -135,4 +136,5 @@ htmx.onLoad((root) => {
     initBlocksEditorContent(root);
     initScriptCheckContent(root);
     initRoleRuleContent(root);
+    initAlertEditorContent(root);
 });

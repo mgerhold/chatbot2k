@@ -7,7 +7,9 @@
 {#- The content of the alert editor (#349, A7), swapped as a whole after every operation: each form carries the
     draft's revision it was made from (`base_revision`), which every change moves on. Expects `editor` (see
     `chatbot2k.routes.admin_alerts._editor_view`) and `status` (the summary of the last change, or none). Forms marked
-    "auto" are sent as soon as a field changes. -#}
+    "auto" are sent as soon as a field changes. The preview card (canvas, timeline and test event, A8) is kept across
+    these swaps (`hx-preserve`): `frontend/components/alert-editor.js` reads the new state from `#alert-editor-state`
+    and runs the preview again. -#}
 {%- set alert_id = editor.alert.alert %}
 {%- set variant = editor.variant %}
 {%- set element = editor.element %}
@@ -47,6 +49,15 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
 {%- endmacro %}
 
 <div id="alert-editor" class="flex flex-col gap-6" data-testid="alert-editor" data-revision="{{ revision }}">
+    <script type="application/json" id="alert-editor-state">{{ {
+        "alert": alert_id,
+        "revision": revision,
+        "variant": variant.id,
+        "variant_label": variant.label,
+        "element": element.id if element else none,
+        "operation_url": request.app.url_path_for("alert_operation", alert_id=alert_id, op="OPERATION") | string,
+        "editor_url": request.app.url_path_for("alert_editor", alert_id=alert_id) | string,
+    } | tojson }}</script>
     <header class="flex flex-col gap-3">
         <p class="eyebrow">Broadcaster / Live › <a class="link" href="{{ request.app.url_path_for('admin_alerts') }}">Alerts</a></p>
         <div class="flex flex-wrap items-center justify-between gap-3">
@@ -92,8 +103,43 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
     {% endcall %}
     {%- endif %}
 
-    <div class="grid items-start gap-6 lg:grid-cols-2">
-        <div class="flex min-w-0 flex-col gap-6">
+    <div class="grid items-start gap-6 lg:grid-cols-2 lg:grid-rows-[auto_1fr]">
+        {#- The preview (A8): first on phones, top right on wide screens. Kept across the editor's swaps. -#}
+        <section id="alert-preview-card" hx-preserve="true" class="card flex min-w-0 flex-col gap-4 lg:col-start-2 lg:row-start-1"
+                 aria-labelledby="alert-preview-heading" data-alert-preview data-testid="alert-preview-card">
+            <h2 class="text-h3" id="alert-preview-heading">Preview</h2>
+            <div class="alert-canvas" data-canvas tabindex="0" role="group" aria-roledescription="canvas"
+                 aria-label="The alert on the overlay. Drag an element to move it; arrow keys move the selected element (Shift: 10 px)."
+                 aria-describedby="alert-canvas-note" data-testid="alert-canvas">
+                <div class="alert-canvas-selection" data-selection hidden></div>
+                <p class="alert-canvas-message" data-canvas-message>The preview needs JavaScript.</p>
+            </div>
+            <p class="min-h-5 text-small text-fg-secondary" id="alert-canvas-note" aria-live="polite" data-canvas-note data-testid="alert-canvas-note"></p>
+            <div class="flex flex-wrap items-center gap-2" data-testid="alert-preview-controls">
+                {{ button("Play", icon="play", disabled=True, attrs={"data-play": "", "data-testid": "alert-play"}) }}
+                <span class="font-mono text-small tabular-nums" data-time data-testid="alert-time">0 s / 0 s</span>
+                <span class="flex-1"></span>
+                <span class="text-small text-fg-secondary">Seed <span class="font-mono" data-seed data-testid="alert-seed">–</span></span>
+                {{ button("New seed", variant="ghost", disabled=True, attrs={"data-reroll": "", "data-testid": "alert-reroll"}) }}
+                {{ button("Sound", variant="ghost", icon="volume", icon_only=True, attrs={"data-sound": "", "aria-pressed": "true", "data-testid": "alert-sound-toggle"}) }}
+            </div>
+            <div class="alert-timeline" data-timeline data-testid="alert-timeline"></div>
+
+            <h3 class="text-h4 font-semibold">Test event</h3>
+            <p class="text-small text-fg-secondary">The preview runs the draft's script for this fake event. Nothing shows on stream or goes to the chat.</p>
+            {%- set preview_url = request.app.url_path_for("preview_alert", alert_id=alert_id) %}
+            <form method="post" action="{{ preview_url }}" hx-post="{{ preview_url }}" hx-target="#alert-preview-result" hx-swap="innerHTML"
+                  class="flex flex-col gap-3" data-testid="alert-test-form" data-test-form>
+                {%- with fields=editor.test_fields, values=editor.test_values, max_user_length=editor.max_user_length,
+                         max_message_length=editor.max_message_length, id_prefix="alert-test" %}
+                {% include "admin/partials/event_script_test_fields.html" %}
+                {%- endwith %}
+                <div>{{ button("Preview", variant="primary", type="submit", icon="play", attrs={"data-testid": "alert-preview"}) }}</div>
+            </form>
+            <div id="alert-preview-result" aria-live="polite" data-testid="alert-preview-result"></div>
+        </section>
+
+        <div class="flex min-w-0 flex-col gap-6 lg:col-start-1 lg:row-span-2 lg:row-start-1">
             {#- Variants -#}
             <section class="card flex flex-col gap-3" aria-labelledby="alert-variants-heading">
                 <h2 class="text-h3" id="alert-variants-heading">Variants</h2>
@@ -347,7 +393,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
             {%- endif %}
         </div>
 
-        <div class="flex min-w-0 flex-col gap-6">
+        <div class="flex min-w-0 flex-col gap-6 lg:col-start-2">
             {#- Sounds and TTS -#}
             <section class="card flex flex-col gap-4" aria-labelledby="alert-sound-heading">
                 <h2 class="text-h3" id="alert-sound-heading">Sound &amp; TTS</h2>
@@ -417,22 +463,6 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                                   help="Sent to the chat when this variant plays. Empty: none.", attrs={"maxlength": 500}) }}
                 <p class="field-help">{{ placeholder_help() }}</p>
                 {%- endcall %}
-            </section>
-
-            {#- Test event -#}
-            <section class="card flex flex-col gap-3" aria-labelledby="alert-test-heading">
-                <h2 class="text-h3" id="alert-test-heading">Test event</h2>
-                <p class="text-small text-fg-secondary">Runs the draft's script for a fake event. Nothing shows on stream or goes to the chat.</p>
-                {%- set preview_url = request.app.url_path_for("preview_alert", alert_id=alert_id) %}
-                <form method="post" action="{{ preview_url }}" hx-post="{{ preview_url }}" hx-target="#alert-preview-result" hx-swap="innerHTML"
-                      class="flex flex-col gap-3" data-testid="alert-test-form">
-                    {%- with fields=editor.test_fields, values=editor.test_values, max_user_length=editor.max_user_length,
-                             max_message_length=editor.max_message_length, id_prefix="alert-test" %}
-                    {% include "admin/partials/event_script_test_fields.html" %}
-                    {%- endwith %}
-                    <div>{{ button("Preview", variant="primary", type="submit", icon="play", attrs={"data-testid": "alert-preview"}) }}</div>
-                </form>
-                <div id="alert-preview-result" aria-live="polite" data-testid="alert-preview-result"></div>
             </section>
 
             {#- The alert's settings -#}
