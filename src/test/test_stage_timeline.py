@@ -38,7 +38,7 @@ from chatbot2k.stage.templates import TextNode
 from chatbot2k.stage.templates import TweenClip
 from chatbot2k.stage.templates import fill_template
 from chatbot2k.stage.templates import slot_names
-from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
+from test.mock_app_state import _app_state  # type: ignore[reportPrivateUsage]
 
 _ASSETS: Final = StaticAssets(
     (

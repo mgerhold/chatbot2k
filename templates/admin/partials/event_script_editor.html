@@ -1,5 +1,4 @@
-{% from "components/buttons.html" import button %}
-{% from "components/forms.html" import text_field, checkbox_group, select_field, radio_group %}
+{% from "components/forms.html" import text_field, checkbox_group %}
 {% from "components/overlays.html" import confirm_dialog %}
 {% from "components/script_editor.html" import script_editor_header, script_run_dialog, script_code_editor, blocks_help, run_settings, v3_settings, v3_test_section with context %}
 {#- The event script editor (#340, #436) on its page (admin/script_editor.html): adding (`script_name` is none) or
@@ -9,7 +8,6 @@
     back here with inline errors (422). The name can only be set when adding: the script's stores are keyed by it.
     The test runs the script for a fake event (#343). -#}
 {%- set editing = script_name is not none -%}
-{%- set v3 = v3 | default(none) -%}
 {%- set action = request.app.url_path_for("update_event_script") if editing
                  else request.app.url_path_for("add_event_script") -%}
 <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#script-editor" hx-swap="innerHTML"
@@ -19,13 +17,12 @@
                             "Edit " ~ script_name if editing else "Add event script",
                             "Save event script" if editing else "Add event script",
                             delete_dialog="event-script-delete" if editing else None,
-                            format=v3 is not none, run_script=v3.script_name if v3 and editing else None) }}
+                            format=True, run_script=v3.script_name if editing else None) }}
 
     <div class="script-editor-body">
-        {{ script_code_editor("event-script", form.source_code, error=errors.get("source"), trigger="event",
+        {{ script_code_editor("event-script", form.source_code, error=errors.get("source"),
                               help_id="event-script-source-help", view=script_editor_view | default("code"),
-                              blocks_layout=blocks_layout | default(none), v3=v3,
-                              may_control_obs=form.may_control_obs) }}
+                              v3=v3, may_control_obs=form.may_control_obs) }}
 
         <aside class="script-editor-side" aria-label="Script settings and test">
             {%- if editing %}
@@ -33,8 +30,8 @@
             {% include "admin/partials/script_compile_error.html" %}
             {%- else %}
             {{ text_field("name", "Name", value=form.name, id="event-script-name", required=True, error=errors.get("name"),
-                          placeholder="e.g. sub_alert" if v3 else "e.g. sub-alert", mono=True,
-                          help=("Lowercase letters, digits and _, starting with a letter. " if v3 else "Lowercase letters, digits, - and _. ")
+                          placeholder="e.g. sub_alert", mono=True,
+                          help="Lowercase letters, digits and _, starting with a letter. "
                                ~ "It can't be changed later: the script's stored values belong to it, and other scripts call it by it.",
                           attrs={"maxlength": max_name_length, "autocomplete": "off", "autocapitalize": "off",
                                  "spellcheck": "false"}) }}
@@ -43,52 +40,21 @@
             <div data-testid="script-triggers">
                 {{ checkbox_group("event_kinds", "Twitch events", event_kinds, selected=form.event_kinds, columns=True,
                                   error=errors.get("event_kinds"),
-                                  help="The script runs when one of them comes in. 'event_type'() tells which one it was.") }}
+                                  help="The script runs when one of them comes in. Its trigger tells which one it was.") }}
             </div>
 
-            {%- if v3 %}
             {{ v3_settings("event-script", form, v3, errors) }}
-            {%- endif %}
 
             {{ run_settings("event-script", form, errors, run_mode_choices, known_lanes) }}
 
-            {%- if v3 %}
             {{ v3_test_section(v3, test_modes) }}
-            {%- else %}
-            <fieldset class="flex flex-col gap-4" data-testid="event-script-test" data-unsaved-ignore>
-                <legend class="mb-2 text-h3">Test</legend>
-                <p class="text-small text-fg-secondary">Run the script, saved or not, for a fake event. Stored values
-                    stay as they are, and the fake event isn't added to the Event Log.</p>
-                {{ select_field("test_kind", "Event", event_kinds, selected=test_kind, id="event-test-kind",
-                                attrs={"hx-get": request.app.url_path_for("event_script_test_fields"),
-                                       "hx-trigger": "change", "hx-target": "#event-script-test-fields",
-                                       "hx-swap": "outerHTML", "hx-disabled-elt": "this"}) }}
-                {% include "admin/partials/event_script_test_fields.html" %}
-                {{ radio_group("test_mode", "Where", test_modes, selected="preview",
-                               help="On stream, chat messages are sent, Discord messages are posted and texts are read out for real, e.g. to check an alert in OBS.") }}
-                <div>
-                    {{ button("Run test", icon="play",
-                              attrs={"hx-post": request.app.url_path_for("test_event_script"),
-                                     "hx-target": "#event-script-test-result", "hx-swap": "innerHTML",
-                                     "hx-disabled-elt": "this", "data-testid": "event-script-test-button"}) }}
-                </div>
-                <div id="event-script-test-result" aria-live="polite"></div>
-            </fieldset>
-            {%- endif %}
 
             <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="event-script-help-heading">
                 <h2 class="text-h3 text-fg" id="event-script-help-heading">Help</h2>
-                {%- if v3 %}
                 <p id="event-script-source-help">The code, in the scripting language. With
                     a parameter <code>trigger: Trigger</code>, <code>main</code> gets the event, e.g.
                     <code>match trigger { Trigger::Follow(follow) =&gt; … }</code>. The script's
                     <code>log</code> lines are shown in the Event Log.</p>
-                {%- else %}
-                <p id="event-script-source-help">Read the event with 'event_type'(), 'event_user'() and
-                    'event_field'(name), e.g. 'event_field'('months'). Send chat messages with 'chat_send'(text), post
-                    to Discord with 'discord_send'(channel, text) and read texts out with 'tts_say'(text): the script's
-                    output isn't sent to the chat, but shown in the Event Log.</p>
-                {%- endif %}
                 <p>Events that arrive more than 30 seconds late (e.g. after the bot restarted) don't run scripts. The
                     <a class="link" href="{{ request.app.url_path_for('admin_event_log') }}">Event Log</a> shows what
                     the scripts did with each event, and can replay an event.</p>
@@ -103,7 +69,5 @@
                   request.app.url_path_for("delete_event_script"), "Delete",
                   hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"},
                   hidden_fields={"name": script_name}) }}
-{%- endif %}
-{%- if v3 and editing %}
 {{ script_run_dialog() }}
 {%- endif %}

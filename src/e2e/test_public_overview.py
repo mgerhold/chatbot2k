@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
-from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
+from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
 from chatbot2k.roles.audiences import NO_RESTRICTION
 from chatbot2k.roles.audiences import role_audience
 from chatbot2k.routes import commands as commands_routes
@@ -45,13 +45,14 @@ def _add_commands(state: E2EAppState) -> None:
 
 
 def _add_script(state: E2EAppState, data: E2EData) -> None:
-    data.database.add_script(command="giveaway", source_code=_SCRIPT_URL, script_json="{}", stores=[])
+    data.database.add_script(command="giveaway", source_code=_SCRIPT_URL, stores=[])
     data.database.add_or_update_cached_source_code(url=_SCRIPT_URL, source_code="const winner = 'Ada';\n")
-    handler = MagicMock(spec=ScriptCommandHandler)
+    handler = MagicMock(spec=V3ScriptCommandHandler)
     handler.name = "giveaway"
     handler.script_name = "giveaway"
     handler.usages = ["!giveaway", "!gw"]
     handler.audience = NO_RESTRICTION
+    handler.listed_audience = NO_RESTRICTION
     state.extra_command_handlers.append(handler)
 
 

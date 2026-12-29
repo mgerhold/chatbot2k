@@ -116,7 +116,7 @@ def redemption_value(redemption: Redemption, *, redeemed_at: datetime) -> Record
     )
 
 
-# --- Event records (§5.3, from `event_data.py`'s fields) ---
+# --- Event records (§5.3) ---
 
 _HYPE_TRAIN_TYPES: Final = BUILTIN_ENUMS["HypeTrainType"]
 _STREAM_TYPES: Final = BUILTIN_ENUMS["StreamType"]
@@ -129,7 +129,7 @@ def _enum_of(enum: EnumType, text: str, default: str) -> EnumValue:
 
 
 def _message(message: str, cheermote_prefixes: Optional[frozenset[str]] = None) -> dict[str, object]:
-    # Like `event_data.py`: links and noise removed, and the cheermotes of cheers ("Cheer100").
+    # Links and noise removed, and the cheermotes of cheers ("Cheer100").
     cleaned: Final = message if cheermote_prefixes is None else strip_cheermotes(message, cheermote_prefixes)
     return {"message": clean_text(cleaned), "message_raw": message}
 

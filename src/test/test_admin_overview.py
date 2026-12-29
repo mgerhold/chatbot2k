@@ -236,7 +236,7 @@ def test_general_settings_moved(app_state: _AppState) -> None:
 
 def test_overview_lists_disabled_scripts_with_their_error(app_state: _AppState) -> None:
     assert find_all_by_test_id(_make_client(app_state).get("/admin/").text, "overview-disabled-scripts") == []
-    app_state.database.add_script(command="greet", source_code="PRINT ;", script_json="{}", stores=[])
+    app_state.database.add_script(command="greet", source_code="PRINT ;", stores=[])
     app_state.database.disable_script("greet", compile_error="Script parsing error: nope")
 
     response = _make_client(app_state).get("/admin/")

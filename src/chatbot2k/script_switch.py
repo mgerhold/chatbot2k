@@ -22,7 +22,7 @@ from chatbot2k.app_state import AppState
 from chatbot2k.channel_rewards import TwitchRewardsApi
 from chatbot2k.channel_rewards import TwitchRewardsError
 from chatbot2k.database.tables import RewardScript
-from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.script_triggers import TriggerKind
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.state import is_tts_reward
 

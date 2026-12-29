@@ -73,7 +73,7 @@ class _Runs:
 
 
 def _add_script_in_lane(data: E2EData, name: str, mode: str = "queue", lane: str = "alerts") -> None:
-    data.database.add_script(command=name, source_code="PRINT 1;", script_json="{}", stores=[])
+    data.database.add_script(command=name, source_code="PRINT 1;", stores=[])
     data.database.set_script_run_settings(name, run_mode=mode, lane=lane)
 
 

@@ -476,7 +476,7 @@ def test_an_account_can_only_be_linked_once(database: Database) -> None:
 
 def _add_store_values(database: Database) -> None:
     with Session(database._engine) as session:  # type: ignore[reportPrivateUsage]
-        session.add(Script(name="points", source_code="", script_json="{}"))
+        session.add(Script(name="points", source_code=""))
         session.commit()
     rows: Final = [
         ("twitch", _VIEWER.id, _VIEWER.login, _VIEWER.display_name, "5"),

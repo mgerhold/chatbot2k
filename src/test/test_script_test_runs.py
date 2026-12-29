@@ -195,7 +195,7 @@ function main() {
     }
 }
 """
-    app_state.database.add_script(command="greet", source_code="", script_json="", stores=[])
+    app_state.database.add_script(command="greet", source_code="", stores=[])
     save_v3_script(app_state, "greet", source, [V3TriggerKind.COMMAND])
     html: Final = _test(client, source, v3_test_script="greet")
     entries: Final = _entries(html)
@@ -266,7 +266,7 @@ function broken() {
 def test_a_call_of_another_script_runs_in_the_test_and_shows_its_result(
     client: TestClient, app_state: _AppState
 ) -> None:
-    app_state.database.add_script(command="helper", source_code="", script_json="", stores=[])
+    app_state.database.add_script(command="helper", source_code="", stores=[])
     save_v3_script(
         app_state, "helper", 'function main() {\n    log("helper");\n}\n', [V3TriggerKind.COMMAND, V3TriggerKind.CALLED]
     )
@@ -283,7 +283,7 @@ def test_store_changes_of_called_and_spawned_scripts_show_with_their_names(
     client: TestClient, app_state: _AppState
 ) -> None:
     helper_source: Final = "store calls: Int = 7;\n\nfunction main() {\n    calls += 1;\n}\n"
-    app_state.database.add_script(command="helper", source_code="", script_json="", stores=[])
+    app_state.database.add_script(command="helper", source_code="", stores=[])
     save_v3_script(app_state, "helper", helper_source, [V3TriggerKind.COMMAND, V3TriggerKind.CALLED])
     app_state.database.set_called_trigger("helper", called=True)
     source: Final = "function main() {\n    let _ = scripts.helper();\n    spawn scripts.helper();\n}\n"

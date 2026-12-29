@@ -35,8 +35,6 @@ from typing import final
 
 from chatbot2k.app_state import AppState
 from chatbot2k.chats.discord_chat import find_discord_user
-from chatbot2k.command_handlers.script_command_handler import script_max_steps
-from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
 from chatbot2k.discord_messages import discord_sender
 from chatbot2k.lanes import DropReason
 from chatbot2k.lanes import LaneDroppedError
@@ -55,6 +53,8 @@ from chatbot2k.script_runs.runs import DEFAULT_MAX_WAITING_SECONDS
 from chatbot2k.script_runs.runs import RewardScriptResult
 from chatbot2k.script_runs.runs import ScriptTimeoutError
 from chatbot2k.script_runs.runs import supervise_run
+from chatbot2k.script_runs.settings import script_max_steps
+from chatbot2k.script_runs.settings import script_timeout_seconds
 from chatbot2k.scripting import ast
 from chatbot2k.scripting.arguments import ArgumentError
 from chatbot2k.scripting.arguments import Bounds

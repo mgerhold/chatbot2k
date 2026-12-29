@@ -1,6 +1,5 @@
-{% from "components/buttons.html" import button %}
 {% from "components/feedback.html" import alert %}
-{% from "components/forms.html" import text_field, textarea_field, checkbox, select_field, radio_group %}
+{% from "components/forms.html" import text_field, textarea_field, checkbox %}
 {% from "components/overlays.html" import confirm_dialog %}
 {% from "components/script_editor.html" import script_editor_header, script_run_dialog, script_code_editor, blocks_help, run_settings, v3_settings, v3_test_section with context %}
 {#- The reward script editor on its page (#436, admin/script_editor.html): adding (`reward_script_id` is none) or
@@ -8,7 +7,6 @@
     side panel (the reward's settings, the test, help). Saving creates or updates the reward on Twitch and keeps the
     page (adding goes on to the new reward's page); problems come back here with inline errors (422). -#}
 {%- set editing = reward_script_id is not none -%}
-{%- set v3 = v3 | default(none) -%}
 {%- set action = request.app.url_path_for("update_reward_script", reward_script_id=reward_script_id) if editing
                  else request.app.url_path_for("add_reward_script") -%}
 <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#script-editor" hx-swap="innerHTML"
@@ -18,13 +16,12 @@
                             "Edit “" ~ form.title ~ "”" if editing else "Add reward",
                             "Save reward" if editing else "Add reward",
                             delete_dialog="reward-script-delete" if editing else None,
-                            format=v3 is not none, run_script=v3.script_name if v3 and editing else None) }}
+                            format=True, run_script=v3.script_name if editing else None) }}
 
     <div class="script-editor-body">
-        {{ script_code_editor("reward-script", form.source_code, error=errors.get("source"), trigger="reward",
+        {{ script_code_editor("reward-script", form.source_code, error=errors.get("source"),
                               help_id="reward-script-source-help", view=script_editor_view | default("code"),
-                              blocks_layout=blocks_layout | default(none), v3=v3,
-                              may_control_obs=form.may_control_obs) }}
+                              v3=v3, may_control_obs=form.may_control_obs) }}
 
         <aside class="script-editor-side" aria-label="Reward settings and test">
             <p class="text-fg-secondary">
@@ -93,9 +90,7 @@
                 </div>
             </fieldset>
 
-            {%- if v3 %}
             {{ v3_settings("reward-script", form, v3, errors, name_field=True, suggested_from="the title", called_trigger=False) }}
-            {%- endif %}
 
             {{ run_settings("reward-script", form, errors, run_mode_choices, known_lanes) }}
 
@@ -112,47 +107,15 @@
             </fieldset>
             {%- endif %}
 
-            {%- if v3 %}
             {%- if editing %}<input type="hidden" name="reward_script_id" value="{{ reward_script_id }}">{% endif %}
             {{ v3_test_section(v3, test_modes) }}
-            {%- else %}
-            <fieldset class="flex flex-col gap-4" data-testid="fake-redeem" data-unsaved-ignore>
-                <legend class="mb-2 text-h3">Test</legend>
-                <p class="text-small text-fg-secondary">Redeem the reward with the script above, saved or not. Nothing
-                    happens on Twitch: there is no real redemption to fulfill or refund, and no moderator is asked.
-                    Stored values stay as they are.</p>
-                {%- if editing %}<input type="hidden" name="reward_script_id" value="{{ reward_script_id }}">{% endif %}
-                <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
-                    {{ text_field("fake_user", "Viewer", value=default_fake_user, id="fake-user",
-                                  attrs={"maxlength": max_fake_user_length, "autocomplete": "off"}) }}
-                    {{ select_field("fake_review", "If a moderator is asked", review_decisions, id="fake-review",
-                                    help="Texts that may contain a blocked term, and 'moderator_review'.") }}
-                </div>
-                {{ textarea_field("fake_text", "Viewer's text", id="fake-text", rows=2,
-                                  help="Only used if viewers enter a text.", attrs={"autocomplete": "off"}) }}
-                {{ radio_group("test_mode", "Where", test_modes, selected="preview",
-                               help="In a preview, texts are only synthesized for you to listen to. On stream, chat messages are sent, Discord messages are posted, texts are read out and the overlay shows and plays for real, e.g. to check a TTS reward in OBS.") }}
-                <div>
-                    {{ button("Redeem (test)", icon="play",
-                              attrs={"hx-post": request.app.url_path_for("fake_redeem_reward_script"),
-                                     "hx-target": "#fake-redeem-result", "hx-swap": "innerHTML",
-                                     "hx-disabled-elt": "this", "data-testid": "fake-redeem-button"}) }}
-                </div>
-                <div id="fake-redeem-result" aria-live="polite"></div>
-            </fieldset>
-            {%- endif %}
 
 
             <section class="flex flex-col gap-2 text-small text-fg-secondary" aria-labelledby="reward-script-help-heading">
                 <h2 class="text-h3 text-fg" id="reward-script-help-heading">Help</h2>
-                {%- if v3 %}
                 <p id="reward-script-source-help">The script runs when a viewer redeems the reward. It's written in
                     the scripting language: <code>main</code> returns the decision,
                     <code>Decision::Fulfill</code> or <code>Decision::Refund(reason)</code>.</p>
-                {%- else %}
-                <p id="reward-script-source-help">The script runs when a viewer redeems the reward. It must call
-                    'redeem_fulfill'() or 'redeem_refund'(reason) exactly once on every path.</p>
-                {%- endif %}
                 {{ blocks_help() }}
             </section>
         </aside>
@@ -163,7 +126,5 @@
                   "The reward is deleted on Twitch too, and its stored values are lost. This can't be undone.",
                   request.app.url_path_for("delete_reward_script", reward_script_id=reward_script_id), "Delete",
                   hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}
-{%- endif %}
-{%- if v3 and editing %}
 {{ script_run_dialog() }}
 {%- endif %}

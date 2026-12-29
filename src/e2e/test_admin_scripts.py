@@ -72,7 +72,7 @@ def test_add_test_edit_and_delete_a_command_script(page: Page, data: E2EData) ->
 
 
 def test_the_filter_shows_the_scripts_with_one_kind_of_trigger(page: Page, data: E2EData) -> None:
-    data.database.add_script(command="hello", source_code="PRINT 'hi';", script_json="{}", stores=[])
+    data.database.add_script(command="hello", source_code="PRINT 'hi';", stores=[])
     page.goto("/admin/scripts")
     filters = page.get_by_role("navigation", name="Filter by trigger")
     expect(filters.get_by_role("link", name="All")).to_have_attribute("aria-current", "page")
@@ -233,7 +233,7 @@ def test_an_event_script_starts_from_a_template(page: Page, data: E2EData) -> No
 
 
 def test_a_script_is_switched_off_and_on_from_the_list(page: Page, data: E2EData) -> None:
-    data.database.add_script(command="hello", source_code="PRINT 'hi';", script_json="{}", stores=[])
+    data.database.add_script(command="hello", source_code="PRINT 'hi';", stores=[])
     page.goto("/admin/scripts?trigger=command")
     card = page.get_by_test_id("command-script")
     switch = card.get_by_role("switch", name="Active: !hello")
@@ -266,7 +266,7 @@ def test_a_script_is_switched_off_and_on_from_the_list(page: Page, data: E2EData
 
 def test_switched_off_scripts_are_listed_last(page: Page, data: E2EData) -> None:
     for command in ("alpha", "bravo", "charlie"):
-        data.database.add_script(command=command, source_code="PRINT 'hi';", script_json="{}", stores=[])
+        data.database.add_script(command=command, source_code="PRINT 'hi';", stores=[])
     data.database.set_script_switched_off("alpha", True)
     page.goto("/admin/scripts?trigger=command")
     cards = page.get_by_test_id("command-script")

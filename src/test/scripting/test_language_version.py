@@ -18,7 +18,6 @@ from chatbot2k import command_scripts
 from chatbot2k import event_script_editing
 from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.loader import load_commands
-from chatbot2k.command_handlers.loader import make_script_caller
 from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
 from chatbot2k.command_scripts import CommandScriptError
 from chatbot2k.command_scripts import CommandScriptForm
@@ -32,11 +31,7 @@ from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.reward_scripts import RewardScriptForm
 from chatbot2k.roles.audiences import role_audience
 from chatbot2k.routes.admin_visual_scripts import include_scripting_v3_routes
-from chatbot2k.script_runs.budget import ExecutionBudget
-from chatbot2k.script_runs.effects import UnavailableEffects
-from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_runs.preview_effects import ChatMessageEffect
-from chatbot2k.script_runs.stores import AlwaysEmptyPersistentStore
 from chatbot2k.script_versions import OLD_LANGUAGE
 from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import compiled_v3_script
@@ -48,7 +43,6 @@ from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.compiled_scripts import CompiledScripts
 from chatbot2k.scripting.compiled_scripts import ScriptSettings
 from chatbot2k.scripting.runtime.runs import V3Script
-from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.tts.state import is_tts_reward
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from test.scripting.v3_runs import FakeChat
@@ -98,7 +92,7 @@ def app_state(database: Database) -> _AppState:
 
 def _add_v3_command(app_state: _AppState, name: str, source: str, *, permission: str = "viewer") -> None:
     """A script with the chat command `name`, saved in the new language."""
-    app_state.database.add_script(command=name, source_code="", script_json="", stores=[])
+    app_state.database.add_script(command=name, source_code="", stores=[])
     save_v3_script(app_state, name, source, [V3TriggerKind.COMMAND], permission=permission)
 
 
@@ -137,7 +131,7 @@ def test_the_block_editor_endpoints_are_included_for_the_broadcaster() -> None:
 def test_scripts_are_old_language_scripts_unless_saved_in_the_new_language(
     app_state: _AppState, database: Database
 ) -> None:
-    database.add_script(command="old", source_code="PRINT 1;", script_json="{}", stores=[])
+    database.add_script(command="old", source_code="PRINT 1;", stores=[])
     _add_v3_command(app_state, "greet", GREET, permission="moderator")
 
     old: Final = database.get_script("old")
@@ -147,11 +141,11 @@ def test_scripts_are_old_language_scripts_unless_saved_in_the_new_language(
     assert (new.language_version, is_new_language(new)) == (3, True)
     # The source, the settings and the language version; no compiled form.
     # A permission setting saved as an old level is saved as the audience (#505 R9): the Moderators role.
-    assert (new.source_code, new.script_json, new.permission, new.may_control_obs) == (GREET, "", "role:4", False)
+    assert (new.source_code, new.permission, new.may_control_obs) == (GREET, "role:4", False)
 
 
 def test_a_script_with_errors_is_not_saved(app_state: _AppState, database: Database) -> None:
-    database.add_script(command="greet", source_code="PRINT 1;", script_json="{}", stores=[])
+    database.add_script(command="greet", source_code="PRINT 1;", stores=[])
     with pytest.raises(V3SaveError, match=r"^Line 1, column \d+: "):
         save_v3_script(app_state, "greet", BROKEN, [V3TriggerKind.COMMAND])
     script: Final = database.get_script("greet")
@@ -159,7 +153,7 @@ def test_a_script_with_errors_is_not_saved(app_state: _AppState, database: Datab
 
 
 def test_an_unknown_permission_setting_is_refused(app_state: _AppState, database: Database) -> None:
-    database.add_script(command="greet", source_code="", script_json="", stores=[])
+    database.add_script(command="greet", source_code="", stores=[])
     with pytest.raises(V3SaveError, match="The permission setting 'regulars' is unknown."):
         save_v3_script(app_state, "greet", GREET, [V3TriggerKind.COMMAND], permission="regulars")
 
@@ -228,15 +222,13 @@ def test_saving_caches_the_compiled_script(app_state: _AppState) -> None:
 
 
 def test_the_trigger_kinds_of_saved_triggers(app_state: _AppState, database: Database) -> None:
-    database.add_event_script(
-        name="alert", source_code="", script_json="", stores=[], event_kinds=["raid", "follow", "cheer"]
-    )
+    database.add_event_script(name="alert", source_code="", stores=[], event_kinds=["raid", "follow", "cheer"])
     assert v3_trigger_kinds(database.get_script_triggers("alert")) == (
         V3TriggerKind.FOLLOW,
         V3TriggerKind.CHEER,
         V3TriggerKind.RAID,
     )
-    database.add_script(command="hi", source_code="", script_json="", stores=[])
+    database.add_script(command="hi", source_code="", stores=[])
     assert v3_trigger_kinds(database.get_script_triggers("hi")) == (V3TriggerKind.COMMAND,)
 
 
@@ -273,7 +265,7 @@ async def test_startup_compiles_new_language_scripts_and_disables_broken_ones(
 
 
 def test_old_language_commands_are_not_loaded(app_state: _AppState, database: Database) -> None:
-    database.add_script(command="old", source_code="PRINT 'old';", script_json="{}", stores=[])
+    database.add_script(command="old", source_code="PRINT 'old';", stores=[])
     _add_v3_command(app_state, "greet", GREET)
 
     assert [(type(handler).__name__, handler.name) for handler in load_commands(app_state)] == [
@@ -323,17 +315,6 @@ async def test_the_permission_setting_is_checked_by_the_run(app_state: _AppState
 
 
 @pytest.mark.asyncio
-async def test_old_language_scripts_cant_call_new_language_ones(app_state: _AppState) -> None:
-    _add_v3_command(app_state, "greet", GREET)
-    call_script: Final = make_script_caller(app_state)
-    environment: Final = ExecutionEnvironment(
-        persistent_store=AlwaysEmptyPersistentStore(), effects=UnavailableEffects(), budget=ExecutionBudget()
-    )
-    with pytest.raises(ExecutionError, match="written in the new scripting language"):
-        await call_script("greet", "Bob", environment=environment)
-
-
-@pytest.mark.asyncio
 async def test_the_command_editor_saves_a_new_language_script(app_state: _AppState, database: Database) -> None:
     _add_v3_command(app_state, "count", COUNTER)
     database.update_script_store_value(script_name="count", store_name="count", value_json='{"type":"Int","value":3}')
@@ -354,7 +335,7 @@ async def test_the_command_editor_saves_a_new_language_script(app_state: _AppSta
 async def test_the_editor_saves_an_old_language_script_in_the_new_language(
     app_state: _AppState, database: Database
 ) -> None:
-    database.add_script(command="greet", source_code="PRINT 'old';", script_json="{}", stores=[])
+    database.add_script(command="greet", source_code="PRINT 'old';", stores=[])
 
     await command_scripts.update(app_state, "greet", CommandScriptForm(command="greet", source_code=GREET))
 
@@ -386,7 +367,7 @@ WELCOME: Final = 'function main() { chat.send("Welcome!"); log("done"); }'
 
 
 async def _add_v3_event_script(setup: _EventSetup, source: str = WELCOME) -> None:
-    setup.database.add_event_script(name="alert", source_code="", script_json="", stores=[], event_kinds=["follow"])
+    setup.database.add_event_script(name="alert", source_code="", stores=[], event_kinds=["follow"])
     save_v3_script(setup.app_state, "alert", source, [V3TriggerKind.FOLLOW])
 
 
@@ -420,9 +401,7 @@ async def test_a_failing_new_language_event_script_records_its_error(database: D
 @pytest.mark.asyncio
 async def test_old_language_event_scripts_dont_run(database: Database) -> None:
     setup: Final = _EventSetup(database)
-    setup.database.add_event_script(
-        name="alert", source_code="PRINT 'hi';", script_json="{}", stores=[], event_kinds=["follow"]
-    )
+    setup.database.add_event_script(name="alert", source_code="PRINT 'hi';", stores=[], event_kinds=["follow"])
 
     await setup.handler.handle(_follow())
     await setup.handler.wait_until_idle()
@@ -516,7 +495,7 @@ async def test_the_reward_editor_saves_a_new_language_script(database: Database)
 
     assert (updated.cost, updated.source_code) == (600, refund)
     script: Final = database.get_script(reward_script.script_name)
-    assert script is not None and (script.language_version, script.source_code, script.script_json) == (3, refund, "")
+    assert script is not None and (script.language_version, script.source_code) == (3, refund)
     saved: Final = database.get_reward_script(reward_script.id)
     assert saved is not None and not is_tts_reward(saved, database)  # It doesn't call `tts.say`.
 

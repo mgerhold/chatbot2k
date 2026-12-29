@@ -95,8 +95,8 @@ def test_roles_are_trusted_transitively(database: Database) -> None:
 def test_where_roles_are_used(database: Database) -> None:
     _add(database, "Helpers", "user.has_role(Role::VIPs)")
     with Session(database._engine) as session:  # type: ignore[reportPrivateUsage]
-        session.add(Script(name="shout", source_code="", script_json="", language_version=3, permission="moderator"))
-        session.add(Script(name="hello", source_code="", script_json="", language_version=3, permission="viewer"))
+        session.add(Script(name="shout", source_code="", language_version=3, permission="moderator"))
+        session.add(Script(name="hello", source_code="", language_version=3, permission="viewer"))
         session.commit()
     database.set_command_audiences(
         {
@@ -121,7 +121,6 @@ def test_a_role_a_script_mentions_is_in_use(database: Database) -> None:
             Script(
                 name="vip_greeting",
                 source_code="const R: Role = Role::VIPs;",
-                script_json="",
                 language_version=LANGUAGE_VERSION,
             )
         )

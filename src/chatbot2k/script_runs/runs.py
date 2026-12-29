@@ -1,25 +1,20 @@
-"""Supervises script runs, whichever engine executes them: the script timeout and the waiting budget, the lane a run
-goes through (#342, see `chatbot2k.lanes`), and the results of reward and event script runs."""
+"""Supervises script runs: the script timeout and the waiting budget, the cap on runs that compute at the same time, and
+the results of reward and event script runs."""
 
 import asyncio
 import time
 from collections.abc import Awaitable
 from collections.abc import Callable
-from collections.abc import Coroutine
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
 from typing import Final
 from typing import Optional
 from typing import final
 
 from chatbot2k.lanes import DropReason
-from chatbot2k.lanes import LaneDroppedError
-from chatbot2k.lanes import LaneTicket
 from chatbot2k.script_runs.budget import DEFAULT_SCRIPT_RUN_LIMITER
 from chatbot2k.script_runs.budget import ExecutionBudget
-from chatbot2k.script_runs.budget import ExecutionTrace
 from chatbot2k.script_runs.budget import ScriptRunLimiter
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.redemptions import RedemptionDecision
@@ -102,41 +97,6 @@ async def supervise_run(
                 await task
         # E.g. the run's elements on the overlay leave (scripts it called share its effects).
         await effects.end_run()
-
-
-@final
-@dataclass(frozen=True)
-class RunOutcome:
-    """How a script run went (see `run_in_lane`)."""
-
-    output: Optional[str]
-    # The error message if the script failed or timed out.
-    error: Optional[str]
-    # The line of the script that ran when it failed or timed out, if known.
-    error_line: Optional[int] = None
-    # Why the run was dropped from its lane (or cancelled, if the lane was cleared while it ran), see `chatbot2k.lanes`.
-    dropped: Optional[DropReason] = None
-
-
-async def run_in_lane(
-    run: Callable[[], Coroutine[Any, Any, Optional[str]]],
-    *,
-    trace: ExecutionTrace,
-    lane: Optional[LaneTicket] = None,
-) -> RunOutcome:
-    """Runs `run` (e.g. a call of `supervise_run`) and returns how it went: errors are returned, not raised. With
-    `lane`, the run goes through the script's lane (#342); without, it starts at once (e.g. test runs)."""
-    try:
-        output: Final = await (run() if lane is None else lane.run(run))
-    except LaneDroppedError as error:
-        return RunOutcome(
-            output=None, error=str(error), error_line=trace.line if error.started else None, dropped=error.reason
-        )
-    except ScriptTimeoutError as error:
-        return RunOutcome(output=None, error=f"Timed out: {error}", error_line=trace.line)
-    except Exception as error:
-        return RunOutcome(output=None, error=str(error), error_line=trace.line)
-    return RunOutcome(output=output, error=None)
 
 
 @final

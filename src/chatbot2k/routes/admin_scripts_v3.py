@@ -59,6 +59,7 @@ from chatbot2k.script_test_runs import V3Test
 from chatbot2k.script_test_runs import compile_for_test
 from chatbot2k.script_test_runs import kind_label
 from chatbot2k.script_test_runs import run_v3_test
+from chatbot2k.script_triggers import TriggerKind
 from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import check_v3_script
 from chatbot2k.script_versions import compiled_v3_script
@@ -70,7 +71,6 @@ from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.parser import parse
 from chatbot2k.scripting.printer import print_script
-from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils.htmx import HX_RESWAP_HEADER
 from chatbot2k.utils.htmx import Toast

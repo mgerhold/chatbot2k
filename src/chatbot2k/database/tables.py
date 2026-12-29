@@ -20,7 +20,7 @@ from sqlmodel import Field
 from sqlmodel import Relationship
 
 from chatbot2k.database.metadata import SQLModel
-from chatbot2k.scripting_engine.reward_script_store import reward_script_name
+from chatbot2k.script_triggers import reward_script_name
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.utils.regular_expressions import parse_regular_expression
 
@@ -124,14 +124,12 @@ class Script(SQLModel, table=True):
     """A script (#337). Its triggers (`ScriptTrigger`) decide when it runs: a script can have several triggers, and
     several scripts can have the same trigger.
 
-    `name` is the script's name in the scripting engine (`Script.name` of the AST in `script_json`): its stores are
-    keyed by it, and other scripts call it by it (e.g. `'!other'()`). Scripts added as chat commands are named after
-    their command, reward scripts after their reward trigger (`reward_script_name`).
+    `name` is the script's name (snake_case, spec §5.8): its stores are keyed by it, and other scripts call it by it
+    (`scripts.<name>(…)`).
     """
 
     name: str = Field(primary_key=True)
     source_code: str  # Original source code (or the URL it was fetched from).
-    script_json: str  # JSON representation of the `Script` Pydantic model.
     # Whether the public Commands page shows the code of the script's chat commands (an editor setting, not part of
     # the script). Scripts added from chat get the default: public for viewer scripts, hidden otherwise.
     is_code_public: bool = Field(default=True, sa_column_kwargs={"server_default": text("1")})
@@ -144,18 +142,17 @@ class Script(SQLModel, table=True):
     # scripts can't call it. Test runs in its editor still work, and its stores keep their values. Independent of
     # `compile_error` (broken, not switched off by the broadcaster).
     is_switched_off: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
-    # Where the stacks of the block editor are and which blocks are collapsed (#436, JSON, see
-    # `chatbot2k.visual_scripts.layout`): only for the code it was saved with. `None`: one stack.
+    # Where the stacks of the old language's block editor were and which blocks were collapsed (#436, JSON). The block
+    # editor of the new language doesn't use it.
     blocks_layout: Optional[str] = None
     # How the script's runs wait for each other (#342, a `RunMode` value of `chatbot2k.lanes`, an editor setting):
     # "parallel" (the default: every run starts at once), "queue" (wait for the runs before it in its lane) or
     # "drop_if_busy" (don't run while its lane is busy). `lane` is the lane's name; `None` for "parallel".
     run_mode: str = Field(default="parallel", sa_column_kwargs={"server_default": text("'parallel'")})
     lane: Optional[str] = None
-    # The scripting language of `source_code` (see `chatbot2k.script_versions`): 2 for the old language (whose
-    # compiled form was `script_json`, an AST with its own version), 3 for the new one (#491; `script_json` is empty,
-    # the compiled form is rebuilt from the source and cached in memory). Since the switch-over (#530), every script is
-    # written in the new language: the old one doesn't run anymore.
+    # The scripting language of `source_code` (see `chatbot2k.script_versions`): 2 for the old language, 3 for the new
+    # one (#491; the compiled form is rebuilt from the source and cached in memory). Since the switch-over (#530), every
+    # script is written in the new language: the old one doesn't run anymore, and its engine is gone (#531).
     language_version: int = Field(default=2, sa_column_kwargs={"server_default": text("2")})
     # Settings of new-language scripts (spec §5.1); old-language scripts ignore them. `permission`: who may run the
     # script from chat and call it ("viewer", "moderator" or "broadcaster"; a string, so that a role fits later, #505).
@@ -211,7 +208,7 @@ class ScriptStore(SQLModel, table=True):
     """Represents a store (persistent variable) for a script.
 
     Primary key is the combination of `script_name` and `store_name`.
-    Contains the store definition (from AST) and the current runtime value.
+    `value_json` holds the store's type and its current value (`chatbot2k.scripting.stores`).
     """
 
     script_name: str = Field(
@@ -223,8 +220,7 @@ class ScriptStore(SQLModel, table=True):
         )
     )
     store_name: str = Field(primary_key=True)
-    store_json: str  # JSON representation of the `Store` Pydantic model (from AST).
-    value_json: str  # JSON representation of the current `Value`.
+    value_json: str
 
     script: Script = Relationship(back_populates="stores")
 
@@ -345,7 +341,6 @@ class RewardScript:
     is_enabled: bool  # Visible to viewers.
     is_paused: bool  # Visible, but can't be redeemed.
     source_code: str
-    script_json: str  # JSON representation of the `Script` Pydantic model.
     # `None` while the reward doesn't exist on Twitch (e.g. it was deleted there).
     twitch_reward_id: Optional[str]
     created_at: datetime

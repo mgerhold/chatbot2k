@@ -44,9 +44,9 @@ from chatbot2k.stage.templates import TextNode
 from chatbot2k.stage.templates import find_template
 from chatbot2k.stage.templates import require_template
 from chatbot2k.stage.templates import template_names
+from test.mock_app_state import _MockAppState  # pyright: ignore[reportPrivateUsage]
 from test.scripting.checker_helpers import SCRIPT
 from test.scripting.test_checker_expressions import errors
-from test.test_execution import _MockAppState  # pyright: ignore[reportPrivateUsage]
 
 _CREATED: Final = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
 _CHANGED: Final = datetime(2026, 12, 28, 9, 30, tzinfo=UTC)

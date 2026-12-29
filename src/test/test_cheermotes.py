@@ -2,19 +2,13 @@
 
 import asyncio
 from collections.abc import Iterable
-from dataclasses import replace
 from typing import Final
 
 import pytest
 
-from chatbot2k.scripting_engine.event_data import event_fields
 from chatbot2k.twitch_events.cheermotes import DEFAULT_CHEERMOTE_PREFIXES
 from chatbot2k.twitch_events.cheermotes import CheermotePrefixes
 from chatbot2k.twitch_events.cheermotes import strip_cheermotes
-from chatbot2k.twitch_events.models import CheerEvent
-from chatbot2k.twitch_events.models import ResubMessageEvent
-from test.test_event_scripts import _cheer  # type: ignore[reportPrivateUsage]
-from test.test_event_scripts import _resub  # type: ignore[reportPrivateUsage]
 
 
 @pytest.mark.parametrize(
@@ -64,21 +58,6 @@ def test_the_whitespace_left_over_is_collapsed() -> None:
 
 def test_a_message_of_only_cheermotes_becomes_empty() -> None:
     assert strip_cheermotes("Cheer100 Kappa50   Party1") == ""
-
-
-def test_the_message_field_of_a_cheer_has_no_cheermotes_but_the_raw_one_has() -> None:
-    cheer: Final = replace(_cheer(), message="Cheer100 myprefix50 see https://example.com")
-    assert isinstance(cheer, CheerEvent)
-    fields: Final = event_fields(cheer, cheermote_prefixes=DEFAULT_CHEERMOTE_PREFIXES | {"myprefix"})
-    assert fields["message"] == "see"
-    assert fields["message_raw"] == "Cheer100 myprefix50 see https://example.com"
-    assert event_fields(replace(cheer, message="Cheer100"))["message"] == ""
-
-
-def test_only_cheers_lose_their_cheermotes() -> None:
-    resub: Final = _resub("Cheer100 still here")
-    assert isinstance(resub, ResubMessageEvent)
-    assert event_fields(resub)["message"] == "Cheer100 still here"
 
 
 class _Fetcher:

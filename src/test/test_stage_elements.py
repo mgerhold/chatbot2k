@@ -3,11 +3,9 @@ and live), the messages the overlays get, and the Stage page's test form and per
 
 import asyncio
 import json
-import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
-from typing import Optional
 from unittest.mock import MagicMock
 from uuid import UUID
 from uuid import uuid4
@@ -30,17 +28,6 @@ from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
-from chatbot2k.script_runs.budget import ExecutionBudget
-from chatbot2k.script_runs.effects import Effects
-from chatbot2k.script_runs.effects import UnavailableEffects
-from chatbot2k.script_runs.errors import ExecutionError
-from chatbot2k.script_runs.live_effects import LiveEffects
-from chatbot2k.script_runs.preview_effects import PreviewEffects
-from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.lexer import Lexer
-from chatbot2k.scripting_engine.parser import Parser
-from chatbot2k.scripting_engine.parser import ParserError
-from chatbot2k.scripting_engine.runner import run_script
 from chatbot2k.stage.animations import NO_ANIMATION
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.animations import AnimationPhase
@@ -52,7 +39,6 @@ from chatbot2k.stage.assets import BUNDLED_ASSETS
 from chatbot2k.stage.assets import Asset
 from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import StaticAssets
-from chatbot2k.stage.assets import seed_bundled_assets
 from chatbot2k.stage.elements import MAX_ELEMENTS
 from chatbot2k.stage.elements import ElementError
 from chatbot2k.stage.elements import ElementHideEvent
@@ -66,12 +52,6 @@ from chatbot2k.stage.layers import route_sound
 from chatbot2k.stage.overlay_key import get_overlay_key
 from chatbot2k.stage.script_effects import ElementRequest
 from chatbot2k.stage.script_effects import LiveStageEffects
-from chatbot2k.stage.script_effects import OverlayHideEffect
-from chatbot2k.stage.script_effects import OverlayPersistEffect
-from chatbot2k.stage.script_effects import OverlayShowEffect
-from chatbot2k.stage.script_effects import OverlayWaitEffect
-from chatbot2k.stage.script_effects import SoundEffect
-from chatbot2k.stage.script_effects import StageWarningEffect
 from chatbot2k.stage.templates import BUILTIN_TEMPLATES
 from chatbot2k.stage.templates import MAX_TEXT_LENGTH
 from chatbot2k.stage.templates import TEXT_PLACEHOLDER
@@ -85,8 +65,7 @@ from chatbot2k.stage.templates import fill_template
 from chatbot2k.stage.templates import require_template
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
-from test.mock_store import MockStore
-from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
+from test.mock_app_state import _app_state  # type: ignore[reportPrivateUsage]
 
 _STATIC: Final = Path(__file__).resolve().parents[2] / "static"
 _ASSET_URL: Final = "/static/soundboard/stage-assets"
@@ -220,204 +199,6 @@ def test_the_element_message_is_plain_json() -> None:
     ) == {"element_hide": {"id": "el-1", "exit": {"preset": "none", "duration_ms": 0}}}
 
 
-# --- The script functions in previews (test runs) ---------------------------------------------------------------------
-
-
-def _seeded_app_state() -> AppState:
-    """An app state whose database has the assets the migration seeded."""
-    app_state: Final = _app_state()
-    seed_bundled_assets(app_state.database, Path(tempfile.mkdtemp()))
-    return app_state
-
-
-async def _run(source: str, effects: Effects, app_state: Optional[AppState] = None) -> Optional[str]:
-    return await run_script(
-        Parser("!command", Lexer(source).tokenize()).parse(),
-        arguments=[],
-        environment=ExecutionEnvironment(persistent_store=MockStore(), effects=effects, budget=ExecutionBudget()),
-        call_script=_no_scripts,
-        app_state=_seeded_app_state() if app_state is None else app_state,
-        timeout_seconds=5.0,
-    )
-
-
-async def _no_scripts(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
-    raise ExecutionError(f"Script '{script_name}' not found.")
-
-
-@pytest.mark.asyncio
-async def test_overlay_show_returns_a_handle_and_the_element_leaves_when_the_script_ends() -> None:
-    effects: Final = PreviewEffects()
-    output: Final = await _run("PRINT 'overlay_show'('alert', 'Thanks for the follow!');", effects)
-    assert output == "preview-1"
-    assert effects.recorded == [
-        OverlayShowEffect(
-            handle="preview-1",
-            template="alert",
-            text="Thanks for the follow!",
-            enter=parse_animation("pop", AnimationPhase.ENTER),
-            layer_name=None,
-        ),
-        OverlayHideEffect(handle="preview-1", exit=None, found=True, at_end=True),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_show_wait_hide_with_animations() -> None:
-    effects: Final = PreviewEffects()
-    output: Final = await _run(
-        "LET card = 'overlay_show'('banner', 'Raid!', 'slide-in-right'); "
-        + "PRINT 'overlay_wait'(card); PRINT 'overlay_wait'(card, 1000); PRINT 'overlay_hide'(card, 'fade'); "
-        + "PRINT 'overlay_hide'(card);",
-        effects,
-    )
-    assert output == "truetruetruefalse"
-    assert effects.recorded[1:] == [
-        # Its enter animation (600 ms) and the template's duration (6 s), or the milliseconds given.
-        OverlayWaitEffect(handle="preview-1", seconds=6.6),
-        OverlayWaitEffect(handle="preview-1", seconds=1.6),
-        OverlayHideEffect(handle="preview-1", exit=parse_animation("fade", AnimationPhase.EXIT), found=True),
-        OverlayHideEffect(handle="preview-1", exit=None, found=False),
-    ]
-    first: Final = effects.recorded[0]
-    assert isinstance(first, OverlayShowEffect)
-    assert first.enter.preset == AnimationPreset.SLIDE_RIGHT
-
-
-@pytest.mark.asyncio
-async def test_a_persistent_element_stays_after_the_script() -> None:
-    effects: Final = PreviewEffects()
-    assert (
-        await _run("LET e = 'overlay_show'('toast', 'Goal: 10 subs'); PRINT 'overlay_persist'(e);", effects) == "true"
-    )
-    assert effects.recorded[1:] == [OverlayPersistEffect(handle="preview-1", found=True)]
-
-
-@pytest.mark.asyncio
-async def test_overlay_connected_in_previews() -> None:
-    assert await _run("PRINT 'overlay_connected'();", PreviewEffects()) == "true"
-    assert await _run("PRINT 'overlay_connected'();", PreviewEffects(is_overlay_connected=False)) == "false"
-
-
-@pytest.mark.asyncio
-async def test_sound_play() -> None:
-    effects: Final = PreviewEffects()
-    assert await _run("PRINT 'sound_play'('chime');", effects) == ""
-    assert effects.recorded == [SoundEffect(asset="chime", url=f"{_ASSET_URL}/chime.wav")]
-
-
-@pytest.mark.asyncio
-async def test_a_missing_sound_plays_nothing_and_warns() -> None:
-    effects: Final = PreviewEffects()
-    assert await _run("sound_play('sparkle'); sound_play('nope'); PRINT 'still running';", effects) == "still running"
-    assert effects.recorded == [
-        StageWarningEffect(message="'sound_play': the asset 'sparkle' is a gif, not a sound, so no sound plays."),
-        StageWarningEffect(message="'sound_play': the asset 'nope' doesn't exist, so no sound plays."),
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_template_with_a_missing_asset_shows_without_it_and_warns() -> None:
-    app_state: Final = _app_state()
-    effects: Final = PreviewEffects()
-    assert await _run("PRINT 'overlay_show'('alert', 'Hi');", effects, app_state) == "preview-1"
-    assert effects.recorded[0] == StageWarningEffect(
-        message="'overlay_show' with the template 'alert': The asset 'sparkle' doesn't exist: the overlay skips it."
-    )
-    assert isinstance(effects.recorded[1], OverlayShowEffect)
-
-
-# --- The typed (bare and namespaced) call forms of language v2 (#329) -------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_the_overlay_functions_can_be_called_namespaced() -> None:
-    effects: Final = PreviewEffects()
-    output: Final = await _run(
-        "LET card = overlay.show('banner', 'Raid!', 'slide-in-right');\n"
-        + "LET waited = overlay.wait(card, 1000);\n"
-        + "IF overlay.connected() and waited { PRINT 'shown '; }\n"
-        + "sound.play('chime');\n"
-        + "overlay.persist(card);\n"
-        + "PRINT overlay.hide(card, 'fade') ? 'hidden' : 'gone';",
-        effects,
-    )
-    assert output == "shown hidden"
-    assert [type(effect) for effect in effects.recorded] == [
-        OverlayShowEffect,
-        OverlayWaitEffect,
-        SoundEffect,
-        OverlayPersistEffect,
-        OverlayHideEffect,
-    ]
-
-
-@pytest.mark.asyncio
-async def test_the_overlay_functions_can_be_called_bare() -> None:
-    effects: Final = PreviewEffects()
-    output: Final = await _run(
-        "LET e = overlay_show('toast');\noverlay_wait(e);\nsound_play('pop');\n"
-        + "PRINT overlay_hide(e) == overlay_connected();",
-        effects,
-    )
-    assert output == "true"
-    assert len(effects.recorded) == 4
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        "overlay.show(1);",
-        "overlay.show('a', 'b', 'c', 'd', 'e');",
-        "overlay.wait('handle', '1000');",
-        "overlay.hide();",
-        "overlay.connected('x');",
-        "PRINT sound.play('chime');",
-        "LET handle = overlay.persist('h') + 1;",
-    ],
-)
-def test_typed_overlay_calls_are_checked_when_saving(source: str) -> None:
-    # Wrong operand types are a `TypeError`, like for other typed expressions.
-    with pytest.raises((ParserError, TypeError)):
-        Parser("!command", Lexer(source).tokenize()).parse()
-
-
-@pytest.mark.parametrize(
-    ("call", "message"),
-    [
-        ("'overlay_show'('nope')", "There is no template 'nope'"),
-        ("'overlay_show'('alert', 'hi', 'spin')", "'overlay_show': There is no enter animation 'spin'"),
-        ("'overlay_show'('alert', 'hi', '', 'Alerts')", "There is no layer 'Alerts' (layers: none yet)."),
-        ("'overlay_hide'('x', 'slide-in')", "'overlay_hide': There is no exit animation 'slide-in'"),
-        ("'overlay_wait'('x', 'soon')", "'overlay_wait' requires a number of milliseconds"),
-        ("'overlay_wait'('x', -1)", "between 0 and 60000 milliseconds"),
-        ("'overlay_show'(1)", "'overlay_show' requires a string argument"),
-    ],
-)
-@pytest.mark.asyncio
-async def test_invalid_arguments(call: str, message: str) -> None:
-    with pytest.raises(ExecutionError, match=message.replace("(", r"\(").replace(")", r"\)")):
-        await _run(f"PRINT {call};", PreviewEffects())
-
-
-@pytest.mark.asyncio
-async def test_an_element_goes_to_the_named_layer() -> None:
-    app_state: Final = _seeded_app_state()
-    app_state.database.add_stage_layer("Alerts")
-    effects: Final = PreviewEffects()
-    await _run("PRINT 'overlay_show'('alert', 'hi', '', 'alerts');", effects, app_state)
-    first: Final = effects.recorded[0]
-    assert isinstance(first, OverlayShowEffect)
-    assert first.layer_name == "alerts"
-
-
-@pytest.mark.asyncio
-async def test_the_overlay_is_not_available_without_effects_for_it() -> None:
-    with pytest.raises(ExecutionError, match="The overlay is not available here."):
-        await _run("PRINT 'overlay_show'('alert');", UnavailableEffects())
-    assert await _run("PRINT 'overlay_connected'();", UnavailableEffects()) == "false"
-
-
 # --- Live: what the overlays get --------------------------------------------------------------------------------------
 
 
@@ -439,12 +220,19 @@ async def test_live_elements_show_on_the_overlay_and_leave_when_the_script_ends(
     app_state: Final = _app_state()
     queue: Final = _connect(app_state)
     stage: Final = LiveStageEffects(app_state)
+    template: Final = require_template("alert")
 
-    async def send(text: str) -> None:
-        pass
-
-    effects: Final = LiveEffects(send_chat_message=send, tts_player=MagicMock(), stage=stage)
-    handle: Final = await _run("PRINT 'overlay_show'('alert', 'Welcome!', 'fade');", effects, app_state)
+    handle: Final = await stage.show(
+        ElementRequest(
+            template=template,
+            root=template.root,
+            text="Welcome!",
+            enter=parse_animation("fade", AnimationPhase.ENTER),
+            exit=parse_animation("fade", AnimationPhase.EXIT),
+            layer_id=None,
+        )
+    )
+    await stage.end_run()
 
     events: Final = _drain(queue)
     assert len(events) == 2
@@ -455,7 +243,6 @@ async def test_live_elements_show_on_the_overlay_and_leave_when_the_script_ends(
     assert shown.element_show.enter == parse_animation("fade", AnimationPhase.ENTER)
     assert shown.element_show.layer_id is None
     assert isinstance(hidden, ElementHideEvent)
-    # With the template's exit animation.
     assert hidden.element_hide.id == handle
     assert hidden.element_hide.exit == parse_animation("fade", AnimationPhase.EXIT)
     assert app_state.stage.elements == {}

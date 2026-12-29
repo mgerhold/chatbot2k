@@ -234,7 +234,7 @@ def test_replacing_an_asset_needs_a_confirmation(
 
 def _add_script(database: Database, name: str, source_code: str) -> None:
     with database._session() as session:  # type: ignore[reportPrivateUsage]
-        session.add(Script(name=name, source_code=source_code, script_json="{}"))
+        session.add(Script(name=name, source_code=source_code))
         session.commit()
 
 

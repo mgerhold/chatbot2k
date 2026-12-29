@@ -1,31 +1,21 @@
-"""What a script run may use up (steps, call depth, time spent waiting), the cap on runs that compute at the same
-time, and where in its script a run is."""
+"""What a script run may use up (steps, time spent waiting) and the cap on runs that compute at the same time. The
+steps and the call depth are counted by the run itself (`chatbot2k.scripting.runtime.run.Run`)."""
 
 import asyncio
 import time
 from collections import deque
 from collections.abc import AsyncGenerator
 from collections.abc import Callable
-from collections.abc import Generator
 from contextlib import asynccontextmanager
-from contextlib import contextmanager
 from typing import Final
 from typing import Optional
 from typing import final
 
-from chatbot2k.script_runs.errors import ExecutionError
-
 # The defaults below were tuned with the benchmark in `tools/script-bench/` (see its README): with 200 concurrent
 # scripts, the event loop lag stays well below 20 ms (p99).
 
-# How many steps a script run may take (see `ExecutionBudget.step`), unless configured otherwise (General Settings).
+# How many steps a script run may take, unless configured otherwise (General Settings).
 DEFAULT_MAX_STEPS: Final = 200_000
-# After this many steps, a running script lets the rest of the bot run (chat, TTS, other scripts), so that a long
-# computation doesn't block the event loop.
-YIELD_INTERVAL_STEPS: Final = 20
-# How deeply scripts may call each other (or evaluate code with '!'), so that an endless recursion ends with a clear
-# error.
-MAX_CALL_DEPTH: Final = 32
 # How many script runs may run at the same time; further runs wait in a queue (see `ScriptRunLimiter`).
 DEFAULT_MAX_RUNNING_SCRIPTS: Final = 3
 
@@ -112,32 +102,21 @@ def step_budget_exceeded_message(max_steps: int) -> str:
 @final
 class ExecutionBudget:
     """
-    Keeps track of what a script run (with the scripts it calls) has used up: steps, call depth and the time it
-    has been waiting for effects (e.g. for its TTS to be played).
+    Keeps track of what a script run (with the scripts it calls) may use up and has used up: the steps it may take
+    (`max_steps`, counted by the run) and the time it has been waiting for effects (e.g. for its TTS to be played).
 
     The script timeout only applies to the time the script runs by itself. Waiting for effects
     has its own, much larger limit, since a long TTS queue can take minutes.
-
-    A step is a statement (also of a called script or of code run with '!'), an iteration of a list comprehension
-    or 'fold', a comparison of 'sort' with a custom comparison, or an element of a list that a range, a concatenation
-    or the default 'sort' creates. Unlike time, the number of steps doesn't depend on how busy the bot is.
     """
 
     def __init__(
         self,
         *,
         max_steps: int = DEFAULT_MAX_STEPS,
-        yield_interval: int = YIELD_INTERVAL_STEPS,
-        max_call_depth: int = MAX_CALL_DEPTH,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.max_steps: Final = max_steps
-        self._yield_interval: Final = yield_interval
-        self._max_call_depth: Final = max_call_depth
         self._clock: Final = clock
-        self._steps = 0
-        self._steps_until_yield = yield_interval
-        self._call_depth = 0
         self._waited_seconds = 0.0
         self._waiting_since: Optional[float] = None
         # The limiter whose slot this run holds while it runs (see `running`).
@@ -145,41 +124,6 @@ class ExecutionBudget:
         self._holds_slot = False
         # Set whenever waiting starts or ends, so that a supervisor can re-check its deadlines.
         self.changed: Final = asyncio.Event()
-
-    @property
-    def steps(self) -> int:
-        return self._steps
-
-    @property
-    def yield_interval(self) -> int:
-        return self._yield_interval
-
-    async def step(self, count: int = 1) -> None:
-        """
-        Counts `count` steps. Raises an `ExecutionError` when the run takes more steps than allowed, and lets the
-        rest of the bot run every `yield_interval` steps.
-        """
-        self._steps += count
-        if self._steps > self.max_steps:
-            raise ExecutionError(step_budget_exceeded_message(self.max_steps))
-        self._steps_until_yield -= count
-        if self._steps_until_yield <= 0:
-            self._steps_until_yield = self._yield_interval
-            await asyncio.sleep(0)
-
-    @contextmanager
-    def call(self) -> Generator[None]:
-        """Around running a script, also a called one: limits how deeply scripts call each other."""
-        if self._call_depth >= self._max_call_depth:
-            raise ExecutionError(
-                f"Scripts called each other more than {self._max_call_depth} levels deep. Is there an endless "
-                + "recursion?"
-            )
-        self._call_depth += 1
-        try:
-            yield
-        finally:
-            self._call_depth -= 1
 
     @property
     def is_waiting(self) -> bool:
@@ -229,17 +173,3 @@ class ExecutionBudget:
                 self._waited_seconds += self._clock() - self._waiting_since
                 self._waiting_since = None
                 self.changed.set()
-
-
-@final
-class ExecutionTrace:
-    """Which line of a script runs right now, so that an error or a timeout can tell where it happened. Only the lines
-    of `script_name` are recorded: the scripts it calls keep the line of the call."""
-
-    def __init__(self, script_name: str) -> None:
-        self.script_name: Final = script_name
-        self.line: Optional[int] = None
-
-    def record(self, script_name: str, line: Optional[int]) -> None:
-        if script_name == self.script_name:
-            self.line = line

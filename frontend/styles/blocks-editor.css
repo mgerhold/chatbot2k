@@ -1,10 +1,10 @@
 /*
- * Overrides of Blockly's styles in the block editor (#436; the colours are in the theme of frontend/blocks_editor.js).
+ * Overrides of Blockly's styles in the block editor (#436; the colours are in the theme of frontend/blocks_v3/common.js).
  *
  * Not in a cascade layer: Blockly injects its styles without one, and those would beat any layered rule.
  */
 
-/* The colours of the block categories (read by the theme in frontend/blocks_editor.js), as accents (#474): a block is
+/* The colours of the block categories (read by the theme in frontend/blocks_v3/common.js), as accents (#474): a block is
    the surface tinted with its category's colour (`--cb-block-tint` of it), with an edge in that colour, like the app's
    cards (surface and border). The accents are the design tokens where the palette has one (accent, warning, info,
    success, danger, the text colours), and colours of the same lightness for the others; in the light theme the deep
@@ -100,7 +100,7 @@
 }
 
 /* While a block is dragged, the open category fades out: the blocks below it can be seen, and the dragged block can be
-   dropped there (`OverlayFlyout` in frontend/blocks_editor.js). */
+   dropped there (`OverlayFlyout` in frontend/blocks_v3/common.js). */
 .blocks-workspace .injectionDiv .blocklyToolboxFlyout,
 .blocks-flyout-close {
     transition: opacity var(--cb-duration-standard) var(--cb-ease-exit);
@@ -120,7 +120,7 @@
     font-weight: 600;
 }
 
-/* The close button of the open category (`keepFlyoutOpen` in frontend/blocks_editor.js), at the flyout's top right
+/* The close button of the open category (`keepFlyoutOpen` in frontend/blocks_v3/common.js), at the flyout's top right
    corner, beside the category's name (above the flyout, which Blockly puts at z-index 20). */
 .blocks-flyout-close {
     position: absolute;
@@ -220,8 +220,7 @@
     display: none;
 }
 
-/* Tooltips (rendered by `renderTooltip` in frontend/blocks_editor.js): dark, with the token colours of the code
-   viewer (One Dark, as in frontend/scripts_tab.js) in the lines with types. */
+/* Tooltips: dark, like the code viewer (One Dark, as in frontend/scripts_tab.js). */
 .blocklyTooltipDiv {
     max-width: 28rem;
     padding: 8px 10px;
@@ -235,40 +234,6 @@
     line-height: 1.45;
     opacity: 1;
     white-space: pre-wrap;
-}
-
-.blocklyTooltipDiv .blocks-tooltip-code {
-    margin-bottom: 4px;
-    color: #abb2bf;
-    font-family: var(--font-mono);
-}
-
-.blocklyTooltipDiv .blocks-token-function {
-    color: #61afef;
-}
-
-.blocklyTooltipDiv .blocks-token-type {
-    color: #e5c07b;
-}
-
-.blocklyTooltipDiv .blocks-token-name {
-    color: #e06c75;
-}
-
-.blocklyTooltipDiv .blocks-token-keyword {
-    color: #c678dd;
-}
-
-.blocklyTooltipDiv .blocks-token-string {
-    color: #98c379;
-}
-
-.blocklyTooltipDiv .blocks-token-number {
-    color: #d19a66;
-}
-
-.blocklyTooltipDiv .blocks-token-operator {
-    color: #56b6c2;
 }
 
 /* The grid follows the theme (the colour given to Blockly is the one when the editor opened). */

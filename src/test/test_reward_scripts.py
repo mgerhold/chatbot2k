@@ -95,7 +95,7 @@ async def test_create_makes_a_hidden_reward_on_twitch(
     assert (settings.is_enabled, settings.is_paused) == (False, False)
     stored: Final = database.get_reward_script(reward_script.id)
     assert stored is not None
-    assert (stored.source_code, stored.language_version, stored.script_json) == (_SOURCE, 3, "")
+    assert (stored.source_code, stored.language_version) == (_SOURCE, 3)
     assert stored.script_name == "read_my_message"
 
 

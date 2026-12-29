@@ -43,16 +43,14 @@ from chatbot2k.reward_scripts import RewardScriptForm
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.effects import TtsSayOutcome
-from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.script_runs.preview_effects import TtsEffect
 from chatbot2k.script_runs.redemptions import Redemption
-from chatbot2k.scripting_engine.environment import ExecutionEnvironment
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.types import TtsLanguage
 from test.fake_twitch_moderation import FakeTwitchModerationApi
 from test.fake_twitch_rewards import FakeTwitchRewardsApi
-from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
+from test.mock_app_state import _app_state  # type: ignore[reportPrivateUsage]
 
 _NOW: Final = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
 _FULFILL: Final = "function main() ~> Decision {\n    Decision::Fulfill\n}\n"
@@ -166,9 +164,6 @@ class _Setup:
         async def send_chat_message(text: str) -> None:
             self.chat.append(text)
 
-        async def call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
-            raise ExecutionError(f"Script '{script_name}' not found.")
-
         def make_effects(request_review: RequestReview, record: RewardRedemption) -> Effects:
             effects: Final = _RecordingEffects(tts_outcome=self.tts_outcome, request_review=request_review)
             self.effects.append(effects)
@@ -187,7 +182,6 @@ class _Setup:
             review_url=lambda: "https://bot.example/moderation/reviews",
             broadcaster_login=lambda: "streamer",
             review_board=self.review_board,
-            call_script=call_script,
             timeout_seconds=lambda: 5,
             tts_enabled=lambda: is_tts_enabled(database),
             review_timeout_seconds=review_timeout_seconds,

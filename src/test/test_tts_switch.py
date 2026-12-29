@@ -38,7 +38,7 @@ from chatbot2k.tts_switch import TtsSwitch
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
-from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
+from test.mock_app_state import _app_state  # type: ignore[reportPrivateUsage]
 from test.test_redemptions import _TTS_SCRIPT  # type: ignore[reportPrivateUsage]
 from test.test_redemptions import _review_script  # type: ignore[reportPrivateUsage]
 from test.test_redemptions import _Setup  # type: ignore[reportPrivateUsage]

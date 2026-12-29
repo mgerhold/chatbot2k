@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
 from chatbot2k.command_handlers.clip_handler import ClipHandler
-from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
+from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
@@ -65,11 +65,12 @@ _MODERATORS: Final = role_audience(MODERATORS_ID)
 
 
 def _script_handler(name: str, usages: list[str], audience: Audience = NO_RESTRICTION) -> MagicMock:
-    handler = MagicMock(spec=ScriptCommandHandler)
+    handler = MagicMock(spec=V3ScriptCommandHandler)
     handler.name = name
     handler.script_name = name
     handler.usages = usages
-    handler.audience = audience
+    handler.audience = NO_RESTRICTION  # The run checks the permission.
+    handler.listed_audience = audience
     return handler
 
 
@@ -167,9 +168,9 @@ def _visible_text(html: str) -> str:
 
 
 def _add_scripts(app_state: _AppState) -> None:
-    app_state.database.add_script(command="giveaway", source_code=_GIST_URL, script_json="{}", stores=[])
+    app_state.database.add_script(command="giveaway", source_code=_GIST_URL, stores=[])
     app_state.database.add_or_update_cached_source_code(url=_GIST_URL, source_code="const a = 1;\nconst b = 2;")
-    app_state.database.add_script(command="welcome", source_code="PRINT 'hi';", script_json="{}", stores=[])
+    app_state.database.add_script(command="welcome", source_code="PRINT 'hi';", stores=[])
     app_state.command_handlers.append(_script_handler("giveaway", ["!giveaway", "!gw"]))
     app_state.command_handlers.append(_script_handler("welcome", ["!welcome"]))
 
@@ -308,7 +309,6 @@ def _add_scripts_for_each_level(app_state: _AppState) -> None:
         app_state.database.add_script(
             command=name,
             source_code=f"PRINT '{name}';",
-            script_json="{}",
             stores=[],
             is_code_public=level == NO_RESTRICTION,
         )
@@ -359,7 +359,7 @@ def test_script_without_source(app_state: _AppState, monkeypatch: pytest.MonkeyP
         return None
 
     monkeypatch.setattr(commands_routes, "_fetch_script_source", _fetch)
-    app_state.database.add_script(command="giveaway", source_code=_GIST_URL, script_json="{}", stores=[])
+    app_state.database.add_script(command="giveaway", source_code=_GIST_URL, stores=[])
     app_state.command_handlers.append(_script_handler("giveaway", ["!giveaway"]))
 
     html = _make_client(app_state).get("/?section=scripts").text

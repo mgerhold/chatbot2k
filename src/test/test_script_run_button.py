@@ -89,7 +89,7 @@ def handler(client: TestClient) -> _FakeHandler:
 
 
 def _command_script(app_state: _AppState, name: str, source: str) -> None:
-    app_state.database.add_script(command=name, source_code="", script_json="", stores=[])
+    app_state.database.add_script(command=name, source_code="", stores=[])
     save_v3_script(app_state, name, source, [V3TriggerKind.COMMAND])
 
 

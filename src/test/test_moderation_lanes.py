@@ -53,11 +53,11 @@ class _AppState:
 def database(tmp_path: Path) -> Iterator[Database]:
     database = Database(tmp_path / "test.db")
     SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
-    database.add_script(command="alert", source_code="PRINT 1;", script_json="{}", stores=[])
+    database.add_script(command="alert", source_code="PRINT 1;", stores=[])
     database.set_script_run_settings("alert", run_mode="queue", lane="alerts")
-    database.add_script(command="sparkles", source_code="PRINT 1;", script_json="{}", stores=[])
+    database.add_script(command="sparkles", source_code="PRINT 1;", stores=[])
     database.set_script_run_settings("sparkles", run_mode="drop_if_busy", lane="effects")
-    database.add_script(command="hello", source_code="PRINT 1;", script_json="{}", stores=[])
+    database.add_script(command="hello", source_code="PRINT 1;", stores=[])
     yield database
 
 

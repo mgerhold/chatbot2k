@@ -155,7 +155,7 @@ def test_a_new_script_in_the_new_language_gets_its_editor(
 def test_the_editor_of_a_saved_script_has_its_settings_and_other_triggers(
     client: TestClient, app_state: _AppState
 ) -> None:
-    app_state.database.add_script(command="greet", source_code="", script_json="", stores=[])
+    app_state.database.add_script(command="greet", source_code="", stores=[])
     app_state.database.set_event_triggers("greet", ["follow"])
     save_v3_script(
         app_state,
@@ -187,7 +187,7 @@ def test_a_script_that_the_everyone_role_may_run_keeps_it_as_its_choice(
     client: TestClient, app_state: _AppState
 ) -> None:
     """The Everyone role isn't offered (#630), but a setting that holds it shows it until it's changed."""
-    app_state.database.add_script(command="greet", source_code="", script_json="", stores=[])
+    app_state.database.add_script(command="greet", source_code="", stores=[])
     save_v3_script(
         app_state,
         "greet",
@@ -203,7 +203,7 @@ def test_a_script_that_the_everyone_role_may_run_keeps_it_as_its_choice(
 
 
 def test_a_converted_script_asks_to_be_reviewed_until_it_is_saved(client: TestClient, app_state: _AppState) -> None:
-    app_state.database.add_script(command="greet", source_code="", script_json="", stores=[])
+    app_state.database.add_script(command="greet", source_code="", stores=[])
     save_v3_script(
         app_state,
         "greet",
@@ -253,7 +253,7 @@ def test_adding_a_command_script_in_the_new_language(client: TestClient, app_sta
     assert response.status_code == 204, response.text
     script: Final = app_state.database.get_script("greet")
     assert script is not None
-    assert (script.language_version, script.source_code, script.script_json) == (3, GREET, "")
+    assert (script.language_version, script.source_code) == (3, GREET)
     # Sent as an old level, saved as the audience (#505 R9).
     assert (script.permission, script.may_control_obs, script.is_code_public) == ("role:4", True, True)
     assert [handler.name for handler in app_state.command_handlers] == ["greet"]
@@ -279,7 +279,7 @@ def test_saving_shows_every_diagnostic_with_its_position(client: TestClient, app
 
 
 def test_saving_takes_the_settings_and_keeps_them_without_the_fields(client: TestClient, app_state: _AppState) -> None:
-    app_state.database.add_script(command="greet", source_code="", script_json="", stores=[])
+    app_state.database.add_script(command="greet", source_code="", stores=[])
     save_v3_script(app_state, "greet", GREET, [V3TriggerKind.COMMAND])
 
     def update(**fields: str) -> None:
@@ -366,7 +366,7 @@ def test_adding_and_saving_a_reward_script_in_the_new_language(
     )
     assert response.status_code == 204, response.text
     (reward_script,) = app_state.database.get_reward_scripts()
-    assert (reward_script.language_version, reward_script.source_code, reward_script.script_json) == (3, source, "")
+    assert (reward_script.language_version, reward_script.source_code) == (3, source)
     assert len(twitch.rewards) == 1
     # It calls `tts.say`, so it's a TTS reward: paused while TTS is off.
     assert is_tts_reward(reward_script, app_state.database)

@@ -507,12 +507,12 @@ def test_trigger_rules_look_through_library_functions() -> None:
 
 def _add_library(app_state: _AppState, name: str, source: str) -> None:
     """A library (a script without triggers), saved in the new language."""
-    app_state.database.add_event_script(name=name, source_code="", script_json="", stores=[], event_kinds=[])
+    app_state.database.add_event_script(name=name, source_code="", stores=[], event_kinds=[])
     save_v3_script(app_state, name, source, [], library=True)
 
 
 def _add_command(app_state: _AppState, name: str, source: str) -> None:
-    app_state.database.add_script(command=name, source_code="", script_json="", stores=[])
+    app_state.database.add_script(command=name, source_code="", stores=[])
     save_v3_script(app_state, name, source, [K.COMMAND])
     app_state.reload_command_handlers()
 
@@ -582,7 +582,7 @@ def test_an_importer_that_was_broken_before_doesnt_block_saving(app_state: _AppS
 
 
 def test_a_library_with_errors_isnt_saved(app_state: _AppState) -> None:
-    app_state.database.add_event_script(name="lib", source_code="", script_json="", stores=[], event_kinds=[])
+    app_state.database.add_event_script(name="lib", source_code="", stores=[], event_kinds=[])
     with pytest.raises(V3SaveError) as raised:
         save_v3_script(app_state, "lib", "function main() {}\n", [], library=True)
     assert raised.value.diagnostics and raised.value.diagnostics[0].code is C.MAIN_IN_LIBRARY

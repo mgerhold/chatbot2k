@@ -46,8 +46,7 @@ if TYPE_CHECKING:
 MAX_CALL_DEPTH: Final = 100
 # Steps between two yields to the event loop at yield points (§7.3). Tuned with `tools/script-bench/` (see its README):
 # compiled code takes well below 1 µs per step, so 200 steps block the event loop for about 0.1 ms, and yielding more
-# often costs measurable time (about 2 µs per yield). The old engine's interval (`ExecutionBudget.yield_interval`) is
-# much shorter because its steps are about 30 times as slow; it doesn't apply here.
+# often costs measurable time (about 2 µs per yield).
 YIELD_INTERVAL_STEPS: Final = 200
 
 # How many elements (or comparisons) a higher-order method handles between two pauses when called from async code
