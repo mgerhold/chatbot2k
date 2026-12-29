@@ -17,9 +17,9 @@ exactly what the alert will do. Here:
    sounds, the chat message and warnings, with the seed of the elements' random effects (given, or a new one) and the
    variant that played.
 
-Like publishing, it needs the developer flag `CHATBOT2K_SCRIPTING_V3` until the switch-over. It shares the one slot
-of the script editors' test runs (`chatbot2k.script_test_runs.exclusive_test_run`): synthesizing texts costs CPU that
-the texts read out on stream need.
+Like publishing, it needs the developer flag `CHATBOT2K_ALERTS` until the alerts are switched on (A10). It shares the
+one slot of the script editors' test runs (`chatbot2k.script_test_runs.exclusive_test_run`): synthesizing texts costs
+CPU that the texts read out on stream need.
 """
 
 import secrets
@@ -35,8 +35,8 @@ from chatbot2k.alerts.operations import MAX_SEED
 from chatbot2k.alerts.operations import OperationError
 from chatbot2k.alerts.operations import PreviewArguments
 from chatbot2k.alerts.publish import AlertPublisher
+from chatbot2k.alerts.publish import refuse_without_flag
 from chatbot2k.app_state import AppState
-from chatbot2k.config import is_scripting_v3_enabled
 from chatbot2k.database.tables import StageAlert
 from chatbot2k.fake_events import FakeEventError
 from chatbot2k.fake_events import make_fake_event
@@ -46,7 +46,6 @@ from chatbot2k.script_runs.scene import timed_scene
 from chatbot2k.script_runs.virtual_time import virtual_time
 from chatbot2k.script_test_runs import TestRunBusyError
 from chatbot2k.script_test_runs import exclusive_test_run
-from chatbot2k.script_versions import FLAG_NEEDED
 from chatbot2k.script_versions import diagnostics_message
 from chatbot2k.script_versions import library_lookup
 from chatbot2k.script_versions import managed_names
@@ -133,8 +132,7 @@ class AlertPreviewer:
     ) -> AlertPreview:
         """Runs the preview of `document` (the draft at `revision`, or the published version). Raises
         `OperationError`."""
-        if not is_scripting_v3_enabled():
-            raise OperationError(FLAG_NEEDED)
+        refuse_without_flag()
         app_state: Final = self._app_state
         names: Final = self._publisher.template_names(row, document)
         generated: Final = generate(document, names)
