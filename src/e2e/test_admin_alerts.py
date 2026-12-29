@@ -22,8 +22,6 @@ from e2e.helpers import expect_htmx_settled
 def flag(monkeypatch: pytest.MonkeyPatch) -> None:
     """The developer flag is on (the e2e server runs in this process and reads it on every request)."""
     monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
-    # Saving new-language scripts needs this flag until the switch-over (v3 PR 24) removes it.
-    monkeypatch.setenv("CHATBOT2K_SCRIPTING_V3", "1")
 
 
 def _status(page: Page, text: str) -> None:
