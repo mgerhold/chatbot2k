@@ -1,0 +1,12 @@
+{% extends "admin/base.html" %}
+
+{#- The alert editor (#349, A7): variants with their conditions, the elements of the variant's scene and their
+    properties, sounds, TTS, the hold and the chat message, publishing, a test event and the generated code. Every
+    form posts one operation and gets the editor back (`admin/partials/alert_editor.html`). The canvas and the
+    timeline come with A8. -#}
+
+{% block title %}{{ bot_name }} — {{ editor.alert.name }} · Alerts{% endblock %}
+
+{% block dashboard_content %}
+{% include "admin/partials/alert_editor.html" %}
+{% endblock %}

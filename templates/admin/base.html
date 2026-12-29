@@ -47,7 +47,7 @@
         {#- No `region` role: with one landmark per group, the landmarks would only add noise. -#}
         <div class="nav-group-panel" id="{{ id_prefix }}-group-{{ group.key }}"{% if not is_open %} data-collapsed{% endif %}>
             <div class="nav-group-entries">
-                {%- for entry in group.entries %}
+                {%- for entry in group.entries if entry.is_shown() %}
                 {{ nav_entry(entry) }}
                 {%- endfor %}
             </div>

@@ -1,0 +1,81 @@
+{% extends "admin/base.html" %}
+{% from "components/icons.html" import icon %}
+{% from "components/buttons.html" import button %}
+{% from "components/forms.html" import text_field, select_field %}
+{% from "components/feedback.html" import alert, empty_state %}
+{% from "components/overlays.html" import dialog %}
+
+{#- The Alerts page (#349, A7): the broadcaster's alerts, each made with the alert editor and published as a
+    generated event script. Behind the developer flag CHATBOT2K_ALERTS until the alerts are switched on (A10). -#}
+
+{% block title %}{{ bot_name }} — Alerts{% endblock %}
+
+{% block dashboard_content %}
+<div class="flex flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Broadcaster / Live</p>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <h1 class="text-h1 lg:text-display">Alerts</h1>
+            {{ button("New alert", variant="primary", icon="plus",
+                      attrs={"data-dialog-open": "new-alert-dialog", "aria-haspopup": "dialog", "data-testid": "new-alert"}) }}
+        </div>
+        <p class="text-fg-secondary">Alerts play on the overlay when something happens on Twitch. Edit one without
+            code; publishing turns it into a script, whose code you can read in the editor.</p>
+    </header>
+
+    {%- for warning in warnings %}
+    {{ alert("Several alerts react to the same event", warning, tone="warning") }}
+    {%- endfor %}
+
+    {%- if alerts %}
+    <section class="card flex flex-col gap-2" aria-label="Alerts">
+        <ul class="flex flex-col divide-y divide-divider" data-testid="alert-list">
+            {%- for entry in alerts %}
+            <li class="flex flex-wrap items-center gap-3 py-3" data-testid="alert-row" data-alert="{{ entry.id }}">
+                <span class="size-2.5 flex-none rounded-full {{ 'bg-success' if entry.is_enabled else 'bg-fg-muted' }}" aria-hidden="true"></span>
+                <div class="flex min-w-0 flex-1 flex-col gap-1">
+                    <a class="link font-semibold" href="{{ request.app.url_path_for('alert_editor', alert_id=entry.id) }}">{{ entry.name }}</a>
+                    <p class="text-small text-fg-secondary">
+                        {{ entry.event_label }} · {{ entry.variant_count }} variant{{ "" if entry.variant_count == 1 else "s" }}
+                        · lane {{ entry.lane }} ({{ entry.run_mode | lower }})
+                    </p>
+                </div>
+                <div class="flex flex-wrap gap-2" data-testid="alert-status">
+                    {%- if not entry.is_published %}
+                    <span class="pill">Not published</span>
+                    {%- elif entry.is_enabled is false %}
+                    <span class="pill">Switched off</span>
+                    {%- else %}
+                    <span class="pill pill-success">Live</span>
+                    {%- endif %}
+                    {%- if entry.is_published and entry.has_unpublished_changes %}
+                    <span class="pill pill-warning">Unpublished changes</span>
+                    {%- endif %}
+                </div>
+                {{ button("Edit " ~ entry.name, icon="edit", icon_only=True, variant="icon",
+                          href=request.app.url_path_for("alert_editor", alert_id=entry.id)) }}
+            </li>
+            {%- endfor %}
+        </ul>
+    </section>
+    {%- else %}
+    {{ empty_state("No alerts yet", "Create an alert for follows, subs, cheers, raids or another Twitch event.",
+                   icon_name="bell", action_label="New alert",
+                   action_attrs={"data-dialog-open": "new-alert-dialog", "aria-haspopup": "dialog"}) }}
+    {%- endif %}
+</div>
+
+{% call dialog("new-alert-dialog", "New alert", reset_on_close=True) %}
+{%- set create_url = request.app.url_path_for("create_alert") %}
+<form method="post" action="{{ create_url }}" hx-post="{{ create_url }}" class="flex flex-col gap-4" data-testid="new-alert-form">
+    {{ text_field("name", "Name", id="new-alert-name", required=True, placeholder="e.g. Cheers",
+                  attrs={"maxlength": 60, "autocomplete": "off"}) }}
+    {{ select_field("event", "Event", event_kinds, selected="follow", id="new-alert-event",
+                    help="An alert reacts to one kind of event. Its variants tell the cases apart (e.g. 100+ bits).") }}
+    <div class="dialog-actions">
+        {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+        {{ button("Create", variant="primary", type="submit") }}
+    </div>
+</form>
+{% endcall %}
+{% endblock %}

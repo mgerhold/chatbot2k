@@ -1,6 +1,7 @@
 import hashlib
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 from typing import Literal
 from typing import Optional
 from typing import final
@@ -226,6 +227,7 @@ class AdminDashboardActivePage(StrEnum):
     MIXER = "mixer"
     STAGE = "stage"
     ASSETS = "assets"
+    ALERTS = "alerts"
     ROLES = "roles"
     PERMISSIONS = "permissions"
     CHAT_COMMANDS = "chat_commands"
@@ -393,6 +395,45 @@ class AdminAssetsContext(AdminContext):
     accept: str
     max_upload_bytes: int
     max_name_length: int
+
+
+@final
+class AlertListEntry(BaseModel):
+    """An alert on the Alerts page (#349). `is_enabled`: whether its script plays (`None`: never published)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    name: str
+    event: str
+    event_label: str
+    variant_count: int
+    lane: str
+    run_mode: str
+    is_published: bool
+    has_unpublished_changes: bool
+    is_enabled: Optional[bool]
+
+
+@final
+class AdminAlertsContext(AdminContext):
+    model_config = ConfigDict(frozen=True)
+
+    alerts: list[AlertListEntry]
+    # E.g. "2 alerts react to follows": all of them play.
+    warnings: list[str]
+    # The event kinds of the "New alert" form: (value, label).
+    event_kinds: list[tuple[str, str]]
+
+
+@final
+class AdminAlertEditorContext(AdminContext):
+    """The alert editor (#349): `editor` is what `admin/partials/alert_editor.html` shows (see
+    `chatbot2k.routes.admin_alerts`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    editor: dict[str, Any]
 
 
 @final

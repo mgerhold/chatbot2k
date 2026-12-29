@@ -1,0 +1,25 @@
+{% from "components/feedback.html" import alert %}
+{#- The result of the alert editor's test event (#349, A7): which variant played and what would happen, and when (the
+    timed scene of the operation `preview`, as text; the canvas and the timeline come with A8). Expects `errors`,
+    `preview` (`AlertPreview.to_json`, or none), `variant_label`, `lines` and `duration`. -#}
+{%- if errors %}
+{% call alert("The preview didn't run", tone="danger") %}
+<ul class="list-disc pl-5">{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul>
+{% endcall %}
+{%- elif preview %}
+<div class="flex flex-col gap-3" data-testid="alert-preview-summary">
+    <p>{% if variant_label %}The variant <strong data-testid="alert-preview-variant">{{ variant_label }}</strong> plays{% else %}<span data-testid="alert-preview-variant">No alert plays</span>{% endif %}
+        <span class="text-fg-secondary">({{ duration }} s, seed {{ preview.seed }})</span>.</p>
+    {%- if preview.error %}
+    {{ alert("The script stopped with an error", preview.error, tone="danger") }}
+    {%- endif %}
+    {%- if lines %}
+    <ol class="flex flex-col gap-1 text-small" data-testid="alert-preview-lines">
+        {%- for line in lines %}
+        <li class="flex gap-3" data-testid="alert-preview-line"><span class="w-12 flex-none text-right font-mono text-fg-muted">{{ line.at }} s</span>
+            <span class="w-16 flex-none font-semibold">{{ line.kind }}</span><span class="min-w-0 break-words">{{ line.text }}</span></li>
+        {%- endfor %}
+    </ol>
+    {%- endif %}
+</div>
+{%- endif %}
