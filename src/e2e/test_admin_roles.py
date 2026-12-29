@@ -2,11 +2,13 @@
 Discord role picker, hand-picked members, "Check a user", the refusals while a role is in use, and the privacy page's
 list of memberships. Twitch and Discord are fakes (never the real channel)."""
 
+import re
 from datetime import UTC
 from datetime import datetime
 
 from playwright.sync_api import Page
 from playwright.sync_api import expect
+from twitchAPI.type import AuthScope
 
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
@@ -164,3 +166,45 @@ def test_the_privacy_page_lists_and_removes_memberships(page: Page, data: E2EDat
     expect(page.get_by_text("Removed from the role")).to_be_visible()
     expect(page.get_by_test_id("privacy-role-membership")).to_have_count(0)
     assert data.database.get_role_members() == []
+
+
+def test_the_discord_role_picker_lines_up_with_its_button(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    """#632: "Insert into the rule" sits on the picker's line with its height, the help below both; on a phone it goes
+    below the picker. The same with the ID field while Discord can't be reached."""
+    for reachable in (True, False):
+        if not reachable:
+            e2e_state.discord_roles = None
+        for width, side_by_side in ((1280, True), (390, False)):
+            page.set_viewport_size({"width": width, "height": 900})
+            page.goto("/admin/roles/new")
+            picker = page.get_by_label("Discord role" if reachable else "Discord role ID", exact=True).bounding_box()
+            insert = page.get_by_role("button", name="Insert into the rule").bounding_box()
+            help_text = page.locator("#role-discord-pick-help").bounding_box()
+            assert picker is not None and insert is not None and help_text is not None
+            if side_by_side:
+                assert abs(insert["height"] - picker["height"]) < 1, (reachable, width)
+                assert abs(insert["y"] - picker["y"]) < 1, (reachable, width)
+                assert insert["x"] >= picker["x"] + picker["width"], (reachable, width)
+            else:
+                assert insert["y"] >= picker["y"] + picker["height"], (reachable, width)
+            assert help_text["y"] >= max(picker["y"] + picker["height"], insert["y"] + insert["height"])
+    # The buttons of "Hand-picked members" and "Check a user" start where their fields do.
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto("/admin/roles/1")
+    for field, name in (("#member-user", "Add member"), ("#check-user", "Check")):
+        box = page.locator(field).bounding_box()
+        button = page.get_by_role("button", name=name, exact=True).bounding_box()
+        assert box is not None and button is not None
+        assert abs(button["y"] - box["y"]) < 1, name
+
+
+def test_a_missing_twitch_scope_links_to_the_twitch_channel_page(
+    page: Page, data: E2EData, e2e_state: E2EAppState
+) -> None:
+    e2e_state.helix.granted_scopes.discard(AuthScope.CHANNEL_READ_VIPS)
+    page.goto("/admin/roles")
+    warning = page.get_by_test_id("role-scope-warning")
+    expect(warning).to_contain_text("lacks the scope channel:read:vips")
+    assert_accessible(page)
+    warning.get_by_role("link", name="Twitch Channel").click()
+    expect(page).to_have_url(re.compile(r"/admin/twitch-channel$"))

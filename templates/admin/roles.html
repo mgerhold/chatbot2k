@@ -26,7 +26,14 @@
     </header>
 
     {%- for warning in scope_warnings %}
-    {{ alert("A Twitch scope is missing", warning, tone="warning") }}
+    <div data-testid="role-scope-warning">
+        {%- call alert("A Twitch scope is missing", tone="warning") %}
+        <p>{{ warning }}</p>
+        <p>Reconnect the channel on the
+            <a class="link" href="{{ request.app.url_path_for('admin_twitch_channel') }}">Twitch Channel</a> page to
+            grant it.</p>
+        {%- endcall %}
+    </div>
     {%- endfor %}
 
     <section class="flex flex-col gap-4" aria-labelledby="roles-heading">

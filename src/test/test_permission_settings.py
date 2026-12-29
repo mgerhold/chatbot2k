@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
+from twitchAPI.type import AuthScope
 
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.clip_handler import ClipHandler
@@ -361,6 +362,20 @@ def test_grants_and_audiences_are_uses_of_their_roles(client: TestClient, databa
 
     vips: Final = html[html.index("Role::VIPs") :].split("</article>", 1)[0]
     assert "who may use !discord" in vips and "the permission clips.upload_without_review" in vips
+
+
+def test_a_missing_twitch_scope_links_to_the_twitch_channel_page(client: TestClient, fake: FakeRoles) -> None:
+    marker: Final = 'data-testid="role-scope-warning"'
+    assert marker not in client.get("/admin/roles").text
+    fake.helix.granted_scopes.discard(AuthScope.CHANNEL_READ_VIPS)
+
+    html: Final = client.get("/admin/roles").text
+
+    assert html.count(marker) == 1
+    warning: Final = html[html.index(marker) :].split("</section>", 1)[0]
+    assert "lacks the scope channel:read:vips, so users.is_vip" in warning
+    # Reconnecting there grants it (#632).
+    assert '<a class="link" href="/admin/twitch-channel">Twitch Channel</a>' in warning
 
 
 @pytest.mark.parametrize(
