@@ -501,7 +501,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 {{ alert("The code can't be generated", editor.code_error, tone="danger") }}
                 {%- else %}
                 <p class="text-small text-fg-secondary">Publishing saves this script{% if editor.alert.script %} as <code class="text-accent">{{ editor.alert.script }}</code>{% endif %}. It runs for every {{ editor.event_label | lower }} event.</p>
-                <div class="code-viewer">
+                <div class="code-viewer" data-code-viewer data-code-editor="{{ asset_url('js/code_editor.bundle.js') }}">
                     <pre class="code-viewer-fallback" tabindex="0" aria-label="The generated code"><code>{{ editor.code }}</code></pre>
                 </div>
                 {%- endif %}

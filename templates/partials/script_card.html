@@ -2,7 +2,7 @@
 {% from "components/badges.html" import command_chip, permission_badge %}
 {% from "components/feedback.html" import alert %}
 {#- One script command on the public page (Scripts section): its aliases, who may run it (a badge above viewer level),
-    the source code in a read-only code viewer (frontend/scripts_tab.js; only if the code is public) and where it was
+    the source code in a read-only code viewer (frontend/code_editor.js; only if the code is public) and where it was
     pulled from. The broadcaster can refresh scripts pulled from a URL; htmx
     replaces the whole card with the answer (`refresh_failed`: the saved source is kept and an error is shown). -#}
 {%- set refresh_failed = refresh_failed is defined and refresh_failed -%}
@@ -32,7 +32,7 @@
     <p class="text-fg-secondary" data-testid="script-code-hidden">The code of this command isn't public.</p>
     {%- elif script.source_code %}
     {%- set line_count = script.source_code.splitlines() | length %}
-    <div class="code-viewer" data-code-viewer>
+    <div class="code-viewer" data-code-viewer data-code-editor="{{ asset_url('js/code_editor.bundle.js') }}">
         <pre class="code-viewer-fallback" tabindex="0" aria-label="Source code of {{ script.aliases[0] if script.aliases else '!' ~ script.command }}"><code>{{ script.source_code }}</code></pre>
         <script type="application/json" data-code-viewer-source>{{ script.source_code | tojson }}</script>
         <p class="code-viewer-caption">{{ line_count }} {{ "line" if line_count == 1 else "lines" }} · Scroll sideways for long lines</p>

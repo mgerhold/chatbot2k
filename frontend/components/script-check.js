@@ -126,6 +126,14 @@ function initScriptCheck(root) {
         if (root.dataset.view === "blocks") {
             root.querySelector('[data-blocks-tab="code"]')?.click();
         }
+        // The code editor (#634, frontend/code_editor.js) selects it, if it's there.
+        const selectEvent = new CustomEvent("code-editor:select", {
+            cancelable: true,
+            detail: { from: start, to: Math.max(start, end) },
+        });
+        if (!source.dispatchEvent(selectEvent)) {
+            return;
+        }
         source.focus();
         source.setSelectionRange(start, Math.max(start, end));
         // Scroll the line into view (a third from the top).

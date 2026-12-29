@@ -55,8 +55,9 @@
     `id_prefix`: the ids of the parts (the code field is `<id_prefix>-source`). `help_id`: the id of the help text of
     the code. `view`: the tab to open with ("blocks" or "code"), the one the user used last.
     `v3`: what the editor needs for the script (#491, `chatbot2k.routes.script_editor_page.v3_editor_context`): the
-    block editor, the live check of the code (frontend/components/script-check.js) and its problems with their
-    positions below the code. `error`: a message without a position. -#}
+    block editor, the code editor (#634, frontend/code_editor.js, in place of the plain field), the live check of the
+    code (frontend/components/script-check.js) and its problems with their positions below the code. `error`: a
+    message without a position. -#}
 {% macro script_code_editor(id_prefix, source_code, error=None, help_id=None, view="code",
                             v3=None, may_control_obs=False) -%}
 {%- set has_problems = error or v3.diagnostics -%}
@@ -93,6 +94,7 @@
             <label class="sr-only" for="{{ id_prefix }}-source">Script</label>
             <textarea class="input input-mono script-editor-code" id="{{ id_prefix }}-source" name="source_code"
                       rows="16" required autocomplete="off" autocapitalize="off" spellcheck="false"
+                      data-code-editor="{{ asset_url('js/code_editor.bundle.js') }}"
                       {%- set described = ([help_id] if help_id else []) + ([id_prefix ~ "-source-message"] if has_problems else []) %}
                       {%- if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}
                       {%- if has_problems %} aria-invalid="true"{% endif %}>{{ source_code }}</textarea>

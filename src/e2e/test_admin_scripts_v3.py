@@ -40,8 +40,8 @@ def test_add_a_command_script_with_the_live_check_and_format(page: Page, data: E
     expect(code).to_have_attribute("aria-invalid", "true")
     # The position selects the place in the code.
     problems.get_by_role("button", name="Line 2, column 13").click()
-    expect(code).to_be_focused()
-    assert code.evaluate("element => [element.selectionStart, element.selectionEnd]") == [30, 31]
+    expect(editor.locator(".cm-content")).to_be_focused()
+    assert page.evaluate("document.getSelection().toString()") == ";"
     assert_accessible(page)
 
     # Format writes the canonical code (not while it has syntax errors).

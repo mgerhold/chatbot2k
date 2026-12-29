@@ -1113,6 +1113,42 @@
         display: none;
     }
 
+    /* The code editor (#634, frontend/code_editor.js): CodeMirror in place of a code field, which stays as the form's
+       field (hidden, kept in sync). Looks like `.input`. */
+    .code-editor-source {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        padding: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: pre;
+        border: 0;
+    }
+
+    .code-editor {
+        min-height: 400px;
+        max-height: 75dvh;
+        border: 1px solid var(--cb-border);
+        border-radius: var(--radius-sm);
+        background: var(--cb-background);
+        overflow: hidden;
+        transition: border-color var(--cb-duration-fast) var(--cb-ease-exit);
+    }
+
+    .code-editor:hover {
+        border-color: var(--cb-fg-muted);
+    }
+
+    .code-editor.cm-focused {
+        border-color: var(--cb-accent);
+    }
+
+    .code-editor.code-editor-invalid {
+        border-color: var(--cb-danger);
+    }
+
     /* The problems of a new-language script (#491, admin/partials/script_diagnostics.html), each with its position. */
     .script-diagnostics {
         display: flex;
@@ -1171,6 +1207,12 @@
         .script-editor-code {
             height: 100%;
             resize: none;
+        }
+
+        .script-editor-panel .code-editor {
+            height: 100%;
+            min-height: 0;
+            max-height: none;
         }
 
         .blocks-workspace {
@@ -3394,7 +3436,7 @@
         text-underline-offset: 2px;
     }
 
-    /* Read-only code viewer (scripts_tab.js replaces the <pre> with CodeMirror). */
+    /* Read-only code viewer (frontend/code_editor.js replaces the <pre> with the code editor, read-only). */
     .code-viewer {
         display: flex;
         flex-direction: column;
