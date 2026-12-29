@@ -31,7 +31,9 @@ from chatbot2k.roles.audiences import user_command_key
 from chatbot2k.roles.editing import load_roles
 from chatbot2k.roles.permissions import PERMISSIONS
 from chatbot2k.roles.permissions import Permission
+from chatbot2k.roles.settings import constant_roles
 from chatbot2k.roles.settings import grant_rows
+from chatbot2k.roles.settings import trusted_role_choices
 from chatbot2k.roles.setup import apply_quote_submitters_setting
 from chatbot2k.routes import admin
 from chatbot2k.routes import commands
@@ -51,6 +53,7 @@ from test.web_access_fakes import grant_all_to_broadcaster
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
 _HTMX: Final = {"HX-Request": "true"}
 _VIPS_ID: Final = 3
+_EVERYONE_ID: Final = 1
 
 
 @pytest.fixture
@@ -293,8 +296,9 @@ def test_only_trusted_roles_can_be_chosen(client: TestClient, database: Database
     assert '<option value="broadcaster" selected>Only the broadcaster</option>' in field
     assert f'<option value="{MODERATORS_ID}">Moderators</option>' in field
     assert f'<option value="{_VIPS_ID}">VIPs</option>' in field
-    # Subscribers and Fans use engagement counters or subscriptions: not trusted.
+    # Subscribers and Fans use engagement counters or subscriptions: not trusted. Everyone (`true`) is no group.
     assert f'value="{SUBSCRIBERS_ID}"' not in field and f'value="{fans}"' not in field
+    assert f'value="{_EVERYONE_ID}"' not in field
     review: Final = html[html.index('name="quotes.review"') :].split("</select>", 1)[0]
     assert f'<option value="{MODERATORS_ID}" selected>Moderators</option>' in review
 
@@ -320,7 +324,7 @@ def test_saving_the_grants(client: TestClient, database: Database, fake: FakeRol
     assert client.post("/admin/permissions", data=form).status_code == 303
 
 
-@pytest.mark.parametrize("value", [str(SUBSCRIBERS_ID), "99", "role:4", "none", ""])
+@pytest.mark.parametrize("value", [str(SUBSCRIBERS_ID), str(_EVERYONE_ID), "99", "role:4", "none", ""])
 def test_a_role_that_isnt_trusted_saves_nothing(client: TestClient, database: Database, value: str) -> None:
     before: Final = _grants(database)
     form: Final = {Permission.TTS_CONTROL.value: "broadcaster", Permission.QUOTES_REVIEW.value: value}
@@ -340,7 +344,7 @@ def test_a_granted_role_that_isnt_trusted_anymore_is_shown(database: Database) -
 
     stores: Final = rows[Permission.STORES_EDIT.value]
     assert stores.value == str(fans)
-    assert (str(fans), "Fans (not trusted)") in stores.choices
+    assert (str(fans), "Fans (can't hold permissions)") in stores.choices
     assert stores.problem is not None and "isn't trusted" in stores.problem
     assert rows[Permission.ASSISTANT_USE.value].value == "broadcaster"
     assert len(rows) == len(PERMISSIONS)
@@ -355,3 +359,36 @@ def test_grants_and_audiences_are_uses_of_their_roles(client: TestClient, databa
 
     vips: Final = html[html.index("Role::VIPs") :].split("</article>", 1)[0]
     assert "who may use !discord" in vips and "the permission clips.upload_without_review" in vips
+
+
+@pytest.mark.parametrize(
+    ("rule", "constant"),
+    [
+        ("true", True),
+        ("false", True),
+        ("not false", True),
+        ("users.hand_picked(user) or true", True),
+        ("true or users.hand_picked(user)", True),
+        ("users.hand_picked(user) and false", True),
+        ("user.has_role(Role::Everyone)", True),  # Everyone's rule is `true`.
+        ("not user.has_role(Role::Everyone) or true", True),
+        ('"a" == "a"', True),  # Never mentions `user`.
+        ("users.hand_picked(user)", False),
+        ("users.hand_picked(user) or false", False),
+        ("users.hand_picked(user) and true", False),
+        ("user.has_role(Role::Moderators)", False),
+        ("users.hand_picked(user) or not true", False),
+    ],
+)
+def test_roles_whose_rule_is_the_same_for_everyone_cant_hold_permissions(
+    database: Database, rule: str, constant: bool
+) -> None:
+    """The maintainer's decision (#505, R7): a grant must name a real group, so roles like Everyone (`true`) can't hold
+    permissions; commands can still use them as their audience."""
+    role: Final = _add_role(database, "Helpers", rule)
+
+    table: Final = load_roles(database)
+
+    assert (role in constant_roles(table)) == constant
+    assert _EVERYONE_ID in constant_roles(table) and MODERATORS_ID not in constant_roles(table)
+    assert (str(role) in {value for value, _ in trusted_role_choices(table)}) == (not constant)

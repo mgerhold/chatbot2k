@@ -3,8 +3,8 @@
 - **Chat Commands** (Chat & Viewers): who may use each built-in command, `!quote add` (the quote submitters, formerly
   a General Settings choice) and each command made with `!command`: no restriction, one role or the broadcaster only.
   The soundboard clips have the same field in their edit sheet on the Soundboard page.
-- **Permissions** (Setup): one trusted role per named permission, or nobody but the broadcaster, who holds every
-  permission anyway.
+- **Permissions** (Setup): one trusted role per named permission (not a role whose rule is the same for everyone, like
+  Everyone), or nobody but the broadcaster, who holds every permission anyway.
 
 Each page is one form; nothing is stored unless every value can be used (fail closed). After a change the audiences
 and grants are read again (`RoleService.reload_settings`). Included in the admin router, so only the broadcaster can
@@ -27,12 +27,12 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
 from chatbot2k.roles.editing import load_roles
-from chatbot2k.roles.settings import audience_choices
 from chatbot2k.roles.settings import command_rows
 from chatbot2k.roles.settings import grant_rows
 from chatbot2k.roles.settings import read_audiences
 from chatbot2k.roles.settings import read_grants
 from chatbot2k.roles.settings import stored_audiences
+from chatbot2k.script_versions import permission_choices
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.utils.htmx import Toast
@@ -75,7 +75,7 @@ def _chat_commands_response(
             "active_page": AdminDashboardActivePage.CHAT_COMMANDS,
             "builtin_commands": builtin,
             "custom_commands": custom,
-            "choices": audience_choices(app_state.roles),
+            "choices": permission_choices(app_state),
             "error": error,
         },
         status_code=422 if error is not None else 200,
@@ -155,7 +155,8 @@ async def update_permissions(
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     common_context: Annotated[CommonContext, Depends(get_common_context)],
 ) -> Response:
-    """Stores the grants. Only trusted roles can hold permissions (decision 16); any other value stores nothing."""
+    """Stores the grants. Only trusted roles that are a real group can hold permissions (decision 16; not Everyone);
+    any other value stores nothing."""
     grants, refused = read_grants(load_roles(app_state.database), await _form(request))
     if refused:
         return _permissions_response(
@@ -163,7 +164,7 @@ async def update_permissions(
             app_state,
             templates,
             common_context,
-            error=_refusal("only trusted roles can hold permissions", refused),
+            error=_refusal("only trusted roles that are a real group can hold permissions", refused),
         )
     app_state.database.set_permission_grants(grants)
     app_state.roles.reload_settings()

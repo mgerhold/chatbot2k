@@ -27,8 +27,9 @@ def test_grant_a_permission_to_a_trusted_role(page: Page, data: E2EData) -> None
     expect(page.get_by_role("heading", name="Permissions", level=1)).to_be_visible()
     field = page.get_by_label("clips.upload_without_review")
     expect(field).to_have_value("broadcaster")
-    # Only trusted roles: the Subscribers' rule uses subscriptions, which isn't trusted.
-    expect(field.locator("option")).to_have_text(["Only the broadcaster", "Everyone", "VIPs", "Moderators"])
+    # Only trusted roles that are a real group: the Subscribers' rule uses subscriptions, which isn't trusted, and
+    # Everyone's rule is `true`.
+    expect(field.locator("option")).to_have_text(["Only the broadcaster", "VIPs", "Moderators"])
     expect(page.get_by_label("quotes.review")).to_have_value(str(MODERATORS_ID))
     assert_accessible(page)
 

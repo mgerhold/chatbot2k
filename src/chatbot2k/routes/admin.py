@@ -55,7 +55,6 @@ from chatbot2k.roles.audiences import Audience
 from chatbot2k.roles.audiences import audience_text
 from chatbot2k.roles.audiences import user_command_key
 from chatbot2k.roles.permissions import Permission
-from chatbot2k.roles.settings import audience_choices
 from chatbot2k.roles.settings import parse_audience_choice
 from chatbot2k.routes import admin_assets
 from chatbot2k.routes import admin_components
@@ -77,6 +76,7 @@ from chatbot2k.routes.workspace_pages import ADMIN_LAYOUT
 from chatbot2k.routes.workspace_pages import MODERATION_LAYOUT
 from chatbot2k.routes.workspace_pages import redirect_back
 from chatbot2k.script_runs.budget import DEFAULT_MAX_STEPS
+from chatbot2k.script_versions import permission_choices
 from chatbot2k.types.clip_placement import MAX_CROP_PERCENT
 from chatbot2k.types.clip_placement import MAX_ROTATION
 from chatbot2k.types.clip_placement import MIN_CLIP_HEIGHT
@@ -1421,7 +1421,7 @@ def _clip_editor_context(
     audience: Final = unsaved_audience or app_state.roles.user_command_audience(clip.command)
     return {
         "clip": clip.model_copy(update={"audience": audience_text(audience)}).model_dump(),
-        "audience_choices": audience_choices(app_state.roles),
+        "audience_choices": permission_choices(app_state),
     }
 
 
