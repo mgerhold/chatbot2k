@@ -4,7 +4,7 @@
 //
 // While the code is typed (and when the triggers, the permission or "may control OBS" change), the code is checked as
 // saving would check it, and the problems replace those below the code ([data-script-diagnostics]). Each problem's
-// position is a button that selects its place in the code. Format (the header's button, or Shift+Alt+F in the code)
+// position is a button that selects its place in the code; the code editor (#634) underlines them too. Format (the header's button, or Shift+Alt+F in the code)
 // replaces the code with the canonical printer's; saving never reformats.
 //
 // Markup (data attributes of the editor's root, `[data-script-check]`): `data-check-url`, `data-format-url`,
@@ -75,12 +75,14 @@ function initScriptCheck(root) {
         for (const name of extraFields) {
             body.append(name, form.elements.namedItem(name)?.value ?? "");
         }
+        const checked = source.value;
         try {
             const response = await fetch(root.dataset.checkUrl, { method: "POST", body, signal: controller.signal });
             if (!response.ok) {
                 return;
             }
             list.innerHTML = await response.text();
+            publish(checked);
             const hasProblems = list.querySelector(".field-message-error") !== null;
             if (hasProblems) {
                 source.setAttribute("aria-invalid", "true");
@@ -93,6 +95,24 @@ function initScriptCheck(root) {
                 list.textContent = "";
             }
         }
+    }
+
+    // The result for the code editor (#634, frontend/code_editor.js): the checked code and its problems with their
+    // positions (from the list's buttons), as the `script-check:result` event on the code field and as its
+    // `scriptCheckResult` (for an editor that starts later).
+    function publish(checked) {
+        const diagnostics = [...list.querySelectorAll("[data-diagnostic-line]")].map((button) => ({
+            line: Number(button.dataset.diagnosticLine),
+            column: Number(button.dataset.diagnosticColumn),
+            endLine: Number(button.dataset.diagnosticEndLine),
+            endColumn: Number(button.dataset.diagnosticEndColumn),
+            code: button.dataset.diagnosticCode ?? null,
+            message: button.closest("li")?.querySelector("[data-diagnostic-message]")?.textContent ?? "",
+            suggestion: button.dataset.diagnosticSuggestion ?? null,
+        }));
+        const result = { text: checked, diagnostics };
+        source.scriptCheckResult = result;
+        source.dispatchEvent(new CustomEvent("script-check:result", { detail: result }));
     }
 
     function checkSoon() {
@@ -175,6 +195,8 @@ function initScriptCheck(root) {
     // A form that came back with its problems (422) shows them already; otherwise check the code now.
     if (!list.textContent.trim()) {
         check();
+    } else {
+        publish(source.value);
     }
 }
 

@@ -121,3 +121,18 @@ def test_a_problem_selects_its_place_in_the_editor(page: Page, data: E2EData) ->
     expect(content).to_be_focused()
     selected: Final = page.evaluate("document.getSelection().toString()")
     assert selected == "missing"
+
+
+def test_problems_are_underlined_with_their_message_and_fix(page: Page, data: E2EData) -> None:
+    field, content = _open(page, 'function main() {\n    chat.reply("a } b");\n}\n')
+    underline: Final = content.locator(".cm-lintRange-error")
+    expect(underline).to_have_count(1)
+    expect(underline).to_have_text("}")
+    expect(page.locator(".cm-lint-marker-error")).to_have_count(1)
+    underline.hover()
+    tooltip: Final = page.locator(".cm-tooltip-lint")
+    expect(tooltip).to_contain_text("`}}`")
+    tooltip.get_by_role("button", name="Replace with }}").click()
+    expect(field).to_have_value('function main() {\n    chat.reply("a }} b");\n}\n')
+    expect(page.get_by_test_id("script-diagnostics")).to_contain_text("No problems found.")
+    expect(underline).to_have_count(0)

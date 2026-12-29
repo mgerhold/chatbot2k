@@ -5,10 +5,13 @@
 // The editor enhances a <textarea> (`mountCodeEditor`): the textarea stays the form's field (hidden, but kept in sync
 // both ways), so saving, the live check (script-check.js), the block editor and the unsaved-changes guard work with
 // it as before: whoever sets its value dispatches an `input` event, and the editor takes the new code. The editor
-// listens for `code-editor:select` (detail: `{ from, to }`, UTF-16 offsets) on the textarea to select a range.
+// listens for `code-editor:select` (detail: `{ from, to }`, UTF-16 offsets) on the textarea to select a range, and
+// for `script-check:result` (the live check's result, frontend/components/script-check.js) to show the problems in
+// the code: underlined, with the message on hover and the suggestion as a fix.
 import { closeBrackets } from "@codemirror/autocomplete";
 import { history, isolateHistory } from "@codemirror/commands";
 import { bracketMatching, indentOnInput, indentUnit } from "@codemirror/language";
+import { lintGutter, setDiagnostics } from "@codemirror/lint";
 import { highlightSelectionMatches, search } from "@codemirror/search";
 import { EditorState } from "@codemirror/state";
 import {
@@ -22,29 +25,12 @@ import {
 
 import { editorKeymap, viewerKeymap } from "./code-editor/keymap.js";
 import { v3 } from "./code-editor/language.js";
+import { difference, positionIndex } from "./code-editor/positions.js";
 import { editorTheme, v3Highlighting } from "./code-editor/theme.js";
 
 const VIEWER_MAX_LINES = 20;
 // The line height of the theme (frontend/code-editor/theme.js): larger on phones.
 const lineHeight = () => (matchMedia("(max-width: 40rem)").matches ? 24 : 20);
-
-// The smallest change that turns `before` into `after` (so the cursor and the undo history survive a format or a
-// change from the block editor).
-function difference(before, after) {
-    let start = 0;
-    const shorter = Math.min(before.length, after.length);
-    while (start < shorter && before[start] === after[start]) {
-        start += 1;
-    }
-    let end = 0;
-    while (
-        end < shorter - start &&
-        before[before.length - 1 - end] === after[after.length - 1 - end]
-    ) {
-        end += 1;
-    }
-    return { from: start, to: before.length - end, insert: after.slice(start, after.length - end) };
-}
 
 function commonExtensions() {
     return [
@@ -98,6 +84,7 @@ export function mountCodeEditor(textarea, options = {}) {
                 indentUnit.of("    "),
                 EditorState.tabSize.of(4),
                 closeBrackets(),
+                lintGutter(),
                 editorKeymap(actions),
                 EditorView.contentAttributes.of(contentAttributes),
                 EditorView.updateListener.of((update) => {
@@ -141,12 +128,42 @@ export function mountCodeEditor(textarea, options = {}) {
         view.focus();
     }
 
+    // The live check's problems, if they belong to the current code (a check of older code is followed by another
+    // one; until then the problems shown move along with the edits).
+    function showCheckResult(result) {
+        if (result.text !== view.state.doc.toString()) {
+            return;
+        }
+        const index = positionIndex(result.text);
+        const length = view.state.doc.length;
+        const diagnostics = result.diagnostics.map((problem) => {
+            const from = Math.min(index(problem.line, problem.column), length);
+            const to = Math.min(Math.max(from, index(problem.endLine, problem.endColumn)), length);
+            const actions =
+                problem.suggestion === null
+                    ? []
+                    : [
+                          {
+                              name: problem.suggestion ? `Replace with ${problem.suggestion}` : "Remove",
+                              apply: (target, start, end) =>
+                                  target.dispatch({ changes: { from: start, to: end, insert: problem.suggestion } }),
+                          },
+                      ];
+            return { from, to, severity: "error", message: problem.message, actions };
+        });
+        view.dispatch(setDiagnostics(view.state, diagnostics));
+    }
+
     // The textarea's value changed from outside (the block editor, Format, a test filling it in).
     textarea.addEventListener("input", () => {
         if (!syncing) {
             setCode(textarea.value);
         }
     });
+    textarea.addEventListener("script-check:result", (event) => showCheckResult(event.detail));
+    if (textarea.scriptCheckResult) {
+        showCheckResult(textarea.scriptCheckResult);
+    }
     textarea.addEventListener("code-editor:select", (event) => {
         event.preventDefault();
         select(event.detail.from, event.detail.to);
