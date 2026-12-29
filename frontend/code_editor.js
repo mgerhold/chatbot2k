@@ -8,7 +8,8 @@
 // listens for `code-editor:select` (detail: `{ from, to }`, UTF-16 offsets) on the textarea to select a range, and
 // for `script-check:result` (the live check's result, frontend/components/script-check.js) to show the problems in
 // the code: underlined, with the message on hover and the suggestion as a fix; its analysis feeds completion and
-// hover help (./code-editor/assist.js, with the built-ins from `data-catalogue-url`).
+// hover help (./code-editor/assist.js, with the built-ins from `data-catalogue-url`) and rename (F2,
+// ./code-editor/rename.js; it asks for a check with `script-check:run` if the code changed since the last one).
 import { closeBrackets, startCompletion } from "@codemirror/autocomplete";
 import { history, isolateHistory } from "@codemirror/commands";
 import { bracketMatching, indentOnInput, indentUnit } from "@codemirror/language";
@@ -28,9 +29,12 @@ import { analysisEffect, assist } from "./code-editor/assist.js";
 import { editorKeymap, viewerKeymap } from "./code-editor/keymap.js";
 import { v3 } from "./code-editor/language.js";
 import { difference, positionIndex } from "./code-editor/positions.js";
+import { renameCommand, renameExtension } from "./code-editor/rename.js";
 import { editorTheme, v3Highlighting } from "./code-editor/theme.js";
 
 const VIEWER_MAX_LINES = 20;
+// How long rename waits for the live check of the current code.
+const CHECK_TIMEOUT_MS = 8000;
 
 // The catalogue of built-ins (one request per page, shared by the editors).
 const catalogues = new Map();
@@ -76,6 +80,12 @@ export function mountCodeEditor(textarea, options = {}) {
         save: () => form?.requestSubmit(),
         format: () => form?.querySelector("[data-script-format]")?.click(),
         complete: (target) => startCompletion(target),
+        rename: catalogue
+            ? renameCommand({
+                  requestCheck: () => requestCheck(),
+                  tell: (message) => window.chatbot2k?.showToast({ kind: "info", message }),
+              })
+            : undefined,
         ...options.actions,
     };
     const label = textarea.id ? document.querySelector(`label[for="${CSS.escape(textarea.id)}"]`) : null;
@@ -106,7 +116,7 @@ export function mountCodeEditor(textarea, options = {}) {
                 EditorState.tabSize.of(4),
                 closeBrackets(),
                 lintGutter(),
-                ...(catalogue ? assist(() => catalogue.value) : []),
+                ...(catalogue ? [assist(() => catalogue.value), renameExtension] : []),
                 editorKeymap(actions),
                 EditorView.contentAttributes.of(contentAttributes),
                 EditorView.updateListener.of((update) => {
@@ -177,6 +187,25 @@ export function mountCodeEditor(textarea, options = {}) {
             return { from, to, severity: "error", message: problem.message, actions };
         });
         view.dispatch(setDiagnostics(view.state, diagnostics));
+    }
+
+    // Runs the live check now; resolves when its result for the current code is in (or after a while).
+    function requestCheck() {
+        return new Promise((resolve) => {
+            const done = () => {
+                clearTimeout(timer);
+                textarea.removeEventListener("script-check:result", listener);
+                resolve();
+            };
+            const listener = (event) => {
+                if (event.detail.text === view.state.doc.toString()) {
+                    done();
+                }
+            };
+            const timer = setTimeout(done, CHECK_TIMEOUT_MS);
+            textarea.addEventListener("script-check:result", listener);
+            textarea.dispatchEvent(new Event("script-check:run"));
+        });
     }
 
     // The textarea's value changed from outside (the block editor, Format, a test filling it in).

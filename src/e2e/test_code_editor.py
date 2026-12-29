@@ -195,3 +195,37 @@ def test_hover_shows_signatures_and_types(page: Page, data: E2EData) -> None:
     expect(hover).to_contain_text("Effect.")
     content.locator(".cm-line").nth(2).locator("span", has_text=re.compile("^word$")).hover()
     expect(hover).to_contain_text("let word: String")
+
+
+def test_rename_renames_a_name_everywhere_it_is_used(page: Page, data: E2EData) -> None:
+    field, content = _open(
+        page, 'function main() {\n    let total = 1;\n    let x = total + 1;\n    log("{total} {x}");\n}\n'
+    )
+    _wait_for_the_check(page, field)
+    expect(page.get_by_test_id("script-diagnostics")).to_contain_text("No problems found.")
+    line: Final = content.locator(".cm-line").nth(2)
+    line.locator("span", has_text=re.compile("^total$")).click()
+    page.keyboard.press("F2")
+    name: Final = page.locator(".cm-rename input")
+    expect(name).to_be_focused()
+    expect(name).to_have_value("total")
+    name.fill("Sum")
+    name.press("Enter")
+    expect(page.locator(".cm-rename")).to_contain_text("snake_case")
+    name.fill("sum")
+    name.press("Enter")
+    expect(page.locator(".cm-rename")).to_have_count(0)
+    expect(field).to_have_value('function main() {\n    let sum = 1;\n    let x = sum + 1;\n    log("{sum} {x}");\n}\n')
+    expect(content).to_be_focused()
+
+    # Right after the change, rename waits for the live check of the new code.
+    line.locator("span", has_text=re.compile("^x$")).click()
+    page.keyboard.press("F2")
+    name.fill("doubled")
+    name.press("Enter")
+    expect(field).to_have_value(re.compile(r'let doubled = sum \+ 1;\n    log\("\{sum\} \{doubled\}"\);'))
+
+    # Not on a name the script declares.
+    content.locator(".cm-line").nth(3).locator("span", has_text=re.compile("^log$")).click()
+    page.keyboard.press("F2")
+    expect(page.get_by_role("status").filter(has_text="Put the cursor on a name")).to_be_visible()
