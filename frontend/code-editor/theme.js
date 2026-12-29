@@ -114,6 +114,20 @@ export const editorTheme = EditorView.theme({
         font: "inherit",
     },
     ".cm-diagnosticAction:focus-visible": { outline: "2px solid var(--cb-focus)" },
+    // Completion: the list, the selected option, each option's kind and detail.
+    ".cm-tooltip.cm-tooltip-autocomplete > ul": { fontFamily: "var(--font-mono)", maxHeight: "16em" },
+    ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "2px 8px", lineHeight: "20px" },
+    ".cm-tooltip-autocomplete ul li[aria-selected]": {
+        backgroundColor: "color-mix(in srgb, var(--cb-accent) 28%, transparent)",
+        color: "var(--cb-fg)",
+    },
+    ".cm-completionMatchedText": { textDecoration: "none", color: "var(--cb-accent)", fontWeight: "600" },
+    ".cm-completionDetail": { marginLeft: "12px", color: "var(--cb-fg-muted)", fontStyle: "normal" },
+    ".cm-completionIcon": { color: "var(--cb-fg-muted)", opacity: "1" },
+    // Hover help: the signature or type, then notes.
+    ".cm-hover-help": { display: "flex", flexDirection: "column", gap: "4px", padding: "6px 10px" },
+    ".cm-hover-help code": { fontFamily: "var(--font-mono)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
+    ".cm-hover-help p": { margin: "0", color: "var(--cb-fg-secondary)" },
     // Phones: 16px text, so iOS doesn't zoom in when the editor gets the focus.
     "@media (max-width: 40rem)": {
         "&": { fontSize: "16px" },
@@ -135,6 +149,8 @@ export const highlightStyle = HighlightStyle.define([
     { tag: [tags.definition(tags.function(tags.variableName))], color: "var(--cb-fg)", fontWeight: "700" },
     { tag: [tags.operator, tags.derefOperator, tags.punctuation, tags.separator], color: "var(--cb-fg-secondary)" },
     { tag: [tags.invalid], color: "var(--cb-danger)", textDecoration: "underline wavy" },
+    // (A class of its own, so names are elements: for hover help and tests.)
+    { tag: [tags.variableName, tags.propertyName], color: "var(--cb-fg)" },
 ]);
 
 export const v3Highlighting = syntaxHighlighting(highlightStyle);

@@ -95,6 +95,7 @@
             <textarea class="input input-mono script-editor-code" id="{{ id_prefix }}-source" name="source_code"
                       rows="16" required autocomplete="off" autocapitalize="off" spellcheck="false"
                       data-code-editor="{{ asset_url('js/code_editor.bundle.js') }}"
+                      data-catalogue-url="{{ request.app.url_path_for('v3_script_catalogue') }}"
                       {%- set described = ([help_id] if help_id else []) + ([id_prefix ~ "-source-message"] if has_problems else []) %}
                       {%- if described %} aria-describedby="{{ described | join(' ') }}"{% endif %}
                       {%- if has_problems %} aria-invalid="true"{% endif %}>{{ source_code }}</textarea>

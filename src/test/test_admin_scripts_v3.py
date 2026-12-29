@@ -7,7 +7,9 @@ import re
 from collections.abc import Iterator
 from html import unescape
 from pathlib import Path
+from typing import Any
 from typing import Final
+from typing import Optional
 
 import pytest
 from fastapi import FastAPI
@@ -449,6 +451,35 @@ function main() {
     assert set(names) == {"Asset", "Clip", "Template", "Layer"}
     assert {"chime", "pop", "sparkle"} <= names["Asset"]
     assert {"sub-alert", "toast"} <= names["Template"]
+
+
+def _analysis(html: str) -> Optional[dict[str, Any]]:
+    """The code editor's analysis in the live check's answer (#634)."""
+    found: Final = re.search(r'<script type="application/json" data-script-analysis>(.*?)</script>', html, re.DOTALL)
+    return None if found is None else json.loads(found.group(1))
+
+
+def test_the_live_check_answers_with_the_code_editors_analysis(client: TestClient, app_state: _AppState) -> None:
+    analysis: Final = _analysis(_check(client, GREET, "command"))
+    assert analysis is not None
+    assert [symbol["detail"] for symbol in analysis["symbols"]] == [
+        "function main(name: String)",
+        "parameter name: String",
+    ]
+    assert analysis["calls"][0][4:] == ["built-in function", "chat.reply(text: String)"]
+    assert set(analysis["names"]) == {"Asset", "Clip", "Template", "Layer"}
+    # Code with problems is analysed too (as far as it's checked); code that doesn't parse isn't.
+    assert _analysis(_check(client, UNKNOWN_NAME, "command")) is not None
+    assert _analysis(_check(client, BROKEN, "command")) is None
+
+
+def test_the_catalogue_lists_the_built_ins(client: TestClient) -> None:
+    response: Final = client.get("/admin/scripts/v3/catalogue", headers=_HTMX)
+    assert response.status_code == 200
+    catalogue: Final = response.json()
+    assert "chat" in catalogue["namespaces"]
+    assert any(function["text"] == "chat.reply(text: String)" for function in catalogue["functions"])
+    assert "String" in catalogue["methods"]
 
 
 def test_format_writes_the_canonical_code(client: TestClient) -> None:

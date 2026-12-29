@@ -136,3 +136,62 @@ def test_problems_are_underlined_with_their_message_and_fix(page: Page, data: E2
     expect(field).to_have_value('function main() {\n    chat.reply("a }} b");\n}\n')
     expect(page.get_by_test_id("script-diagnostics")).to_contain_text("No problems found.")
     expect(underline).to_have_count(0)
+
+
+def _wait_for_the_check(page: Page, field: Locator) -> None:
+    """Waits until the live check has checked the field's code (its result is what the editor's analysis uses)."""
+    page.wait_for_function(
+        "field => field.scriptCheckResult?.text === field.value", arg=field.element_handle(), timeout=10_000
+    )
+
+
+def _complete(page: Page, content: Locator, line: int, text: str) -> Locator:
+    """Types `text` at the end of `line` and opens the completion (Ctrl+Space); returns its list."""
+    _go_to_line(page, content, line)
+    page.keyboard.type(text)
+    page.keyboard.press("Control+Space")
+    completion: Final = page.locator(".cm-tooltip-autocomplete")
+    expect(completion).to_be_visible()
+    return completion
+
+
+def test_completion_offers_namespaces_names_in_scope_and_members(page: Page, data: E2EData) -> None:
+    field, content = _open(page, 'function main() {\n    let total = 1;\n    let word = "hi";\n    log(total);\n}\n')
+    _wait_for_the_check(page, field)
+
+    completion = _complete(page, content, 4, "\n    tot")
+    expect(completion.get_by_role("option", name=re.compile("^total"))).to_contain_text("let total: Int")
+    page.keyboard.press("Escape")
+    expect(completion).to_have_count(0)
+
+    page.keyboard.type(";\n    word.up")
+    page.keyboard.press("Control+Space")
+    upper: Final = completion.get_by_role("option", name=re.compile("^upper"))
+    expect(upper).to_be_visible()
+    page.wait_for_timeout(200)  # (CodeMirror ignores Enter right after the list opens.)
+    page.keyboard.press("Enter")
+    expect(field).to_have_value(re.compile(r"word\.upper\("))
+
+    page.keyboard.press("End")
+    page.keyboard.type(";\n    chat.")
+    expect(completion.get_by_role("option", name=re.compile("^reply"))).to_contain_text("chat.reply(text: String)")
+
+
+def test_completion_offers_the_names_of_name_types(page: Page, data: E2EData) -> None:
+    data.add_clip("airhorn")
+    field, content = _open(page, "function main() {\n    log(1);\n}\n")
+    _wait_for_the_check(page, field)
+    completion: Final = _complete(page, content, 2, '\n    sound.clip("air')
+    completion.get_by_role("option", name=re.compile("^airhorn")).click()
+    expect(field).to_have_value(re.compile(r'sound\.clip\("airhorn'))
+
+
+def test_hover_shows_signatures_and_types(page: Page, data: E2EData) -> None:
+    field, content = _open(page, 'function main() {\n    let word = "hi";\n    chat.reply(word);\n}\n')
+    _wait_for_the_check(page, field)
+    content.locator("span", has_text=re.compile("^reply$")).hover()
+    hover: Final = page.locator(".cm-hover-help")
+    expect(hover).to_contain_text("chat.reply(text: String)")
+    expect(hover).to_contain_text("Effect.")
+    content.locator(".cm-line").nth(2).locator("span", has_text=re.compile("^word$")).hover()
+    expect(hover).to_contain_text("let word: String")

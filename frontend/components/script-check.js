@@ -97,8 +97,8 @@ function initScriptCheck(root) {
         }
     }
 
-    // The result for the code editor (#634, frontend/code_editor.js): the checked code and its problems with their
-    // positions (from the list's buttons), as the `script-check:result` event on the code field and as its
+    // The result for the code editor (#634, frontend/code_editor.js): the checked code, its problems with their
+    // positions (from the list's buttons) and the analysis for completion and hover help (if the code parses), as the `script-check:result` event on the code field and as its
     // `scriptCheckResult` (for an editor that starts later).
     function publish(checked) {
         const diagnostics = [...list.querySelectorAll("[data-diagnostic-line]")].map((button) => ({
@@ -110,7 +110,8 @@ function initScriptCheck(root) {
             message: button.closest("li")?.querySelector("[data-diagnostic-message]")?.textContent ?? "",
             suggestion: button.dataset.diagnosticSuggestion ?? null,
         }));
-        const result = { text: checked, diagnostics };
+        const analysis = list.querySelector("script[data-script-analysis]");
+        const result = { text: checked, diagnostics, analysis: analysis ? JSON.parse(analysis.textContent) : null };
         source.scriptCheckResult = result;
         source.dispatchEvent(new CustomEvent("script-check:result", { detail: result }));
     }
