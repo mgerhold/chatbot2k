@@ -129,3 +129,37 @@ def test_without_the_flag_there_are_no_alert_pages(page: Page, monkeypatch: pyte
     expect(page.locator('a[href="/admin/alerts"]')).to_have_count(0)
     response: Final = page.request.get("/admin/alerts")
     assert response.status == 404
+
+
+def test_a_text_is_switched_to_shrink_to_fit_its_box(page: Page) -> None:
+    page.goto("/admin/alerts")
+    page.get_by_test_id("new-alert").click()
+    dialog: Final = page.get_by_role("dialog", name="New alert")
+    dialog.get_by_label("Name").fill("Memes")
+    dialog.get_by_label("Event").select_option("follow")
+    dialog.get_by_role("button", name="Create").click()
+    expect(page.get_by_test_id("alert-name")).to_have_text("Memes")
+    dismiss_toasts(page)
+    page.get_by_test_id("alert-add-text").click()
+    _status(page, "Added the text")
+
+    # Switching to "Shrink to fit" gives the text a box (#622).
+    props: Final = page.get_by_test_id("alert-element-props")
+    props.get_by_label("Fit").select_option("shrink")
+    _status(page, "Changed fit, max_height, max_width of 'Text'")
+    expect(props.get_by_label("Fit")).to_have_value("shrink")
+    expect(props.get_by_label("Wrap width")).to_have_value("600")
+    expect(props.get_by_label("Box height")).to_have_value("200")
+    smallest: Final = props.get_by_label("Smallest size")
+    smallest.fill("18")
+    smallest.blur()
+    _status(page, "Changed min_font_size of 'Text'")
+
+    # A smallest size above the size is refused.
+    smallest.fill("90")
+    smallest.blur()
+    expect(page.locator("#toast-region .toast").filter(has_text="can't be larger than the font size")).to_be_visible()
+    dismiss_toasts(page)
+    page.reload()
+    expect(page.get_by_test_id("alert-element-props").get_by_label("Smallest size")).to_have_value("18")
+    assert_accessible(page)

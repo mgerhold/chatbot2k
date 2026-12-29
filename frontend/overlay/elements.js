@@ -16,7 +16,18 @@
 // (`playSound`, overlay.html; silent in a preview). A cue that is due once the element is removed doesn't play, and one
 // that still plays then stops. An element without node motions and sounds behaves exactly as before.
 import "pixi.js/gif";
-import { Assets, Container, Graphics, Rectangle, Sprite, Text, Texture, VideoSource } from "pixi.js";
+import {
+    Assets,
+    CanvasTextMetrics,
+    Container,
+    Graphics,
+    Rectangle,
+    Sprite,
+    Text,
+    TextStyle,
+    Texture,
+    VideoSource,
+} from "pixi.js";
 import { GifSprite } from "pixi.js/gif";
 import { animate } from "./animations.js";
 import { createRandom } from "./random.js";
@@ -203,6 +214,73 @@ function videoFollowsClock(clock, video, { loop }) {
     };
 }
 
+const ELLIPSIS = "\u2026";
+// How far a line may stick out of the box (px): lines are measured by their glyphs' bounds, which can overhang the
+// advance widths that the wrapping goes by.
+const FIT_TOLERANCE = 1;
+
+/**
+ * Fits a text into a box (#622, `fit: "shrink"`): the largest font size from `maxSize` down to `minSize` at which the
+ * text, wrapped at `width`, fits into `width` x `height`. Whole pixel sizes are tried in between (by bisection, so a
+ * few measurements suffice), so the result is the same on every run with the same fonts. If it doesn't fit even at
+ * `minSize`, long words are broken, the lines below the box are cut off and the last line that fits ends with an
+ * ellipsis. Returns `{text, fontSize, breakWords, truncated, width, height}`: the text and style it's drawn with, and
+ * its measured size.
+ */
+export function fitText(text, style, width, height, maxSize, minSize) {
+    const bottom = Math.min(minSize ?? 12, maxSize);
+    const measureAs = (shown, fontSize, breakWords) =>
+        CanvasTextMetrics.measureText(shown || " ", new TextStyle({ ...style, fontSize, breakWords }));
+    const measure = (fontSize, breakWords = false) => measureAs(text, fontSize, breakWords);
+    const fits = (metrics) => metrics.maxLineWidth <= width + FIT_TOLERANCE && metrics.height <= height;
+    const result = (shown, fontSize, metrics, { breakWords, truncated }) => ({
+        text: shown,
+        fontSize,
+        breakWords,
+        truncated,
+        width: Math.round(metrics.maxLineWidth),
+        height: Math.round(metrics.height),
+    });
+    // The sizes to try, largest first: `maxSize`, the whole pixels in between, `bottom`.
+    const sizes = [maxSize];
+    for (let size = Math.ceil(maxSize) - 1; size > bottom; size--) sizes.push(size);
+    if (bottom < maxSize) sizes.push(bottom);
+    // Bisection for the first size that fits (a smaller text never needs more room).
+    let low = 0;
+    let high = sizes.length;
+    let found = null;
+    while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        const metrics = measure(sizes[middle]);
+        if (fits(metrics)) {
+            found = { index: middle, metrics };
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    if (found) return result(text, sizes[found.index], found.metrics, { breakWords: false, truncated: false });
+
+    // Too long even at the smallest size: break long words; if it still doesn't fit, keep the lines that fit and end
+    // the last with an ellipsis.
+    const metrics = measure(bottom, true);
+    if (fits(metrics)) return result(text, bottom, metrics, { breakWords: true, truncated: false });
+    const { lines } = metrics;
+    const extra = metrics.height - (lines.length - 1) * metrics.lineHeight;
+    const count = Math.max(1, Math.min(lines.length, Math.floor((height - extra) / metrics.lineHeight) + 1));
+    const kept = lines.slice(0, count);
+    const lineStyle = new TextStyle({ ...style, fontSize: bottom, wordWrap: false });
+    const lineWidth = (line) => CanvasTextMetrics.measureText(line || " ", lineStyle).maxLineWidth;
+    const last = Array.from(kept[count - 1].trimEnd());
+    while (last.length > 0 && lineWidth(`${last.join("")}${ELLIPSIS}`) > width + FIT_TOLERANCE) {
+        last.pop();
+        while (last.length > 0 && /\s/.test(last[last.length - 1])) last.pop();
+    }
+    kept[count - 1] = `${last.join("")}${ELLIPSIS}`;
+    const shown = kept.join("\n");
+    return result(shown, bottom, measureAs(shown, bottom, true), { breakWords: true, truncated: true });
+}
+
 /**
  * Builds the display objects of a node. `cleanups` collects what to undo when the element is removed; the nodes with a
  * motion go into `context.timeline`, with their path in the tree ("" for the root, "0.1" for a grandchild).
@@ -251,7 +329,14 @@ async function buildNode(node, context, cleanups, path) {
             };
             if (node.stroke && node.stroke_width) style.stroke = { color: color(node.stroke), width: node.stroke_width };
             if (node.shadow) style.dropShadow = { color: 0x000000, alpha: 0.55, blur: 6, distance: 3, angle: Math.PI / 3 };
-            const text = new Text({ text: node.text || "", style });
+            let content = node.text || "";
+            if (node.fit === "shrink" && node.max_width && node.max_height) {
+                const fitted = fitText(content, style, node.max_width, node.max_height, size, node.min_font_size);
+                content = fitted.text;
+                Object.assign(style, { fontSize: fitted.fontSize, breakWords: fitted.breakWords });
+                context.fitted.push({ path, ...fitted });
+            }
+            const text = new Text({ text: content, style });
             text.anchor.set(node.anchor_x || 0, node.anchor_y || 0);
             applyCommon(text, node);
             return text;
@@ -386,6 +471,7 @@ export class Elements {
             startMedia: this.startMedia,
             clock: this.clock,
             timeline: [],
+            fitted: [],
         };
         let root;
         try {
@@ -411,6 +497,8 @@ export class Elements {
         entry.wrapper = wrapper;
         entry.base = anchor;
         entry.random = createRandom(Number.isInteger(element.seed) ? element.seed : this.seed);
+        // The texts fitted into their boxes (#622), by their path in the tree.
+        entry.fitted = context.fitted.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
         this.startTimeline(entry, new NodeTimeline(context.timeline));
         this.layers.container(element.layer_id ?? null).addChild(wrapper);
         // (Wrapped: an async function's result would wait for the promise.)
@@ -662,6 +750,8 @@ export class Elements {
             ...(entry.random ? { seed: entry.random.seed } : {}),
             ...(entry.timeline && entry.wrapper ? { nodes: entry.timeline.describe(entry.wrapper) } : {}),
             ...(entry.cues ? { cues: entry.cues.map((cue) => ({ ...cue })) } : {}),
+            // The texts that shrink to fit their boxes (#622): the font size and text they are drawn with.
+            ...(entry.fitted?.length ? { fitted: entry.fitted.map((fitted) => ({ ...fitted })) } : {}),
             // Clips (#432): the container they are in, where the video is drawn (fitted into its box), and whether it's
             // muted.
             ...(entry.isClip
