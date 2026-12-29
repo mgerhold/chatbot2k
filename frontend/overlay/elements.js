@@ -355,15 +355,26 @@ export class Elements {
         this.loadFont = loadFont || (() => Promise.resolve());
         this.assets = new AssetCache();
         this.byId = new Map(); // id -> {wrapper, cleanups, hidden, ready}
+        this.leaving = new Set(); // hidden entries whose exit still runs
     }
 
     /** `element_show`: builds the element, puts it on its layer and lets it enter. */
     async show(element) {
-        if (this.byId.has(element.id)) return;
+        const placed = await this.place(element);
+        await placed?.entered;
+    }
+
+    /**
+     * Builds the element and puts it on its layer. Resolves once it's there and its enter animation has started (the
+     * scene player, player.js, moves the clock on only then), with `{entered}`: a promise of the end of its enter
+     * animation (`null`: it didn't show).
+     */
+    async place(element) {
+        if (this.byId.has(element.id)) return null;
         const entry = { id: element.id, element, wrapper: null, cleanups: [], hidden: null, ready: null };
         this.byId.set(element.id, entry);
         entry.ready = this.build(entry);
-        await entry.ready;
+        return entry.ready;
     }
 
     async build(entry) {
@@ -402,7 +413,8 @@ export class Elements {
         entry.random = createRandom(Number.isInteger(element.seed) ? element.seed : this.seed);
         this.startTimeline(entry, new NodeTimeline(context.timeline));
         this.layers.container(element.layer_id ?? null).addChild(wrapper);
-        await animate(this.tweener, wrapper, element.enter, "enter", anchor);
+        // (Wrapped: an async function's result would wait for the promise.)
+        return { entered: animate(this.tweener, wrapper, element.enter, "enter", anchor) };
     }
 
     /** The clock's time (ms). */
@@ -452,6 +464,7 @@ export class Elements {
         entry.hidden = exit || { preset: "none", duration_ms: 0 };
         this.byId.delete(id);
         if (!entry.wrapper) return; // still loading: removed once it's built
+        this.leaving.add(entry);
         const outroMs = entry.timeline ? entry.timeline.outroMs : 0;
         // Without an exit animation of its own, an element whose nodes have exits stays until they're over.
         const keepsShowing = outroMs > 0 && (entry.hidden.preset === "none" || !entry.hidden.duration_ms);
@@ -610,7 +623,17 @@ export class Elements {
         await Promise.all(elements.map((element) => this.show(element)));
     }
 
+    /** Removes every element and clip at once, without exits (the scene player starting over, player.js). */
+    clear() {
+        for (const entry of [...this.byId.values(), ...this.leaving]) {
+            entry.hidden = entry.hidden || { preset: "none", duration_ms: 0 };
+            this.teardown(entry);
+        }
+        this.byId.clear();
+    }
+
     teardown(entry) {
+        this.leaving.delete(entry);
         if (entry.wrapper) {
             this.tweener.killTweensOf(entry.wrapper);
             // GIF sprites and videos first (their cleanups take them out of the tree), then the rest.

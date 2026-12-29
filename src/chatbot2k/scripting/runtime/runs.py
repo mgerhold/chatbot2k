@@ -99,6 +99,7 @@ from chatbot2k.scripting.triggers import event_value
 from chatbot2k.scripting.triggers import redemption_value
 from chatbot2k.scripting.triggers import script_call_value
 from chatbot2k.scripting.triggers import trigger_value
+from chatbot2k.stage.templates import StageTemplate
 from chatbot2k.twitch_events.cheermotes import DEFAULT_CHEERMOTE_PREFIXES
 from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.types.chat_command import ChatCommand
@@ -584,6 +585,7 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     generation: int = 0,
     count_effects: Optional[Callable[[], int]] = None,
     caller: Optional[UserValue] = None,
+    templates: Optional[Mapping[str, StageTemplate]] = None,
 ) -> V3RunResult:
     """Runs the script for `start` (see the module's description). `effects`: the run's effects (`None`: the live
     ones, with `targets`); `lane`: the script's lane (`None`: it starts at once, e.g. test runs); `stores`: the run's
@@ -592,8 +594,8 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
     `chatbot2k.scripting.runtime.scripts_calls`) belongs to the run tree of its caller (`tree`, `parent`: the
     caller's host), at the call depth `depth` and spawn generation `generation`. `count_effects`: how many effects the
     test run's recording effects hold (for the run tree's journal, `RunTree.count_effects`). `caller`: `run.caller()`
-    in place of the trigger's user, who must be the broadcaster (the Run button's runs, §5.3). Errors are returned, not
-    raised."""
+    in place of the trigger's user, who must be the broadcaster (the Run button's runs, §5.3). `templates`: templates
+    that exist only for this run tree (an alert's preview, #349). Errors are returned, not raised."""
     trigger_enum: Final = script.trigger
     if trigger_enum is None:
         raise ValueError("a library can't run")
@@ -614,6 +616,8 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
         tree_.timeout_seconds = timeout_seconds or script_timeout_seconds(app_state.database)
         tree_.max_waiting_seconds = max_waiting_seconds
         tree_.count_effects = count_effects
+        if templates:
+            tree_.templates = dict(templates)
 
     # 1. Who may run it (§5.9): from chat, and when called by a script in a tree started from chat or by a daemon
     # (against the user who started the tree, §5.8).

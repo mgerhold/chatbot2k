@@ -666,7 +666,7 @@ function main(a: Asset, b: Asset, c: Clip) {
         SoundEffect(asset="chime", url="/a/chime.mp3"),
         StageWarningEffect("`sound.play`: the asset 'logo' is a image, not a sound, so no sound plays."),
         StageWarningEffect("`sound.play`: the asset 'missing' doesn't exist, so no sound plays."),
-        SoundEffect(asset="airhorn", url="/static/soundboard/airhorn.mp3"),
+        SoundEffect(asset="airhorn", url="/static/soundboard/airhorn.mp3", volume=0.5),
         StageWarningEffect("`sound.clip`: there is no soundboard clip 'nope', so nothing plays."),
     ]
 

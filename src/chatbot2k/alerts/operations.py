@@ -10,12 +10,12 @@ who calls them:
 - the operations that change a draft have a **pure apply function**: document and arguments in, a new document, a
   summary, the changed paths and warnings out. It never touches the database, the overlay or a script. The service
   (`alerts.service`) runs the history ones (undo, redo, …), publishing, enabling, deleting, converting (with
-  `alerts.publish`) and the queries.
+  `alerts.publish`), the queries, and the preview (with `alerts.preview`; asynchronous: `AlertService.preview`).
 
 Named permissions (#505): `alerts.view`, `alerts.edit`, `alerts.preview`, `alerts.publish`, `alerts.test_on_stream`
 and `alerts.convert`, in the permission system's registry (`chatbot2k.roles.permissions`). Without a grant only the
 broadcaster holds them; the caller puts the permissions the user holds into the `Actor` (`permits`).
-`alerts.preview` and `alerts.test_on_stream` have no operations yet: preview and test on stream come later (A6, A9).
+`alerts.test_on_stream` has no operation yet: test on stream comes later (A9).
 """
 
 import secrets
@@ -174,6 +174,7 @@ class OperationKind(StrEnum):
     HISTORY = "history"  # Moves through the draft's history (undo, redo, restore, discard).
     STATE = "state"  # Publishes, enables, deletes or converts `alert` (its script and templates).
     QUERY = "query"  # Reads; changes nothing.
+    PREVIEW = "preview"  # Runs the alert's generated script as a preview; changes nothing (`AlertService.preview`).
 
 
 class Arguments(BaseModel):
@@ -690,6 +691,21 @@ class GetAlertArguments(Arguments):
 @final
 class EventArguments(Arguments):
     event: TwitchEventKind
+
+
+# The largest seed of a preview (the overlay's seeds are 32-bit).
+MAX_SEED: Final = 2**32 - 1
+
+
+@final
+class PreviewArguments(Arguments):
+    """`event`: the fake event's fields, as the fake event form sends them (`chatbot2k.fake_events.FAKE_EVENT_FIELDS`;
+    missing ones are empty, unchecked or the default choice); `seed`: the seed of the elements' random effects (`None`:
+    a new one, which the result names); `source`: the draft or the published version."""
+
+    event: dict[str, str] = Field(default_factory=dict[str, str])
+    seed: Optional[int] = Field(default=None, ge=0, le=MAX_SEED)
+    source: Literal["draft", "published"] = "draft"
 
 
 # --- New documents and copies to other events ---
@@ -1455,6 +1471,18 @@ def _operations() -> Iterator[Operation[Any]]:
         permission=AlertPermission.CONVERT,
         kind=OperationKind.STATE,
         arguments=NoArguments,
+    )
+    yield Operation(
+        name="preview",
+        description=(
+            "Runs the script generated from the alert's draft (or its published version) for a fake event, as a "
+            + "preview on a virtual clock: nothing shows on stream or goes to the chat. Returns the timed scene (what "
+            + "the overlay, TTS and the chat would get, and when), the seed and the variant that played."
+        ),
+        permission=AlertPermission.PREVIEW,
+        kind=OperationKind.PREVIEW,
+        arguments=PreviewArguments,
+        takes_revision=False,
     )
     yield Operation(
         name="list_alerts",

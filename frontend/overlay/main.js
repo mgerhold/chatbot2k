@@ -30,12 +30,21 @@
 //   await clock.frame()          // the whole 1920×1080 canvas at the current time, as a PNG data URL
 //   clock.seed                   // the random generator's seed (`seed`, default 1)
 //
+// On the manual clock, `stage.player` plays a recorded scene back (#349, alert editor A6; player.js): the messages an
+// alert's preview run would have sent, with their times. It takes the renderer over (starting over removes what
+// shows):
+//
+//   await player.load(scene)     // `{duration_ms, layers, events: [{t_ms, element_show | element_hide | …}]}`, at 0
+//   await player.seek(t)         // the scene at t ms (backwards, too): the same frame every time
+//   player.position, player.duration, player.events(t)   // where it is, how long it is, the events up to t
+//
 // Rendering decisions (#403): PixiJS's default renderer selection (it can fall back to Canvas 2D); only when no
 // renderer starts at all, the overlay reports "rendering unavailable" to the Stage page. The canvas is scaled with
 // `resolution` (it renders at the size it is shown, so text stays crisp), letterboxed to 16:9.
 import { Application, Container, Rectangle } from "pixi.js";
 import { ManualClock, RealClock } from "./clock.js";
 import { Elements } from "./elements.js";
+import { ScenePlayer } from "./player.js";
 import { createRandom, freshSeed } from "./random.js";
 import { attachToTicker, Tweener } from "./tween.js";
 
@@ -191,6 +200,7 @@ async function start({
             showClip() {},
             previewClip() {},
             clock: null,
+            player: null,
             elements: () => [],
         };
     }
@@ -215,6 +225,7 @@ async function start({
     }
     const random = createRandom(seedOf(seed, manual));
     const elements = new Elements({ layers, tweener, connectMedia, playSound, loadFont, clock, seed: random.seed });
+    const player = manual ? new ScenePlayer({ elements, layers, clock, tweener }) : null;
     return {
         renderer: app.renderer.name,
         error: null,
@@ -224,6 +235,17 @@ async function start({
         tweener,
         random,
         clock: manual ? manualControls(app, clock, random.seed) : null,
+        player: player && {
+            load: (scene) => player.load(scene),
+            seek: (t) => player.seek(t),
+            get position() {
+                return player.position;
+            },
+            get duration() {
+                return player.duration;
+            },
+            events: (t) => player.eventsUntil(t),
+        },
         applyLayers: (state) => layers.apply(state),
         showElement: (element) => elements.show(element),
         hideElement: (id, exit) => elements.hide(id, exit),

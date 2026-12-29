@@ -6,7 +6,9 @@ part of a run's `Effects` for the overlay:
 
 - `LiveStageEffects` really shows the elements on the overlay and plays the sounds. It remembers the elements of its
   run and lets the non-persistent ones leave when the run ends (`end_run`).
-- `PreviewStageEffects` only records what would happen (test runs in the admin interface), and doesn't wait.
+- `PreviewStageEffects` only records what would happen (test runs in the admin interface), and doesn't wait. On a
+  virtual clock (`chatbot2k.script_runs.virtual_time`, #349), `overlay.wait` advances it instead, and every element
+  it records carries the message the overlay would get (`OverlayShowEffect.element`), so the run can be played back.
 - `RecordingStageEffects` executes them with another `StageEffects` and records what happened (test runs on stream).
 - `UnavailableStageEffects` raises (e.g. for the initial values of stores).
 
@@ -23,6 +25,8 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import field
+from random import Random
 from typing import TYPE_CHECKING
 from typing import Final
 from typing import Optional
@@ -32,12 +36,15 @@ from typing import override
 from chatbot2k.mixer import SoundKind
 from chatbot2k.models.soundboard_event import SoundboardEvent
 from chatbot2k.script_runs.errors import ExecutionError
+from chatbot2k.script_runs.virtual_time import advance
+from chatbot2k.script_runs.virtual_time import virtual_now_ms
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.animations import AnimationPhase
 from chatbot2k.stage.animations import parse_animation
 from chatbot2k.stage.assets import Asset
 from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import asset_resolver
+from chatbot2k.stage.elements import ElementShow
 from chatbot2k.stage.elements import find_element
 from chatbot2k.stage.elements import hide_element
 from chatbot2k.stage.elements import persist_element
@@ -97,12 +104,16 @@ def element_request(  # noqa: PLR0913
     enter: Optional[Animation],
     layer_name: Optional[str],
     texts: Optional[Mapping[str, str]] = None,
+    *,
+    templates: Optional[Mapping[str, StageTemplate]] = None,
 ) -> tuple[ElementRequest, list[str]]:
     """The element a script asks for (`enter`, `layer_name`: `None` for the template's animation and the default
     layer; `texts`: the texts by slot name, for `overlay.show_texts`), with the warnings about its template (e.g. a
-    missing asset or an unknown slot). Raises `TemplateError` for an unknown template and `ElementError` for an unknown
-    layer."""
-    template: Final = require_template(template_name, app_state.database)
+    missing asset or an unknown slot). `templates`: templates that exist only for this run, in front of the stored and
+    built-in ones (an alert's preview). Raises `TemplateError` for an unknown template and `ElementError` for an
+    unknown layer."""
+    own: Final = None if templates is None else templates.get(template_name)
+    template: Final = own or require_template(template_name, app_state.database)
     filled: Final = fill_template(template, text, asset_resolver(app_state.database), texts)
     request: Final = ElementRequest(
         template=template,
@@ -295,6 +306,10 @@ class OverlayShowEffect:
     layer_name: Optional[str]
     # The texts by slot name (`overlay.show_texts`; empty for `overlay.show`).
     texts: tuple[tuple[str, str], ...] = ()
+    # What the overlay would get (previews only), and when its nodes' exit motions end after a hide (#349). For playing
+    # a preview back; not compared.
+    element: Optional[ElementShow] = field(default=None, compare=False)
+    outro_ms: int = field(default=0, compare=False)
 
     @property
     def shown_text(self) -> str:
@@ -333,6 +348,7 @@ class OverlayPersistEffect:
 class SoundEffect:
     asset: str
     url: str
+    volume: float = 1.0
 
 
 @final
@@ -350,13 +366,17 @@ type StageEffect = (
 
 @final
 class PreviewStageEffects(StageEffects):
-    """Records what would happen on the overlay (into `record`), without showing anything or waiting."""
+    """Records what would happen on the overlay (into `record`), without showing anything or waiting. The elements'
+    seeds come from `seed` (`None`: a new one each time), so a preview with the same seed looks the same."""
 
-    def __init__(self, record: Callable[[StageEffect], None], *, is_overlay_connected: bool = True) -> None:
+    def __init__(
+        self, record: Callable[[StageEffect], None], *, is_overlay_connected: bool = True, seed: Optional[int] = None
+    ) -> None:
         self._record: Final = record
         self._is_overlay_connected: Final = is_overlay_connected
-        # The elements that would show, by handle.
-        self._elements: Final[dict[str, ElementRequest]] = {}
+        self._seeds: Final = Random(seed)  # noqa: S311 (not for security)
+        # The elements that would show, by handle, with when they showed (virtual time, ms).
+        self._elements: Final[dict[str, tuple[ElementRequest, int]]] = {}
         self._persistent: Final[set[str]] = set()
         self._warnings: Final[list[str]] = []
         self._shown_count = 0
@@ -369,7 +389,18 @@ class PreviewStageEffects(StageEffects):
     async def show(self, request: ElementRequest) -> str:
         self._shown_count += 1
         handle: Final = f"preview-{self._shown_count}"
-        self._elements[handle] = request
+        self._elements[handle] = (request, virtual_now_ms())
+        element: Final = ElementShow(
+            id=handle,
+            template=request.template.name,
+            layer_id=request.layer_id,
+            root=request.root,
+            enter=request.enter,
+            exit=request.exit,
+            text=request.shown_text,
+            sounds=list(request.sounds),
+            seed=self._seeds.getrandbits(32),
+        )
         self._record(
             OverlayShowEffect(
                 handle=handle,
@@ -378,6 +409,8 @@ class PreviewStageEffects(StageEffects):
                 enter=request.enter,
                 layer_name=request.layer_name,
                 texts=request.texts,
+                element=element,
+                outro_ms=request.template.outro_ms,
             )
         )
         return handle
@@ -390,12 +423,16 @@ class PreviewStageEffects(StageEffects):
 
     @override
     async def wait(self, handle: str, duration_ms: Optional[int]) -> bool:
-        request: Final = self._elements.get(handle)
-        if request is None:
+        shown: Final = self._elements.get(handle)
+        if shown is None:
             self._record(OverlayWaitEffect(handle=handle, seconds=0.0))
             return False
+        request, shown_at = shown
         shown_for: Final = request.template.duration_ms if duration_ms is None else duration_ms
-        self._record(OverlayWaitEffect(handle=handle, seconds=(request.entered_ms + shown_for) / 1000.0))
+        # What's left of it (on a virtual clock: since it showed; without one, the clock stays at 0).
+        remaining_ms: Final = max(0, shown_at + request.entered_ms + shown_for - virtual_now_ms())
+        self._record(OverlayWaitEffect(handle=handle, seconds=remaining_ms / 1000.0))
+        advance(remaining_ms)
         return True
 
     @override
@@ -412,7 +449,7 @@ class PreviewStageEffects(StageEffects):
 
     @override
     async def play_clip(self, name: str, url: str, volume: float) -> None:
-        self._record(SoundEffect(asset=name, url=url))
+        self._record(SoundEffect(asset=name, url=url, volume=volume))
 
     @override
     async def warn(self, message: str) -> None:
@@ -486,7 +523,7 @@ class RecordingStageEffects(StageEffects):
     @override
     async def play_clip(self, name: str, url: str, volume: float) -> None:
         await self._stage.play_clip(name, url, volume)
-        self._record(SoundEffect(asset=name, url=url))
+        self._record(SoundEffect(asset=name, url=url, volume=volume))
 
     @override
     async def warn(self, message: str) -> None:
