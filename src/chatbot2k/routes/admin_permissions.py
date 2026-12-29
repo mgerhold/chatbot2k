@@ -32,7 +32,7 @@ from chatbot2k.roles.settings import grant_rows
 from chatbot2k.roles.settings import read_audiences
 from chatbot2k.roles.settings import read_grants
 from chatbot2k.roles.settings import stored_audiences
-from chatbot2k.script_versions import permission_choices
+from chatbot2k.script_versions import permission_choices_for
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.utils.htmx import Toast
@@ -75,7 +75,7 @@ def _chat_commands_response(
             "active_page": AdminDashboardActivePage.CHAT_COMMANDS,
             "builtin_commands": builtin,
             "custom_commands": custom,
-            "choices": permission_choices(app_state),
+            "choices_for": permission_choices_for(app_state),
             "error": error,
         },
         status_code=422 if error is not None else 200,

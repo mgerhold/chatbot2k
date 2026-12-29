@@ -26,7 +26,7 @@ from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.routes.admin_visual_scripts import script_editor_view
 from chatbot2k.script_versions import is_called_by_scripts
 from chatbot2k.script_versions import other_v3_trigger_kinds
-from chatbot2k.script_versions import permission_choices
+from chatbot2k.script_versions import permission_choices_for
 from chatbot2k.script_versions import permission_value
 from chatbot2k.script_versions import v3_trigger_kinds
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
@@ -92,7 +92,7 @@ def v3_editor_context(  # noqa: PLR0913
             "script_name": script_name or "",
             "called": is_called_by_scripts(app_state, script_name),
             "adding": script_name is None,
-            "permission_choices": permission_choices(app_state),
+            "permission_choices": permission_choices_for(app_state),
             "permission_value": partial(permission_value, app_state),
             "diagnostics": list(diagnostics),
             "migration_notes": migration_notes(app_state, script_name),

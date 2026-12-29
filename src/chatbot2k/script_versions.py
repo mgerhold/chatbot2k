@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import unicodedata
+from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -45,6 +46,8 @@ from chatbot2k.roles.audiences import BuiltinRole
 from chatbot2k.roles.audiences import audience_text
 from chatbot2k.roles.audiences import parse_audience
 from chatbot2k.roles.audiences import role_audience
+from chatbot2k.roles.editing import load_roles
+from chatbot2k.roles.settings import constant_roles
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
@@ -186,17 +189,35 @@ def save_called_trigger(app_state: AppState, script_name: str, called: Optional[
         app_state.database.set_called_trigger(script_name, called=called)
 
 
-def permission_choices(app_state: AppState) -> list[tuple[str, str]]:
-    """The choices of a new-language script's permission setting (spec §5.9, #505 R9): (stored value, label). The
+def permission_choices_for(app_state: AppState) -> Callable[[Optional[str]], list[tuple[str, str]]]:
+    """The choices of an audience setting (spec §5.9, #505 R9; also the Chat Commands page and the soundboard clip
+    editor, R7): (stored value, label), for the setting's current value (its `audience_text`, `None` for none). The
     setting holds an audience (`chatbot2k.roles.audiences.audience_text`): no restriction, one of the roles (the
-    broadcaster passes them too) or the broadcaster only. The editors' permission field is fed by this list."""
-    choices: Final[list[tuple[str, str]]] = [(audience_text(NO_RESTRICTION), "Everyone (no restriction)")]
-    choices.extend(
-        (audience_text(role_audience(role_id)), f"{name} (and the broadcaster)")
-        for role_id, name in app_state.roles.role_choices()
-    )
-    choices.append((audience_text(BROADCASTER_ONLY), "Only the broadcaster"))
+    broadcaster passes them too) or the broadcaster only. The fields are fed by this list.
+    Roles whose rule is the same for everyone (`chatbot2k.roles.settings.constant_roles`, e.g. the built-in Everyone
+    role's `true`) are left out: they mean no restriction or the broadcaster only, which are choices already (#630).
+    A setting that holds one keeps it as its own choice until it's changed. The roles are read once, for the setting
+    values the answer is called with."""
+    role_choices: Final = app_state.roles.role_choices()
+    constant: Final = constant_roles(load_roles(app_state.database))
+    roles: Final = [
+        (role_id in constant, audience_text(role_audience(role_id)), f"{name} (and the broadcaster)")
+        for role_id, name in role_choices
+    ]
+
+    def choices(current: Optional[str]) -> list[tuple[str, str]]:
+        return [
+            (audience_text(NO_RESTRICTION), "Everyone (no restriction)"),
+            *((value, label) for is_constant, value, label in roles if not is_constant or value == current),
+            (audience_text(BROADCASTER_ONLY), "Only the broadcaster"),
+        ]
+
     return choices
+
+
+def permission_choices(app_state: AppState, current: Optional[str] = None) -> list[tuple[str, str]]:
+    """The choices of one audience setting whose current value is `current` (`permission_choices_for`)."""
+    return permission_choices_for(app_state)(current)
 
 
 def permission_value(app_state: AppState, stored: Optional[str]) -> str:

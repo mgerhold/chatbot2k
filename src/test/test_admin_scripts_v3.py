@@ -137,10 +137,10 @@ def test_a_new_script_in_the_new_language_gets_its_editor(
     assert "blocks_editor_v3.bundle.js" in html and "data-script-check" in html
     assert "data-script-format" in html
     # The permission field is fed by the list of choices (#505 R9): no restriction (chosen), the roles, the broadcaster.
+    # Not the Everyone role: its rule is the same for everyone, so it means no restriction (#630).
     choices: Final = permission_choices(app_state)
     assert choices == [
         ("none", "Everyone (no restriction)"),
-        ("role:1", "Everyone (and the broadcaster)"),
         ("role:2", "Subscribers (and the broadcaster)"),
         ("role:3", "VIPs (and the broadcaster)"),
         ("role:4", "Moderators (and the broadcaster)"),
@@ -149,6 +149,7 @@ def test_a_new_script_in_the_new_language_gets_its_editor(
     for value, label in choices:
         selected = " selected" if value == "none" else ""
         assert f'<option value="{value}"{selected}>' in html and label in html
+    assert "Everyone (and the broadcaster)" not in html
 
 
 def test_the_editor_of_a_saved_script_has_its_settings_and_other_triggers(
@@ -180,6 +181,25 @@ def test_the_editor_of_a_saved_script_has_its_settings_and_other_triggers(
     event_editor: Final = client.get("/admin/scripts/event/edit?name=greet").text
     assert 'data-triggers="command"' in event_editor
     assert 'data-trigger-inputs="input[name=&#34;event_kinds&#34;], input[data-called-trigger]"' in event_editor
+
+
+def test_a_script_that_the_everyone_role_may_run_keeps_it_as_its_choice(
+    client: TestClient, app_state: _AppState
+) -> None:
+    """The Everyone role isn't offered (#630), but a setting that holds it shows it until it's changed."""
+    app_state.database.add_script(command="greet", source_code="", script_json="", stores=[])
+    save_v3_script(
+        app_state,
+        "greet",
+        'function main() { chat.send("Hi!"); }',
+        [V3TriggerKind.COMMAND],
+        permission="role:1",
+        may_control_obs=False,
+    )
+
+    html: Final = client.get("/admin/scripts/command/edit?name=greet").text
+    assert '<option value="role:1" selected>Everyone (and the broadcaster)</option>' in html
+    assert '<option value="none">Everyone (no restriction)</option>' in html
 
 
 def test_a_converted_script_asks_to_be_reviewed_until_it_is_saved(client: TestClient, app_state: _AppState) -> None:

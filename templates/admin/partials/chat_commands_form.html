@@ -5,7 +5,7 @@
     frontend/components/settings-form.js shows "Unsaved changes" while it differs from what was loaded.
 
     builtin_commands, custom_commands: `chatbot2k.roles.settings.AudienceRow`
-    choices:                           (value, label) of every audience field
+    choices_for:                       an audience field's (value, label) choices, for its value
     error:                             why nothing was saved -#}
 {%- set action = request.app.url_path_for("update_chat_commands") -%}
 <form id="chat-commands-form" method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="this" hx-swap="outerHTML"
@@ -20,7 +20,7 @@
         </div>
         <div class="grid gap-4 md:grid-cols-2">
             {%- for row in builtin_commands %}
-            {{ select_field(row.field, row.command, choices, selected=row.value, id="field-" ~ row.field, help=row.description,
+            {{ select_field(row.field, row.command, choices_for(row.value), selected=row.value, id="field-" ~ row.field, help=row.description,
                             attrs={"data-command-key": row.key}) }}
             {%- endfor %}
         </div>
@@ -34,7 +34,7 @@
         {%- if custom_commands %}
         <div class="grid gap-4 md:grid-cols-2">
             {%- for row in custom_commands %}
-            {{ select_field(row.field, row.command, choices, selected=row.value, id="field-" ~ row.field, help=row.description,
+            {{ select_field(row.field, row.command, choices_for(row.value), selected=row.value, id="field-" ~ row.field, help=row.description,
                             attrs={"data-command-key": row.key}) }}
             {%- endfor %}
         </div>
