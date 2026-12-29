@@ -132,7 +132,7 @@
     {%- set permission_audience = v3.permission_value(form.permission or none) %}
     {{ permission_field(id_prefix ~ "-permission", permission_audience, v3.permission_choices(permission_audience)) }}
     {{ checkbox("may_control_obs", "May control OBS", checked=form.may_control_obs, id=id_prefix ~ "-obs",
-                help="Lets the script call obs.* functions (scenes, sources, recording).",
+                help="For the OBS built-ins (obs.*), which don't do anything yet (#361).",
                 attrs={"data-may-control-obs": ""}) }}
     {%- if called_trigger %}
     {{ checkbox("called_by_scripts", "Called by scripts", value="called",

@@ -762,7 +762,7 @@ of a library can also be called like a method on the library's types: `entry.des
 `event_history.describe(entry)`. Everything without `export` is private, and an exported item may not mention a
 private type. Imports aren't passed on (a script that needs two libraries imports both), and import cycles are an
 error. Saving a library checks every script that uses it again; if one would break, saving is refused, with the
-scripts and their errors. The Scripts page has no editor for libraries yet.
+scripts and their errors. The Scripts page has no editor for libraries yet ([#662](https://github.com/mgerhold/chatbot2k/issues/662)).
 
 ### Lanes and Run Modes
 
