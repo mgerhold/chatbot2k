@@ -59,9 +59,8 @@
             <h2 class="text-h2" id="command-scripts-heading">Chat commands</h2>
             <span class="pill" data-library-count>{{ command_scripts | length }} command script{{ "" if command_scripts | length == 1 else "s" }}</span>
         </div>
-        <p class="text-small text-fg-secondary">Viewers run these scripts from chat. A script declares who may run it
-            with <code>PERMISSION moderator;</code> or <code>PERMISSION broadcaster;</code> at its top (everyone, if it
-            doesn't). The public Commands page lists each command only for those who may run it.</p>
+        <p class="text-small text-fg-secondary">Viewers run these scripts from chat. Who may run a script is set under
+            Permission in its editor. The public Commands page lists each command only for those who may run it.</p>
 
         {% include "admin/partials/command_script_list.html" %}
 
