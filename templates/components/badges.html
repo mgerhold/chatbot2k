@@ -27,10 +27,10 @@
 <span class="pill{% if tone %} pill-{{ tone }}{% endif %}">{% if icon_name %}{{ icon(icon_name, size="xs") }}{% endif %}{{ text }}</span>
 {%- endmacro %}
 
-{#- Permission badge (Figma "Permission badge"): User / Moderator / Administrator. -#}
+{#- Permission badge (Figma "Permission badge"): who may use a command (#505): "Everyone", the name of a role, or
+    "Broadcaster". -#}
 {% macro permission_badge(level) -%}
-{%- set tones = {"Moderator": "info", "Administrator": "warning", "Mods": "info", "Broadcaster": "warning"} -%}
-{{ pill(level, tones.get(level)) }}
+{{ pill(level, None if level == "Everyone" else ("warning" if level == "Broadcaster" else "info")) }}
 {%- endmacro %}
 
 {#- Privacy badge of a pending clip. -#}

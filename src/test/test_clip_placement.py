@@ -49,6 +49,7 @@ from chatbot2k.types.user_info import UserInfo
 from chatbot2k.utils import soundboard as soundboard_utils
 from chatbot2k.utils.twitch import TwitchUserInfo
 from test.html_helpers import find_all_by_test_id
+from test.roles_fakes import fake_roles
 from test.web_access_fakes import grant_all_to_broadcaster
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
@@ -66,6 +67,8 @@ class _AppState:
         self.stage = StageHub()
         # (The soundboard page lists the command names.)
         self.command_handlers: dict[str, object] = {}
+        # Who may play each clip (#505, R7), with fake Twitch and Discord sources.
+        self.roles = fake_roles(database).roles
 
     async def publish_overlay_event(self, event: OverlayEvent) -> None:
         for queue in self.overlay_event_queues.values():

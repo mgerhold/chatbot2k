@@ -3,10 +3,11 @@ checks before saving or deleting one.
 
 - **The roles as the page sees them** (`load_roles`): each role's rule checked against the current `Role` enum, the
   roles it uses (N3), why it isn't trusted on its own, and whether it is trusted (decision 16, transitively).
-- **Where a role is used** (`role_usages`): command audiences, permission grants, the rules of other roles, and the
-  uses that find a built-in role by its key (the Moderators role for `PERMISSION moderator;` and the new language's
-  "moderator" permission setting, the Subscribers role for the quote submitters setting "subscribers"), and the saved
-  new-language scripts that mention `Role::X` (found by the caller, `script_versions.scripts_using_role`).
+- **Where a role is used** (`role_usages`): command audiences (built-in commands, the quote submitters, and the
+  commands made in chat or on the soundboard page, R7), permission grants, the rules of other roles, the uses that
+  find a built-in role by its key (the Moderators role for `PERMISSION moderator;` and the new language's "moderator"
+  permission setting), and the saved new-language scripts that mention `Role::X` (found by the caller,
+  `script_versions.scripts_using_role`).
 - **Saving** (`check_role_form`): the key is an UpperCamelCase name other than `Broadcaster`, unique, and can't change
   while the role is in use (N6); the rule checks cleanly, makes no cycle (N3), and doesn't make a role that holds a
   permission untrusted (draft 3.2). The display name can always change.
@@ -29,11 +30,10 @@ from typing import final
 from pydantic import ValidationError
 
 from chatbot2k.database.engine import Database
-from chatbot2k.quotes import QuoteSubmitters
-from chatbot2k.quotes import quote_submitters
 from chatbot2k.roles.audiences import AudienceKind
 from chatbot2k.roles.audiences import BuiltinCommand
 from chatbot2k.roles.audiences import BuiltinRole
+from chatbot2k.roles.audiences import user_command_of_key
 from chatbot2k.scripting.checker.names import NameKind
 from chatbot2k.scripting.checker.names import fits
 from chatbot2k.scripting.diagnostics import Diagnostic
@@ -69,6 +69,7 @@ _COMMAND_LABELS: Final = {
     BuiltinCommand.QUOTE: "!quote",
     BuiltinCommand.SOUNDBOARD: "!soundboard on/off",
     BuiltinCommand.TTS: "!tts",
+    BuiltinCommand.QUOTE_ADD: "!quote add (who may add quotes)",
 }
 
 
@@ -189,8 +190,6 @@ def role_usages(
     for script in database.get_scripts():
         if _script_permission(script.language_version, script.permission, script.script_json) == "moderator":
             use(moderators, f"the permission of the script {script.name} (moderators)")
-    if quote_submitters(database) is QuoteSubmitters.SUBSCRIBERS:
-        use(table.enum.ids.get(BuiltinRole.SUBSCRIBERS.value), "the quote submitters setting (subscribers)")
     for entry in table.entries:
         for name in scripts_using_role(entry.key):
             use(entry.id, f"the script {name} (Role::{entry.key})")
@@ -198,6 +197,9 @@ def role_usages(
 
 
 def _command_label(command_key: str) -> str:
+    user_command: Final = user_command_of_key(command_key)
+    if user_command is not None:
+        return f"!{user_command}"
     return next((label for key, label in _COMMAND_LABELS.items() if key.value == command_key), command_key)
 
 

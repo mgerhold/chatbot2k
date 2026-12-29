@@ -46,6 +46,8 @@ COMMAND_AUDIENCES: Final = (
     ("builtin.giveaway_enter", "none", None),
     ("builtin.quote", "none", None),
 )
+# Added at startup on a new installation (`chatbot2k.roles.setup.apply_quote_submitters_setting`, R7).
+STARTUP_AUDIENCES: Final = (("builtin.quote_add", "none", None),)
 GRANTS: Final = (
     "moderation.dashboard",
     "redemptions.view",
@@ -64,7 +66,7 @@ BROADCASTER_TWITCH_ID: Final = "1"
 
 
 def seed_builtin_roles(database: Database) -> None:
-    """What the migration inserts."""
+    """What the migration inserts, and the startup steps on a new installation."""
     now: Final = datetime(2026, 12, 28, 18, tzinfo=UTC)
     with Session(database._engine) as session:  # type: ignore[reportPrivateUsage]
         for id_, key, name, description, rule in BUILTIN_ROLES:
@@ -80,11 +82,20 @@ def seed_builtin_roles(database: Database) -> None:
                 )
             )
         session.commit()
-        for key, kind, role_id in COMMAND_AUDIENCES:
+        for key, kind, role_id in (*COMMAND_AUDIENCES, *STARTUP_AUDIENCES):
             session.add(CommandAudience(command_key=key, kind=kind, role_id=role_id))
         for key in GRANTS:
             session.add(PermissionGrant(permission_key=key, role_id=MODERATORS_ID))
         session.commit()
+
+
+def drop_command_audience(database: Database, command_key: str) -> None:
+    """Deletes an audience (as if a startup step hadn't added it yet)."""
+    with Session(database._engine) as session:  # type: ignore[reportPrivateUsage]
+        row: Final = session.get(CommandAudience, command_key)
+        if row is not None:
+            session.delete(row)
+            session.commit()
 
 
 @dataclass

@@ -14,14 +14,13 @@ from chatbot2k.quotes import DecisionOutcome
 from chatbot2k.quotes import QuoteDisplayState
 from chatbot2k.quotes import QuotedPerson
 from chatbot2k.quotes import QuoteStatus
-from chatbot2k.quotes import QuoteSubmitters
 from chatbot2k.quotes import create_quote
 from chatbot2k.quotes import decide_quote
 from chatbot2k.quotes import format_quote
 from chatbot2k.quotes import may_create_quotes
 from chatbot2k.quotes import parse_quote_id
 from chatbot2k.quotes import quote_cooldown_seconds
-from chatbot2k.quotes import quote_submitters
+from chatbot2k.quotes import submitters_audience
 from chatbot2k.roles.audiences import BuiltinCommand
 from chatbot2k.roles.permissions import Permission
 from chatbot2k.types.chat_command import ChatCommand
@@ -138,14 +137,9 @@ class QuoteHandler(CommandHandler):
 
     async def _add(self, message: ChatMessage) -> list[ChatResponse]:
         database: Final = self._app_state.database
-        submitters: Final = quote_submitters(database)
-        if not await may_create_quotes(self._app_state.roles, message, submitters):
-            return self._answer(
-                message,
-                "Only moderators can add quotes."
-                if submitters == QuoteSubmitters.MODERATORS or self._platform(message) != ChatPlatform.TWITCH
-                else "Only subscribers and moderators can add quotes.",
-            )
+        if not await may_create_quotes(self._app_state.roles, message):
+            submitters: Final = self._app_state.roles.audience_label(submitters_audience(self._app_state.roles))
+            return self._answer(message, f"Only {submitters} and moderators can add quotes.")
         match_: Final = _ADD_TEXT.fullmatch(command_text_of(message))
         typed_text: Final = "" if match_ is None or match_.group("text") is None else match_.group("text").strip()
         replied_to: Final = message.replied_to

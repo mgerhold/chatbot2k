@@ -63,6 +63,7 @@ ADMIN_NAV_GROUPS: Final = (
             AdminNavEntry("automatic_shoutouts", "Automatic Shoutouts", "admin_automatic_shoutouts", "user"),
             AdminNavEntry("broadcasts", "Broadcasts", "admin_broadcasts", "clock"),
             AdminNavEntry("constants", "Constants", "admin_constants", "code"),
+            AdminNavEntry("chat_commands", "Chat Commands", "admin_chat_commands", "zap"),
         ),
     ),
     AdminNavGroup(
@@ -80,6 +81,7 @@ ADMIN_NAV_GROUPS: Final = (
             AdminNavEntry("general_settings", "General Settings", "admin_general_settings", "settings"),
             AdminNavEntry("twitch_channel", "Twitch Channel", "admin_twitch_channel", "shield"),
             AdminNavEntry("roles", "Roles", "admin_roles", "users"),
+            AdminNavEntry("permissions", "Permissions", "admin_permissions", "award"),
         ),
     ),
 )

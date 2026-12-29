@@ -1,0 +1,50 @@
+{% from "components/buttons.html" import button %}
+{% from "components/feedback.html" import alert %}
+{% from "components/forms.html" import select_field %}
+{#- The Chat Commands form (#505, R7). htmx replaces it: with the error (422, nothing saved) or with the saved values.
+    frontend/components/settings-form.js shows "Unsaved changes" while it differs from what was loaded.
+
+    builtin_commands, custom_commands: `chatbot2k.roles.settings.AudienceRow`
+    choices:                           (value, label) of every audience field
+    error:                             why nothing was saved -#}
+{%- set action = request.app.url_path_for("update_chat_commands") -%}
+<form id="chat-commands-form" method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="this" hx-swap="outerHTML"
+      hx-disabled-elt="find button[type=submit]" class="flex flex-col gap-4" data-settings-form data-testid="chat-commands-form">
+    {%- if error %}
+    {{ alert("Not saved", error, tone="danger", urgent=True) }}
+    {%- endif %}
+    <section class="card flex flex-col gap-4" aria-labelledby="builtin-commands-heading" data-testid="builtin-commands">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h3" id="builtin-commands-heading">Built-in commands</h2>
+            <p class="text-small text-fg-secondary">The commands that come with the bot.</p>
+        </div>
+        <div class="grid gap-4 md:grid-cols-2">
+            {%- for row in builtin_commands %}
+            {{ select_field(row.field, row.command, choices, selected=row.value, id="field-" ~ row.field, help=row.description,
+                            attrs={"data-command-key": row.key}) }}
+            {%- endfor %}
+        </div>
+    </section>
+    <section class="card flex flex-col gap-4" aria-labelledby="custom-commands-heading" data-testid="custom-commands">
+        <div class="flex flex-col gap-1">
+            <h2 class="text-h3" id="custom-commands-heading">Commands made with !command</h2>
+            <p class="text-small text-fg-secondary">Moderators add and change them in chat. Changing a command keeps who
+                may use it; removing it forgets it.</p>
+        </div>
+        {%- if custom_commands %}
+        <div class="grid gap-4 md:grid-cols-2">
+            {%- for row in custom_commands %}
+            {{ select_field(row.field, row.command, choices, selected=row.value, id="field-" ~ row.field, help=row.description,
+                            attrs={"data-command-key": row.key}) }}
+            {%- endfor %}
+        </div>
+        {%- else %}
+        <p class="text-small text-fg-secondary">There are none yet.</p>
+        {%- endif %}
+    </section>
+
+    <div class="sticky-actions" data-testid="settings-actions">
+        <p class="flex-1 text-small" data-settings-status aria-live="polite">No unsaved changes</p>
+        {{ button("Save", variant="primary", type="submit", icon="check") }}
+    </div>
+</form>

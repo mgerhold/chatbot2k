@@ -196,7 +196,8 @@ class CommandManagementCommand(CommandHandler):
                 app_state.translations_manager.get_translation(TranslationKey.COMMAND_ALREADY_EXISTS),
             )
         if existing_command is not None:
-            app_state.database.remove_command_case_insensitive(name=existing_command.name)
+            # An update keeps who may use the command (#505, R7).
+            app_state.database.remove_command_case_insensitive(name=existing_command.name, keep_audience=True)
 
         if len(chat_command.arguments) == 3:
             app_state.database.add_static_command(

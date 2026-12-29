@@ -39,7 +39,6 @@ from chatbot2k.database.tables import AccountLink
 from chatbot2k.database.tables import PermissionGrant
 from chatbot2k.database.tables import Role
 from chatbot2k.database.tables import TwitchChannelConnection
-from chatbot2k.quotes import QuoteSubmitters
 from chatbot2k.quotes import may_create_quotes
 from chatbot2k.roles.audiences import BROADCASTER_ONLY
 from chatbot2k.roles.audiences import NO_RESTRICTION
@@ -52,6 +51,7 @@ from chatbot2k.roles.permissions import Permission
 from chatbot2k.roles.service import ROLE_RESULT_TTL
 from chatbot2k.roles.setup import DEFAULT_MODERATORS_RULE
 from chatbot2k.roles.setup import apply_discord_moderator_role
+from chatbot2k.roles.setup import apply_quote_submitters_setting
 from chatbot2k.roles.setup import discord_role_rule
 from chatbot2k.scripting_engine.lexer import Lexer
 from chatbot2k.scripting_engine.parser import Parser
@@ -68,6 +68,7 @@ from test.roles_fakes import MODERATORS_ID
 from test.roles_fakes import SUBSCRIBERS_ID
 from test.roles_fakes import FakeRoles
 from test.roles_fakes import discord_member
+from test.roles_fakes import drop_command_audience
 from test.roles_fakes import fake_roles
 from test.roles_fakes import seed_builtin_roles
 from test.roles_fakes import twitch_badges
@@ -221,21 +222,24 @@ async def test_every_command_kind_admits_the_same_senders_as_its_old_level(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sender", _SENDERS, ids=lambda sender: sender.name)
-@pytest.mark.parametrize("submitters", list(QuoteSubmitters))
+@pytest.mark.parametrize("submitters", ["everyone", "subscribers", "moderators"])
 async def test_the_quote_checks_decide_like_the_old_moderator_checks(
-    database: Database, fake: FakeRoles, sender: _Sender, submitters: QuoteSubmitters
+    database: Database, fake: FakeRoles, sender: _Sender, submitters: str
 ) -> None:
+    # The old setting, moved to the audience of `!quote add` at startup (R7).
+    drop_command_audience(database, BuiltinCommand.QUOTE_ADD.value)
+    database.store_configuration_setting(ConfigurationSettingKind.QUOTE_SUBMITTERS, submitters)
+    apply_quote_submitters_setting(database)
+    fake.roles.reload()
     message: Final = _message(sender, "!quote add hello")
     is_moderator: Final = sender.old_level >= _Level.MODERATOR
-    match submitters:
-        case QuoteSubmitters.EVERYONE:
-            old_may_create = True
-        case QuoteSubmitters.SUBSCRIBERS:
-            old_may_create = is_moderator or sender.is_subscriber
-        case QuoteSubmitters.MODERATORS:
-            old_may_create = is_moderator
+    old_may_create: Final = {
+        "everyone": True,
+        "subscribers": is_moderator or sender.is_subscriber,
+        "moderators": is_moderator,
+    }[submitters]
 
-    assert await may_create_quotes(fake.roles, message, submitters) == old_may_create
+    assert await may_create_quotes(fake.roles, message) == old_may_create
     for permission in (Permission.QUOTES_REVIEW, Permission.QUOTES_NO_COOLDOWN):
         assert await fake.roles.holds_for_message(permission, message) == is_moderator, permission
 

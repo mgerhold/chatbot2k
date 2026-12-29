@@ -151,6 +151,8 @@ class SoundboardCommand(BaseModel):
     playable: bool = True
     # Where a video shows on the overlay (`None`: the whole canvas, #432).
     placement: Optional[ClipPlacement] = None
+    # Who may play it in chat (#505, R7; `chatbot2k.roles.audiences.audience_text`). Only in the admin area.
+    audience: str = "none"
 
     @computed_field
     @property
@@ -225,6 +227,8 @@ class AdminDashboardActivePage(StrEnum):
     STAGE = "stage"
     ASSETS = "assets"
     ROLES = "roles"
+    PERMISSIONS = "permissions"
+    CHAT_COMMANDS = "chat_commands"
     # The pages shared with the moderator area (#495): the same values as there (`ModerationActivePage`).
     TTS_QUEUE = "tts_queue"
     LANES = "lanes"

@@ -24,10 +24,10 @@ from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import Quote
 from chatbot2k.quotes import QuoteDisplayState
 from chatbot2k.quotes import QuoteStatus
-from chatbot2k.quotes import QuoteSubmitters
 from chatbot2k.quotes import escape_for_chat
 from chatbot2k.quotes import format_quote
 from chatbot2k.quotes import parse_quote_id
+from chatbot2k.roles.audiences import BuiltinCommand
 from chatbot2k.types.broadcast_message import BroadcastMessage
 from chatbot2k.types.chat_command import ChatCommand
 from chatbot2k.types.chat_message import ChatMessage
@@ -39,6 +39,8 @@ from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from chatbot2k.types.live_notification import LiveNotification
 from chatbot2k.types.shoutout_command import ShoutoutCommand
 from chatbot2k.types.stream_context import StreamContext
+from test.roles_fakes import MODERATORS_ID
+from test.roles_fakes import SUBSCRIBERS_ID
 from test.roles_fakes import fake_roles
 from test.roles_fakes import seed_builtin_roles
 from test.roles_fakes import twitch_badges
@@ -325,17 +327,18 @@ async def test_the_stream_is_stored_with_a_twitch_quote(database: Database) -> N
 @pytest.mark.parametrize(
     ("submitters", "subscriber", "allowed"),
     [
-        (QuoteSubmitters.EVERYONE, False, True),
-        (QuoteSubmitters.SUBSCRIBERS, False, False),
-        (QuoteSubmitters.SUBSCRIBERS, True, True),
-        (QuoteSubmitters.MODERATORS, True, False),
+        (("none", None), False, True),
+        (("role", SUBSCRIBERS_ID), False, False),
+        (("role", SUBSCRIBERS_ID), True, True),
+        (("role", MODERATORS_ID), True, False),
+        (("broadcaster", None), True, False),
     ],
 )
 @pytest.mark.asyncio
-async def test_who_may_add_quotes_is_a_setting(
-    database: Database, submitters: QuoteSubmitters, subscriber: bool, allowed: bool
+async def test_who_may_add_quotes_is_the_audience_of_quote_add(
+    database: Database, submitters: tuple[str, Optional[int]], subscriber: bool, allowed: bool
 ) -> None:
-    database.store_configuration_setting(ConfigurationSettingKind.QUOTE_SUBMITTERS, submitters.value)
+    database.set_command_audiences({BuiltinCommand.QUOTE_ADD.value: submitters})
     handler: Final = _handler(database)
 
     answer: Final = await _say(handler, _message("!quote add", replied_to=_reply(), subscriber=subscriber))

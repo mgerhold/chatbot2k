@@ -1,5 +1,6 @@
 from collections.abc import Generator
 from collections.abc import Iterable
+from collections.abc import Mapping
 from contextlib import contextmanager
 from datetime import UTC
 from datetime import date
@@ -86,12 +87,22 @@ from chatbot2k.database.tables import TwitchTokenSet
 from chatbot2k.database.tables import UserProfile
 from chatbot2k.database.tables import UserStoreValue
 from chatbot2k.models.parameterized_command import ParameterizedCommand as ParameterizedCommandModel
+from chatbot2k.roles.audiences import AudienceKind
+from chatbot2k.roles.audiences import user_command_key
+from chatbot2k.roles.audiences import user_command_of_key
 from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.clip_placement import ClipPlacement
 from chatbot2k.types.clip_placement import placement_from_json
 from chatbot2k.types.clip_placement import placement_to_json
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
+
+
+def _delete_user_command_audience(s: Session, name: str) -> None:
+    """Deletes the audience of a removed static, parameterized or soundboard-clip command (#505, R7)."""
+    audience: Final = s.get(CommandAudience, user_command_key(name))
+    if audience is not None:
+        s.delete(audience)
 
 
 def placement_of(clip: SoundboardCommand | EntranceSound) -> Optional[ClipPlacement]:
@@ -335,6 +346,7 @@ class Database:
             if not obj:
                 raise KeyError(f"StaticCommand '{name}' not found")
             s.delete(obj)
+            _delete_user_command_audience(s, name)
             s.commit()
 
     def get_static_commands(self) -> list[StaticCommand]:
@@ -372,6 +384,7 @@ class Database:
             if not cmd:
                 raise KeyError(f"ParameterizedCommand '{name}' not found")
             s.delete(cmd)  # ORM delete -> cascades delete-orphan
+            _delete_user_command_audience(s, name)
             s.commit()
 
     def get_parameterized_commands(self) -> list[ParameterizedCommandModel]:
@@ -409,13 +422,17 @@ class Database:
             s.refresh(obj)
             return obj
 
-    def remove_command_case_insensitive(self, *, name: str) -> bool:
+    def remove_command_case_insensitive(self, *, name: str, keep_audience: bool = False) -> bool:
+        """Removes a command made in chat or on the soundboard page, or a script's chat command trigger. The command's
+        audience (#505, R7) goes with it, unless `keep_audience` (`!command update` replaces the command)."""
         with self._session() as s:
             # Handle regular commands (`StaticCommand`, `ParameterizedCommand`, `SoundboardCommand`).
             for command_type in (StaticCommand, ParameterizedCommand, SoundboardCommand):
                 obj = s.exec(select(command_type).where(func.lower(command_type.name) == name.lower())).one_or_none()
                 if obj is not None:
                     s.delete(obj)
+                    if not keep_audience:
+                        _delete_user_command_audience(s, obj.name)
                     s.commit()
                     return True
 
@@ -439,6 +456,7 @@ class Database:
             if obj is None:
                 raise KeyError(f"SoundboardCommand '{name}' not found")
             s.delete(obj)
+            _delete_user_command_audience(s, name)
             s.commit()
 
     def get_soundboard_commands(self) -> list[SoundboardCommand]:
@@ -487,9 +505,15 @@ class Database:
             if obj is None:
                 raise KeyError(f"SoundboardCommand '{old_name}' not found")
 
-            # Update the name
+            # Update the name; the clip's audience (#505, R7) moves with it.
             obj.name = new_name
             s.add(obj)
+            old_key: Final = user_command_key(old_name)
+            new_key: Final = user_command_key(new_name)
+            audience: Final = s.get(CommandAudience, old_key)
+            if audience is not None and old_key != new_key:
+                s.add(CommandAudience(command_key=new_key, kind=audience.kind, role_id=audience.role_id))
+                s.delete(audience)
             s.commit()
 
     def update_soundboard_command_volume(self, *, name: str, volume: float) -> None:
@@ -3528,6 +3552,54 @@ class Database:
     def get_command_audiences(self) -> list[CommandAudience]:
         with self._session() as s:
             return list(s.exec(select(CommandAudience)).all())
+
+    def set_command_audiences(self, audiences: Mapping[str, tuple[str, Optional[int]]]) -> None:
+        """Stores audiences (command key → kind and role ID), in one transaction (R7). A command made in chat or on
+        the soundboard page that may be used by everyone keeps no row."""
+        with self._session() as s:
+            for command_key, (kind, role_id) in audiences.items():
+                row = s.get(CommandAudience, command_key)
+                if user_command_of_key(command_key) is not None and kind == AudienceKind.NONE.value:
+                    if row is not None:
+                        s.delete(row)
+                    continue
+                if row is None:
+                    row = CommandAudience(command_key=command_key, kind=kind, role_id=role_id)
+                row.kind = kind
+                row.role_id = role_id
+                s.add(row)
+            s.commit()
+
+    def add_command_audience_once(
+        self, *, command_key: str, kind: str, role_id: Optional[int], setting: ConfigurationSettingKind
+    ) -> bool:
+        """Adds an audience unless there is one, and deletes the configuration setting it replaces, in one
+        transaction (a startup step, see `chatbot2k.roles.setup`). Whether it was added."""
+        with self._session() as s:
+            added: Final = s.get(CommandAudience, command_key) is None
+            if added:
+                s.add(CommandAudience(command_key=command_key, kind=kind, role_id=role_id))
+            old_setting: Final = s.get(ConfigurationSetting, setting.value)
+            if old_setting is not None:
+                s.delete(old_setting)
+            s.commit()
+            return added
+
+    def set_permission_grants(self, grants: Mapping[str, Optional[int]]) -> None:
+        """Grants named permissions (permission key → role ID; `None`: only the broadcaster), in one transaction
+        (the Permissions page, R7)."""
+        with self._session() as s:
+            for permission_key, role_id in grants.items():
+                grant = s.get(PermissionGrant, permission_key)
+                if role_id is None:
+                    if grant is not None:
+                        s.delete(grant)
+                    continue
+                if grant is None:
+                    grant = PermissionGrant(permission_key=permission_key, role_id=role_id)
+                grant.role_id = role_id
+                s.add(grant)
+            s.commit()
 
     def get_permission_grants(self) -> list[PermissionGrant]:
         with self._session() as s:

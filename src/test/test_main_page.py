@@ -204,8 +204,8 @@ def test_commands_section(app_state: _AppState) -> None:
     ]
     text = _visible_text(html)
     assert "2 commands" in text
-    assert "!discord User Get the invite link" in text
-    assert "Moderator Manage custom commands." in text
+    assert "!discord Everyone Get the invite link" in text
+    assert "Moderators Manage custom commands." in text
     assert '<a href="https://discord.gg/x"' in html  # Markdown is rendered.
 
 
@@ -350,7 +350,8 @@ def test_the_code_of_a_script_command_is_only_shown_if_it_is_public(app_state: _
     assert "modtools&#39;;" not in html and "raidnow&#39;;" not in html
     assert len(find_all_by_test_id(html, "script-code-hidden")) == 2
     text: Final = _visible_text(html)
-    assert "Mods" in text and "Broadcaster" in text
+    # The badges name the role (#505, R7).
+    assert "Moderators" in text and "Broadcaster" in text and "Mods" not in text
 
 
 def test_script_without_source(app_state: _AppState, monkeypatch: pytest.MonkeyPatch) -> None:

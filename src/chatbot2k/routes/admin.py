@@ -51,13 +51,17 @@ from chatbot2k.moderator_activity import Moderator
 from chatbot2k.moderator_activity import record_moderator_activity
 from chatbot2k.monitored_channel_status import channel_live_status
 from chatbot2k.quotes import DEFAULT_QUOTE_COOLDOWN_SECONDS
-from chatbot2k.quotes import QuoteSubmitters
+from chatbot2k.roles.audiences import Audience
+from chatbot2k.roles.audiences import audience_text
+from chatbot2k.roles.audiences import user_command_key
 from chatbot2k.roles.permissions import Permission
+from chatbot2k.roles.settings import parse_audience_choice
 from chatbot2k.routes import admin_assets
 from chatbot2k.routes import admin_components
 from chatbot2k.routes import admin_discord_channels
 from chatbot2k.routes import admin_event_log
 from chatbot2k.routes import admin_mixer
+from chatbot2k.routes import admin_permissions
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import admin_roles
 from chatbot2k.routes import admin_scripts
@@ -72,6 +76,7 @@ from chatbot2k.routes.workspace_pages import ADMIN_LAYOUT
 from chatbot2k.routes.workspace_pages import MODERATION_LAYOUT
 from chatbot2k.routes.workspace_pages import redirect_back
 from chatbot2k.script_runs.budget import DEFAULT_MAX_STEPS
+from chatbot2k.script_versions import permission_choices
 from chatbot2k.types.clip_placement import MAX_CROP_PERCENT
 from chatbot2k.types.clip_placement import MAX_ROTATION
 from chatbot2k.types.clip_placement import MIN_CLIP_HEIGHT
@@ -161,7 +166,6 @@ _GENERAL_SETTINGS: Final = (
     ConfigurationSettingKind.LOCALE,
     ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS,
     ConfigurationSettingKind.MAX_PENDING_SOUNDBOARD_CLIPS_PER_USER,
-    ConfigurationSettingKind.QUOTE_SUBMITTERS,
     ConfigurationSettingKind.QUOTE_COOLDOWN_SECONDS,
     ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT,
     ConfigurationSettingKind.SCRIPT_MAX_STEPS,
@@ -341,6 +345,22 @@ def _admin_section_summaries(app_state: AppState, pending_clips_count: int) -> l
         _section_summary(
             AdminDashboardActivePage.ROLES, "Roles", "admin_roles", len(database.get_roles()), "role", "roles"
         ),
+        _section_summary(
+            AdminDashboardActivePage.PERMISSIONS,
+            "Permissions",
+            "admin_permissions",
+            len(database.get_permission_grants()),
+            "granted",
+            "granted",
+        ),
+        _section_summary(
+            AdminDashboardActivePage.CHAT_COMMANDS,
+            "Chat Commands",
+            "admin_chat_commands",
+            len(database.get_static_commands()) + len(database.get_parameterized_commands()),
+            "custom command",
+            "custom commands",
+        ),
         AdminSectionSummary(
             page=AdminDashboardActivePage.TWITCH_CHANNEL,
             label="Twitch Channel",
@@ -497,18 +517,8 @@ _SETTINGS_GROUPS: Final[tuple[tuple[str, str, tuple[_SettingSpec, ...]], ...]] =
     ),
     (
         "Quotes",
-        "Who can add quotes in chat, and how often viewers can show one.",
+        "How often viewers can show a quote. Who can add quotes is set on the Chat Commands page (!quote add).",
         (
-            _SettingSpec(
-                ConfigurationSettingKind.QUOTE_SUBMITTERS,
-                "quote_submitters",
-                "Who can add quotes",
-                "Quotes of viewers wait for a moderator's approval. On Discord, only viewers who linked a subscribed "
-                + "Twitch account count as subscribers.",
-                input="select",
-                default=QuoteSubmitters.EVERYONE.value,
-                options=tuple((submitters.value, submitters.label) for submitters in QuoteSubmitters),
-            ),
             _SettingSpec(
                 ConfigurationSettingKind.QUOTE_COOLDOWN_SECONDS,
                 "quote_cooldown_seconds",
@@ -1403,6 +1413,18 @@ def _to_soundboard_command(app_state: AppState, command: DbSoundboardCommand) ->
     )
 
 
+def _clip_editor_context(
+    app_state: AppState, clip: SoundboardCommand, *, unsaved_audience: Optional[Audience] = None
+) -> dict[str, object]:
+    """The edit sheet's clip, with who may play it in chat (#505, R7: stored, or as chosen if it wasn't saved), and
+    the choices for that."""
+    audience: Final = unsaved_audience or app_state.roles.user_command_audience(clip.command)
+    return {
+        "clip": clip.model_copy(update={"audience": audience_text(audience)}).model_dump(),
+        "audience_choices": permission_choices(app_state),
+    }
+
+
 def _find_soundboard_command(app_state: AppState, command_name: str) -> Optional[DbSoundboardCommand]:
     return next(
         (
@@ -1475,7 +1497,7 @@ async def soundboard_clip_editor(
     return templates.TemplateResponse(
         request=request,
         name="admin/partials/soundboard_editor.html",
-        context={"clip": _to_soundboard_command(app_state, command).model_dump()},
+        context=_clip_editor_context(app_state, _to_soundboard_command(app_state, command)),
     )
 
 
@@ -1633,6 +1655,7 @@ async def update_soundboard_command(
     if command is None:
         raise HTTPException(status_code=404, detail=f"!{old_command_name} doesn't exist anymore.")
     old_clip: Final = _to_soundboard_command(app_state, command)
+    old_audience: Final = app_state.roles.user_command_audience(command.name)
     form: Final = await request.form()
     raw_name: Final = form.get("command_name")
     volume: Final = _form_volume(form, command.volume)
@@ -1642,10 +1665,17 @@ async def update_soundboard_command(
         else None
     )
 
+    raw_audience: Final = form.get("audience")
+    audience: Final = (
+        parse_audience_choice(app_state.roles, raw_audience) if isinstance(raw_audience, str) else old_audience
+    )
+
     new_command_name: Final = normalize_command_name(raw_name if isinstance(raw_name, str) else "").lower()
     is_renamed: Final = new_command_name != command.name
     error: Optional[str] = None
-    if not new_command_name:
+    if audience is None:
+        error = "The role chosen for who may play the clip doesn't exist anymore. Choose again."
+    elif not new_command_name:
         error = "Enter a command name."
     elif (pattern_error := command_name_pattern_error(new_command_name)) is not None:
         error = pattern_error
@@ -1657,7 +1687,7 @@ async def update_soundboard_command(
         except (ValueError, KeyError) as e:
             error = str(e)
 
-    if error is not None:
+    if error is not None or audience is None:
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=error)
         # The sheet keeps what was entered (and stays "unsaved").
@@ -1670,7 +1700,7 @@ async def update_soundboard_command(
             request=request,
             name="admin/partials/soundboard_editor.html",
             context={
-                "clip": old_clip.model_copy(update=unsaved).model_dump(),
+                **_clip_editor_context(app_state, old_clip.model_copy(update=unsaved), unsaved_audience=audience),
                 "name_value": new_command_name,
                 "rename_error": error,
             },
@@ -1683,6 +1713,11 @@ async def update_soundboard_command(
             app_state.database.update_soundboard_command_volume(name=saved_name, volume=volume)
         if placement is not None:
             app_state.database.set_soundboard_clip_placement(name=saved_name, placement=placement)
+        if audience != old_audience:
+            app_state.database.set_command_audiences(
+                {user_command_key(saved_name): (audience.kind.value, audience.role_id)}
+            )
+        app_state.roles.reload_settings()
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except KeyError as e:
@@ -1695,13 +1730,14 @@ async def update_soundboard_command(
     saved: Final = _find_soundboard_command(app_state, saved_name)
     if saved is None:
         raise HTTPException(status_code=500, detail="The saved clip is missing.")
-    clip: Final = _to_soundboard_command(app_state, saved).model_dump()
+    saved_clip: Final = _to_soundboard_command(app_state, saved)
+    clip: Final = saved_clip.model_dump()
     if is_renamed:
         response = templates.TemplateResponse(
             request=request,
             name="admin/partials/soundboard_editor.html",
             # Replaces the clip's row in the library.
-            context={"clip": clip, "replace_row_id": old_clip.dom_id},
+            context={**_clip_editor_context(app_state, saved_clip), "replace_row_id": old_clip.dom_id},
         )
         trigger_event(
             response,
@@ -3114,6 +3150,7 @@ router.include_router(admin_text_moderation.router)
 router.include_router(admin_event_log.router)
 router.include_router(admin_discord_channels.router)
 router.include_router(admin_roles.router)
+router.include_router(admin_permissions.router)
 # The pages shared with the moderator area (#495): the TTS queue, the lanes and the quotes.
 router.include_router(moderation_tts.admin_router)
 router.include_router(moderation_lanes.admin_router)

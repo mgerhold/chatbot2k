@@ -1,0 +1,22 @@
+{% extends "admin/base.html" %}
+
+{#- The Chat Commands page (#505, R7; `chatbot2k.routes.admin_permissions`): who may use each chat command. -#}
+
+{% block title %}{{ bot_name }} — Chat Commands{% endblock %}
+
+{% block dashboard_content %}
+<div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Broadcaster / Chat &amp; Viewers</p>
+        <h1 class="text-h1 lg:text-display">Chat Commands</h1>
+        <p class="text-fg-secondary">
+            Who may use each chat command: everyone, the members of one role, or only you. You pass every role. Roles
+            are set up on the <a class="link" href="{{ request.app.url_path_for('admin_roles') }}">Roles page</a>;
+            soundboard clips have this choice in their edit sheet on the Soundboard page, script commands in the
+            script's settings.
+        </p>
+    </header>
+
+    {% include "admin/partials/chat_commands_form.html" %}
+</div>
+{% endblock %}

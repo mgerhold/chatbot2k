@@ -1,0 +1,23 @@
+{% extends "admin/base.html" %}
+
+{#- The Permissions page (#505, R7; `chatbot2k.routes.admin_permissions`): which role holds each named permission. -#}
+
+{% block title %}{{ bot_name }} — Permissions{% endblock %}
+
+{% block dashboard_content %}
+<div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
+    <header class="flex flex-col gap-2">
+        <p class="eyebrow">Broadcaster / Setup</p>
+        <h1 class="text-h1 lg:text-display">Permissions</h1>
+        <p class="text-fg-secondary">
+            What others may do on the website and in chat. Each permission goes to one role, or to nobody but you: you
+            hold every permission. Only trusted roles can hold permissions: their rules use hand-picked members,
+            Twitch moderator or VIP status, or Discord roles, never engagement counters. Roles are set up on the
+            <a class="link" href="{{ request.app.url_path_for('admin_roles') }}">Roles page</a>. The Setup pages, the
+            roles and this page stay yours alone.
+        </p>
+    </header>
+
+    {% include "admin/partials/permissions_form.html" %}
+</div>
+{% endblock %}

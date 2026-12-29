@@ -105,13 +105,18 @@
         <aside class="card flex h-fit flex-col gap-3" aria-labelledby="permissions-heading">
             <h2 class="text-h3" id="permissions-heading">Permissions</h2>
             <dl class="flex flex-col gap-3">
-                {%- for level, text in [("User", "Available to everyone."), ("Moderator", "Reserved for channel moderators."),
-                                       ("Administrator", "Reserved for the broadcaster.")] %}
+                {%- for level, text in [("Everyone", "Available to everyone."),
+                                       ("Broadcaster", "Reserved for the broadcaster.")] %}
                 <div class="flex flex-col items-start gap-1">
                     <dt>{{ permission_badge(level) }}</dt>
                     <dd class="text-small text-fg-secondary">{{ text }}</dd>
                 </div>
                 {%- endfor %}
+                <div class="flex flex-col items-start gap-1">
+                    <dt>{{ permission_badge("Role name") }}</dt>
+                    <dd class="text-small text-fg-secondary">Reserved for the members of this role, e.g. Moderators.
+                        You see these commands if you're logged in and have the role.</dd>
+                </div>
             </dl>
         </aside>
     </div>

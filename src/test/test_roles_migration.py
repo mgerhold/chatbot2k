@@ -24,6 +24,7 @@ from chatbot2k.scripting.rules import role_enum
 from test.roles_fakes import BUILTIN_ROLES
 from test.roles_fakes import COMMAND_AUDIENCES
 from test.roles_fakes import GRANTS
+from test.roles_fakes import STARTUP_AUDIENCES
 from test.roles_fakes import fake_roles
 
 _BEFORE: Final = "f9c5a1b7d3e6"
@@ -78,7 +79,10 @@ def test_the_upgrade_creates_the_built_in_roles_audiences_and_grants(
     assert {role[1] for role in roles} == {role.value for role in BuiltinRole}
     audiences: Final = connection.execute("SELECT command_key, kind, role_id FROM commandaudience").fetchall()
     assert sorted(audiences) == sorted(COMMAND_AUDIENCES)
-    assert {audience[0] for audience in audiences} == {command.value for command in BuiltinCommand}
+    # `!quote add` gets its audience at startup, from the old quote submitters setting (R7).
+    assert {audience[0] for audience in audiences} | {audience[0] for audience in STARTUP_AUDIENCES} == {
+        command.value for command in BuiltinCommand
+    }
     grants: Final = connection.execute("SELECT permission_key, role_id FROM permissiongrant").fetchall()
     assert sorted(grants) == sorted((key, 4) for key in GRANTS)
     # The registry's default grants (#505, R5); the others are the broadcaster's only.
