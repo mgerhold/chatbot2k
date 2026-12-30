@@ -220,7 +220,7 @@
     display: none;
 }
 
-/* Tooltips: dark, like the code viewer (One Dark, as in frontend/scripts_tab.js). */
+/* Tooltips: dark, in the style of a code editor tooltip. */
 .blocklyTooltipDiv {
     max-width: 28rem;
     padding: 8px 10px;

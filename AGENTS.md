@@ -48,8 +48,7 @@ Practical notes:
 
 - Unset `VIRTUAL_ENV` before running `uv` if your shell has one set from elsewhere.
 - Node and npm come from the Nix flake: `nix develop --command npm run build`.
-- In a `git worktree`, symlink `node_modules` from the main checkout. The build then writes different path comments
-  into `static/js/scripts_tab.bundle.js`; revert that file unless you changed its sources.
+- In a `git worktree`, symlink `node_modules` from the main checkout (or run `npm ci` in the worktree).
 - Database changes need an Alembic migration in `migrations/versions/`. Keep a **single head** (`uv run alembic heads`);
   if another migration landed on `main` meanwhile, rebase and fix `down_revision`.
 

@@ -152,7 +152,7 @@ CONTEXTUAL_KEYWORDS: Final = frozenset({"as", "parse", "store", "per", "signal"}
 DURATION_UNITS: Final[Mapping[str, int]] = {"ms": 1, "s": 1_000, "m": 60_000, "h": 3_600_000}
 
 # Longest first, so `..<` wins over `..` and `.`.
-_PUNCTUATION: Final[tuple[tuple[str, TokenKind], ...]] = (
+PUNCTUATION: Final[tuple[tuple[str, TokenKind], ...]] = (
     ("..<", TokenKind.DOT_DOT_LESS),
     ("..=", TokenKind.DOT_DOT_EQUALS),
     ("::", TokenKind.COLON_COLON),
@@ -192,7 +192,7 @@ _PUNCTUATION: Final[tuple[tuple[str, TokenKind], ...]] = (
     ("?", TokenKind.QUESTION),
 )
 
-_SIMPLE_ESCAPES: Final[Mapping[str, str]] = {
+SIMPLE_ESCAPES: Final[Mapping[str, str]] = {
     "n": "\n",
     "t": "\t",
     "r": "\r",
@@ -374,7 +374,7 @@ class _Lexer:
 
     def _lex_punctuation(self) -> Optional[TokenKind]:
         start: Final = self._offset
-        for lexeme, kind in _PUNCTUATION:
+        for lexeme, kind in PUNCTUATION:
             if self._text.startswith(lexeme, start):
                 self._offset += len(lexeme)
                 self._emit(kind, start)
@@ -668,7 +668,7 @@ class _Lexer:
             return ""
         char: Final = self._current()
         self._offset += 1
-        simple: Final = _SIMPLE_ESCAPES.get(char)
+        simple: Final = SIMPLE_ESCAPES.get(char)
         if simple is not None:
             return simple
         if char == "u":

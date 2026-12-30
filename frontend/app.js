@@ -13,6 +13,7 @@ import { initBroadcastPreviewContent } from "./components/broadcast-preview.js";
 import { initBusyRequests } from "./components/busy-request.js";
 import { initClearButtons } from "./components/clear-field.js";
 import { initClipPlayerContent, initClipPlayers } from "./components/clip-player.js";
+import { initCodeEditorContent } from "./components/code-editor.js";
 import { initCommandNameChecks, initCommandNameContent } from "./components/command-name.js";
 import { initConfirmTexts } from "./components/confirm-text.js";
 import { initCopyButtons } from "./components/copy-text.js";
@@ -98,7 +99,8 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         const target = event.detail.target;
         const root = target?.isConnected ? target : (target?.id && document.getElementById(target.id)) || document;
-        root.querySelector('[aria-invalid="true"]')?.focus({ preventScroll: false });
+        // (Not the hidden field behind a code editor: the editor itself is marked too.)
+        root.querySelector('[aria-invalid="true"]:not(.code-editor-source)')?.focus({ preventScroll: false });
     });
     document.body.addEventListener("htmx:sendError", () => {
         showToast({ kind: "error", message: "Couldn't reach the server. Check your connection and try again." });
@@ -134,6 +136,7 @@ htmx.onLoad((root) => {
     initPlacementEditorContent(root);
     initUnsavedChangesContent(root);
     initBlocksEditorContent(root);
+    initCodeEditorContent(root);
     initScriptCheckContent(root);
     initRoleRuleContent(root);
     initAlertEditorContent(root);
