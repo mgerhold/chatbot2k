@@ -98,6 +98,27 @@ class AlertPreview:
         }
 
 
+def compile_generated(
+    app_state: AppState, name: str, source: str, document: AlertDocument, templates: list[str]
+) -> V3Script:
+    """The generated script, compiled as publishing would check it, with its templates' names (also for the test on
+    stream). Raises `OperationError` with the checker's messages (a bug of code generation, or a name that doesn't
+    exist any more, e.g. a deleted layer)."""
+    settings: Final = ScriptSettings.of([V3TriggerKind.for_event(document.event)], may_control_obs=False)
+    names: Final = managed_names(app_state)
+    names["Template"] = names.get("Template", frozenset()) | frozenset(templates)
+    entry: Final = compile_entry(
+        name,
+        source,
+        settings,
+        managed_names=names,
+        session=app_state.v3_scripts.session(library_lookup(app_state)),
+    )
+    if not isinstance(entry.compiled, V3Script):
+        raise OperationError(f"The alert's script doesn't check: {diagnostics_message(entry.compiled)}")
+    return entry.compiled
+
+
 @final
 class AlertPreviewer:
     """Runs the previews of alerts (`AlertService.preview` calls it). `tts_player`: synthesizes the texts (`None`: the
@@ -107,25 +128,6 @@ class AlertPreviewer:
         self._app_state: Final = app_state
         self._tts_player: Final = tts_player
         self._publisher: Final = AlertPublisher(app_state)
-
-    def _compile(self, name: str, source: str, document: AlertDocument, templates: list[str]) -> V3Script:
-        """The generated script, compiled as publishing would check it, with its templates' names. Raises
-        `OperationError` with the checker's messages (a bug of code generation, or a name that doesn't exist any
-        more, e.g. a deleted layer)."""
-        app_state: Final = self._app_state
-        settings: Final = ScriptSettings.of([V3TriggerKind.for_event(document.event)], may_control_obs=False)
-        names: Final = managed_names(app_state)
-        names["Template"] = names.get("Template", frozenset()) | frozenset(templates)
-        entry: Final = compile_entry(
-            name,
-            source,
-            settings,
-            managed_names=names,
-            session=app_state.v3_scripts.session(library_lookup(app_state)),
-        )
-        if not isinstance(entry.compiled, V3Script):
-            raise OperationError(f"The alert's script doesn't check: {diagnostics_message(entry.compiled)}")
-        return entry.compiled
 
     async def preview(
         self, row: StageAlert, document: AlertDocument, revision: Optional[int], args: PreviewArguments
@@ -137,8 +139,8 @@ class AlertPreviewer:
         names: Final = self._publisher.template_names(row, document)
         generated: Final = generate(document, names)
         templates: Final = {template.name: template for template in generated.templates}
-        script: Final = self._compile(
-            self._publisher.script_name(row, document), generated.source, document, [*templates]
+        script: Final = compile_generated(
+            app_state, self._publisher.script_name(row, document), generated.source, document, [*templates]
         )
         try:
             event: Final = make_fake_event(

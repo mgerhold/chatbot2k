@@ -12,8 +12,10 @@
 - The test event runs the operation `preview` (A6) for a fake event and lists what would happen. The preview card's
   canvas and timeline (A8, `frontend/components/alert-editor.js`) ask the same route for JSON (`canvas=1`): the timed
   scene, the timeline of the variant that played, and the gains for playing its sounds dry. Their drags post the same
-  operations as the forms (`move_element`, `set_motion`, `update_tween`, `update_sound`). "Test on stream" and
-  "Convert to script" come with A9.
+  operations as the forms (`move_element`, `set_motion`, `update_tween`, `update_sound`).
+- "Test on stream" (A9) runs the operation `test_on_stream` for the same test event: the draft (or the published
+  version) plays on the real overlay; chat messages are only recorded. "Convert to script" (A9) runs
+  `convert_to_script` (after publishing the draft, if asked to) and opens the script's editor.
 
 Everything here is behind the developer flag `CHATBOT2K_ALERTS` (`is_alerts_enabled`, decided 2026-12-29): without
 it, the routes answer 404 and the menu has no Alerts entry. Included in the admin router (broadcaster only).
@@ -61,6 +63,7 @@ from chatbot2k.alerts.service import OperationResult
 from chatbot2k.alerts.service import RevisionConflict
 from chatbot2k.alerts.service import UnknownAlert
 from chatbot2k.alerts.service import load_document
+from chatbot2k.alerts.test_on_stream import AlertStreamTester
 from chatbot2k.alerts.web import ELEMENT_KINDS
 from chatbot2k.alerts.web import FORM_OPERATIONS
 from chatbot2k.alerts.web import media_kind
@@ -87,6 +90,7 @@ from chatbot2k.mixer import LayerStrip
 from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.roles.web import WebAccess
+from chatbot2k.routes.admin_scripts import event_script_editor_url
 from chatbot2k.stage.animations import AnimationPreset
 from chatbot2k.stage.animations import EasingName
 from chatbot2k.stage.assets import AssetKind
@@ -134,7 +138,11 @@ def get_alert_service(app_state: Annotated[AppState, Depends(get_app_state)]) ->
         )
 
     return AlertService(
-        database, context=context, publisher=AlertPublisher(app_state), previewer=AlertPreviewer(app_state)
+        database,
+        context=context,
+        publisher=AlertPublisher(app_state),
+        previewer=AlertPreviewer(app_state),
+        tester=AlertStreamTester(app_state),
     )
 
 
@@ -621,6 +629,37 @@ async def delete_alert(
     )
 
 
+@router.post("/{alert_id}/convert", name="convert_alert")
+async def convert_alert(
+    request: Request,
+    alert_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    actor: Annotated[Actor, Depends(get_actor)],
+    service: Annotated[AlertService, Depends(get_alert_service)],
+) -> Response:
+    """Converts the alert into an ordinary script (the operation `convert_to_script`) and opens the script's editor.
+    With `publish_first=1`, the draft is published first (`publish`), so its changes are converted too."""
+    form: Final = _form_values(await request.form())
+    row: Final = _row(app_state, alert_id)
+    try:
+        base_revision = int(_first(form, "base_revision"))
+    except ValueError:
+        base_revision = row.draft_revision
+    try:
+        if _first(form, "publish_first") == "1":
+            service.execute(actor, OperationRequest(op="publish", alert=alert_id, base_revision=base_revision))
+        result = service.execute(
+            actor, OperationRequest(op="convert_to_script", alert=alert_id, base_revision=base_revision)
+        )
+    except OperationError as error:
+        return htmx_error_response(str(error), status_code=422)
+    url: Final = event_script_editor_url(request, result.data["script"])
+    if not is_htmx_request(request):
+        return RedirectResponse(url, status_code=303)
+    message: Final = " ".join((f"{result.summary}. You can edit its code now.", *result.warnings))
+    return redirect_with_toast(Response(status_code=204), url, Toast(kind=ToastKind.SUCCESS, message=message))
+
+
 def _preview_lines(data: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The timed scene of a preview as lines for people: what shows, plays, is read out or sent, and when."""
     lines: Final[list[dict[str, Any]]] = []
@@ -728,11 +767,7 @@ async def preview_alert(
     form: Final = _form_values(await request.form())
     is_canvas: Final = _first(form, "canvas") == "1"
     seed_text: Final = _first(form, "seed")
-    event: Final = {
-        key.removeprefix(_TEST_FIELD_PREFIX): values[-1]
-        for key, values in form.items()
-        if key.startswith(_TEST_FIELD_PREFIX)
-    }
+    event: Final = _test_event(form)
     row: Final = _row(app_state, alert_id)
     document: Final = load_document(row.draft_json)
     errors: list[str] = []
@@ -773,3 +808,67 @@ async def preview_alert(
             }
         )
     return templates.TemplateResponse(request=request, name="admin/partials/alert_preview_result.html", context=context)
+
+
+def _test_event(form: Mapping[str, list[str]]) -> dict[str, str]:
+    """The test event's fields of the preview card's form (`test_bits` → `bits`)."""
+    return {
+        key.removeprefix(_TEST_FIELD_PREFIX): values[-1]
+        for key, values in form.items()
+        if key.startswith(_TEST_FIELD_PREFIX)
+    }
+
+
+def _stream_test_toast(data: Mapping[str, Any], played: Optional[str]) -> Toast:
+    """What a test on stream did, in one sentence or two (design draft §6.2)."""
+    parts: Final[list[str]] = []
+    if played is None:
+        parts.append("No variant played, so nothing showed on the overlay.")
+    elif data["is_overlay_connected"]:
+        parts.append(f"Played “{played}” on the overlay.")
+    else:
+        parts.append(f"Played “{played}”, but no overlay is connected, so nothing showed.")
+    held_back: Final = len(data["chat"]) + len(data["discord"])
+    if held_back:
+        parts.append("The chat message was not sent." if held_back == 1 else "The chat messages were not sent.")
+    if data["error"]:
+        parts.append(f"The script stopped with an error: {data['error']}")
+    is_warning: Final = played is None or not data["is_overlay_connected"] or bool(data["error"])
+    return Toast(kind=ToastKind.WARNING if is_warning else ToastKind.SUCCESS, message=" ".join(parts))
+
+
+@router.post("/{alert_id}/test-on-stream", name="test_alert_on_stream")
+async def test_alert_on_stream(
+    request: Request,
+    alert_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    actor: Annotated[Actor, Depends(get_actor)],
+    service: Annotated[AlertService, Depends(get_alert_service)],
+) -> Response:
+    """Plays the draft (or, with `source=published`, the published version) on the real overlay for the test event
+    (the operation `test_on_stream`): sounds and TTS are real, chat messages are only recorded. Answers when the alert
+    has played, with what happened (`admin/partials/alert_stream_test_result.html`) and a toast."""
+    form: Final = _form_values(await request.form())
+    row: Final = _row(app_state, alert_id)
+    source: Final = _first(form, "source") or "draft"
+    try:
+        result = await service.test_on_stream(
+            actor,
+            OperationRequest(op="test_on_stream", alert=alert_id, args={"event": _test_event(form), "source": source}),
+        )
+    except OperationError as error:
+        return htmx_error_response(str(error), status_code=422)
+    data: Final = result.data
+    document: Final = load_document(
+        row.published_json if source == "published" and row.published_json else row.draft_json
+    )
+    played: Final = next(
+        (f"{document.name} / {variant.label}" for variant in document.variants if variant.id == data["variant"]), None
+    )
+    response: Final = templates.TemplateResponse(
+        request=request,
+        name="admin/partials/alert_stream_test_result.html",
+        context={"test": data, "played": played},
+    )
+    return trigger_toast(response, _stream_test_toast(data, played))

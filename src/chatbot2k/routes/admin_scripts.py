@@ -33,6 +33,7 @@ from chatbot2k.command_scripts import MAX_COMMAND_LENGTH
 from chatbot2k.command_scripts import CommandScriptError
 from chatbot2k.command_scripts import CommandScriptForm
 from chatbot2k.database.tables import Script
+from chatbot2k.database.tables import StageAlert
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
@@ -68,6 +69,7 @@ from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.twitch_events.models import TwitchEventKind
+from chatbot2k.types.template_contexts import AdminContext
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AdminScriptsContext
 from chatbot2k.types.template_contexts import CommandScriptCard
@@ -142,6 +144,7 @@ def event_script_cards(app_state: AppState) -> list[EventScriptCard]:
                 is_switched_off=event_script.script.is_switched_off,
                 is_converted=event_script.script.migration_notes is not None,
                 can_run=can_run(event_script.script),
+                alert=event_script.script.managed_by_alert_id,
             )
             for event_script in app_state.database.get_event_scripts()
         ]
@@ -670,6 +673,11 @@ async def event_script_editor(
     script: Final = app_state.database.get_script(name)
     if script is None:
         raise HTTPException(status_code=404, detail="The script doesn't exist anymore.")
+    alert: Final = (
+        None if script.managed_by_alert_id is None else app_state.database.get_stage_alert(script.managed_by_alert_id)
+    )
+    if alert is not None:
+        return _alert_script_page(request, templates, common_context, script, kinds, alert)
     return _event_editor_page(
         request,
         templates,
@@ -679,6 +687,35 @@ async def event_script_editor(
         form=EventScriptForm.of(script, kinds),
         compile_error=script.compile_error,
         is_switched_off=script.is_switched_off,
+    )
+
+
+def _alert_script_page(  # noqa: PLR0913
+    request: Request,
+    templates: Jinja2Templates,
+    common_context: CommonContext,
+    script: Script,
+    kinds: list[str],
+    alert: StageAlert,
+) -> Response:
+    """The read-only view of a script that an alert generated (#349, A9): its code, and a link to the alert editor."""
+    admin_context: Final = AdminContext.model_validate(
+        {**common_context.model_dump(), "active_page": AdminDashboardActivePage.SCRIPTS}
+    )
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/alert_script.html",
+        context={
+            **admin_context.model_dump(),
+            "script_name": script.name,
+            "alert_id": alert.id,
+            "alert_name": alert.name,
+            "events": [kind_label(kind) for kind in kinds],
+            "lane": script.lane,
+            "run_mode": RunMode(script.run_mode).label.lower(),
+            "is_switched_off": script.is_switched_off,
+            "source_code": script.source_code,
+        },
     )
 
 

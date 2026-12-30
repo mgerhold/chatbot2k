@@ -10,12 +10,12 @@ who calls them:
 - the operations that change a draft have a **pure apply function**: document and arguments in, a new document, a
   summary, the changed paths and warnings out. It never touches the database, the overlay or a script. The service
   (`alerts.service`) runs the history ones (undo, redo, …), publishing, enabling, deleting, converting (with
-  `alerts.publish`), the queries, and the preview (with `alerts.preview`; asynchronous: `AlertService.preview`).
+  `alerts.publish`), the queries, the preview (with `alerts.preview`; asynchronous: `AlertService.preview`) and the
+  test on stream (with `alerts.test_on_stream`; asynchronous: `AlertService.test_on_stream`).
 
 Named permissions (#505): `alerts.view`, `alerts.edit`, `alerts.preview`, `alerts.publish`, `alerts.test_on_stream`
 and `alerts.convert`, in the permission system's registry (`chatbot2k.roles.permissions`). Without a grant only the
 broadcaster holds them; the caller puts the permissions the user holds into the `Actor` (`permits`).
-`alerts.test_on_stream` has no operation yet: test on stream comes later (A9).
 """
 
 import secrets
@@ -175,6 +175,9 @@ class OperationKind(StrEnum):
     STATE = "state"  # Publishes, enables, deletes or converts `alert` (its script and templates).
     QUERY = "query"  # Reads; changes nothing.
     PREVIEW = "preview"  # Runs the alert's generated script as a preview; changes nothing (`AlertService.preview`).
+    # Plays the alert's generated script on the real overlay for a fake event; changes nothing stored
+    # (`AlertService.test_on_stream`).
+    TEST_ON_STREAM = "test_on_stream"
 
 
 class Arguments(BaseModel):
@@ -705,6 +708,15 @@ class PreviewArguments(Arguments):
 
     event: dict[str, str] = Field(default_factory=dict[str, str])
     seed: Optional[int] = Field(default=None, ge=0, le=MAX_SEED)
+    source: Literal["draft", "published"] = "draft"
+
+
+@final
+class StreamTestArguments(Arguments):
+    """`event`: the fake event's fields, as for `preview`; `source`: the draft (the default) or the published
+    version."""
+
+    event: dict[str, str] = Field(default_factory=dict[str, str])
     source: Literal["draft", "published"] = "draft"
 
 
@@ -1482,6 +1494,18 @@ def _operations() -> Iterator[Operation[Any]]:
         permission=AlertPermission.PREVIEW,
         kind=OperationKind.PREVIEW,
         arguments=PreviewArguments,
+        takes_revision=False,
+    )
+    yield Operation(
+        name="test_on_stream",
+        description=(
+            "Plays the script generated from the alert's draft (or its published version) for a fake event on the "
+            + "real overlay, with its sounds and TTS. Chat and Discord messages are only recorded, never sent; stored "
+            + "values don't change, and nothing goes into the Event Log. Returns what played."
+        ),
+        permission=AlertPermission.TEST_ON_STREAM,
+        kind=OperationKind.TEST_ON_STREAM,
+        arguments=StreamTestArguments,
         takes_revision=False,
     )
     yield Operation(

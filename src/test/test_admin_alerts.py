@@ -23,6 +23,7 @@ from chatbot2k.alerts.preview import AlertPreviewer
 from chatbot2k.alerts.publish import AlertPublisher
 from chatbot2k.alerts.service import AlertService
 from chatbot2k.alerts.service import load_document
+from chatbot2k.alerts.test_on_stream import AlertStreamTester
 from chatbot2k.config import ALERTS_ENV_VARIABLE
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
@@ -33,6 +34,8 @@ from chatbot2k.routes import commands
 from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
 from chatbot2k.routes.admin_alerts import get_alert_service
+from chatbot2k.routes.admin_scripts import event_script_cards
+from chatbot2k.routes.admin_visual_scripts import include_scripting_v3_routes
 from chatbot2k.stage.templates import TextNode
 from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
@@ -43,6 +46,7 @@ from test.html_helpers import find_by_test_id
 from test.scripting.test_language_version import _AppState  # pyright: ignore[reportPrivateUsage]
 from test.test_alerts_preview import _FakeTts  # pyright: ignore[reportPrivateUsage]
 from test.test_alerts_service import counting_ids
+from test.test_alerts_test_on_stream import FakeLive
 from test.web_access_fakes import grant_all_to_broadcaster
 
 
@@ -73,7 +77,12 @@ def flag(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def service(database: Database) -> AlertService:
+def live() -> FakeLive:
+    return FakeLive()
+
+
+@pytest.fixture
+def service(database: Database, live: FakeLive) -> AlertService:
     app_state: Final = _AppState(database)
     context: Final = counting_ids()
     return AlertService(
@@ -82,6 +91,7 @@ def service(database: Database) -> AlertService:
         now=lambda: _NOW,
         publisher=AlertPublisher(app_state),
         previewer=AlertPreviewer(app_state, tts_player=cast(TtsPlayer, _FakeTts())),
+        tester=AlertStreamTester(app_state, live_effects=live),
     )
 
 
@@ -92,6 +102,7 @@ def client(database: Database, service: AlertService) -> TestClient:
     app.include_router(admin.router)
     app.include_router(moderation.router)
     app.include_router(viewer.router)
+    include_scripting_v3_routes(app)
     app.dependency_overrides[get_app_state] = lambda: _AppState(database)
     app.dependency_overrides[get_broadcaster_user] = lambda: _BROADCASTER
     app.dependency_overrides[get_alert_service] = lambda: service
@@ -565,6 +576,111 @@ def test_the_test_event_previews_the_draft(client: TestClient, database: Databas
 
     response = client.post(f"/admin/alerts/{editor.alert}/preview", data={"test_user": "Ada", "test_bits": "500"})
     assert "No alert plays" in response.text
+
+
+# --- Test on stream and convert (A9) ---
+
+
+def _quick_alert(client: TestClient, database: Database) -> "_Editor":
+    """An alert whose "Otherwise" shows a text and sends a chat message, and holds for no time (the test on stream
+    runs in real time)."""
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "text"})
+    editor.post("set_element_props", _props(text="{user} cheered {bits} bits!"))
+    editor.post("set_chat_message", {"text": "Thanks, {user}!"})
+    editor.post("set_hold", {"mode": "fixed", "seconds": "0", "min_seconds": "0"})
+    return editor
+
+
+def test_test_on_stream_plays_the_draft_and_only_lists_the_chat_message(
+    client: TestClient, database: Database, live: FakeLive
+) -> None:
+    editor: Final = _quick_alert(client, database)
+    html: Final = client.get(f"/admin/alerts/{editor.alert}").text
+    assert 'data-testid="alert-test-on-stream"' in html
+    response: Final = client.post(
+        f"/admin/alerts/{editor.alert}/test-on-stream",
+        data={"test_user": "Ada", "test_bits": "50", "source": "draft"},
+        headers=_HTMX,
+    )
+    assert response.status_code == 200
+    text: Final = " ".join(response.text.split())
+    assert 'Played <strong data-testid="alert-stream-test-variant">Cheers / Otherwise</strong> on the overlay' in text
+    assert "Chat (not sent)</span> Thanks, Ada!" in text
+    toast: Final = json.loads(_toast(response))["toast"]["message"]
+    assert "Played “Cheers / Otherwise” on the overlay." in toast
+    assert "The chat message was not sent." in toast
+    assert len(live.effects) == 1
+
+
+def test_test_on_stream_of_an_unpublished_alerts_published_version_is_refused(
+    client: TestClient, database: Database
+) -> None:
+    editor: Final = _quick_alert(client, database)
+    response: Final = client.post(
+        f"/admin/alerts/{editor.alert}/test-on-stream", data={"source": "published"}, headers=_HTMX
+    )
+    assert response.status_code == 422
+    assert "never been published" in _toast(response)
+
+
+def test_convert_publishes_first_if_asked_and_opens_the_script(client: TestClient, database: Database) -> None:
+    editor: Final = _quick_alert(client, database)
+    html: Final = client.get(f"/admin/alerts/{editor.alert}").text
+    assert 'data-testid="alert-convert-publish"' in html
+    assert 'data-testid="alert-convert-confirm"' not in html
+    response = client.post(
+        f"/admin/alerts/{editor.alert}/convert", data={"base_revision": str(editor.revision())}, headers=_HTMX
+    )
+    assert response.status_code == 422
+    assert "publish it first" in _toast(response)
+    response = client.post(
+        f"/admin/alerts/{editor.alert}/convert",
+        data={"base_revision": str(editor.revision()), "publish_first": "1"},
+        headers=_HTMX,
+    )
+    assert response.status_code == 204
+    assert response.headers["HX-Redirect"] == "/admin/scripts/event/edit?name=alert_cheers"
+    assert database.get_stage_alert(editor.alert) is None
+    script: Final = database.get_script("alert_cheers")
+    assert script is not None
+    assert script.managed_by_alert_id is None
+    # An ordinary script now: its editor opens, not the read-only view.
+    page: Final = client.get("/admin/scripts/event/edit?name=alert_cheers").text
+    assert 'data-testid="event-script-editor"' in page
+    assert 'data-testid="alert-script"' not in page
+
+
+def test_convert_offers_the_published_version_with_unpublished_changes(client: TestClient, database: Database) -> None:
+    editor: Final = _quick_alert(client, database)
+    editor.post("publish")
+    html = client.get(f"/admin/alerts/{editor.alert}").text
+    assert 'data-testid="alert-convert-confirm"' in html
+    editor.post("set_chat_message", {"text": "Changed!"})
+    html = client.get(f"/admin/alerts/{editor.alert}").text
+    assert 'data-testid="alert-convert-published"' in html
+    assert 'data-testid="alert-convert-publish"' in html
+    response: Final = client.post(
+        f"/admin/alerts/{editor.alert}/convert", data={"base_revision": str(editor.revision())}, headers=_HTMX
+    )
+    assert response.status_code == 204
+    assert "unpublished changes were dropped" in response.headers["HX-Trigger"]
+    script: Final = database.get_script("alert_cheers")
+    assert script is not None
+    assert "Thanks, " in script.source_code
+    assert "Changed!" not in script.source_code
+
+
+def test_a_generated_script_has_a_badge_and_opens_read_only(client: TestClient, database: Database) -> None:
+    editor: Final = _quick_alert(client, database)
+    editor.post("publish")
+    [card] = event_script_cards(_AppState(database))
+    assert (card.script_name, card.alert) == ("alert_cheers", editor.alert)
+    page: Final = client.get("/admin/scripts/event/edit?name=alert_cheers").text
+    assert 'data-testid="alert-script"' in page
+    assert 'data-testid="event-script-editor"' not in page
+    assert f'href="/admin/alerts/{editor.alert}"' in page
+    assert "let Trigger::Cheer(event) = trigger;" in page
 
 
 # --- The canvas and the timeline (A8) ---

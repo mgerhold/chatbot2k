@@ -87,6 +87,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                           attrs={"popovertarget": "alert-actions-menu", "data-testid": "alert-actions"}) }}
                 <div id="alert-actions-menu" class="menu" popover>
                     <button type="button" class="menu-item" data-dialog-open="alert-duplicate-dialog" aria-haspopup="dialog">{{ icon("plus") }}<span>Duplicate…</span></button>
+                    <button type="button" class="menu-item" data-dialog-open="alert-convert-dialog" aria-haspopup="dialog" data-testid="alert-convert">{{ icon("code") }}<span>Convert to script…</span></button>
                     <button type="button" class="menu-item menu-item-danger" data-dialog-open="alert-delete-dialog" aria-haspopup="dialog">{{ icon("x") }}<span>Delete…</span></button>
                 </div>
             </div>
@@ -135,6 +136,19 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 {% include "admin/partials/event_script_test_fields.html" %}
                 {%- endwith %}
                 <div>{{ button("Preview", variant="primary", type="submit", icon="play", attrs={"data-testid": "alert-preview"}) }}</div>
+                <div class="flex flex-col gap-2 border-t border-divider pt-3">
+                    <p class="text-small text-fg-secondary">Test on stream plays the alert for this fake event on the real
+                        overlay, with its sounds and TTS. Chat messages are only listed, never sent; stored values don't
+                        change, and the Event Log doesn't list it.</p>
+                    <div class="flex flex-wrap items-end gap-2">
+                        {{ select_field("source", "Version", [("draft", "The draft"), ("published", "The published version")],
+                                        selected="draft", id="alert-test-source") }}
+                        {%- set stream_test_url = request.app.url_path_for("test_alert_on_stream", alert_id=alert_id) %}
+                        {{ button("Test on stream", icon="play",
+                                  attrs={"hx-post": stream_test_url, "hx-target": "#alert-preview-result", "hx-swap": "innerHTML",
+                                         "hx-disabled-elt": "this", "data-testid": "alert-test-on-stream"}) }}
+                    </div>
+                </div>
             </form>
             <div id="alert-preview-result" aria-live="polite" data-testid="alert-preview-result"></div>
         </section>
@@ -518,6 +532,34 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
         <div class="dialog-actions">
             {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
             {{ button("Duplicate", variant="primary", type="submit") }}
+        </div>
+    </form>
+    {% endcall %}
+
+    {#- "Convert to script" (A9, design draft §5.4): the published version becomes an ordinary script for good. With
+        unpublished changes, the draft can be published first; an alert that was never published is published first. -#}
+    {% call dialog("alert-convert-dialog", "Convert " ~ editor.alert.name ~ " to a script?", reset_on_close=True) %}
+    {%- set convert_url = request.app.url_path_for("convert_alert", alert_id=alert_id) %}
+    <form method="post" action="{{ convert_url }}" hx-post="{{ convert_url }}" class="flex flex-col gap-4" data-testid="alert-convert-form">
+        <input type="hidden" name="base_revision" value="{{ revision }}">
+        <p class="text-fg-secondary">The alert becomes an ordinary script. You can edit its code, but not with the alert
+            form any more. The alert and its history are deleted; its templates keep their names. This can't be undone.</p>
+        {%- if editor.alert.published_revision is none %}
+        <p class="text-fg-secondary">The alert was never published, so the draft is published first.</p>
+        {%- elif editor.alert.has_unpublished_changes %}
+        <p class="text-fg-secondary">The draft has unpublished changes. Publish them first, or convert the published
+            version and drop them.</p>
+        {%- endif %}
+        <div class="dialog-actions">
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {%- if editor.alert.published_revision is none %}
+            {{ button("Publish and convert", variant="danger", type="submit", attrs={"name": "publish_first", "value": "1", "data-testid": "alert-convert-publish"}) }}
+            {%- elif editor.alert.has_unpublished_changes %}
+            {{ button("Convert the published version", type="submit", attrs={"data-testid": "alert-convert-published"}) }}
+            {{ button("Publish first", variant="danger", type="submit", attrs={"name": "publish_first", "value": "1", "data-testid": "alert-convert-publish"}) }}
+            {%- else %}
+            {{ button("Convert", variant="danger", type="submit", attrs={"data-testid": "alert-convert-confirm"}) }}
+            {%- endif %}
         </div>
     </form>
     {% endcall %}

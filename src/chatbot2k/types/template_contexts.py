@@ -761,6 +761,9 @@ class EventScriptCard(BaseModel):
 
     # Whether the card has the Run button (#491: a new-language script that compiles).
     can_run: bool = False
+    # The ID of the alert that generated the script (#349, `Script.managed_by_alert_id`): the card shows "Alert", and
+    # the script opens read-only.
+    alert: Optional[str] = None
 
     @computed_field
     @property
