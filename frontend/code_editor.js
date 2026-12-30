@@ -7,8 +7,8 @@
 // it as before: whoever sets its value dispatches an `input` event, and the editor takes the new code. The editor
 // listens for `code-editor:select` (detail: `{ from, to }`, UTF-16 offsets) on the textarea to select a range, and
 // for `script-check:result` (the live check's result, frontend/components/script-check.js) to show the problems in
-// the code: underlined, with the message on hover and the suggestion as a fix; its analysis feeds completion and
-// hover help (./code-editor/assist.js, with the built-ins from `data-catalogue-url`) and rename (F2,
+// the code: underlined, with the message on hover (on phones: on a tap, ./code-editor/tap-diagnostics.js) and the
+// suggestion as a fix; its analysis feeds completion and hover help (./code-editor/assist.js, with the built-ins from `data-catalogue-url`) and rename (F2,
 // ./code-editor/rename.js; it asks for a check with `script-check:run` if the code changed since the last one).
 import { closeBrackets, startCompletion } from "@codemirror/autocomplete";
 import { history, isolateHistory } from "@codemirror/commands";
@@ -30,6 +30,7 @@ import { editorKeymap, viewerKeymap } from "./code-editor/keymap.js";
 import { v3 } from "./code-editor/language.js";
 import { difference, positionIndex } from "./code-editor/positions.js";
 import { renameCommand, renameExtension } from "./code-editor/rename.js";
+import { tapDiagnostics } from "./code-editor/tap-diagnostics.js";
 import { editorTheme, v3Highlighting } from "./code-editor/theme.js";
 
 const VIEWER_MAX_LINES = 20;
@@ -82,6 +83,7 @@ export function mountCodeEditor(textarea, options = {}) {
         complete: (target) => startCompletion(target),
         rename: catalogue
             ? renameCommand({
+                  getCatalogue: () => catalogue.value,
                   requestCheck: () => requestCheck(),
                   tell: (message) => window.chatbot2k?.showToast({ kind: "info", message }),
               })
@@ -116,6 +118,7 @@ export function mountCodeEditor(textarea, options = {}) {
                 EditorState.tabSize.of(4),
                 closeBrackets(),
                 lintGutter(),
+                tapDiagnostics,
                 ...(catalogue ? [assist(() => catalogue.value), renameExtension] : []),
                 editorKeymap(actions),
                 EditorView.contentAttributes.of(contentAttributes),

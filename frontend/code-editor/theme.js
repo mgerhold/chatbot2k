@@ -125,9 +125,24 @@ export const editorTheme = EditorView.theme({
     ".cm-completionDetail": { marginLeft: "12px", color: "var(--cb-fg-muted)", fontStyle: "normal" },
     ".cm-completionIcon": { color: "var(--cb-fg-muted)", opacity: "1" },
     // Hover help: the signature or type, then notes.
-    ".cm-hover-help": { display: "flex", flexDirection: "column", gap: "4px", padding: "6px 10px" },
+    ".cm-hover-help": {
+        display: "flex",
+        flexDirection: "column",
+        gap: "4px",
+        padding: "6px 10px",
+        maxWidth: "min(32rem, calc(100vw - 2rem))",
+    },
     ".cm-hover-help code": { fontFamily: "var(--font-mono)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
     ".cm-hover-help p": { margin: "0", color: "var(--cb-fg-secondary)" },
+    ".cm-hover-help p code": { color: "var(--cb-fg)" },
+    ".cm-hover-help .cm-hover-example": {
+        margin: "0",
+        fontFamily: "var(--font-mono)",
+        whiteSpace: "pre-wrap",
+        overflowWrap: "anywhere",
+        color: "var(--cb-fg)",
+    },
+    ".cm-tooltip.cm-completionInfo": { padding: "0" },
     // Phones: 16px text, so iOS doesn't zoom in when the editor gets the focus.
     "@media (max-width: 40rem)": {
         "&": { fontSize: "16px" },

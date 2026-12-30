@@ -1022,20 +1022,21 @@ other runs go on meanwhile.
 
 #### Chat and Discord
 
+<!-- catalogue: chat discord -->
 | Function | |
 |---|---|
-| `chat.send(text)` | Sends a chat message right away, to the chat the run belongs to (the command's, otherwise Twitch). |
-| `chat.reply(text)` | Answers the chat command (as a reply where the platform supports it). Only in chat command scripts. |
-| `chat.wait(pattern, timeout, from)` ~> `ChatMessage?` | Waits for the first matching message after the call, or `none` after the timeout. `from` (optional): only that user's messages. |
-| `chat.collect(pattern, timeout, from)` ~> `List<ChatMessage>` | All matching messages until the timeout, one per user. |
-| `chat.wait_regex`, `chat.collect_regex` | The same with a regular expression (case-insensitive, anywhere in the message). |
-| `discord.send(channel, text)` ~> `DiscordResult` | Posts to Discord right away: `DiscordResult::Sent`, `UnknownChannel` or `Failed`. |
+| `chat.send(text)` | Sends a chat message right away, to the chat the run belongs to (the command's, otherwise Twitch). A run tree may send at most 5 messages with `chat.send`, `chat.reply` and `discord.send` together; more fail the run. |
+| `chat.reply(text)` | Answers the chat message that started the run, in its chat (as a reply where the platform supports it). Counts against the same limit of 5 messages as `chat.send`. Only in chat command and chat pattern scripts. |
+| `chat.wait(pattern, timeout, from)` ~> `ChatMessage?` (waits) | Waits for the first matching chat message after the call, or `none` after the timeout (at most 10 minutes). Plain patterns match whole words, case-insensitive; a pattern starting with `!` matches the first word, an empty pattern every message. `from`: only that user's messages. Test previews get `none` at once. Example: `let answer = chat.wait("yes", 30s);` |
+| `chat.collect(pattern, timeout, from)` ~> `List<ChatMessage>` (waits) | Collects the matching chat messages until the timeout (at most 10 minutes), one per user (their first), in the order they arrived. Patterns as for `chat.wait`. Test previews get `[]` at once. |
+| `chat.wait_regex(pattern, timeout, from)` ~> `ChatMessage?` (waits) | Like `chat.wait`, with a regular expression that may match anywhere in the message (case-insensitive). |
+| `chat.collect_regex(pattern, timeout, from)` ~> `List<ChatMessage>` (waits) | Like `chat.collect`, with a regular expression that may match anywhere in the message (case-insensitive). |
+| `discord.send(channel, text)` ~> `DiscordResult` | Posts to a Discord channel right away. `channel` is a name configured on the Discord Channels page. Texts longer than 2,000 characters are cut; mentions only notify if the channel allows pings. Shares the limit of 5 messages with `chat.send`. Test previews don't post and return `Sent` for a configured channel. Example: `discord.send("announcements", "We are live!");` |
+<!-- /catalogue -->
 
-A `ChatMessage` has `user`, `text` and `time`. Plain patterns match whole words, case-insensitive; a pattern starting
-with `!` matches the first word, and an empty pattern every message. Patterns have at most 200 characters, a timeout at
-most 10 minutes, and at most 50 runs wait for chat at once. Messages still go through the normal command handling, and
-the bot's own messages never match. A run tree (a run with the runs it calls and spawns) may send at most **5
-messages** with `chat.send`, `chat.reply` and `discord.send` together; more fail the run.
+A `ChatMessage` has `user`, `text` and `time`. Patterns have at most 200 characters, and at most 50 runs wait for chat
+at once. Messages still go through the normal command handling, and the bot's own messages never match. The limit of
+**5 messages** counts per run tree (a run with the runs it calls and spawns).
 
 `discord.send` takes a channel **name** that the broadcaster configures in the admin area under **Discord Channels**
 (e.g. `"announcements"`), so scripts never contain Discord channel IDs. Names are lowercase letters, digits, `-` and
@@ -1051,13 +1052,15 @@ the channel's ID is entered instead (in Discord with developer mode on: right-cl
 
 #### TTS and Text Checks
 
+<!-- catalogue: tts text -->
 | Function | |
 |---|---|
-| `tts.say(text, language)` ~> `TtsResult` (waits) | Reads the text out on the overlay and waits until it has been played. `language` (`Language::En` or `Language::De`) is detected if left out. `TtsResult::Played`, `Failed`, `Rejected` (e.g. empty or too long, or too many texts waiting), `Skipped` (a moderator skipped it, or TTS is off), or, without reading anything out, `Blocked` or `Uncertain` if the text contains or may contain a blocked term. Texts a moderator allowed count as allowed, also as part of a longer text. |
-| `text.check(text)` ~> `CheckResult` | Against the terms of the **Text Moderation** page: `CheckResult::Allowed`, `Blocked` or `Uncertain`. |
-| `text.clean(text)` ~> `String` | Without links and noise (long runs of digits or symbols). |
-| `text.language(text)` ~> `Language` | A guess: `Language::En` or `Language::De`, the languages TTS reads. |
-| `text.review(text)` ~> `ReviewResult` (waits) | Asks a moderator (in chat, like for a held reward text) and waits for the decision: `ReviewResult::Allowed`, `Refused`, `Timeout` (after 10 minutes) or `Withdrawn` (TTS was turned off meanwhile). Only in reward scripts. |
+| `tts.say(text, language)` ~> `TtsResult` (waits) | Reads the text out on the overlay and waits until it has been played. Without `language`, it is detected. A text that contains or may contain a blocked term isn't read out (`Blocked`, `Uncertain`); `Skipped` if a moderator skipped it or TTS is off, `Rejected` if it is empty, too long or too many texts wait. Not in daemon scripts. |
+| `text.check(text)` ~> `CheckResult` | Checks the text against the terms of the Text Moderation page: `Allowed`, `Blocked` or `Uncertain`. |
+| `text.clean(text)` ~> `String` | The text without links and noise (long runs of digits or symbols). |
+| `text.language(text)` ~> `Language` | Guesses the text's language: `Language::En` or `Language::De`, the languages TTS reads. |
+| `text.review(text)` ~> `ReviewResult` (waits) | Asks a moderator in chat to allow the text and waits for the decision: `Allowed`, `Refused`, `Timeout` (after 10 minutes) or `Withdrawn` (TTS was turned off meanwhile). An allowed text then passes the moderation of this run (e.g. in `tts.say`). Only in reward scripts. Only in the script's own functions, not in libraries. |
+<!-- /catalogue -->
 
 #### Overlay and Sound
 
@@ -1067,16 +1070,18 @@ asset), `banner` (along the bottom edge), `toast` (top right) and `big-text` (in
 with their durations and lets you try them. An asset a template uses that doesn't exist (any more) is left out, and the
 run gets a warning. Names of templates, layers, assets and clips are checked when the script is saved.
 
+<!-- catalogue: overlay sound -->
 | Function | |
 |---|---|
-| `overlay.show(template, text, animation, layer)` ~> `Element` | Shows an element and returns its handle right away. The text replaces `{text}` in the template. Without an animation, it enters with the template's; without a layer, it shows on the layer the "Overlay" sounds are put on (Stage page), or above every layer. The element **leaves when the run ends** (with the template's exit animation), unless it is persistent. |
-| `overlay.show_texts(template, texts, animation, layer)` ~> `Element` | The same, but fills the template's text slots by name: `["title": "Raid!", "name": "{event.user}"]`. |
-| `overlay.wait(element, duration)` ~> `Bool` (waits) | Waits until the element has entered and shown for its template's duration (or `duration`); `false` at once if it doesn't show. |
-| `overlay.hide(element, animation)` ~> `Bool` | Lets the element leave; `false` if it doesn't show (any more). |
-| `overlay.persist(element)` ~> `Bool` | Keeps the element after the run, also when the bot restarts, until a script hides it or it is removed on the Stage page. |
+| `overlay.show(template, text, animation, layer)` ~> `Element` | Shows an element made from a template and returns its handle right away. `text` replaces `{text}` in the template. Without `animation` it enters with the template's; without `layer` it shows on the layer the Overlay sounds use (or above every layer). The element leaves when the run ends, unless it is persistent. A missing template shows nothing and adds a warning. Example: `let card = overlay.show("alert", "Thanks for the follow!");` |
+| `overlay.show_texts(template, texts, animation, layer)` ~> `Element` | Like `overlay.show`, but fills the template's text slots by name. A slot without a text stays empty; a name the template has no slot for adds a warning. Example: `overlay.show_texts("alert", ["title": "Raid!", "name": raider.name]);` |
+| `overlay.hide(element, animation)` ~> `Bool` | Lets the element leave (with its template's exit animation, or `animation`, a `SlideOut` or a preset); `false` if it doesn't show (any more). |
+| `overlay.wait(element, duration)` ~> `Bool` (waits) | Waits until the element has entered and shown for its template's duration (or `duration`, at most 60 seconds); `false` at once if it doesn't show. Test previews don't wait. |
+| `overlay.persist(element)` ~> `Bool` | Keeps the element after the run, also when the bot restarts, until a script hides it or it is removed on the Stage page; `false` if it doesn't show. |
 | `overlay.connected()` ~> `Bool` | Whether an overlay is connected (the Stage page's preview doesn't count). |
-| `sound.play(asset)` | Plays a sound asset (Assets page, e.g. `"chime"`) on the layer the "Overlay" sounds are routed to. |
-| `sound.clip(clip)` | Plays a soundboard clip (on the Soundboard sounds' layer), also while the soundboard is off and without cooldowns. |
+| `sound.play(asset)` | Plays a sound asset (Assets page) on the layer the Overlay sounds use. A missing asset, or one that isn't a sound, plays nothing and adds a warning. Example: `sound.play("chime");` |
+| `sound.clip(clip)` | Plays a soundboard clip on the Soundboard sounds' layer, also while the soundboard is off and without cooldowns. A missing clip plays nothing and adds a warning. |
+<!-- /catalogue -->
 
 Animations are `Animation::Fade`, `Pop`, `Shake`, `Instant` (none), `SlideIn(Side::Left)` and `SlideOut(Side::Right)`
 (sides `Left`, `Right`, `Top`, `Bottom`). A sound, template or layer that doesn't exist when the run uses it does
@@ -1085,43 +1090,63 @@ test runs on stream, the Run button and Event Log replays show and play for real
 
 #### Stores, Signals and Scripts
 
+<!-- catalogue: store signal scripts -->
 | Function | |
 |---|---|
-| `store.add(place, amount)` ~> the new value | Adds to an `Int` or `Float` store (or per-user entry), atomically. |
-| `store.push(place, value, max_length)` | Appends to a list store, dropping the oldest entries beyond `max_length`. |
-| `store.update(place, change)` ~> the new value | Changes the value with a lambda, atomically. |
-| `store.reset(place)` | Back to the initial value (a per-user entry is removed). |
-| `store.top(store, count)` ~> `List<StoreEntry<T>>` | The highest values of a per-user store (`entry.user`, `entry.value`), highest first. |
-| `signal.send(s)`, `signal.wait(s, timeout)` ~> `Bool` (waits) | See [Signals and spawn](#signals-and-spawn). |
-| `scripts.<name>(…)`, `scripts.call(name)` ~> `RunResult` (waits) | See [Called Scripts](#called-scripts). |
+| `store.add(place, amount)` ~> `T` | Adds `amount` to an `Int` or `Float` store (or per-user entry) atomically and returns the new value. Example: `store.add(points[user], 5);` |
+| `store.push(place, value, max_length)` | Appends `value` to a list store atomically, dropping the oldest entries beyond `max_length`. Example: `store.push(recent, user.name, 10);` |
+| `store.update(place, change)` ~> `T` | Changes a store's value with a lambda (pure: no waiting, no effects) atomically and returns the new value. Example: `store.update(stats, \|s\| Stats { wins: s.wins + 1, ..s });` |
+| `store.reset(place)` | Sets a store back to its initial value; a per-user entry is removed. |
+| `store.top(store, count)` ~> `List<StoreEntry<T>>` | The `count` highest values of a per-user store, highest first (ties by the user's key), as entries with `user` and `value`. Example: `for entry in store.top(points, 3) { chat.send("{entry.user.name}: {entry.value}"); }` |
+| `signal.send(s)` | Wakes every run that waits for the signal right now. A signal nobody waits for is lost. |
+| `signal.wait(s, timeout)` ~> `Bool` (waits) | Waits until the signal is sent: `true`, or `false` after the timeout. |
+| `scripts.call(name)` ~> `RunResult` (waits) | Runs the script with this name (only scripts with the "called by scripts" trigger and without command arguments) and waits for its result. With a fixed name, write `scripts.<name>(…)` instead. |
+<!-- /catalogue -->
 
 #### Time, Randomness and the Run
 
+<!-- catalogue: time random lane stream run log -->
 | Function | |
 |---|---|
-| `time.now()` ~> `Timestamp`, `time.since(t)` ~> `Duration` | Now; the time since `t`. |
-| `time.wait(duration)` (waits) | Pauses the run. Test previews don't wait. |
-| `time.from_unix(seconds)` ~> `Timestamp` | A Unix timestamp as a `Timestamp`. |
-| `random.int(min, max)`, `random.float(min, max)` | A random number, both ends included. |
-| `random.choice(items)` ~> `T?`, `random.shuffle(items)`, `random.chance(p)` ~> `Bool` | A random element (`none` for an empty list); a shuffled copy; `true` with probability `p` (0 to 1). |
-| `lane.busy(name)` ~> `Bool` | Whether something runs or waits in the lane. |
+| `time.now()` ~> `Timestamp` | The current time. |
+| `time.since(t)` ~> `Duration` | The time passed since `t` (`time.now() - t`). |
+| `time.wait(d)` (waits) | Pauses the run (a negative duration counts as 0). Waiting doesn't count against the time limit. Test previews don't wait. Example: `time.wait(5s);` |
+| `time.from_unix(seconds)` ~> `Timestamp` | The time `seconds` after 1970-01-01 00:00 UTC (a Unix timestamp). |
+| `random.int(min, max)` ~> `Int` | A random whole number from `min` to `max`, both included; `min > max` fails the run. |
+| `random.float(min, max)` ~> `Float` | A random number from `min` to `max`. |
+| `random.choice(items)` ~> `T?` | A random element of the list, or `none` for an empty list. |
+| `random.shuffle(items)` ~> `List<T>` | A shuffled copy of the list. |
+| `random.chance(p)` ~> `Bool` | `true` with probability `p` (0 never, 1 always). Example: `if random.chance(0.1) { chat.send("Lucky!"); }` |
+| `lane.busy(name)` ~> `Bool` | Whether a run is running or waiting in the lane (the script's own lane, too). Lanes no script uses are never busy. |
 | `stream.live()` ~> `Bool` | Whether the stream is live. |
-| `run.caller()` ~> `User?` | Who started the run: the chatter, the redeeming viewer, the event's user (`none` for anonymous gifts and cheers, hype trains and stream events), or the broadcaster for the Run button. Called and spawned runs inherit it. |
-| `run.origin()` ~> `RunOrigin` | `RunOrigin::Live`, `Replay` (Event Log), `TestPreview`, `TestOnStream` or `RunButton`. |
-| `log(text)` | A line in the run's log: the test result, the Event Log, or the bot's log. Never in chat. |
+| `run.caller()` ~> `User?` | Who started the run: the chatter, the redeeming viewer, the event's user (`none` for anonymous gifts and cheers, hype trains and stream events), or the broadcaster for the Run button and daemons. Called and spawned runs inherit it. |
+| `run.origin()` ~> `RunOrigin` | How the run started: `RunOrigin::Live`, `Replay` (Event Log), `TestPreview`, `TestOnStream` or `RunButton`. |
+| `log(text)` | Writes a line to the run's log: the test result, the Event Log, or the bot's log. Never in chat. Show a value's details with `{x:?}`. Example: `log("points: {points:?}");` |
+<!-- /catalogue -->
 
 #### Users
 
+<!-- catalogue: users -->
 | Function | |
 |---|---|
-| `users.twitch(login)` ~> `User?` (waits) | A Twitch account by login. |
-| `users.known(name, platform)` ~> `User?` | A user the bot knows, by login or display name (on the run's platform if left out). |
-| `users.is_twitch_moderator(user)`, `users.is_vip(user)`, `users.is_subscriber(user)`, `users.sub_tier(user)` ~> `Int?` (wait) | From the chat badges, otherwise asked on Twitch. |
-| `users.sub_months(user)` ~> `Int?`, `users.is_founder(user)` | From the chat badges. |
-| `users.follow_age(user)`, `users.account_age(user)` ~> `Duration?` (wait) | `none`: not following; no Twitch account. |
-| `users.chat_messages(user)`, `users.streams_chatted(user)` ~> `Int` | All-time totals. |
-| `users.has_discord_role(user, role_id)`, `users.is_discord_admin(user)`, `users.is_booster(user)`, `users.discord_member_since(user)` ~> `Duration?` (wait) | On the Discord server. |
-| `users.is_linked(user)` | Whether the user's Twitch and Discord accounts are linked. |
+| `users.twitch(login)` ~> `User?` (waits) | A Twitch account by login (`@` is ignored), or `none` if there is none. |
+| `users.known(name, platform)` ~> `User?` | A user the bot knows, by login or display name (`@` is ignored), on `platform` (the platform of the run's trigger if left out), or `none`. |
+| `users.is_twitch_moderator(user)` ~> `Bool` (waits) | Whether the user is a moderator of the Twitch channel (the broadcaster counts): from the chat badges, otherwise asked on Twitch. |
+| `users.is_vip(user)` ~> `Bool` (waits) | Whether the user is a VIP of the Twitch channel: from the chat badges, otherwise asked on Twitch. |
+| `users.is_subscriber(user)` ~> `Bool` (waits) | Whether the user subscribes to the Twitch channel: from the chat badges, otherwise asked on Twitch. |
+| `users.sub_tier(user)` ~> `Int?` (waits) | The user's subscription tier (1, 2 or 3), or `none` if not subscribed. |
+| `users.sub_months(user)` ~> `Int?` | The months the user has subscribed, from the badges of their chat messages (known for 24 hours), or `none`. |
+| `users.is_founder(user)` ~> `Bool` | Whether the user has the founder badge, from their chat messages. |
+| `users.follow_age(user)` ~> `Duration?` (waits) | How long the user has followed the Twitch channel, or `none` if not following. |
+| `users.account_age(user)` ~> `Duration?` (waits) | How old the user's Twitch account is, or `none` without a Twitch account. |
+| `users.chat_messages(user)` ~> `Int` | The user's chat messages while the stream was live, all-time total. |
+| `users.streams_chatted(user)` ~> `Int` | The number of streams in which the user chatted, all-time total. |
+| `users.has_discord_role(user, role_id)` ~> `Bool` (waits) | Whether the user has the role with this ID on the Discord server. |
+| `users.is_discord_admin(user)` ~> `Bool` (waits) | Whether the user is an administrator of the Discord server. |
+| `users.discord_member_since(user)` ~> `Duration?` (waits) | How long the user has been a member of the Discord server, or `none` if not a member. |
+| `users.is_booster(user)` ~> `Bool` (waits) | Whether the user boosts the Discord server. |
+| `users.is_linked(user)` ~> `Bool` | Whether the user's Twitch and Discord accounts are linked. |
+<!-- /catalogue -->
 
 These are the functions of the role rules (see **Roles**), and they also read the linked account. If Twitch or Discord
 can't tell (unreachable, or a scope is missing), the run fails.
@@ -1134,17 +1159,122 @@ planned: they can be written already, but don't do anything yet.
 All methods are free of effects. Indices start at 0; an index outside a list fails the run (`get(i)` gives `none`
 instead).
 
-| Type | Methods |
+<!-- catalogue: methods -->
+| `String` | |
 |---|---|
-| `String` | `length()`, `is_empty()`, `upper()`, `lower()`, `trim()`, `trim_start()`, `trim_end()`, `contains(part)`, `starts_with(prefix)`, `ends_with(suffix)`, `replace(old, new)`, `split(separator)` (default: at spaces), `substring(start, end)`, `char_at(i)` ~> `String?`, `chars()`, `index_of(part)` ~> `Int?`, `repeat(n)`, `matches(regex)` |
-| `Int`, `Float` | `abs()`, `min(other)`, `max(other)`, `clamp(low, high)`, `pow(exponent)`; on `Float` also `sqrt()`, `round()`, `floor()`, `ceil()` (~> `Int`) and `to_fixed(digits)` ~> `String` |
-| `Duration` | `total_ms()` ~> `Int`, `total_seconds()` ~> `Float` |
-| `Timestamp` | `format(pattern)` (Python `strftime`, UTC), `unix()` ~> `Int` |
-| `List<T>` | `length()`, `is_empty()`, `get(i)`, `first()`, `last()`, `contains(x)`, `index_of(x)`, `map(f)`, `filter(f)`, `fold(initial, f)`, `any(f)`, `all(f)`, `find(f)`, `count(f)`, `sort()`, `sort_by(\|a, b\| a < b)`, `sort_by_key(f)`, `reverse()`, `take(n)`, `skip(n)`, `slice(start, end)`, `with(i, value)`, `distinct()`, `join(separator)` (texts), `sum()`, `min()`, `max()` |
-| `Map<K, V>` | `length()`, `is_empty()`, `get(key)` ~> `V?`, `has(key)`, `keys()`, `values()`, `with(key, value)`, `without(key)`, `map_values(f)`, `filter(\|k, v\| …)` |
-| `Option<T>` | `is_some()`, `is_none()`, `unwrap_or(default)`, `unwrap()`, `map(f)` |
-| `Range` | `contains(x)`, `length()`, `to_list()`, `rev()` |
-| `User` | `is_broadcaster()`, `has_role(Role::…)` (waits) |
+| `length()` ~> `Int` | The number of characters (code points). |
+| `is_empty()` ~> `Bool` | Whether the text is `""`. |
+| `upper()` ~> `String` | The text in uppercase. |
+| `lower()` ~> `String` | The text in lowercase. |
+| `trim()` ~> `String` | The text without whitespace at the start and end. |
+| `trim_start()` ~> `String` | The text without whitespace at the start. |
+| `trim_end()` ~> `String` | The text without whitespace at the end. |
+| `contains(part)` ~> `Bool` | Whether `part` occurs in the text (case-sensitive). |
+| `starts_with(prefix)` ~> `Bool` | Whether the text starts with `prefix`. |
+| `ends_with(suffix)` ~> `Bool` | Whether the text ends with `suffix`. |
+| `replace(old, new)` ~> `String` | The text with every occurrence of `old` replaced by `new`. |
+| `split(separator)` ~> `List<String>` | The parts between the separators. The default splits at runs of whitespace and drops empty parts; an empty separator fails the run (use `chars()`). Example: `let words = "a b  c".split();  // ["a", "b", "c"]` |
+| `substring(start, end)` ~> `String` | The characters from `start` up to (not including) `end`, or to the end. Indices outside the text are moved to its ends. Example: `"stream".substring(0, 3)  // "str"` |
+| `char_at(index)` ~> `String?` | The character at `index` (from 0), or `none` outside the text. |
+| `chars()` ~> `List<String>` | The characters (code points) as a list. |
+| `index_of(part)` ~> `Int?` | The index of the first occurrence of `part`, or `none`. |
+| `repeat(count)` ~> `String` | The text `count` times in a row (`""` for 0 or less). |
+| `matches(regex)` ~> `Bool` | Whether the regular expression matches anywhere in the text (case-sensitive; `(?i)` ignores case). |
+
+| `Int` | |
+|---|---|
+| `abs()` ~> `Int` | The number without its sign. |
+| `min(other)` ~> `Int` | The smaller of the number and `other`. |
+| `max(other)` ~> `Int` | The larger of the number and `other`. |
+| `clamp(low, high)` ~> `Int` | The number limited to `low` … `high`. Example: `amount.clamp(1, 100)` |
+| `pow(exponent)` ~> `Int` | The number to the power of `exponent`; a negative exponent fails the run. |
+
+| `Float` | |
+|---|---|
+| `abs()` ~> `Float` | The number without its sign. |
+| `min(other)` ~> `Float` | The smaller of the number and `other`. |
+| `max(other)` ~> `Float` | The larger of the number and `other`. |
+| `clamp(low, high)` ~> `Float` | The number limited to `low` … `high`. |
+| `pow(exponent)` ~> `Float` | The number to the power of `exponent`. |
+| `sqrt()` ~> `Float` | The square root; a negative number fails the run. |
+| `round()` ~> `Int` | The nearest whole number (halves to the even one, `2.5` becomes `2`). |
+| `floor()` ~> `Int` | The nearest whole number below or equal. |
+| `ceil()` ~> `Int` | The nearest whole number above or equal. |
+| `to_fixed(digits)` ~> `String` | The number as text with exactly `digits` decimals. Example: `average.to_fixed(2)` |
+
+| `Duration` | |
+|---|---|
+| `total_ms()` ~> `Int` | The duration in whole milliseconds. |
+| `total_seconds()` ~> `Float` | The duration in seconds. |
+
+| `Timestamp` | |
+|---|---|
+| `format(pattern)` ~> `String` | The time as text in UTC, written with Python's `strftime` codes. Example: `time.now().format("%H:%M")` |
+| `unix()` ~> `Int` | Whole seconds since 1970-01-01 00:00 UTC (a Unix timestamp). |
+
+| `List<T>` | |
+|---|---|
+| `length()` ~> `Int` | The number of elements. |
+| `is_empty()` ~> `Bool` | Whether the list has no elements. |
+| `get(index)` ~> `T?` | The element at `index` (from 0), or `none` outside the list (`xs[i]` fails the run there). |
+| `first()` ~> `T?` | The first element, or `none` for an empty list. |
+| `last()` ~> `T?` | The last element, or `none` for an empty list. |
+| `contains(x)` ~> `Bool` | Whether an element equals `x`. |
+| `index_of(x)` ~> `Int?` | The index of the first element equal to `x`, or `none`. |
+| `map(f)` ~> `List<U>` | A list of `f`'s result for each element. Example: `names.map(\|n\| n.upper())` |
+| `filter(f)` ~> `List<T>` | The elements for which `f` is `true`. Example: `numbers.filter(\|n\| n > 0)` |
+| `fold(initial, f)` ~> `A` | Combines the elements from the first to the last, starting with `initial`. Example: `numbers.fold(0, \|sum, n\| sum + n)` |
+| `any(f)` ~> `Bool` | Whether `f` is `true` for at least one element. |
+| `all(f)` ~> `Bool` | Whether `f` is `true` for every element (`true` for an empty list). |
+| `find(f)` ~> `T?` | The first element for which `f` is `true`, or `none`. |
+| `count(f)` ~> `Int` | The number of elements for which `f` is `true`. |
+| `sort_by(less)` ~> `List<T>` | The elements sorted by `less` (whether the first argument comes before the second); keeps the order of equal elements. Example: `entries.sort_by(\|a, b\| a.amount > b.amount)` |
+| `sort_by_key(key)` ~> `List<T>` | The elements sorted by the key `key` gives for each, ascending; keeps the order of equal keys. Example: `users.sort_by_key(\|u\| u.name)` |
+| `reverse()` ~> `List<T>` | The elements in reverse order. |
+| `take(n)` ~> `List<T>` | The first `n` elements (fewer if the list is shorter). |
+| `skip(n)` ~> `List<T>` | The elements after the first `n`. |
+| `slice(start, end)` ~> `List<T>` | The elements from `start` up to (not including) `end`, or to the end. Indices outside the list are moved to its ends. |
+| `with(index, value)` ~> `List<T>` | A copy with the element at `index` replaced by `value`; an index outside the list fails the run. |
+| `distinct()` ~> `List<T>` | The elements without repetitions (the first of equal elements, in order). |
+| `sort()` ~> `List<T>` | The elements sorted ascending (numbers, texts, durations or times). |
+| `min()` ~> `T?` | The smallest element, or `none` for an empty list (numbers, texts, durations or times). |
+| `max()` ~> `T?` | The largest element, or `none` for an empty list (numbers, texts, durations or times). |
+| `join(separator)` ~> `String` | The texts joined into one, with `separator` between them. Example: `names.join(", ")` |
+| `sum()` ~> `T` | The sum of the numbers (0 for an empty list). |
+
+| `Map<K, V>` | |
+|---|---|
+| `length()` ~> `Int` | The number of entries. |
+| `is_empty()` ~> `Bool` | Whether the map has no entries. |
+| `get(key)` ~> `V?` | The value of `key`, or `none` (`m[key]` fails the run for a missing key). Example: `m.get(key) ?? 0` |
+| `has(key)` ~> `Bool` | Whether the map has an entry for `key`. |
+| `keys()` ~> `List<K>` | The keys, in the order they were added. |
+| `values()` ~> `List<V>` | The values, in the order their keys were added. |
+| `with(key, value)` ~> `Map<K, V>` | A copy with `key` set to `value` (a replaced value keeps its position). |
+| `without(key)` ~> `Map<K, V>` | A copy without the entry for `key`. |
+| `map_values(f)` ~> `Map<K, U>` | A map with the same keys and `f`'s result for each value. |
+| `filter(f)` ~> `Map<K, V>` | The entries for which `f` (given the key and the value) is `true`. |
+
+| `Option<T>` | |
+|---|---|
+| `is_some()` ~> `Bool` | Whether there is a value (not `none`). |
+| `is_none()` ~> `Bool` | Whether it is `none`. |
+| `unwrap_or(default)` ~> `T` | The value, or `default` for `none` (like `?? default`). |
+| `unwrap()` ~> `T` | The value; `none` fails the run. |
+| `map(f)` ~> `U?` | `f`'s result for the value, or `none` for `none`. |
+
+| `Range` | |
+|---|---|
+| `contains(x)` ~> `Bool` | Whether `x` is in the range. |
+| `length()` ~> `Int` | The number of whole numbers in the range. |
+| `to_list()` ~> `List<Int>` | The numbers of the range as a list, ascending. |
+| `rev()` ~> `List<Int>` | The numbers of the range as a list, descending. Example: `for i in (1..=3).rev() { log("{i}"); }` |
+
+| `User` | |
+|---|---|
+| `is_broadcaster()` ~> `Bool` | Whether the user is the broadcaster (their Twitch account or the linked Discord account). |
+| `has_role(role)` ~> `Bool` (waits) | Whether the user has the role, as its rule on the Roles page decides; a result that can't be known (Twitch or Discord unreachable) fails the run. |
+<!-- /catalogue -->
 
 Lists can't be changed in place: `xs = xs + [x];` or `xs[i] = v;` on a `let mutable` list builds the changed list.
 `m[key]` fails the run for a missing key; `m.get(key) ?? default` doesn't.

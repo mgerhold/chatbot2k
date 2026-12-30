@@ -9,6 +9,7 @@ from playwright.sync_api import Page
 from playwright.sync_api import expect
 
 from e2e.helpers import E2EData
+from e2e.helpers import Viewport
 from e2e.helpers import assert_accessible
 
 _CODE: Final = 'function main() {\n    let a = 1;\n    let b = 2;\n    chat.reply("{a} {b}");\n}\n'
@@ -175,6 +176,9 @@ def test_completion_offers_namespaces_names_in_scope_and_members(page: Page, dat
     page.keyboard.press("End")
     page.keyboard.type(";\n    chat.")
     expect(completion.get_by_role("option", name=re.compile("^reply"))).to_contain_text("chat.reply(text: String)")
+    # The selected built-in's description shows beside the list (#663).
+    page.keyboard.type("rep")
+    expect(page.locator(".cm-completionInfo")).to_contain_text("Answers the chat message that started the run")
 
 
 def test_completion_offers_the_names_of_name_types(page: Page, data: E2EData) -> None:
@@ -193,6 +197,9 @@ def test_hover_shows_signatures_and_types(page: Page, data: E2EData) -> None:
     hover: Final = page.locator(".cm-hover-help")
     expect(hover).to_contain_text("chat.reply(text: String)")
     expect(hover).to_contain_text("Effect.")
+    # The built-in's description (#663) and where it may be called.
+    expect(hover).to_contain_text("Answers the chat message that started the run")
+    expect(hover).to_contain_text("Only in chat command and chat pattern scripts.")
     content.locator(".cm-line").nth(2).locator("span", has_text=re.compile("^word$")).hover()
     expect(hover).to_contain_text("let word: String")
 
@@ -229,3 +236,80 @@ def test_rename_renames_a_name_everywhere_it_is_used(page: Page, data: E2EData) 
     content.locator(".cm-line").nth(3).locator("span", has_text=re.compile("^log$")).click()
     page.keyboard.press("F2")
     expect(page.get_by_role("status").filter(has_text="Put the cursor on a name")).to_be_visible()
+
+
+def _rename(page: Page, name: Locator, new_name: str) -> None:
+    page.keyboard.press("F2")
+    expect(name).to_be_focused()
+    name.fill(new_name)
+    name.press("Enter")
+
+
+def test_rename_renames_types_fields_and_variants(page: Page, data: E2EData) -> None:
+    field, content = _open(
+        page,
+        "record Entry { user: String, amount: Int }\n"
+        + "enum Mood { Happy, Sad(reason: String) }\n"
+        + "function main(user: String) {\n"
+        + "    let e = Entry { user, amount: 1 };\n"
+        + "    let m = Mood::Happy;\n"
+        + '    log("{e.user} {e.amount} {m:?}");\n'
+        + "}\n",
+    )
+    _wait_for_the_check(page, field)
+    expect(page.get_by_test_id("script-diagnostics")).to_contain_text("No problems found.")
+    lines: Final = content.locator(".cm-line")
+    name: Final = page.locator(".cm-rename input")
+
+    # A field: also where `Entry { user }` is short for `user: user`.
+    lines.nth(0).locator("span", has_text=re.compile("^user$")).click()
+    _rename(page, name, "login")
+    expect(field).to_have_value(re.compile(r"record Entry \{ login: String"))
+    expect(field).to_have_value(re.compile(r"Entry \{ login: user, amount: 1 \}"))
+    expect(field).to_have_value(re.compile(r'log\("\{e\.login\} '))
+
+    # A name that clashes is refused up front: nothing changes.
+    _wait_for_the_check(page, field)
+    lines.nth(5).locator("span", has_text=re.compile("^login$")).click()
+    page.keyboard.press("F2")
+    name.fill("amount")
+    name.press("Enter")
+    expect(page.locator(".cm-rename")).to_contain_text("There is already a field `amount` there.")
+    expect(field).to_have_value(re.compile(r"record Entry \{ login: String, amount: Int \}"))
+    name.press("Escape")
+
+    # A record and a variant.
+    lines.nth(3).locator("span", has_text=re.compile("^Entry$")).click()
+    _rename(page, name, "Item")
+    expect(field).to_have_value(re.compile(r"^record Item \{.*\n.*\n.*\n    let e = Item \{", re.DOTALL))
+    _wait_for_the_check(page, field)
+    lines.nth(4).locator("span", has_text=re.compile("^Happy$")).click()
+    _rename(page, name, "Glad")
+    expect(field).to_have_value(re.compile(r"enum Mood \{ Glad, Sad.*let m = Mood::Glad;", re.DOTALL))
+
+
+def test_rename_refuses_a_name_that_would_hide_another(page: Page, data: E2EData) -> None:
+    code: Final = 'function main() {\n    let total = 1;\n    let x = total + 1;\n    log("{total} {x}");\n}\n'
+    field, content = _open(page, code)
+    _wait_for_the_check(page, field)
+    content.locator(".cm-line").nth(2).locator("span", has_text=re.compile("^x$")).click()
+    page.keyboard.press("F2")
+    name: Final = page.locator(".cm-rename input")
+    name.fill("total")
+    name.press("Enter")
+    expect(page.locator(".cm-rename")).to_contain_text("`x` would hide the variable `total` where that's used.")
+    expect(field).to_have_value(code)
+
+
+def test_a_tap_on_underlined_code_shows_its_problem(page: Page, data: E2EData, viewport: Viewport) -> None:
+    if not viewport.is_mobile:
+        return  # (Hovering shows it: test_problems_are_underlined_with_their_message_and_fix.)
+    field, content = _open(page, 'function main() {\n    chat.reply("a } b");\n}\n')
+    underline: Final = content.locator(".cm-lintRange-error")
+    expect(underline).to_have_count(1)
+    underline.tap()
+    problem: Final = page.locator(".cm-tap-diagnostics")
+    expect(problem).to_contain_text("`}}`")
+    problem.get_by_role("button", name="Replace with }}").tap()
+    expect(field).to_have_value('function main() {\n    chat.reply("a }} b");\n}\n')
+    expect(problem).to_have_count(0)
