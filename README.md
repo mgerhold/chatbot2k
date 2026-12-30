@@ -9,7 +9,7 @@ Chatbot2k is a multi-platform chatbot application with an integrated web dashboa
 🗣️ **Command System** – Static responses, parameterized commands, and custom script commands  
 📖 **Dictionary** – Auto-responds with definitions when keywords/acronyms are mentioned  
 📹 **Soundboard** – Trigger audio/video clips via commands  
-⌨️ **Custom Scripting Language** – Create complex commands with persistent state and logic  
+⌨️ **Custom Scripting Language** – A statically typed language for commands, channel point rewards and Twitch events, written as code or built from blocks  
 🌐 **Web Dashboard** – Manage bot features and settings through a web interface  
 🔐 **OAuth Authentication** – Secure login with Twitch OAuth for the broadcaster and viewers  
 🔔 **Live Notifications** – Discord notifications when streams go live
@@ -23,11 +23,12 @@ tiles under the same headings.
 - **General Settings** – Configure basic application settings
 - **Commands Management** – View all available commands
 - **Scripts** – All scripts and what starts them (chat commands, Twitch events, channel point rewards), filtered by
-  trigger
+  trigger, each with an on/off switch and a Run button. Each script has an editor with the tabs Blocks and Code, a live
+  check, its settings and a Test section (see [The Script Editor](#the-script-editor))
 - **Soundboard** – Upload, play, and delete audio/video clips
 - **Live Notifications** – Configure Twitch channels for stream-live notifications
-- **Discord Channels** – Names for the Discord channels that scripts post to with `'discord_send'`, and whether
-  `@everyone`/`@here` and role mentions may ping there (see [Chat Functions](#chat-functions))
+- **Discord Channels** – Names for the Discord channels that scripts post to with `discord.send`, and whether
+  `@everyone`/`@here` and role mentions may ping there (see [Chat and Discord](#chat-and-discord))
 - **Event Log** – The channel's latest Twitch events, filtered by kind and updated live (see
   [Event Log](#event-log))
 - **Roles** – Who may use what: each role's rule (an expression such as
@@ -40,7 +41,7 @@ tiles under the same headings.
 ### Command Types
 - **Static Commands** – Simple text responses (e.g., `!discord` → "Join my Discord: discord.gg/...")
 - **Parameterized Commands** – Response templates with placeholders (e.g., `!hello @user`)
-- **Script Commands** – Custom logic using the built-in scripting language
+- **Script Commands** – Custom logic using the built-in [scripting language](#scripting-language)
 - **Soundboard Commands** – Trigger media clips on stream (Twitch) or post them to the channel as a file (Discord; clips exceeding the server's upload limit are posted as a link). Managed exclusively via web UI
 
 ## Development
@@ -95,12 +96,12 @@ as an OAuth redirect URL of that app, and set `TWITCH_CHANNEL_CONNECTION_REDIREC
 - `moderation:read`, which lets the bot check who moderates the channel (see [Moderator Area](#moderator-area)) and ask
   Twitch's AutoMod about viewers' texts;
 - `moderator:read:blocked_terms`, which lets it import the channel's blocked terms (see
-  [Reward Script Functions](#reward-script-functions));
+  [Channel Point Rewards](#channel-point-rewards));
 - `moderator:read:followers` (follows), `channel:read:subscriptions` (subs, resubs and gift subs), `bits:read` (cheers)
   and `channel:read:hype_train` (hype trains), which let the bot receive these Twitch events of the channel with
   EventSub, along with stream online/offline and incoming raids, which need no scope. The bot subscribes only to the
   events whose scope was granted. The events are recorded in the [Event Log](#event-log), and
-  [event scripts](#event-script-functions) react to them;
+  [event scripts](#twitch-events) react to them;
 - `channel:manage:raids`, which isn't used yet: it's asked for now, so the broadcaster won't have to reconnect again
   when scripts can start raids.
 
@@ -116,8 +117,8 @@ hype trains, stream online/offline) is recorded once (by its Twitch message ID),
 months, gift subs, bits, raiders, hype train level), the viewer's text and Twitch's payload. Anonymous gifts and cheers,
 hype trains and online/offline are recorded without a viewer; the hype train contributors aren't stored. The
 broadcaster's **Event Log** page (`/admin/event-log`) lists the latest 50 events, filtered by kind, and updates live.
-It also shows what the [event scripts](#event-script-functions) did with each event: "Scripts ran", "A script failed"
-or "Skipped (late)", and per script its output, or its error with the line.
+It also shows what the [event scripts](#twitch-events) did with each event: "Scripts ran", "A script failed"
+or "Skipped (late)", and per script its `log` lines, or its error with the line.
 
 Events are deleted after 30 days. Viewers see, export and delete theirs on the privacy page, like their redemptions.
 Anonymous daily statistics (per day (UTC) and kind: the number of events, bits, gift subs and raiders; no names or IDs)
@@ -140,8 +141,8 @@ minute, so a moderator who loses the role loses access within that time. Until t
   what moderators and the broadcaster did there and with the moderator chat commands (`!soundboard`, `!tts`), with
   their names. It's kept for 30 days.
 - **Pending Clips** (`/moderation/pending-clips`): the same review as the broadcaster's page; the viewer is notified.
-- **TTS Queue** (`/moderation/tts`, see [Reward Script Functions](#reward-script-functions)).
-- **Lanes** (`/moderation/lanes`, see [Scripts and Triggers](#scripts-and-triggers)).
+- **TTS Queue** (`/moderation/tts`, see [Channel Point Rewards](#channel-point-rewards)).
+- **Lanes** (`/moderation/lanes`, see [Lanes and Run Modes](#lanes-and-run-modes)).
 
 The broadcaster has the same TTS Queue and Lanes pages in the admin workspace (`/admin/tts`, `/admin/lanes`), so the
 admin menu doesn't switch to the moderator area. Everything else under `/admin` stays with the broadcaster.
@@ -151,7 +152,7 @@ admin menu doesn't switch to the moderator area. Everything else under `/admin` 
 The overlay is one browser source in OBS (1920×1080). Its URL contains a secret key: copy it from the **Stage** page
 of the admin area (broadcaster only), which also explains the OBS setup and can generate a new key (the old URL stops
 working). The key is kept out of the bot's logs. The overlay shows elements from scripts (alerts made from templates,
-see [Overlay Functions](#overlay-functions)) with PixiJS, and plays soundboard clips (also the clips of raid event
+see [Overlay and Sound](#overlay-and-sound)) with PixiJS, and plays soundboard clips (also the clips of raid event
 actions), entrance sounds, TTS and the scripts' sounds. On the Stage page you can add **layers**: each can be shown,
 hidden, reordered, muted and given a volume, and each kind of sound can be put on a layer (a hidden layer hides its
 elements and mutes its sounds). The page shows whether an overlay is connected and what it renders with, a small live
@@ -160,7 +161,7 @@ preview, and a form to try the templates.
 The **Assets** page (broadcaster only) keeps the files the overlay shows and plays: images (PNG, JPG, WebP, up to
 10 MB), GIFs (10 MB), videos (WebM, also with transparency, 100 MB), sounds (MP3, WAV, OGG, FLAC, AAC, M4A, 25 MB)
 and fonts (TTF, OTF, WOFF2, 5 MB, for the texts of templates). Scripts and templates use them by name, e.g.
-`sound.play('chime')`. Upload, preview, rename, describe and delete them there; uploading under an existing name
+`sound.play("chime")`. Upload, preview, rename, describe and delete them there; uploading under an existing name
 replaces that asset after a confirmation (the old file is gone for good), and renaming or deleting one that scripts
 use warns first. When an asset is missing, the overlay skips it (an alert shows without its GIF, `sound.play` plays
 nothing), and the script run gets a warning (in test runs and in the Event Log). The bot used to come with three
@@ -185,10 +186,10 @@ the layers they are routed to (**Sources** on the mixer page, or "Sounds on laye
 
 | Kind | Plays |
 |---|---|
-| Soundboard | soundboard clips, from chat commands and raid event actions |
+| Soundboard | soundboard clips, from chat commands, raid event actions and scripts (`sound.clip`) |
 | Entrance sounds | entrance sounds |
-| TTS | texts read out by `'tts_say'` |
-| Overlay | sounds of scripts (`'sound_play'`) |
+| TTS | texts read out by `tts.say` |
+| Overlay | sounds of scripts (`sound.play`) |
 
 A kind without a route goes straight into the master. Videos in elements play on the element's layer. Videos of
 soundboard clips and entrance sounds show on the layer their kind is routed to (without a route, above every layer),
@@ -265,678 +266,308 @@ uv run alembic downgrade -1
 
 ## Scripting Language
 
-The bot includes a custom scripting language for creating complex, stateful commands. The broadcaster adds, edits, tests
-and deletes scripts on the admin page **Scripts** (adding scripts from chat with `!command add-script` was switched off
-with the new scripting language).
+The bot has its own scripting language for commands, channel point rewards and reactions to Twitch events: statically
+typed, with a syntax in the style of C and Rust. Scripts are checked when they are saved, so most mistakes (a typo in a
+name, a missing case, a forgotten decision of a reward) are found before the script ever runs. The broadcaster adds,
+edits, tests and deletes scripts on the admin page **Scripts**, as code or as blocks (see
+[The Script Editor](#the-script-editor)). Adding scripts from chat with `!command add-script` is switched off.
+
+The examples below are complete scripts unless they say otherwise. What starts a script (its triggers), who may run it
+and how its runs wait for each other are **settings** in the editor, not part of the code; each example names its
+settings in its first comment.
+
+### A Short Tour
+
+**A chat command with typed arguments.** The parameters of `main` are the command's arguments:
+
+<!-- script: command -->
+```
+// Settings: chat command !give; who may run it: Moderators.
+
+store points: per User Int = 0;
+
+function main(target: User, amount: Int(1..=100)) {
+    let total = store.add(points[target], amount);
+    chat.reply("{target} now has {total} points (+{amount}).");
+}
+```
+
+`!give @cozy__wolf 25` runs the script. The bot parses the arguments before the run: `target` must be a user, `amount`
+a whole number from 1 to 100. Otherwise the script doesn't run, and the bot answers with what went wrong and the usage
+line generated from `main`: `Usage: !give <target: user> <amount: 1..=100>`. `points` is a per-user store: one value
+per user, kept in the database. `"{target}"` puts a value into a text (here the user's display name).
+
+**A reward that reads the viewer's text out.** A reward script's `main` returns the redemption's decision:
+
+<!-- script: reward -->
+```
+// Settings: channel point reward "TTS".
+
+function main(trigger: Trigger) ~> Decision {
+    let Trigger::Reward(redemption) = trigger;
+    let language = text.language(redemption.input);
+    let says = match language {
+        Language::De => "sagt",
+        Language::En => "says",
+    };
+    match tts.say("{redemption.user} {says}: {redemption.input}", language) {
+        TtsResult::Played => Decision::Fulfill,
+        TtsResult::Blocked | TtsResult::Uncertain => Decision::Refund("That text isn't allowed."),
+        other => Decision::Refund("Sorry, that did not work ({other})."),
+    }
+}
+```
+
+`tts.say` returns a `TtsResult`, an enum. Enum values are always written with their enum's name and `::`. The `match`
+is the last expression of `main`, so its value is the returned `Decision`; the checker makes sure that every path ends
+with one. The bot fulfills or refunds when `main` returns; if the run fails before that, the redemption is refunded.
+
+**An event script with several triggers.**
+
+<!-- script: follow, cheer, resub_message -->
+```
+// Settings: Twitch events follow, cheer and resub_message; run mode Queue, lane "alerts".
+
+const TTS_MIN_BITS: Int = 100;
+
+function main(trigger: Trigger) {
+    match trigger {
+        Trigger::Follow(event) => alert("Thanks for the follow, {event.user}!"),
+        Trigger::Cheer(event) => {
+            let who = event.user?.name ?? "An anonymous cheerer";
+            alert("{who} cheered {event.bits} bits!");
+            if event.bits >= TTS_MIN_BITS and not event.message.is_empty() {
+                let _ = tts.say("{who} says: {event.message}");
+            }
+        }
+        Trigger::ResubMessage(event) => alert(
+            "{event.user} resubscribed for {event.months} {if event.months == 1 { "month" } else { "months" }}!"
+        ),
+    }
+}
+
+function alert(message: String) {
+    let card = overlay.show("alert", message, Animation::Pop);
+    sound.play("chime");
+    overlay.wait(card);   // the template's duration; the card leaves when the run ends
+}
+```
+
+`Trigger` has exactly one variant per trigger kind of the script, and the `match` must cover all of them: turning on
+the `raid` event in the settings makes the script fail to save until it handles `Trigger::Raid(event)`. Anonymous
+cheers have no user, so `event.user` is a `User?` (an optional user) there: `?.` reads a field only if there is a
+value, and `??` gives a default. `let _ = …` drops the `TtsResult` on purpose; results that report whether an effect
+worked can't be dropped silently.
+
+**A chat game that waits for answers.**
+
+<!-- script: command -->
+```
+// Settings: chat command !trivia; who may run it: Moderators.
+
+record Question { text: String, answer: String }
+
+store trivia_wins: per User Int = 0;
+
+const QUESTIONS: List<Question> = [
+    Question { text: "Who wrote SICP? (one last name)", answer: "abelson" },
+    Question { text: "Which language has a borrow checker?", answer: "rust" },
+];
+
+function main() {
+    let question = random.choice(QUESTIONS) ?? QUESTIONS[0];
+    chat.send("Trivia: {question.text} You have 30 seconds!");
+    if let message = chat.wait(question.answer, 30s) {
+        let wins = store.add(trivia_wins[message.user], 1);
+        chat.send("{message.user} got it! Wins so far: {wins}");
+    } else {
+        chat.send("Nobody knew it. The answer was: {question.answer}");
+    }
+}
+```
+
+`chat.wait` returns the first matching chat message, or `none` after 30 seconds; `if let` continues with the message
+if there is one. Waiting costs nothing: other scripts and the bot keep running meanwhile.
+
+**Scripts that work together.** A raid alert shows a banner, plays fireworks when it has landed, and starts the
+shoutout script:
+
+<!-- script: raid -->
+```
+// Settings: Twitch event raid; run mode Queue, lane "alerts".
+
+signal banner_landed;
+
+function main(trigger: Trigger) {
+    let Trigger::Raid(event) = trigger;
+    spawn fireworks_when_landed();
+    let banner = overlay.show(
+        "banner", "{event.user} is raiding with {event.viewers} viewers!", Animation::SlideIn(Side::Left)
+    );
+    time.wait(800ms);
+    signal.send(banner_landed);
+    spawn scripts.shoutout(event.user);
+    overlay.wait(banner, 4s);
+    overlay.hide(banner, Animation::SlideOut(Side::Right));
+}
+
+function fireworks_when_landed() {
+    if signal.wait(banner_landed, 5s) {
+        sound.play("fireworks");
+    }
+}
+```
+
+<!-- script: command, called -->
+```
+// Script "shoutout". Settings: chat command !so, called by scripts; who may run it: Moderators.
+
+function main(target: User) {
+    if target.platform != Platform::Twitch {
+        chat.send("Shoutouts only work for Twitch users.");
+        return;
+    }
+    chat.send("Go check out {target} at https://twitch.tv/{target.login}!");
+}
+```
+
+`spawn` starts a call as an independent run and goes on at once. `scripts.shoutout(...)` is allowed because the
+shoutout script has the setting **Called by scripts**; its arguments are checked against its `main`. The called run
+checks the shoutout script's own permission setting against the user who started the run (here a Twitch event, which
+counts as allowed).
 
 ### Scripts and Triggers
 
-Every script has **triggers**: what starts it. There are two kinds of triggers so far:
+A script is a name, its code and its settings. The **triggers** decide what starts it:
 
-- **Chat command** – the script runs when someone sends the command (e.g. `!counter`); its arguments are the script's
-  `PARAMS`.
-- **Channel point reward** – the script runs when a viewer redeems the reward (see
-  [Reward Script Functions](#reward-script-functions)). The reward's settings (title, cost, ...) belong to the trigger.
+| Trigger | Set in | `Trigger` variant | Payload |
+|---|---|---|---|
+| Chat command (e.g. `!counter`) | the command editor | `Trigger::Command(call)` | `CommandCall` |
+| Channel point reward | the reward editor | `Trigger::Reward(redemption)` | `Redemption` |
+| Twitch event (follow, sub, cheer, raid, ...) | the event script editor | `Trigger::Follow(event)`, ... | `FollowEvent`, ... |
+| Called by scripts | a checkbox in the command and event script editors | `Trigger::Called(call)` | `ScriptCall` |
 
-The data model allows several triggers per script and several scripts per trigger; more kinds of triggers (Twitch
-events, long-running scripts, chat patterns, and library scripts without a trigger) are planned. The **Scripts** page
-lists all scripts, with a filter by trigger kind (the rewards alone are also at `/admin/reward-scripts`). A command's
-editor has a **Test** section that runs the script (saved or not) with the arguments you enter and shows the answer,
-chat messages and changes of stored values, without sending anything to the chat or changing stored values. A command
-can't be renamed (its stores are keyed by the script's name): add a new one and delete the old one.
+A script without triggers is a **library** (see [Libraries](#libraries)). A reward script can't have other triggers,
+since its `main` returns a `Decision` and no other `main` does. The Scripts page lists all scripts, filtered by trigger
+kind (the rewards alone are also at `/admin/reward-scripts`).
 
-A built-in function that only some kinds of triggers allow (e.g. the `'redeem_...'` functions, only for rewards) may
-only be used if **every** trigger of the script allows it; this is checked when the script is saved. **`'trigger'()`**
-returns the kind of trigger that started the run: `'command'` or `'reward'` (scripts called by other scripts get the
-trigger of the script that started the run).
+**`main`** is where a script starts. Its first parameter is optional: if its type is `Trigger`, `main` gets the trigger
+that started the run, with its data. The further parameters are the arguments of the chat command; a script whose
+`main` has them can only have chat command triggers and *Called by scripts*. The forms are:
 
-**Lanes and run modes.** Each script has a **run mode**, set in its editor next to the triggers (the field
-**Lane**). It decides how the script's runs wait for each other, whatever started them (chat command, reward or
-Twitch event):
-
-- **Parallel** (the default, also for all scripts from before): every run starts at once. Parallel runs are in no
-  lane, so the editor hides the lane field.
-- **Queue**: a run waits in the script's **lane** until the runs before it in that lane have finished, first come, first
-  served. Scripts with the same lane wait for each other: e.g. all alerts in the lane `alerts` play one after another,
-  while a confetti effect without a lane starts at once.
-- **Drop if busy**: a run is dropped while something runs or waits in the script's lane.
-
-Queue and Drop if busy need a lane: with them, the editor shows the lane field as required.
-
-A lane exists as long as a script names it (lowercase letters, digits, `-` and `_`). By default, at most **20 runs**
-wait in a lane, each for at most **5 minutes**; further or older runs are dropped. The broadcaster changes these limits
-per lane on the **Lanes** page (in the menu's Live group, next to TTS Queue), where moderators and the broadcaster also
-see what runs and waits in each lane, and **clear** a lane: its waiting runs are dropped and its running run is
-cancelled. Every dropped run is logged and listed there: a dropped reward is refunded ("It's busy right now, try again
-later." or "A moderator cleared the waiting runs."), a dropped event script shows why in the Event Log, and a dropped
-chat command doesn't answer. The editors' test runs don't wait in lanes. The TTS queue is separate: a run that reads a
-text out waits for it there, inside its lane. `lane.busy(name)` tells a script whether a lane is busy (see
-[Lane Functions](#lane-functions)).
-
-**Who may run a script from chat.** A script declares it at its very top, before `STORE` and `PARAMS`:
-
-```
-PERMISSION moderator;
-PARAMS user;
-PRINT 'Shoutout to ' + user + '!';
-```
-
-`PERMISSION viewer;` (the default, if there is no declaration), `PERMISSION moderator;` (the Moderators role and the
-broadcaster) or `PERMISSION broadcaster;`. The Moderators role has the channel's Twitch moderators, the Discord server's
-administrators and the members of the Discord role `DISCORD_MODERATOR_ROLE_ID`; on Discord, only the account linked to
-the broadcaster's Twitch account is the broadcaster. The level only applies when the script is run from chat with its chat
-command: scripts called by other scripts, and scripts started by a reward, ignore it. A moderator-only script can
-therefore help a public one; whoever writes the public script is responsible for what it lets viewers do.
-
-**The public Commands page** (`/?section=scripts`) lists the scripts with a chat command, but each one only to those
-who may run it: everyone sees the commands without a restriction, also without logging in; a command limited to a role
-only logged-in members of the role (e.g. the Moderators), and broadcaster-only commands only the broadcaster. The same
-holds for the other commands on the page. Commands above viewer level carry a badge ("Mods", "Broadcaster"). The code is shown only if the script's
-**Show the code publicly** setting (in the editor) is on. It is on by default for viewer scripts and off for the
-others. Reward scripts never appear there.
-
-**Updates of the language.** The source code of a script is what counts; the bot saves the compiled form alongside.
-When an update of the bot changes the language, it compiles every script again from its source code at startup (stored
-values stay). Existing scripts are meant to keep working, but a script that doesn't compile anymore is **disabled**: its
-triggers don't fire (a disabled reward is refunded), other scripts can't call it, and the admin overview, the Scripts
-page and the script's editor show it with the error. Saving it with code that compiles enables it again. Scripts whose
-code comes from a URL keep their compiled form, since the bot doesn't fetch code at startup.
-
-**⚠️ Note**: Soundboard clips cannot be added/removed via chat commands – they must be managed by the broadcaster through the web dashboard.
-
-### Script Structure
-
-Each script can contain:
-
-1. **PERMISSION declaration** (optional) – Who may run the script from chat (see [Scripts and Triggers](#scripts-and-triggers))
-2. **STORE declarations** (optional) – Persistent variables saved in the database
-3. **PARAMS declarations** (optional) – Parameters users provide when invoking the command
-4. **Statements** – The actual code (variable definitions, assignments, calls, prints, `IF`, `WHILE`)
-
-### Data Types
-
-The language supports the following data types:
-
-- **Boolean** – Literals `true` and `false`
-- **Number** – Integers and floating-point numbers (maps to Python's `float`)
-  - Examples: `42`, `3.14`, `-7`, `0`
-- **String** – UTF-8 text enclosed in single quotes
-  - Escape sequences: `\'` (quote), `\n` (newline), `\\` (backslash)
-  - Example: `'Hello, world!'`
-- **List** – Ordered collections of same-typed elements
-  - Syntax: `[1, 2, 3]`, `['a', 'b']`, `[[1, 2], [3, 4]]`
-  - Type notation: `list<number>`, `list<string>`, `list<list<number>>`
-
-### Reserved Keywords
-
-```
-and     as      bool    BREAK   CONTINUE        ELSE    false   fold
-for     IF      if      join    LET     list    not     number
-or      PARAMS  PERMISSION      PRINT   sort    split   string
-STORE   true    WHILE   with    yeet
-```
-
-The statement keywords (`LET`, `PRINT`, `IF`, `ELSE`, `WHILE`, ...) are uppercase; the lowercase `if` belongs to list
-comprehensions.
-
-### Identifiers
-
-- Must start with an ASCII letter
-- May contain letters, digits, and underscores
-- Case-sensitive
-- Cannot be a reserved keyword
-
-### Comments
-
-`//` starts a comment that runs to the end of the line; there are no block comments. Inside a string literal, `//` is
-ordinary text, and a single `/` is still division. Comments also work in code evaluated with `!`.
-
-```
-STORE count = 0;  // how often the command ran
-count = count + 1;
-PRINT 'https://example.com'; // the '//' inside the string is not a comment
-```
-
-### STORE Declarations
-
-Persistent variables saved to the database:
-
-```
-STORE <store_name> = <initial_value>;
-```
-
-- Created once when the script is first added
-- Scoped to the individual script
-- Can reference other stores defined earlier
-- Changes persist between invocations
-
-**Examples:**
-
-```
-STORE counter = 0;
-STORE greeting = 'Hello, world!';
-STORE total = counter + 10;
-PRINT greeting;
-```
-
-### PARAMS Declarations
-
-Define parameters that users provide when invoking the command:
-
-```
-PARAMS <param1>, <param2>, ...;
-```
-
-- All parameters are strings
-- Must be unique within the script
-- Cannot shadow store names
-
-**Example:**
-
-```
-PARAMS name, message;
-PRINT 'Hello, ' + name + '! You said: ' + message;
-```
-
-Invocation: `!greet Alice "How are you?"`
-
-### Statements
-
-#### Variable Definitions
-
-Define local (non-persistent) variables:
-
-```
-LET <var_name> = <expression>;
-LET <var_name>: <type> = <expression>;
-```
-
-- Type annotations required for empty lists
-- Cannot shadow existing names
-- Scoped to single execution
-
-**Examples:**
-
-```
-LET x = 42;
-LET message = 'Hello, ' + 'world!';
-LET numbers = [1, 2, 3];
-LET empty_list: list<string> = [];
-```
-
-#### Assignments
-
-Update stores, parameters, or variables:
-
-```
-<name> = <expression>;
-```
-
-- Store changes persist to database
-- Must respect type compatibility
-- Failed executions don't update stores
-
-**Examples:**
-
-```
-STORE counter = 0;
-PARAMS name;
-
-counter = counter + 1;  // Updates database
-name = 'upper'(name);   // Modifies parameter value
-
-LET x = 10;
-x = x * 2;             // Updates local variable
-```
-
-#### Call Statements
-
-A call can stand alone as a statement; its result is discarded. This is how scripts use functions with an effect:
-
-```
-chat_send('Hello!');          // a built-in function, called bare
-chat.send('Hello!');          // the same, by its namespaced name
-'chat_send'('Hello!');        // the same, quoted (the form from before)
-'!greet'('Alice');            // another script
-```
-
-Only calls can be statements: `1 + 2;` or `x == 3;` are errors ("did you forget PRINT or `=`?"), and so is `'a'() + 'b'();`
-(the outermost operation must be the call).
-
-#### IF and WHILE
-
-`IF` runs a block when its condition is `true`; `ELSE IF` and `ELSE` add further branches. `WHILE` runs its block
-again and again as long as its condition is `true`. Conditions must be `bool` (write `count > 0`, not `count`), and the
-braces are required, even around a single statement. There is no `;` after the closing brace.
-
-```
-STORE secret = 7;
-PARAMS input;
-LET guess = $input;
-IF guess == secret {
-    PRINT 'Correct!';
-} ELSE IF guess < secret {
-    PRINT 'Too low.';
-} ELSE {
-    PRINT 'Too high.';
-}
-```
-
-Inside a `WHILE`, `BREAK` leaves the loop and `CONTINUE` goes on with the next check of the condition. Both belong to
-the innermost `WHILE`; using them outside of one is an error when saving.
-
-```
-LET countdown = 5;
-WHILE true {
-    countdown = countdown - 1;
-    IF countdown == 2 {
-        CONTINUE;
-    }
-    IF countdown == 0 {
-        BREAK;
-    }
-    PRINT #countdown + ' ';
-}
-PRINT 'Go!';
-```
-
-Output: `4 3 1 Go!`
-
-Variables defined with `LET` inside a block exist only until the end of that block. Like everywhere else, a name can't
-be defined twice: a variable inside a block can't have the name of a variable outside it. Assignments to variables from
-outside the block stay after it. Every check of a `WHILE` condition counts as a step (see [Limits](#limits)), so an
-endless loop stops with an error.
-
-#### PRINT Statement
-
-Output to chat:
-
-```
-PRINT <expression>;
-```
-
-- Converts result to string
-- Multiple PRINTs are concatenated
-- Sent as single message after execution
-
-**Example:**
-
-```
-STORE counter = 0;
-counter = counter + 1;
-PRINT 'This command has been used ';
-PRINT counter;
-PRINT ' times!';
-```
-
-Output: `This command has been used 1 times!`
-
-### Expressions
-
-#### Literals
-- Numbers: `42`, `3.14`, `-7`
-- Strings: `'Hello'`, `'Line 1\nLine 2'`
-- Booleans: `true`, `false`
-- Lists: `[1, 2, 3]`, `['a', 'b']`, `[[1], [2]]`
-
-#### Operators
-
-**Arithmetic**: `+`, `-`, `*`, `/`, `%` (numbers only)
-```
-PRINT 2 + 3 * 4;  // 14 (precedence: * before +)
-PRINT 10 % 3;     // 1 (modulo)
-```
-
-**Comparison**: `==`, `!=`, `<`, `<=`, `>`, `>=`
-```
-PRINT 5 > 3;              // true
-PRINT 'apple' < 'banana'; // true (lexicographic)
-```
-
-**Logical**: `and`, `or`, `not` (booleans only)
-```
-PRINT true and false;     // false
-PRINT not (5 > 10);       // true
-```
-
-**Ternary**: `condition ? value_if_true : value_if_false`
-```
-LET age = 18;
-PRINT age >= 18 ? 'Adult' : 'Minor';  // Adult
-```
-
-**Concatenation**: `+` for strings and lists
-```
-PRINT 'Hello' + ' ' + 'world';  // Hello world
-PRINT [1, 2] + [3, 4];          // [1, 2, 3, 4]
-```
-
-**Subscript**: `string[index]` or `list[index]` (0-based)
-```
-PRINT 'Hello'[1];      // e
-PRINT [10, 20, 30][2]; // 30
-```
-
-#### Conversion Operators
-
-**To Number**: `$expression`
-```
-PRINT $'42';     // 42
-PRINT $true;     // 1
-PRINT $false;    // 0
-```
-
-**To String**: `#expression`
-```
-PRINT #42;       // 42
-PRINT #true;     // true
-PRINT #3.14;     // 3.14
-```
-
-**To Boolean**: `?expression`
-```
-PRINT ?1;        // true
-PRINT ?0;        // false
-PRINT ?'true';   // true
-PRINT ?'false';  // false
-```
-
-**Code Evaluation**: `!string_expression`
-```
-LET code = 'PRINT 2 + 3;';
-PRINT !code;  // 5
-```
-
-#### Ranges
-
-**Inclusive**: `start ..= end`
-```
-PRINT 1..=5;   // [1, 2, 3, 4, 5]
-PRINT 5..=1;   // [5, 4, 3, 2, 1]
-```
-
-**Exclusive**: `start ..< end`
-```
-PRINT 1..<5;   // [1, 2, 3, 4]
-PRINT 0..<0;   // []
-```
-
-#### Collection Operations
-
-**split** – Split string into list
-```
-split(string)              // Split by spaces
-split(string, delimiter)   // Split by custom delimiter
-
-PRINT split('a,b,c', ',');        // [a, b, c]
-PRINT split('hello world');       // [hello, world]
-```
-
-**join** – Join list of strings
-```
-join(list)                 // No separator
-join(list, delimiter)      // Custom separator
-
-PRINT join(['a', 'b'], ',');      // a,b,c
-PRINT join(['Hello', 'world']);   // Helloworld
-```
-
-**sort** – Sort a list
-```
-sort(list)                        // Ascending (numbers only)
-sort(list; lhs, rhs yeet expr)    // Custom comparison
-
-PRINT sort([3, 1, 4, 1, 5]);                      // [1, 1, 3, 4, 5]
-LET words = ['banana', 'apple'];
-PRINT sort(words; a, b yeet a < b);               // [apple, banana]
-```
-
-#### List Comprehensions
-
-Transform elements from an iterable:
-
-```
-for <iterable> as <element> [if <condition>] yeet <expression>
 ```
-
-**Examples:**
-
-```
-// Square numbers
-PRINT for [1, 2, 3] as n yeet n * n;  // [1, 4, 9]
-
-// Filter and transform
-LET nums = [1, 2, 3, 4, 5];
-PRINT for nums as n if n > 2 yeet n * 10;  // [30, 40, 50]
-
-// String to numbers
-LET words = ['10', '20', '30'];
-PRINT for words as w yeet $w;  // [10, 20, 30]
-
-// Nested (use parentheses)
-LET nested = [[1, 2], [3, 4]];
-PRINT for nested as sub yeet (for sub as n yeet n * 2);
-// [[2, 4], [6, 8]]
-```
-
-#### Fold Expressions
-
-Reduce iterable to single value:
-
-```
-fold <iterable> as <start>, <acc>, <elem> with <expression>
+function main() { … }                                 // doesn't need the trigger
+function main(target: User, amount: Int) { … }        // a chat command with arguments
+function main(trigger: Trigger) { … }                 // match on the trigger
+function main(trigger: Trigger) ~> Decision { … }     // a reward script
 ```
-
-**Examples:**
-
-```
-// Sum
-LET nums = [1, 2, 3, 4, 5];
-PRINT fold nums as 0, acc, n with acc + n;  // 15
-
-// Product
-PRINT fold nums as 1, acc, n with acc * n;  // 120
-
-// Concatenate
-LET words = ['Hello', ' ', 'World'];
-PRINT fold words as '', acc, w with acc + w;  // Hello World
-
-// Count
-LET items = ['a', 'b', 'c'];
-PRINT fold items as 0, acc, item with acc + 1;  // 3
-
-// Empty list
-LET empty: list<number> = [];
-PRINT fold empty as 100, acc, n with acc + n;  // 100
-```
-
-### Built-in Functions
-
-There are three ways to call a built-in function:
-
-| Form | Example | Result |
-|---|---|---|
-| bare | `length(names)`, `chat_send('hi')` | typed: `length` returns a `number`, `contains` a `bool`, ... |
-| namespaced | `chat.send('hi')`, `redeem.cost()` | typed, the same as the bare form |
-| quoted | `'length'(names)`, `'chat_send'('hi')` | always a `string` (the form from before; still works) |
-
-The bare and namespaced forms are checked when the script is saved: the number and the types of the arguments must
-fit, and functions without a result (`chat.send`, `redeem.fulfill`, `redeem.refund`, `sound.play`) can only be called as a
-[statement](#call-statements). The quoted form returns the result as text and checks the arguments when the script
-runs, as before. A variable with the name of a function hides the bare function (calling a variable calls the
-function or script whose name it holds, e.g. `LET f = '!greet'; f('Bob')`); the namespaced name still works.
 
-The functions that use the world outside the script also have a namespaced name; their flat names stay valid:
+The payloads are records (read-only):
 
-| Namespaced | Flat name |
+| Record | Fields |
 |---|---|
-| `chat.send` | `chat_send` |
-| `discord.send` | `discord_send` |
-| `tts.say` | `tts_say` |
-| `text.check`, `text.clean`, `text.language` | `text_check`, `text_clean`, `text_language` |
-| `text.review` | `moderator_review` |
-| `redeem.user`, `redeem.user_login`, `redeem.input`, `redeem.input_raw`, `redeem.reward` | `redeem_user`, ... |
-| `redeem.cost` (a `number`) | `redeem_cost` |
-| `redeem.fulfill`, `redeem.refund` | `redeem_fulfill`, `redeem_refund` |
-| `overlay.show` (a handle), `overlay.hide`, `overlay.wait`, `overlay.persist`, `overlay.connected` (`bool`s) | `overlay_show`, ... |
-| `sound.play` | `sound_play` |
+| `CommandCall` | `name` (the command without `!`, lowercase), `user` (who sent it), `text` (the whole message), `arguments` (the text after the command), `time` |
+| `Redemption` | `user`, `reward` (the title), `cost`, `input` (the viewer's text, cleaned as the reward's settings say; `""` without input), `input_raw` (as entered), `time` |
+| `ScriptCall` | `script` (the calling script's name), `caller` (`User?`: who started the calling run) |
 
-The quoted form only knows the flat names (`'chat.send'(...)` would call a script of that name).
+**Users.** `User` is a person on Twitch or on Discord, with the fields `key` (platform and user ID, e.g.
+`"twitch:123456"`), `platform` (`Platform::Twitch` or `Platform::Discord`), `id`, `login` and `name` (the display
+name). Two users are the same if their keys are, so a renamed user stays the same user; the same person on Twitch and
+on Discord is two users. `user.is_broadcaster()` and `user.has_role(Role::Moderators)` ask about the broadcaster and the
+roles of the **Roles** page (`Role` has one variant per role key). The bot checks the role when it is asked (that may
+take a moment); if Twitch or Discord can't tell, the run fails, so a missing answer is never taken for a "no".
 
-#### Type & Inspection
+**Which built-ins a script may call** depends on its triggers: a built-in may only be used if **every** trigger of the
+script allows it, and this is checked when the script is saved (also through the libraries it uses):
 
-- **`type(value)`** – Returns the type as a string (`'string'`, `'number'`, `'bool'`, `'list<type>'`)
-- **`length(value)`** – Returns the length of a string or list (a `number`)
+- `chat.reply` answers a chat command, so only scripts whose triggers are all chat commands may use it (not with
+  *Called by scripts*; use `chat.send` there);
+- `text.review` (ask a moderator) is only for reward scripts, in their own functions;
+- everything else, `tts.say` and `discord.send` included, is allowed for every trigger. For chat commands, the
+  permission setting decides who may use them: e.g. a `!say` that reads texts out should be limited to the Moderators.
 
-#### String Functions
+**Who may run a script** is the setting **Who may run it** in the editor: everyone (no restriction, the default), one
+of the roles of the **Roles** page (and the broadcaster), or only the broadcaster. It applies when the script is run from
+chat with its chat command (Twitch or Discord; on Discord, only the account linked to the broadcaster's Twitch account is
+the broadcaster), and when another script calls it: then it is checked against the user who started the run, and a
+call for a user who may not run the script is rejected. Reward and event scripts ignore it.
 
-- **`upper(str)`** – Convert to uppercase
-- **`lower(str)`** – Convert to lowercase  
-- **`trim(str)`** – Remove leading/trailing whitespace
-- **`replace(str, old, new)`** – Replace all occurrences
-- **`substring(str, start)`**, **`substring(str, start, end)`** – The part of the string from index `start`
-  (inclusive) to index `end` (exclusive), or to the end of the string without `end`. Indices start at 0 and must be
-  whole numbers; indices outside of the string are clamped to it, and if `end` is before `start`, the result is `''`
-- **`contains(haystack, needle)`** – Check if string/list contains value (a `bool`)
-- **`starts_with(str, prefix)`** – Check if string starts with prefix (a `bool`)
-- **`ends_with(str, suffix)`** – Check if string ends with suffix (a `bool`)
+**The public Commands page** (`/?section=scripts`) lists the scripts with a chat command, each one only to those who
+may run it: everyone sees the commands without a restriction, also without logging in; a command limited to a role only
+logged-in members of the role, and broadcaster-only commands only the broadcaster. The same holds for the other commands
+on the page. Commands limited to a role or to the broadcaster carry a badge (the role's name or "Broadcaster"). The
+code is shown only if the script's **Show the code publicly** setting is on (usually on for commands everyone may run).
+Reward and event scripts never appear there.
 
-#### Math Functions
+**⚠️ Note**: Soundboard clips cannot be added/removed via chat commands – they must be managed by the broadcaster through
+the web dashboard.
 
-- **`abs(num)`** – Absolute value
-- **`min(num1, num2, ...)`** – Minimum value (accepts list or varargs)
-- **`max(num1, num2, ...)`** – Maximum value (accepts list or varargs)
-- **`round(num)`** – Round to nearest integer
-- **`floor(num)`** – Round down
-- **`ceil(num)`** – Round up
-- **`sqrt(num)`** – Square root
-- **`pow(base, exponent)`** – Exponentiation
+#### Command Arguments
 
-#### Utility Functions
+The bot splits the message after the command name at spaces (`"…"` keeps spaces together, `\` escapes), then reads
+each word by its parameter's type **before the run**. If anything doesn't fit, the script doesn't run, and the bot
+replies with the problem and the usage line, e.g. `'abc' is not a whole number (amount). Usage: !give <target: user>
+<amount: 1..=100>`.
 
-- **`random(min, max)`** – Random float between min and max
-- **`timestamp()`** – Current Unix timestamp (seconds since epoch)
-- **`date(format)`** – Current UTC date/time (Python `strftime` format)
-- **`trigger()`** – The kind of trigger that started the run: `'command'`, `'reward'`, or `'event:'` and the
-  event's kind for event scripts (e.g. `'event:follow'`)
+| Type | Accepts |
+|---|---|
+| `String` | one word |
+| `Int`, `Float` | a number (`Float` also with `.`) |
+| `Int(1..=100)`, `Int(0..<10)`, `Float(…)` | a number within the range (only in `main`) |
+| `Bool` | `true`/`false`, `yes`/`no`, `on`/`off` |
+| `Duration` | `500ms`, `30s`, `5m`, `1h`, combinations like `1m30s`, or a number of seconds; more than 0 |
+| `User` | a login or display name, with or without `@`; on Discord also a mention |
+| `Clip`, `Asset`, `Template`, `Layer` | the name of a soundboard clip (approved), a Stage asset, an overlay template or a layer that exists |
+| an enum without data (e.g. `Language`, or one of the script's) | a variant's name, in any case (`de`, `De`) |
+| `T?` (only at the end) | the word, or nothing (`none`) |
+| `List<T>` (only last) | all remaining words, also none: `function main(words: List<String>)`, then `words.join(" ")` |
 
-**Examples:**
+A `User` argument is looked up on the platform the command came from: from Twitch, among the Twitch users the bot has
+seen in the channel first, then on Twitch (so `!so` works for streamers who never chatted here); from Discord, among the
+Discord users the bot knows. Too many words are an error too, unless the last parameter is a `List`.
 
+#### Channel Point Rewards
+
+Reward scripts run when a viewer redeems a channel point reward. The broadcaster creates them under **Scripts** (filter
+"Rewards"; after connecting the channel under **Twitch Channel**): each one is a reward on Twitch plus its script. The
+editor has the reward's settings (title, cost, color, description, whether viewers enter a text, cooldown and limits per
+stream and viewer, the checks of the viewer's text). The bot creates the reward hidden and keeps it up to date when it
+is saved. Changes made in the Twitch dashboard are shown there; visibility and pausing are taken over, other changes can
+be taken over or overwritten. Twitch doesn't let the bot set reward images, so upload them in the Twitch dashboard. A
+reward script's stores belong to it alone. Receiving redemptions needs the EventSub webhook (production only), like the
+live notifications.
+
+The value `main` returns decides the redemption: `Decision::Fulfill`, or `Decision::Refund(reason)`, which is announced
+in chat with its reason (translation `REWARD_REDEMPTION_REFUNDED`). A run that fails or is cancelled before `main`
+returns is refunded. Redemptions the bot missed (e.g. while it was offline) are refunded after 10 minutes. The Scripts
+page lists recent redemptions, which are kept for 30 days; the list (also on the moderators' dashboard) updates live.
+
+Work that should go on after the decision (e.g. a long animation) is spawned; the spawned run keeps going after `main`
+has returned, and its errors don't change the decision:
+
+<!-- script: reward -->
 ```
-PRINT type([1, 2, 3]);                // list<number>
-PRINT length('hello') + 1;            // 6
-PRINT 'length'('hello') + '1';        // 51 (the quoted form returns text)
-PRINT upper('hello');                 // HELLO
-PRINT replace('hi hi', 'hi', 'bye');  // bye bye
-PRINT substring('hello', 1, 3);       // el
-PRINT substring('hello', 2);          // llo
-PRINT min(5, 3, 8);                   // 3
-PRINT sqrt(16);                       // 4
-PRINT date('%Y-%m-%d');               // 2026-01-02
-```
+// Settings: channel point reward "Confetti".
 
-#### Lane Functions
+function main(trigger: Trigger) ~> Decision {
+    let Trigger::Reward(redemption) = trigger;
+    if not stream.live() {
+        return Decision::Refund("The stream is offline.");
+    }
+    spawn celebrate(redemption.user);
+    Decision::Fulfill
+}
 
-- **`lane.busy(name)`** – Whether something runs or waits in the lane (see
-  [Scripts and Triggers](#scripts-and-triggers)): a `bool` (`'true'`/`'false'` when quoted). A run in the lane sees
-  itself, so a script's own lane is always busy while it runs; a lane that no script uses is never busy.
-
-```
-IF lane.busy('alerts') {
-    PRINT 'An alert is playing, please wait a moment.';
-} ELSE {
-    PRINT 'No alert is playing.';
+function celebrate(user: User) {
+    let card = overlay.show("big-text", "{user} redeemed the confetti!");
+    sound.play("confetti");
+    overlay.wait(card, 10s);
 }
 ```
 
-#### Chat Functions
-
-- **`chat.send(text)`** – Sends a chat message right away (before the script's output). Returns nothing (`''` when quoted). A script
-  can send at most 5 messages this way (together with `discord.send`).
-- **`discord.send(channel, text)`** – Posts a message to Discord right away. `channel` is a name that the
-  broadcaster configures in the admin area under **Discord Channels** (e.g. `'announcements'`); scripts never contain
-  Discord channel IDs. Names are lowercase letters, digits, `-` and `_`; the script's name is compared in lowercase.
-  Instead of failing the script, it returns (a `string`):
-  - `'sent'` – posted;
-  - `'unknown_channel'` – no channel has that name;
-  - `'failed'` – not posted: Discord isn't connected, the bot can't see the channel or isn't allowed to post there,
-    or the text is empty.
-
-  Texts longer than Discord's limit of 2,000 characters are cut (ending with `…`). Mentions are posted as text, but
-  don't notify anyone, unless the channel has **Allow @everyone/@here and role pings** checked on the **Discord
-  Channels** page (off by default): then `@everyone`, `@here` and role mentions notify, e.g. for "the stream is live".
-  Mentions of users never do.
-
-  It is only available in event and reward scripts (like `tts.say`), so viewers can't post to Discord with a chat
-  command: a chat command script that calls it can't be saved, and a call from a chat command (e.g. through a called
-  script) fails. It counts against the same limit as `chat.send`: a script run can send at most 5 messages with
-  `chat.send` and `discord.send` together (also with an unknown channel or an empty text). Test runs in the admin
-  area (fake redeems, fake events) don't post anything: they show "Would post to Discord #name" with the text, and
-  `discord.send` returns `'sent'` for a configured channel. A fake event "on stream" posts for real.
-
-  The bot needs the **View Channel** and **Send Messages** permissions in the channel. The **Discord Channels** page
-  offers the text channels where it has both; while Discord isn't reachable, the channel's ID is entered instead (in
-  Discord with developer mode on: right-click the channel, **Copy Channel ID**).
-
-#### Overlay Functions
-
-Scripts show **elements** on the overlay, made from **templates**, and play sounds. Without a connected overlay, these
-functions work, but nothing shows or plays (`'overlay_connected'()` tells). The built-in templates are `alert` (a card
-at the top with the `sparkle` asset), `banner` (along the bottom edge), `toast` (top right) and `big-text` (in the
-middle); the Stage page shows them with their durations and lets you try them. An asset a template uses that doesn't
-exist (any more) is left out, and the run gets a warning. The animations are `fade`, `pop`, `shake`, `none`
-and `slide-in`/`slide-out` (from or to the left; also `-left`, `-right`, `-top`, `-bottom`, e.g. `slide-in-top`).
-
-Each function also has a namespaced name (`overlay.show`, `overlay.hide`, `overlay.wait`, `overlay.persist`,
-`overlay.connected`, `sound.play`; see [Built-in Functions](#built-in-functions)). Called bare or namespaced,
-`overlay.hide`, `overlay.wait`, `overlay.persist` and `overlay.connected` return a `bool`, and `sound.play` returns
-nothing.
-
-- **`'overlay_show'(template)`**, **`(template, text)`**, **`(template, text, animation)`**,
-  **`(template, text, animation, layer)`** – Shows an element and returns its **handle** right away (without waiting
-  for the animation). The text replaces `{text}` in the template. Without an animation (or with `''`), it enters with
-  the template's. Without a layer, it shows on the layer the "Overlay" sounds are put on (Stage page), or above every
-  layer. The element **leaves when the script ends** (with the template's exit animation), unless it is persistent.
-- **`'overlay_wait'(handle)`**, **`(handle, milliseconds)`** – Waits until the element has entered and then shown for
-  its template's duration (or the milliseconds given). Returns `'true'`, or `'false'` right away if it doesn't show.
-  The bot times this itself (the overlay doesn't report back), and it doesn't count against the script timeout.
-- **`'overlay_hide'(handle)`**, **`(handle, animation)`** – Lets the element leave. Returns `'true'`, or `'false'`
-  if it doesn't show (any more).
-- **`'overlay_persist'(handle)`** – Keeps the element after the script has ended, also when the bot restarts, until a
-  script hides it or it is removed on the Stage page. Returns `'true'` or `'false'`.
-- **`'overlay_connected'()`** – `'true'` if an overlay is connected (the Stage page's preview doesn't count).
-- **`'sound_play'(sound)`** – Plays a sound asset (Assets page, e.g. `'chime'`) on the layer the "Overlay" sounds are
-  routed to (or straight into the master). Returns `''`. A sound that doesn't exist plays nothing, and the run gets a
-  warning.
-
-```
-// An event script for follows
-LET card = overlay.show('alert', 'Thanks for the follow, ' + event_user() + '!');
-sound.play('chime');
-overlay.wait(card);   // the alert's 5 seconds; it leaves when the script ends
-```
-
-In test runs, the result lists what would show and play, without waiting; fake events run on stream and replays
-show and play for real.
-
-#### Text Functions
-
-- **`text.check(text)`** – Checks the text against the terms of the text moderation (see below). Returns
-  `'allowed'`, `'blocked'` or `'uncertain'` (it may contain a blocked term, and a moderator should decide).
-- **`text.clean(text)`** – Removes links and noise (long runs of digits or symbols), like before reading a text out
-- **`text.language(text)`** – Guesses the language of the text: `'en'` or `'de'`, the languages TTS reads
-
-#### Reward Script Functions
-
-Reward scripts run when a viewer redeems a channel point reward: they are scripts with a reward trigger. The
-broadcaster creates them in the admin area under **Scripts** (filter "Rewards", also at `/admin/reward-scripts`; after
-connecting the channel under **Twitch Channel**): each one is a reward on Twitch plus its script. The bot creates the reward hidden and keeps it up to date when it is saved. Changes made in the Twitch dashboard
-are shown there; visibility and pausing are taken over, other changes can be taken over or overwritten. Twitch doesn't
-let the bot set reward images, so upload them in the Twitch dashboard. A reward script's stores belong to it alone.
-When a viewer redeems a reward, the bot runs its script and tells Twitch the outcome. A refund is announced in chat
-with its reason (translation `REWARD_REDEMPTION_REFUNDED`); a script that fails before deciding is refunded. Redemptions
-the bot missed (e.g. while it was offline) are refunded after 10 minutes. The page lists recent redemptions, which are
-kept for 30 days; the list (also on the moderators' dashboard) updates live as redemptions come in and change. Receiving redemptions needs the EventSub webhook (production only), like the live notifications.
+New rewards start with a script that reads the viewer's text out after their name, and the description "Your text is
+read out by a computer voice.": reading the viewer's name first makes clear who wrote the text and that a computer voice
+reads it (the license of the TTS model asks for that).
 
 **Text moderation.** Before the script runs, the viewer's text is checked as the reward's settings say: too long texts
 are refunded, links and noise are removed, and the text is checked against the terms on the admin page **Text
@@ -950,226 +581,576 @@ between the words of a term make the text uncertain. Each term matches as a whol
 endings) or anywhere in a word, and either blocks, always asks a moderator, or is always allowed (for harmless words
 that are similar to a blocked term). The page imports lists of offensive words in 14 languages
 ([LDNOOBW](https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words), CC BY 4.0) and lets you
-try a text. `'tts_say'` checks every text itself, too, whatever the reward's settings are.
+try a text. `tts.say` checks every text itself, too, whatever the reward's settings are.
 
 The channel's own moderation on Twitch counts as well. A text the bot's terms allow, but that Twitch's AutoMod would
-hold (with the channel's AutoMod settings), waits for a moderator too (needs `moderation:read`; not asked for fake
-redeems and the "try a text" box). AutoMod can only be asked a few times a minute: when that limit is reached or Twitch
-doesn't answer within 5 seconds, only the bot's terms apply, and the log says so. The **Text Moderation** page imports
-the channel's blocked terms from Twitch (needs `moderator:read:blocked_terms`) as blocking terms, marked "Twitch" (a
-`*` at the start or end matches anywhere in a word; terms with a `*` inside are skipped). Importing again adds the new
-ones and removes the ones that are gone on Twitch; terms that were on the list already keep their settings.
+hold (with the channel's AutoMod settings), waits for a moderator too (needs `moderation:read`; not asked for test runs
+and the "try a text" box). AutoMod can only be asked a few times a minute: when that limit is reached or Twitch doesn't
+answer within 5 seconds, only the bot's terms apply, and the log says so. The **Text Moderation** page imports the
+channel's blocked terms from Twitch (needs `moderator:read:blocked_terms`) as blocking terms, marked "Twitch" (a `*` at
+the start or end matches anywhere in a word; terms with a `*` inside are skipped). Importing again adds the new ones and
+removes the ones that are gone on Twitch; terms that were on the list already keep their settings.
 
-These functions are only available in reward scripts (scripts whose triggers are all rewards); saving a script with
-another trigger that calls one of them fails. `'tts_say'` is also available in
-[event scripts](#event-script-functions).
+A script that builds its own text can check it, and ask a moderator when the check isn't sure:
 
-- **`redeem.user()`**, **`redeem.user_login()`** – Display name and login of the viewer
-- **`redeem.input()`** – The text the viewer entered (empty if the reward takes no input), cleaned up as the
-  reward's settings say (e.g. without links)
-- **`redeem.input_raw()`** – The text exactly as the viewer entered it
-- **`redeem.reward()`**, **`redeem.cost()`** – Title and cost of the reward (the cost is a `number`)
-- **`tts.say(text)`**, **`tts.say(text, language)`** – Reads the text out on the overlay and waits until it
-  has been played. The language (`'en'` or `'de'`) is detected if left out. Returns `'played'`, `'failed'`,
-  `'rejected'` (e.g. empty or too long text, or too many texts waiting), `'skipped'` (a moderator skipped it on the
-  TTS queue page, or TTS is off), or, without reading anything out,
-  `'blocked'` or `'uncertain'` if the text contains or may contain a blocked term. Texts a moderator allowed count as
-  allowed, also as part of a longer text.
-- **`text.review(text)`** – Asks a moderator whether the text may be used (in chat, like above) and waits for
-  the decision: `'allowed'`, `'refused'`, `'timeout'` (after 10 minutes) or `'withdrawn'` (TTS was turned off
-  meanwhile). Only the reward script itself may call it.
-- **`redeem.fulfill()`** – Marks the redemption as fulfilled. Returns nothing (`''` when quoted).
-- **`redeem.refund(reason)`** – Refunds the channel points. Returns nothing (`''` when quoted).
-
-A reward script must call `redeem.fulfill()` or `redeem.refund(reason)` (in any of their forms) **exactly once on
-every path**: in an `IF`, either both branches decide or neither does. This is checked when the script is saved, so
-these calls can't be inside `WHILE`, `for`, `fold` or `sort`, and must be written with their literal name. Scripts called by a reward script (and code run with `!`) can't call them, but can use the other
-functions above. Waiting for `'tts_say'` doesn't count against the script timeout.
-
-New rewards start with this script and the description "Your text is read out by a computer voice.": reading the
-viewer's name first makes clear who wrote the text and that a computer voice reads it (the license of the TTS model
-asks for that).
-
+<!-- script: reward -->
 ```
-LET language = text.language(redeem.input());
-LET says = language == 'de' ? ' sagt: ' : ' says: ';
-LET result = tts.say(redeem.user() + says + redeem.input(), language);
-IF result == 'played' {
-    redeem.fulfill();
-} ELSE {
-    redeem.refund('Sorry, that did not work (' + result + ').');
+// Settings: channel point reward "Question of the day", viewers enter a text.
+
+function main(trigger: Trigger) ~> Decision {
+    let Trigger::Reward(redemption) = trigger;
+    let question = "Today's question: {redemption.input}";
+    let allowed = match text.check(question) {
+        CheckResult::Allowed => true,
+        CheckResult::Blocked => false,
+        CheckResult::Uncertain => text.review(question) == ReviewResult::Allowed,
+    };
+    if allowed {
+        chat.send(question);
+        Decision::Fulfill
+    } else {
+        Decision::Refund("That question isn't allowed.")
+    }
 }
 ```
-
-A script that builds its own text can ask a moderator when the check isn't sure:
-
-```
-LET question = 'Today\'s question: ' + redeem.input();
-LET verdict = text.check(question);
-LET decision = verdict == 'uncertain' ? text.review(question) : verdict;
-IF decision == 'allowed' {
-    chat.send(question);
-    redeem.fulfill();
-} ELSE {
-    redeem.refund('Not allowed (' + decision + ').');
-}
-```
-
-**Testing.** The editor's **Test** section redeems the reward as a viewer would, with the script in the editor (saved or
-not), and shows what would happen: the checks of the viewer's text, chat messages, texts read out (synthesized, so you
-can listen to them, but not played on stream), what `'tts_say'` returned, changes of stored values, errors with their
-line, and whether the redemption is fulfilled or refunded. Nothing happens on Twitch or on stream, and stored values
-stay as they are. You choose what a moderator would decide if one is asked. Only one test runs at a time, since
-synthesizing competes with the texts read out on stream.
 
 **Moderator controls.** Moderators (and the broadcaster) can stop TTS in the chat:
 
-- `!tts off` stops the text being read out, and the texts waiting to be read out get `'skipped'`. Redemptions of TTS
-  rewards that wait for a moderator are refunded. The TTS rewards are paused on Twitch, so viewers can't redeem them
-  meanwhile; a redemption that still comes in is refunded. A **TTS reward** is a reward whose script calls `'tts_say'`.
+- `!tts off` stops the text being read out, and the texts waiting to be read out get `TtsResult::Skipped`. Redemptions
+  of TTS rewards that wait for a moderator are refunded. The TTS rewards are paused on Twitch, so viewers can't redeem
+  them meanwhile; a redemption that still comes in is refunded. A **TTS reward** is a reward whose script can call
+  `tts.say` (also through the libraries it uses). Other scripts that call `tts.say` aren't paused, but get
+  `TtsResult::Skipped` while TTS is off.
 - `!tts on` turns TTS on again and resumes the rewards the bot paused. Rewards you paused yourself stay paused.
 
 The **Scripts** page (filter "Rewards") has the same switch. TTS stays off after the bot restarts.
 
-**TTS queue.** The page `/moderation/tts` (for moderators, see [Moderator Area](#moderator-area); the broadcaster's
-is `/admin/tts`) shows live what is
-read out, what waits, the texts that wait for a moderator's decision, and what was read out recently. Moderators can skip
-the text being read out or remove a waiting one: its `'tts_say'` returns `'skipped'`, and the script decides (the script
-above refunds). The buttons act on exactly the text they belong to, so the stream delay doesn't matter: if the text has
-ended meanwhile, nothing is skipped. That's also why there is no chat command for skipping. The page has the TTS switch
-as well.
+**TTS queue.** The page `/moderation/tts` (for moderators, see [Moderator Area](#moderator-area); the broadcaster's is
+`/admin/tts`) shows live what is read out, what waits, the texts that wait for a moderator's decision, and what was read
+out recently. Moderators can skip the text being read out or remove a waiting one: its `tts.say` returns
+`TtsResult::Skipped`, and the script decides (the script of new rewards refunds). The buttons act on exactly the text
+they belong to, so the stream delay doesn't matter: if the text has ended meanwhile, nothing is skipped. That's also why
+there is no chat command for skipping. The page has the TTS switch as well.
 
-#### Event Script Functions
+#### Twitch Events
 
-Event scripts run when something happens on the channel: they are scripts with Twitch event triggers. The broadcaster
-adds them in the admin area under **Scripts** (filter "Twitch events"): a name (lowercase; it can't be changed, since
-the script's stores belong to it), the events it reacts to, and the code. Every event the bot receives is recorded in
-the [Event Log](#event-log), and every script with a trigger for its kind runs in the background, independently of the others, with the same limits as other scripts (see [Limits](#limits)).
-The script's output is **not** sent to the chat (use `'chat_send'`); it is shown in the Event Log, with errors and
-their line.
+Event scripts run when something happens on the channel. The broadcaster adds them under **Scripts** (filter "Twitch
+events", or **New from template**): a name, the events it reacts to, and the code. Every event the bot receives is
+recorded in the [Event Log](#event-log), and every script with a trigger for its kind runs, independently of the
+others. The Event Log shows what each script did: its `log` lines and its error with the line. An event that Twitch
+sent more than 30 seconds ago (e.g. delivered again after the bot was offline) doesn't run scripts ("Skipped (late)"),
+since an alert for something that happened minutes ago would only confuse the stream; the Event Log can replay it.
 
-**Late events don't run scripts.** An event that Twitch sent more than 30 seconds ago (e.g. delivered again after the
-bot was offline or restarted) is recorded as "Skipped (late)", since an alert for something that happened minutes ago
-would only confuse the stream. Events that were recorded before never run scripts again.
+Each event kind has its own record with exactly its fields; `time` is when Twitch sent the event:
 
-These functions are only available in event scripts (scripts whose triggers are all Twitch events):
+| Event (variant) | Fields |
+|---|---|
+| `follow` (`Trigger::Follow`) | `user` |
+| `subscribe` (`Trigger::Subscribe`) | `user`, `tier` (1–3, Prime is 1), `is_gift` (a gift sends one per viewer who got one) |
+| `resub_message` (`Trigger::ResubMessage`) | `user`, `tier`, `message` (without links, noise and cheermotes), `message_raw`, `months` (in total), `streak_months` (`Int?`: none if not shared), `duration_months` (paid for at once) |
+| `gift_subs` (`Trigger::GiftSubs`) | `user` (`User?`: none if anonymous), `tier`, `gift_count`, `cumulative_gift_count` (`Int?`) |
+| `cheer` (`Trigger::Cheer`) | `user` (`User?`), `bits`, `message`, `message_raw` |
+| `raid` (`Trigger::Raid`) | `user` (the raiding broadcaster), `viewers` |
+| `hype_train_begin`, `hype_train_progress` | `level`, `points`, `progress`, `goal`, `train_type` (`HypeTrainType::Regular`, `GoldenKappa`, `Treasure`), `is_shared_train`, `started_at`, `expires_at`; at the begin also `all_time_high_level`, `all_time_high_points` |
+| `hype_train_end` | `level`, `points`, `train_type`, `is_shared_train`, `started_at`, `ended_at`, `cooldown_ends_at` |
+| `stream_online` | `stream_type` (`StreamType::Live`, `Playlist`, `WatchParty`, `Premiere`, `Rerun`), `started_at` |
+| `stream_offline` | – |
 
-- **`event_type()`** – The kind of event: `'follow'`, `'subscribe'`, `'resub_message'`, `'gift_subs'`, `'cheer'`,
-  `'raid'`, `'hype_train_begin'`, `'hype_train_progress'`, `'hype_train_end'`, `'stream_online'` or
-  `'stream_offline'`
-- **`event_user()`**, **`event_user_login()`** – Display name and login of the viewer who caused the event (the
-  raiding broadcaster for raids); empty for anonymous gifts and cheers, hype trains and online/offline
-- **`event_field(name)`** – A field of the event (below). Every event has every field; fields that don't apply to its
-  kind are empty: `''`, `0` or `false`. It returns text, also when called bare: numbers as whole numbers (turn them into
-  numbers with `$`, e.g. `$event_field('months') >= 12`) and `true`/`false`. An unknown name fails (when saving, if
-  it's written as a literal).
+Every event record also has `time`. The viewers' texts of resubs and cheers are checked by `tts.say` like a reward's
+text: a text that contains or may contain a blocked term isn't read out (`TtsResult::Blocked` or `Uncertain`); event
+scripts can't ask a moderator. An event script with a `stream_offline` trigger can say goodbye on Discord (with a
+channel named `announcements` on the **Discord Channels** page):
 
-| Field | Kinds | Meaning |
-|---|---|---|
-| `kind` | all | The kind of event (as `'event_type'()`) |
-| `timestamp` | all | When Twitch sent the event (Unix timestamp) |
-| `user`, `user_login`, `user_id` | follows, subs, resubs, gift subs, cheers, raids | The viewer's display name, login and Twitch user ID |
-| `is_anonymous` | gift subs, cheers | Whether the gift or cheer is anonymous |
-| `amount` | resubs, gift subs, cheers, raids | The main number: months, gifted subs, bits or raiders |
-| `tier` | subs, resubs, gift subs | 1, 2 or 3 (Prime subs are tier 1) |
-| `is_gift` | subs | Whether the sub was gifted (a gift bomb sends one per recipient) |
-| `message` | resubs, cheers | The viewer's text without links and noise (may be empty) |
-| `message_raw` | resubs, cheers | The viewer's text as they wrote it |
-| `months`, `streak_months`, `duration_months` | resubs | Months in total, in a row (0 if not shared), paid for at once |
-| `gift_count`, `cumulative_gift_count` | gift subs | Subs gifted now, and in the channel so far (0 if anonymous or not shared) |
-| `bits` | cheers | The bits cheered |
-| `viewers` | raids | The raiders |
-| `level`, `points`, `train_type`, `is_shared_train` | hype trains | Level, points in total, `'regular'`/`'golden_kappa'`/`'treasure'`, shared with other channels |
-| `progress`, `goal`, `expires_at` | hype train begin/progress | Points at the level, needed for the next one, when it ends without more |
-| `all_time_high_level`, `all_time_high_points` | hype train begin | The channel's records |
-| `started_at` | hype trains, stream online | When the hype train or the stream started (Unix timestamp) |
-| `ended_at`, `cooldown_ends_at` | hype train end | When it ended, and when the next one can start (Unix timestamps) |
-| `stream_type` | stream online | `'live'`, `'playlist'`, `'watch_party'`, `'premiere'` or `'rerun'` |
-
-These are interim functions: once the language has records, `event()` will return all of these fields as one record
-(`TwitchEvent`), with the same names.
-
-Event scripts can read texts out with **`'tts_say'`** (see [Reward Script Functions](#reward-script-functions)). The
-viewer's texts of resubs and cheers are viewer texts like a reward's text: `'tts_say'` checks every text against the
-blocked terms of the **Text Moderation** page and returns `'blocked'` or `'uncertain'` without reading it out. Event
-scripts can't ask a moderator (`'moderator_review'`), so a text that may contain a blocked term isn't read out.
-
+<!-- script: stream_offline -->
 ```
-LET who = event_user();
-LET kind = event_type();
-LET thanks = kind == 'cheer' ? 'Thanks for the ' + event_field('bits') + ' bits, ' + who + '!'
-    : 'Thanks for the resub, ' + who + '!';
-chat.send(thanks);
-LET message = event_field('message');
-LET result = message == '' ? 'nothing' : tts.say(who + ' says: ' + message);
+// Settings: Twitch event stream_offline.
+
+function main() {
+    match discord.send("announcements", "The stream is over. Thanks for watching, see you next time!") {
+        DiscordResult::Sent => {}
+        other => log("Not posted: {other}"),
+    }
+}
 ```
 
-An event script with a `stream_offline` trigger can say goodbye on Discord (with a channel named `announcements` on
-the **Discord Channels** page):
+#### Called Scripts
+
+**Called scripts.** A script with the setting **Called by scripts** can be run by other scripts as
+`scripts.<name>(arguments)`, where the arguments are those of its `main` (checked when saving). The call starts a
+separate run of the script, in its own lane with its run mode, as if it had been triggered; its `main` gets
+`Trigger::Called(call)` if it takes the trigger. The caller waits until the run has ended and gets a `RunResult`:
+`RunResult::Finished`, `RunResult::Failed(error)`, `RunResult::Dropped(reason)` (its lane dropped it) or
+`RunResult::Rejected(reason)` (the user who started the run may not run it, or an argument is out of its range).
+Scripts don't return values: shared code that computes values belongs in a library. `spawn scripts.<name>(…)` doesn't
+wait. `scripts.call(name)` calls a script by a computed name (for scripts whose `main` has no arguments). Saving a script
+that would break a caller (another signature, or *Called by scripts* turned off) is refused, with the list of callers.
 
 ```
-LET result = discord.send('announcements', 'The stream is over. Thanks for watching, see you next time!');
-PRINT result;  // 'sent', 'unknown_channel' or 'failed', in the Event Log
+match scripts.shoutout(target) {
+    RunResult::Finished => {}
+    other => log("The shoutout didn't run: {other:?}"),
+}
 ```
 
-### Limits
+#### Libraries
+
+A **library** is a script without triggers: it has no `main`, and other scripts import what it marks with `export`
+(functions, records, enums, constants, stores and signals). Library code runs inside the run that calls it, with its
+limits and effects, and reads and writes the library's stores, so a library store is how scripts share data:
+
+<!-- library: event_history -->
+```
+// Library "event_history".
+
+export enum Kind { Follow, Gift, Cheer, Raid }
+
+export record Entry {
+    user: String,
+    kind: Kind,
+    amount: Int,
+    time: Timestamp,
+}
+
+export store entries: List<Entry> = [];
+
+const MAX_ENTRIES: Int = 10;
+
+export function add(user: String, kind: Kind, amount: Int) {
+    store.push(entries, Entry { user, kind, amount, time: time.now() }, MAX_ENTRIES);
+}
+
+export function describe(entry: Entry) ~> String {
+    match entry.kind {
+        Kind::Follow => "{entry.user} followed",
+        Kind::Gift => "{entry.user} gifted {entry.amount} subs",
+        Kind::Cheer => "{entry.user} cheered {entry.amount} bits",
+        Kind::Raid => "{entry.user} raided with {entry.amount} viewers",
+    }
+}
+```
+
+<!-- script: follow, gift_subs, cheer, raid -->
+```
+// Settings: Twitch events follow, gift_subs, cheer and raid.
+
+import event_history as history;
+
+function main(trigger: Trigger) {
+    match trigger {
+        Trigger::Follow(event) => history.add(event.user.name, history.Kind::Follow, 0),
+        Trigger::GiftSubs(event) => history.add(event.user?.name ?? "Anonymous", history.Kind::Gift, event.gift_count),
+        Trigger::Cheer(event) => history.add(event.user?.name ?? "Anonymous", history.Kind::Cheer, event.bits),
+        Trigger::Raid(event) => history.add(event.user.name, history.Kind::Raid, event.viewers),
+    }
+}
+```
+
+<!-- script: command -->
+```
+// Settings: chat command !last.
+
+import event_history;
+
+function main() {
+    let line = event_history.entries.last()?.describe() ?? "Nothing happened yet.";
+    chat.reply(line);
+}
+```
+
+Imported items are used with the library's name or alias and `.` (`history.add`, `history.Kind::Follow`). A function
+of a library can also be called like a method on the library's types: `entry.describe()` is
+`event_history.describe(entry)`. Everything without `export` is private, and an exported item may not mention a
+private type. Imports aren't passed on (a script that needs two libraries imports both), and import cycles are an
+error. Saving a library checks every script that uses it again; if one would break, saving is refused, with the
+scripts and their errors. The Scripts page has no editor for libraries yet ([#662](https://github.com/mgerhold/chatbot2k/issues/662)).
+
+### Lanes and Run Modes
+
+Each script has a **run mode**, set in its editor (the section **Lane**). It decides how the script's runs wait for each
+other, whatever started them (chat command, reward, Twitch event, another script):
+
+- **Parallel** (the default): every run starts at once. Parallel runs are in no lane, so the editor hides the lane
+  field.
+- **Queue**: a run waits in the script's **lane** until the runs before it in that lane have finished, first come, first
+  served. Scripts with the same lane wait for each other: e.g. all alerts in the lane `alerts` play one after another,
+  while a confetti effect without a lane starts at once.
+- **Drop if busy**: a run is dropped while something runs or waits in the script's lane.
+
+Queue and Drop if busy need a lane: with them, the editor shows the lane field as required.
+
+A lane exists as long as a script names it (lowercase letters, digits, `-` and `_`). By default, at most **20 runs**
+wait in a lane, each for at most **5 minutes**; further or older runs are dropped. The broadcaster changes these limits
+per lane on the **Lanes** page (in the menu's Live group, next to TTS Queue), where moderators and the broadcaster also
+see what runs and waits in each lane, and **clear** a lane: its waiting runs are dropped and its running run is
+cancelled. Every dropped run is logged and listed there: a dropped reward is refunded ("It's busy right now, try again
+later." or "A moderator cleared the waiting runs."), a dropped event script shows why in the Event Log, a dropped chat
+command doesn't answer, and a dropped called script gives its caller `RunResult::Dropped`. Spawned functions run in no
+lane; a spawned script (`spawn scripts.x(…)`) runs in its own lane. Test runs don't wait in lanes. The TTS queue is
+separate: a run that reads a text out waits for it there, inside its lane. `lane.busy(name)` tells a script whether a
+lane is busy; a run sees itself, so a script's own lane is always busy while it runs.
+
+### The Script Editor
+
+Each script has an editor page (from its card on the Scripts page). The code is on the left; the settings, the test and
+a short help are on the side.
+
+- **Blocks | Code.** On large screens, the script can also be built from blocks. The blocks are another view of the
+  code: each change of the blocks updates the code, and the code is what is saved and tested. Code without a block of
+  its own shows as a "code" block and stays as written. The toolbox only offers the built-ins that the script's
+  triggers allow. The shapes of the connectors show the types; hover over a block for its description. A "when triggered" block handles each trigger of
+  the script, and a match block can add its missing cases.
+- **Live check.** While typing, the code is checked; its problems (with line and column, and often a suggested fix)
+  are shown below the code. A script with problems can't be saved.
+- **Format** (Shift+Alt+F) lays the code out in the standard way. Saving never changes the code.
+- **Trigger**: the chat command (set when adding; it can't be changed: add a new command and delete the old one), the
+  Twitch events, or the reward's settings.
+- **Permission**: **Who may run it** (see [Scripts and Triggers](#scripts-and-triggers)), **May control OBS** (for the
+  planned OBS functions) and **Called by scripts**. A script added from the command or reward editor gets a **script
+  name** there (lowercase letters, digits and `_`; empty: made from the command or the title), by which other scripts
+  call it; event scripts are named by their name field. The name can't be changed later, since the script's stores
+  belong to it.
+- **Lane**: the run mode and the lane (see [Lanes and Run Modes](#lanes-and-run-modes)).
+- **Test**: runs the code in the editor, saved or not, for a fake trigger. Choose one of the script's triggers and fill
+  in its data: for a chat command the sender (name, platform and roles: the permission setting and `has_role` go by
+  them) and the arguments, which are parsed like in chat; for a called script the calling script and who started the
+  run; for a reward the viewer, their text and what a moderator would decide if one is asked; for an event its fields.
+  **Preview** (the default) only lists what would happen: chat and Discord messages, texts read out (synthesized, so
+  you can listen to them), overlay elements and sounds, `log` lines, warnings, spawned runs, changes of stored values,
+  the reward's decision and errors with their line; waits return at once, and `chat.wait` gets `none`. **On stream**
+  does it for real (chat, Discord, TTS, overlay). Either way, stored values stay as they are, nothing is added to the
+  Event Log, and nothing happens on Twitch. Only one test runs at a time, since synthesizing competes with the texts read
+  out on stream.
+- **Run** (in the editor's header and on the script's card) runs the **saved** script for real, as if the trigger had
+  happened, after a confirmation: choose the trigger and fill in its data. Chat messages are sent, texts are read out,
+  the overlay plays and stored values change; you are `run.caller()`. A reward's decision does nothing, since there is
+  no real redemption. The run shows in the Event Log.
+
+Each script has an on/off switch on its card: a switched-off script's triggers don't fire (a reward is paused on
+Twitch) and other scripts can't call it; its test still works.
+
+**Updates of the language.** The source code of a script is what counts. When an update of the bot changes the
+language, every script is checked again at startup (stored values stay). A script that doesn't compile anymore is
+**disabled**: its triggers don't fire (a disabled reward is refunded), other scripts can't call it, and the Scripts page
+and its editor show it with the error. Saving it with code that compiles enables it again.
+
+**Scripts from the old language.** The language was redesigned from the ground up; an update converted the scripts
+written in the old language automatically. A converted script shows "Converted: review it" on its card and, in its
+editor, the points to check (e.g. "`/` divides decimal numbers here, as before: check whether whole numbers were
+meant."). Saving the script removes the note.
+
+### Language Reference
+
+#### Basics
+
+- **Comments**: `// to the end of the line` and `/* block */`; block comments nest.
+- **Statements** end with `;`. Blocks are in `{ }`. Keywords are lowercase: `and break const continue else enum export
+  false for function if import in let match mutable none not or record return spawn true while`.
+- **Names**: types and enum variants are `UpperCamelCase` (`Entry`, `TtsResult::Played`), constants
+  `SCREAMING_SNAKE_CASE` (`MAX_ENTRIES`), everything else `snake_case` (variables, functions, stores, script names).
+  A wrong form is an error that suggests the right one. A name starting with `_` may stay unused. The names of the
+  built-in namespaces (`chat`, `text`, `time`, `users`, ...) can't be used as names (record fields may use them).
+- **Numbers**: `Int` (`42`, `1_000_000`) and `Float` (`3.14`; both sides of `.` need digits). They don't mix:
+  `n * 1.5` needs `as<Float>(n) * 1.5`. `/` on `Int`s rounds down (`7 / 2 == 3`); dividing by zero fails the run.
+- **Durations**: a whole number with a unit: `500ms`, `5s`, `2m`, `1h`; combine them with `+` (`1m + 30s`).
+- **Texts**: `"…"` with escapes (`\n`, `\t`, `\"`, `\\`, `\u{1F600}`) and **interpolation**: `"Hi {user}!"` puts
+  the value of any expression into the text, also `"{count} {if count == 1 { "sub" } else { "subs" }}"`; `{{` and `}}`
+  are braces. `{x:?}` writes any value in its debug form (lists, records, options). `'…'` is a raw text without escapes
+  and interpolation, e.g. for regular expressions.
+- **Operators**, from loosest to tightest: `or`; `and`; `==` `!=` `<` `<=` `>` `>=` (not chained); ranges `..<` `..=`;
+  `??`; `+` `-`; `*` `/` `%`; prefix `-` and `not`; calls, `.`, `?.` and indexing `[]`. `not` binds tightly:
+  `not a == b` is `(not a) == b`, so write `a != b`. `+` also joins texts and lists. There are no implicit
+  conversions.
+
+#### Types
+
+| Type | Values |
+|---|---|
+| `Int`, `Float`, `Bool`, `String` | whole numbers (arbitrary size), decimals, `true`/`false`, texts |
+| `Duration`, `Timestamp` | `5s`; a point in time from `time.now()` or a payload (`t + 5m`, `t2 - t1`) |
+| `List<T>` | `[1, 2, 3]`, `[]` |
+| `Map<K, V>` | `["a": 1, "b": 2]`, `[:]`; keys are `String`, `Int` or a data-less enum; insertion-ordered |
+| `T?` (`Option<T>`) | a value or `none` |
+| `Range` | `0..<10`, `1..=5`; a range whose end is below its start is empty: count down with `(1..=5).rev()` |
+| `User` | a person on Twitch or Discord |
+| `Asset`, `Clip`, `Template`, `Layer` | names of Stage assets, soundboard clips, overlay templates and layers: a text literal (`"chime"`), checked when saving |
+| `Element`, `Signal` | an overlay element from `overlay.show`; a declared signal |
+
+Lists, maps and records are values: changing a copy never changes the original. Equality (`==`) works on every type; a
+`User` compares by its key. Ordering (`<`, sorting) works on numbers, texts, durations and timestamps. `as<T>(x)`
+converts where it can't fail (`Int` to `Float`, `Float` to `Int` truncating, `Bool` to `Int`, text-like values to
+`String`); `parse<T>(text)` reads a text and gives `none` if it doesn't fit (`parse<Int>("42")`, also `Float`, `Bool`,
+`Duration`, the name types and data-less enums).
+
+#### Variables, Functions and Control Flow
+
+```
+let name = "Alice";                       // immutable; the type is inferred
+let mutable count = 0;                    // may be assigned
+count += 1;
+let limit: Int? = none;                   // with a type
+let label = if count == 1 { "time" } else { "times" };   // if and match are expressions
+
+for i in 0..<3 { log("{i}"); }
+for key, value in ["a": 1] { log("{key}={value}"); }
+while count < 10 { count *= 2; }
+
+function greet(user: User, note: String?) ~> String {
+    "Hi {user}{note ?? ""}"                // the last expression without ; is the value
+}
+```
+
+- Functions are declared with `function`, the return type after `~>`; without it, a function returns nothing. Trailing
+  parameters of a `T?` type may be left out (`greet(user)`). `return` leaves a function early. A parameter is immutable
+  unless declared `mutable`; the caller's value never changes.
+- Top-level items (functions, records, enums, `const`, `store`, `signal`, `import`) may come in any order; there is no
+  code outside functions. Constants are computed when the script is saved.
+- A name may be declared again (shadowing): `let count = parse<Int>(count) ?? 1;`.
+- `if` without `else` is a statement. Loops use `break` and `continue`. Only calls (and `if`, `match`, blocks) can be
+  statements: `1 + 2;` is an error.
+- **Unused names are errors**: a variable, parameter or private function that is never used, and a `let mutable` that
+  is never changed. Results that report whether an effect worked (`TtsResult`, `ReviewResult`, `DiscordResult`,
+  `RunResult`, and a `Decision` returned by a helper) can't be dropped silently: use them, or write `let _ = …`.
+- Values have **methods**: `name.length()`, `xs.map(|x| x * 2)`. A script's own function whose first parameter fits
+  can be called the same way: `entry.describe()` is `describe(entry)`. `|x| …` (a lambda) only exists as an argument
+  of built-ins, and must not wait or have effects.
+
+#### Records, Enums and Options
+
+```
+record Entry { user: String, amount: Int }
+
+enum Mood {
+    Happy,
+    Sad(reason: String),
+}
+
+let e = Entry { user: "cozy__wolf", amount: 1 };
+let bigger = Entry { amount: e.amount + 5, ..e };   // a changed copy; fields can't be assigned
+let m = Mood::Sad("Rain");
+let line = match m {
+    Mood::Happy => "yay",
+    Mood::Sad(reason) => "sad: {reason}",
+};
+```
+
+- A record literal names its type and lists every field (`Entry { user }` is short for `Entry { user: user }`).
+  Built-in records (`User`, the payloads) can be read, but not built, so a script can't fake a user or an event.
+- Enum values are always qualified: `Mood::Happy`, `Decision::Refund("Offline")`, `Animation::SlideIn(Side::Left)`.
+- A `match` must cover every case; a final `_` or name catches the rest. Patterns are `_`, names, literals (`Int`,
+  `String`, `Bool`), `Int` ranges (`1..=5`), variants with nested patterns (`Mood::Sad(reason)`) and alternatives
+  (`A | B`). An arm that can never match is an error.
+- `let Trigger::Reward(redemption) = trigger;` works when there is only that one case.
+- **Options**: a `T` is wrapped automatically where a `T?` is expected (`let x: Int? = 5;`); `none` is the empty one.
+  `x ?? default`, `x?.field`, `x?.method()`, `if let value = x { … } else { … }`, `match` with `Option::Some(v)` and
+  `Option::None`, and the methods `is_some()`, `is_none()`, `unwrap_or(d)`, `map(f)` and `unwrap()` (which fails the
+  run on `none`). After `if x != none`, `x` is still optional: use `if let`.
+
+#### Stores
+
+```
+store count: Int = 0;                       // one value
+store last_run: Map<String, Timestamp> = [:];
+store points: per User Int = 0;             // one value per user
+```
+
+Stores keep their values in the database. Their type is always written, and their initial value is computed when the
+script is saved; a store keeps its value when the script is saved again, unless its type changed. Every run sees the
+current value, and every assignment is saved at once (`count += 1;`, `last_run[name] = time.now();`,
+`points[user] += 10;`). A per-user store is indexed with a `User`; an unknown user has the initial value. Viewers see,
+export and delete their per-user values on the privacy page.
+
+Many runs may change a store at the same time. An assignment is atomic when its right side doesn't wait and has no
+effects; an assignment whose right side waits (or has effects) and reads the same store is an error that points to the
+`store.*` helpers, which are always atomic: `store.add(points[user], 5)`, `store.push(entries, entry, 10)`,
+`store.update(stats, |s| Stats { wins: s.wins + 1, ..s })`, `store.reset(count)` and `store.top(points, 3)` (the
+highest per-user values). Test runs read the real values and change a private copy.
+
+#### Signals and spawn
+
+`spawn f(x);` starts a call (an own or a library function, a built-in or `scripts.<name>`) as an independent run and
+goes on at once. Spawned runs have their own limits and keep running when the spawning run ends; their errors are only
+logged. A run may spawn at most 20 times, and spawned runs may spawn again up to 4 generations.
+
+A `signal` declared at the top level wakes runs that wait for it: `signal.send(s)` wakes every run waiting right now
+(a signal nobody waits for is lost), `signal.wait(s, 5s)` returns `false` after the timeout. Two scripts share a signal
+through a library. Start the waiting run (e.g. with `spawn`) before the other one sends.
+
+### Built-in Functions
+
+The built-ins that use the world outside the script are in namespaces (`chat.send`); `log`, `as<T>` and `parse<T>` are
+free. **Waits** means that the run waits for the result; waiting doesn't count against the script's time limit, and
+other runs go on meanwhile.
+
+#### Chat and Discord
+
+| Function | |
+|---|---|
+| `chat.send(text)` | Sends a chat message right away, to the chat the run belongs to (the command's, otherwise Twitch). |
+| `chat.reply(text)` | Answers the chat command (as a reply where the platform supports it). Only in chat command scripts. |
+| `chat.wait(pattern, timeout, from)` ~> `ChatMessage?` | Waits for the first matching message after the call, or `none` after the timeout. `from` (optional): only that user's messages. |
+| `chat.collect(pattern, timeout, from)` ~> `List<ChatMessage>` | All matching messages until the timeout, one per user. |
+| `chat.wait_regex`, `chat.collect_regex` | The same with a regular expression (case-insensitive, anywhere in the message). |
+| `discord.send(channel, text)` ~> `DiscordResult` | Posts to Discord right away: `DiscordResult::Sent`, `UnknownChannel` or `Failed`. |
+
+A `ChatMessage` has `user`, `text` and `time`. Plain patterns match whole words, case-insensitive; a pattern starting
+with `!` matches the first word, and an empty pattern every message. Patterns have at most 200 characters, a timeout at
+most 10 minutes, and at most 50 runs wait for chat at once. Messages still go through the normal command handling, and
+the bot's own messages never match. A run tree (a run with the runs it calls and spawns) may send at most **5
+messages** with `chat.send`, `chat.reply` and `discord.send` together; more fail the run.
+
+`discord.send` takes a channel **name** that the broadcaster configures in the admin area under **Discord Channels**
+(e.g. `"announcements"`), so scripts never contain Discord channel IDs. Names are lowercase letters, digits, `-` and
+`_`; the script's name is compared in lowercase. `DiscordResult::Failed` means not posted: Discord isn't connected, the
+bot can't see the channel or isn't allowed to post there, or the text is empty. Texts longer than Discord's limit of
+2,000 characters are cut (ending with `…`). Mentions are posted as text, but don't notify anyone, unless the channel
+has **Allow @everyone/@here and role pings** checked on the **Discord Channels** page (off by default): then
+`@everyone`, `@here` and role mentions notify, e.g. for "the stream is live". Mentions of users never do. Test runs in
+preview don't post anything: they show "Would post to Discord #name" with the text, and `discord.send` returns
+`DiscordResult::Sent` for a configured channel. The bot needs the **View Channel** and **Send Messages** permissions in
+the channel. The **Discord Channels** page offers the text channels where it has both; while Discord isn't reachable,
+the channel's ID is entered instead (in Discord with developer mode on: right-click the channel, **Copy Channel ID**).
+
+#### TTS and Text Checks
+
+| Function | |
+|---|---|
+| `tts.say(text, language)` ~> `TtsResult` (waits) | Reads the text out on the overlay and waits until it has been played. `language` (`Language::En` or `Language::De`) is detected if left out. `TtsResult::Played`, `Failed`, `Rejected` (e.g. empty or too long, or too many texts waiting), `Skipped` (a moderator skipped it, or TTS is off), or, without reading anything out, `Blocked` or `Uncertain` if the text contains or may contain a blocked term. Texts a moderator allowed count as allowed, also as part of a longer text. |
+| `text.check(text)` ~> `CheckResult` | Against the terms of the **Text Moderation** page: `CheckResult::Allowed`, `Blocked` or `Uncertain`. |
+| `text.clean(text)` ~> `String` | Without links and noise (long runs of digits or symbols). |
+| `text.language(text)` ~> `Language` | A guess: `Language::En` or `Language::De`, the languages TTS reads. |
+| `text.review(text)` ~> `ReviewResult` (waits) | Asks a moderator (in chat, like for a held reward text) and waits for the decision: `ReviewResult::Allowed`, `Refused`, `Timeout` (after 10 minutes) or `Withdrawn` (TTS was turned off meanwhile). Only in reward scripts. |
+
+#### Overlay and Sound
+
+Scripts show **elements** on the overlay, made from **templates**, and play sounds. Without a connected overlay, these
+functions work, but nothing shows or plays. The built-in templates are `alert` (a card at the top with the `sparkle`
+asset), `banner` (along the bottom edge), `toast` (top right) and `big-text` (in the middle); the Stage page shows them
+with their durations and lets you try them. An asset a template uses that doesn't exist (any more) is left out, and the
+run gets a warning. Names of templates, layers, assets and clips are checked when the script is saved.
+
+| Function | |
+|---|---|
+| `overlay.show(template, text, animation, layer)` ~> `Element` | Shows an element and returns its handle right away. The text replaces `{text}` in the template. Without an animation, it enters with the template's; without a layer, it shows on the layer the "Overlay" sounds are put on (Stage page), or above every layer. The element **leaves when the run ends** (with the template's exit animation), unless it is persistent. |
+| `overlay.show_texts(template, texts, animation, layer)` ~> `Element` | The same, but fills the template's text slots by name: `["title": "Raid!", "name": "{event.user}"]`. |
+| `overlay.wait(element, duration)` ~> `Bool` (waits) | Waits until the element has entered and shown for its template's duration (or `duration`); `false` at once if it doesn't show. |
+| `overlay.hide(element, animation)` ~> `Bool` | Lets the element leave; `false` if it doesn't show (any more). |
+| `overlay.persist(element)` ~> `Bool` | Keeps the element after the run, also when the bot restarts, until a script hides it or it is removed on the Stage page. |
+| `overlay.connected()` ~> `Bool` | Whether an overlay is connected (the Stage page's preview doesn't count). |
+| `sound.play(asset)` | Plays a sound asset (Assets page, e.g. `"chime"`) on the layer the "Overlay" sounds are routed to. |
+| `sound.clip(clip)` | Plays a soundboard clip (on the Soundboard sounds' layer), also while the soundboard is off and without cooldowns. |
+
+Animations are `Animation::Fade`, `Pop`, `Shake`, `Instant` (none), `SlideIn(Side::Left)` and `SlideOut(Side::Right)`
+(sides `Left`, `Right`, `Top`, `Bottom`). A sound, template or layer that doesn't exist when the run uses it does
+nothing, and the run gets a warning. In test previews, the result lists what would show and play, without waiting;
+test runs on stream, the Run button and Event Log replays show and play for real.
+
+#### Stores, Signals and Scripts
+
+| Function | |
+|---|---|
+| `store.add(place, amount)` ~> the new value | Adds to an `Int` or `Float` store (or per-user entry), atomically. |
+| `store.push(place, value, max_length)` | Appends to a list store, dropping the oldest entries beyond `max_length`. |
+| `store.update(place, change)` ~> the new value | Changes the value with a lambda, atomically. |
+| `store.reset(place)` | Back to the initial value (a per-user entry is removed). |
+| `store.top(store, count)` ~> `List<StoreEntry<T>>` | The highest values of a per-user store (`entry.user`, `entry.value`), highest first. |
+| `signal.send(s)`, `signal.wait(s, timeout)` ~> `Bool` (waits) | See [Signals and spawn](#signals-and-spawn). |
+| `scripts.<name>(…)`, `scripts.call(name)` ~> `RunResult` (waits) | See [Called Scripts](#called-scripts). |
+
+#### Time, Randomness and the Run
+
+| Function | |
+|---|---|
+| `time.now()` ~> `Timestamp`, `time.since(t)` ~> `Duration` | Now; the time since `t`. |
+| `time.wait(duration)` (waits) | Pauses the run. Test previews don't wait. |
+| `time.from_unix(seconds)` ~> `Timestamp` | A Unix timestamp as a `Timestamp`. |
+| `random.int(min, max)`, `random.float(min, max)` | A random number, both ends included. |
+| `random.choice(items)` ~> `T?`, `random.shuffle(items)`, `random.chance(p)` ~> `Bool` | A random element (`none` for an empty list); a shuffled copy; `true` with probability `p` (0 to 1). |
+| `lane.busy(name)` ~> `Bool` | Whether something runs or waits in the lane. |
+| `stream.live()` ~> `Bool` | Whether the stream is live. |
+| `run.caller()` ~> `User?` | Who started the run: the chatter, the redeeming viewer, the event's user (`none` for anonymous gifts and cheers, hype trains and stream events), or the broadcaster for the Run button. Called and spawned runs inherit it. |
+| `run.origin()` ~> `RunOrigin` | `RunOrigin::Live`, `Replay` (Event Log), `TestPreview`, `TestOnStream` or `RunButton`. |
+| `log(text)` | A line in the run's log: the test result, the Event Log, or the bot's log. Never in chat. |
+
+#### Users
+
+| Function | |
+|---|---|
+| `users.twitch(login)` ~> `User?` (waits) | A Twitch account by login. |
+| `users.known(name, platform)` ~> `User?` | A user the bot knows, by login or display name (on the run's platform if left out). |
+| `users.is_twitch_moderator(user)`, `users.is_vip(user)`, `users.is_subscriber(user)`, `users.sub_tier(user)` ~> `Int?` (wait) | From the chat badges, otherwise asked on Twitch. |
+| `users.sub_months(user)` ~> `Int?`, `users.is_founder(user)` | From the chat badges. |
+| `users.follow_age(user)`, `users.account_age(user)` ~> `Duration?` (wait) | `none`: not following; no Twitch account. |
+| `users.chat_messages(user)`, `users.streams_chatted(user)` ~> `Int` | All-time totals. |
+| `users.has_discord_role(user, role_id)`, `users.is_discord_admin(user)`, `users.is_booster(user)`, `users.discord_member_since(user)` ~> `Duration?` (wait) | On the Discord server. |
+| `users.is_linked(user)` | Whether the user's Twitch and Discord accounts are linked. |
+
+These are the functions of the role rules (see **Roles**), and they also read the linked account. If Twitch or Discord
+can't tell (unreachable, or a scope is missing), the run fails.
+
+`obs.*` (scenes and sources in OBS, with the setting **May control OBS**) and `raid.*` (start or cancel a raid) are
+planned: they can be written already, but don't do anything yet.
+
+#### Methods
+
+All methods are free of effects. Indices start at 0; an index outside a list fails the run (`get(i)` gives `none`
+instead).
+
+| Type | Methods |
+|---|---|
+| `String` | `length()`, `is_empty()`, `upper()`, `lower()`, `trim()`, `trim_start()`, `trim_end()`, `contains(part)`, `starts_with(prefix)`, `ends_with(suffix)`, `replace(old, new)`, `split(separator)` (default: at spaces), `substring(start, end)`, `char_at(i)` ~> `String?`, `chars()`, `index_of(part)` ~> `Int?`, `repeat(n)`, `matches(regex)` |
+| `Int`, `Float` | `abs()`, `min(other)`, `max(other)`, `clamp(low, high)`, `pow(exponent)`; on `Float` also `sqrt()`, `round()`, `floor()`, `ceil()` (~> `Int`) and `to_fixed(digits)` ~> `String` |
+| `Duration` | `total_ms()` ~> `Int`, `total_seconds()` ~> `Float` |
+| `Timestamp` | `format(pattern)` (Python `strftime`, UTC), `unix()` ~> `Int` |
+| `List<T>` | `length()`, `is_empty()`, `get(i)`, `first()`, `last()`, `contains(x)`, `index_of(x)`, `map(f)`, `filter(f)`, `fold(initial, f)`, `any(f)`, `all(f)`, `find(f)`, `count(f)`, `sort()`, `sort_by(\|a, b\| a < b)`, `sort_by_key(f)`, `reverse()`, `take(n)`, `skip(n)`, `slice(start, end)`, `with(i, value)`, `distinct()`, `join(separator)` (texts), `sum()`, `min()`, `max()` |
+| `Map<K, V>` | `length()`, `is_empty()`, `get(key)` ~> `V?`, `has(key)`, `keys()`, `values()`, `with(key, value)`, `without(key)`, `map_values(f)`, `filter(\|k, v\| …)` |
+| `Option<T>` | `is_some()`, `is_none()`, `unwrap_or(default)`, `unwrap()`, `map(f)` |
+| `Range` | `contains(x)`, `length()`, `to_list()`, `rev()` |
+| `User` | `is_broadcaster()`, `has_role(Role::…)` (waits) |
+
+Lists can't be changed in place: `xs = xs + [x];` or `xs[i] = v;` on a `let mutable` list builds the changed list.
+`m[key]` fails the run for a missing key; `m.get(key) ?? default` doesn't.
+
+<!-- script: command -->
+```
+// Settings: chat command !average. "!average 10 20 30 40" answers "Sum: 100, average: 25.00".
+
+function main(numbers: List<Int>) {
+    if numbers.is_empty() {
+        chat.reply("Usage: !average <numbers…>");
+        return;
+    }
+    let sum = numbers.sum();
+    let average = as<Float>(sum) / as<Float>(numbers.length());
+    chat.reply("Sum: {sum}, average: {average.to_fixed(2)}");
+}
+```
+
+### Limits and Errors
 
 Many scripts can run at the same time without slowing down the rest of the bot (chat, TTS, overlay):
 
-- **Time limit** (General Settings, default 30 s): the time a script runs by itself. Waiting for effects (e.g. for
-  `'tts_say'` to be played, or for a moderator) has its own limit of 15 minutes.
-- **Steps** (General Settings, default 200,000): a script run, together with the scripts it calls and the code it runs
-  with `!`, may take this many steps. A step is a statement, an iteration of a list comprehension or `fold`, a
-  comparison of `sort` with a custom comparison, a check of a `WHILE` condition, an element of a list that a range, `+` on lists or the default `sort`
-  creates, and the statements of called scripts. A script that takes more steps (e.g. a very large list) stops with an
-  error. Unlike the time limit, the number of steps doesn't depend on how busy the bot is.
-- **Call depth:** scripts may call each other (or run code with `!`) at most 32 levels deep, so that an endless
-  recursion stops with a clear error.
-- **Taking turns:** every 20 steps a running script lets the rest of the bot run, so a long loop doesn't block it.
-- **Running at the same time:** at most 3 script runs compute at the same time; further runs wait for their turn
-  (first come, first served). A script that waits for an effect (e.g. for its TTS) doesn't count, since waiting costs
-  nothing. Waiting for a turn counts as waiting, not against the time limit.
+- **Time limit** (General Settings, default 30 s): the time a run computes by itself. Waiting (e.g. for `tts.say` to be
+  played, for a moderator, or for `time.wait`) has its own limit of 15 minutes per run.
+- **Steps** (General Settings, default 200,000): a run may take this many steps (statements, loop iterations, calls,
+  and the elements that built-ins create or visit). Library code counts for the run that calls it; called and spawned
+  runs have their own budgets. Unlike the time limit, the number of steps doesn't depend on how busy the bot is.
+- **Call depth:** functions and scripts may call each other at most 100 levels deep, so that an endless recursion stops
+  with a clear error.
+- **Taking turns:** every 200 steps a running script lets the rest of the bot run, so a long loop doesn't block it.
+- **Running at the same time:** at most 3 runs compute at the same time; further runs wait for their turn (first come,
+  first served). A run that waits doesn't count, since waiting costs nothing, and waiting for a turn doesn't count
+  against the time limit.
+- **Effects:** 5 chat and Discord messages per run tree, 20 `spawn`s per run (4 generations), and the limits of
+  `chat.wait` above.
 
 These values were tuned with the benchmark in [`tools/script-bench/`](tools/script-bench/README.md).
 
----
-
-### Complete Example Scripts
-
-#### Counter Command
-
-```
-STORE count = 0;
-count = count + 1;
-PRINT 'This command has been used ';
-PRINT count;
-PRINT ' times!';
-```
-
-#### Greeter with Parameters
-
-```
-PARAMS name;
-PRINT 'Hello, ';
-PRINT 'upper'(name);
-PRINT '! Welcome to the stream!';
-```
-
-#### List Processing
-
-```
-PARAMS numbers;
-LET num_list = for split(numbers, ',') as n yeet $'trim'(n);
-LET sum = fold num_list as 0, acc, n with acc + n;
-LET avg = sum / $'length'(num_list);
-PRINT 'Sum: ';
-PRINT sum;
-PRINT ' | Average: ';
-PRINT 'round'(avg);
-```
-
-Invocation: `!average 10, 20, 30, 40`  
-Output: `Sum: 100 | Average: 25`
+**Errors.** Bugs fail the run: dividing by zero, an index outside a list, a missing map key, `unwrap()` on `none`,
+`random.int` with `min > max`, a number that gets too large, exceeding a limit. There is no `try`/`catch`. Failures
+that aren't the script's fault are values instead (`TtsResult`, `DiscordResult`, `RunResult`, `none` from `chat.wait`),
+and the checker makes sure the script handles them. Where an error goes depends on what started the run: a chat command
+answers that an error occurred, a reward is refunded (with the error on the redemption), an event script's error is in
+the Event Log, and a test shows it in its result. Errors name the line and column.
 
 ---
 
@@ -1197,7 +1178,7 @@ chatbot2k/
 │   ├── database/           # Database engine and models
 │   ├── models/             # SQLModel data models
 │   ├── routes/             # FastAPI route handlers
-│   ├── scripting_engine/   # Custom language parser/interpreter
+│   ├── scripting/          # The scripting language (checker, compiler, runtime, built-ins, blocks)
 │   ├── types/              # Type definitions
 │   └── utils/              # Helper utilities
 ├── templates/              # Jinja2 HTML templates
@@ -1213,7 +1194,8 @@ chatbot2k/
 - **AppState** – Singleton managing database, chat connections, and command handlers
 - **Database** – SQLite with models for commands, translations, settings, clips, etc.
 - **Command Handlers** – Pluggable handlers for different command types
-- **Scripting Engine** – Full lexer/parser/interpreter for custom language
+- **Scripting Language** – Lexer, parser, type checker, compiler and runtime of the scripting language, its built-ins,
+  the mapping to the block editor, and the converter of scripts from the old language
 - **Broadcaster** – System for posting messages repeatedly at a specified interval
 
 ### Backups

@@ -42,7 +42,7 @@
                 {%- else %}
                 {{ text_field("command", "Chat command", value=form.command, id="command-script-command", required=True,
                               error=errors.get("command"), placeholder="e.g. !counter", mono=True,
-                              help="Viewers run the script with it. Its arguments are the script's PARAMS.",
+                              help="Viewers run the script with it. Its arguments are the parameters of the script's main.",
                               attrs={"maxlength": max_command_length, "autocomplete": "off", "autocapitalize": "off",
                                      "spellcheck": "false"}) }}
                 {%- endif %}
