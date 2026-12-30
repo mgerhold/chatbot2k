@@ -31,7 +31,7 @@ def database_with_scripts(path: Path, *names: str) -> Database:
     SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
     with Session(database._engine) as session:  # type: ignore[reportPrivateUsage]
         for name in names or ("test",):
-            session.add(Script(name=name, source_code="", script_json="{}"))
+            session.add(Script(name=name, source_code=""))
         session.commit()
     return database
 

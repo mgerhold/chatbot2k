@@ -33,9 +33,6 @@ from chatbot2k.channel_rewards import LiveTwitchRewardsApi
 from chatbot2k.channel_rewards import PendingRedemption
 from chatbot2k.channel_rewards import TwitchRewardsApi
 from chatbot2k.channel_rewards import TwitchRewardsError
-from chatbot2k.command_handlers.loader import make_script_caller
-from chatbot2k.command_handlers.script_command_handler import script_max_steps
-from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardRedemption
 from chatbot2k.database.tables import RewardScript
@@ -59,12 +56,13 @@ from chatbot2k.script_runs.live_effects import LiveEffects
 from chatbot2k.script_runs.redemptions import Redemption
 from chatbot2k.script_runs.redemptions import RedemptionDecisionKind
 from chatbot2k.script_runs.runs import RewardScriptResult
+from chatbot2k.script_runs.settings import script_max_steps
+from chatbot2k.script_runs.settings import script_timeout_seconds
 from chatbot2k.script_switch import switched_off_message
 from chatbot2k.script_versions import OLD_LANGUAGE
 from chatbot2k.script_versions import compiled_v3_script
 from chatbot2k.script_versions import disabled_message
 from chatbot2k.script_versions import is_new_language
-from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.stage.script_effects import LiveStageEffects
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.tts.player import TtsRequestInfo
@@ -150,7 +148,6 @@ class RedemptionHandler:
         review_url: Callable[[], str],
         broadcaster_login: Callable[[], str],
         review_board: ReviewBoard,
-        call_script: ScriptCaller,
         timeout_seconds: Callable[[], float],
         # How many steps a reward script may take (General Settings).
         max_steps: Callable[[], int] = lambda: DEFAULT_MAX_STEPS,
@@ -176,7 +173,6 @@ class RedemptionHandler:
         self._review_url: Final = review_url
         self._broadcaster_login: Final = broadcaster_login
         self._review_board: Final = review_board
-        self._call_script: Final = call_script
         self._timeout_seconds: Final = timeout_seconds
         self._max_steps: Final = max_steps
         self._tts_enabled: Final = tts_enabled
@@ -653,7 +649,6 @@ def create_redemption_handler(
         review_url=lambda: get_public_base_url(app_state.config) + REVIEWS_PATH,
         broadcaster_login=lambda: app_state.config.twitch_channel,
         review_board=app_state.review_board,
-        call_script=make_script_caller(app_state),
         timeout_seconds=lambda: script_timeout_seconds(app_state.database),
         max_steps=lambda: script_max_steps(app_state.database),
         tts_enabled=lambda: is_tts_enabled(app_state.database),

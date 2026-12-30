@@ -1,25 +1,22 @@
-"""Language versions of saved scripts. The old language (language v2, #327) saved an AST of every script
-(`Script.script_json`), which the bot compiled again at startup when the language changed.
+"""Language versions of saved scripts, and checking, saving and compiling scripts of the scripting language (#491).
 
 A script that doesn't compile is disabled (`chatbot2k.database.tables.Script.compile_error`): its triggers don't fire,
 other scripts can't call it, and the admin area shows the error. Saving it with code that compiles enables it again.
 Its stores keep their values.
 
-**New-language scripts** (#491, `Script.language_version` 3; the current language is version 2, whose ASTs carry a
-version of their own) keep no compiled form in the database: the source, the settings and the language version are
-the truth. Their compiled form is rebuilt from the source and cached in memory (`AppState.v3_scripts`,
-`chatbot2k.scripting.compiled_scripts`): when they are saved (`save_v3_script`), at startup (`recompile_v3_scripts`,
-which disables the ones that don't compile anymore, as above, and enables the ones that compile again) and whenever
-the cache entry no longer fits.
+**Scripts** (#491, `Script.language_version` 3) keep no compiled form in the database: the source, the settings and
+the language version are the truth. Their compiled form is rebuilt from the source and cached in memory
+(`AppState.v3_scripts`, `chatbot2k.scripting.compiled_scripts`): when they are saved (`save_v3_script`), at startup
+(`recompile_v3_scripts`, which disables the ones that don't compile anymore, as above, and enables the ones that
+compile again) and whenever the cache entry no longer fits.
 
 **Since the switch-over** (PR 24, spec §9.1), every script is a new-language script: the migration converted the old
-ones. The old language's code paths are switched off: an old-language script (which shouldn't exist anymore) doesn't
-run (`OLD_LANGUAGE`), and saving it in an editor turns it into a new-language script.
+ones (language version 2), and the old engine is gone (PR 25). An old-language script (which shouldn't exist anymore)
+doesn't run (`OLD_LANGUAGE`), and saving it in an editor turns it into a new-language script.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import unicodedata
@@ -32,7 +29,6 @@ from dataclasses import field
 from typing import TYPE_CHECKING
 from typing import Final
 from typing import Optional
-from typing import cast
 from typing import final
 
 from chatbot2k.app_state import AppState
@@ -48,11 +44,11 @@ from chatbot2k.roles.audiences import parse_audience
 from chatbot2k.roles.audiences import role_audience
 from chatbot2k.roles.editing import load_roles
 from chatbot2k.roles.settings import constant_roles
+from chatbot2k.script_triggers import TriggerKind
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.lexer import RESERVED_KEYWORDS
-from chatbot2k.scripting_engine.triggers import TriggerKind
 
 if TYPE_CHECKING:
     # The new engine is imported where it's used: it imports much of the bot, which imports this module.
@@ -66,19 +62,6 @@ if TYPE_CHECKING:
     from chatbot2k.scripting.runtime.runs import V3Script
 
 logger: Final = logging.getLogger(__name__)
-
-
-def saved_language_version(script_json: str) -> int:
-    """The language version of a saved AST, without validating the AST (an outdated AST may not be valid anymore). ASTs
-    from before the version existed are version 1; unreadable ones count as 0."""
-    try:
-        data: Final[object] = json.loads(script_json)
-    except ValueError:
-        return 0
-    if not isinstance(data, dict):
-        return 0
-    version: Final[object] = cast(dict[str, object], data).get("language_version", 1)
-    return version if isinstance(version, int) else 0
 
 
 def is_new_language(script: Script | RewardScript) -> bool:

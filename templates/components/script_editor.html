@@ -52,22 +52,18 @@
 {#- "Blocks | Code" (#436): the blocks are another view of the code in the field; the code is what is saved and
     tested. The tabs only show on large screens; Blockly is only loaded when the Blocks tab opens. Both tabs fill the
     same editor surface, so switching them moves nothing.
-    `id_prefix`: the ids of the parts (the code field is `<id_prefix>-source`). `trigger`: the kind of the script's
-    trigger ("event", "command", "reward"); the toolbox only offers the functions it may call. `help_id`: the id of
-    the help text of the code. `view`: the tab to open with ("blocks" or "code"), the one the user used last.
-    `blocks_layout`: where the blocks were left (`Script.blocks_layout`); saving sends the blocks as `blocks_layout`.
-    `v3`: for a new-language script (#491, `chatbot2k.routes.script_editor_page.v3_editor_context`), else none: the
-    block editor of the new language, the live check of the code (frontend/components/script-check.js) and its
-    problems with their positions below the code, instead of `error`. -#}
-{% macro script_code_editor(id_prefix, source_code, error=None, trigger="event", help_id=None, view="code",
-                            blocks_layout=None, v3=None, may_control_obs=False) -%}
-{%- set has_problems = error or (v3 and v3.diagnostics) -%}
+    `id_prefix`: the ids of the parts (the code field is `<id_prefix>-source`). `help_id`: the id of the help text of
+    the code. `view`: the tab to open with ("blocks" or "code"), the one the user used last.
+    `v3`: what the editor needs for the script (#491, `chatbot2k.routes.script_editor_page.v3_editor_context`): the
+    block editor, the live check of the code (frontend/components/script-check.js) and its problems with their
+    positions below the code. `error`: a message without a position. -#}
+{% macro script_code_editor(id_prefix, source_code, error=None, help_id=None, view="code",
+                            v3=None, may_control_obs=False) -%}
+{%- set has_problems = error or v3.diagnostics -%}
 <div class="script-editor-main" data-blocks-editor data-view="code" data-initial-view="{{ view }}"
-     data-blocks-layout="{{ blocks_layout or '' }}"
      data-source="{{ id_prefix }}-source"
      data-media-url="/static/blockly-media/"
      data-view-url="{{ request.app.url_path_for('visual_script_view') }}"
-     {%- if v3 %}
      data-bundle-url="{{ asset_url('js/blocks_editor_v3.bundle.js') }}"
      data-palette-url="{{ request.app.url_path_for('v3_blocks_palette') }}"
      data-from-code-url="{{ request.app.url_path_for('v3_blocks_from_code') }}"
@@ -80,12 +76,6 @@
      data-script-check data-script-name="{{ v3.script_name }}"
      data-check-url="{{ request.app.url_path_for('v3_script_check') }}"
      data-format-url="{{ request.app.url_path_for('v3_script_format') }}"
-     {%- else %}
-     data-bundle-url="{{ asset_url('js/blocks_editor.bundle.js') }}"
-     data-palette-url="{{ request.app.url_path_for('visual_script_palette') }}?trigger={{ trigger }}"
-     data-from-code-url="{{ request.app.url_path_for('visual_script_from_code') }}"
-     data-to-code-url="{{ request.app.url_path_for('visual_script_to_code') }}"
-     {%- endif %}
      data-testid="blocks-editor">
     <div class="blocks-tabs" role="tablist" aria-label="Edit the script as">
         <button type="button" class="blocks-tab" role="tab" id="{{ id_prefix }}-tab-blocks" aria-selected="false"
@@ -109,16 +99,12 @@
         </div>
     </div>
     {#- The same height in both tabs, so nothing moves when switching. -#}
-    <div class="script-editor-status{% if v3 %} script-editor-status-v3{% endif %}" data-testid="script-editor-status">
-        {%- if v3 %}
+    <div class="script-editor-status script-editor-status-v3" data-testid="script-editor-status">
         <div id="{{ id_prefix }}-source-message" data-script-diagnostics data-testid="script-diagnostics">
             {%- with diagnostics=v3.diagnostics, message=None if v3.diagnostics else error, checked=has_problems %}
             {% include "admin/partials/script_diagnostics.html" %}
             {%- endwith %}
         </div>
-        {%- elif error %}
-        <p class="field-message field-message-error" id="{{ id_prefix }}-source-message">{{ icon("alert", size="sm") }}<span class="whitespace-pre-line">{{ error }}</span></p>
-        {%- endif %}
         <p class="field-message field-message-error blocks-message" role="alert" data-blocks-message></p>
         <div class="text-small" aria-live="polite" data-blocks-status></div>
     </div>

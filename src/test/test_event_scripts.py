@@ -1,6 +1,5 @@
-"""Tests for the event scripts (#340): the event functions with the fields of every kind of event, their static checks,
-and the handler that runs the scripts for incoming Twitch events (late events, several scripts, the outcome in the
-event log)."""
+"""Tests for the event scripts (#340): the handler that runs the scripts for incoming Twitch events (late events,
+several scripts, the outcome in the event log, replays, lanes)."""
 
 import asyncio
 import json
@@ -19,7 +18,6 @@ from typing import override
 import pytest
 from sqlmodel import SQLModel
 
-from chatbot2k.app_state import AppState
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import TwitchEventScriptRun
 from chatbot2k.event_log import EventLog
@@ -28,50 +26,21 @@ from chatbot2k.event_scripts import LATE_TOLERANCE
 from chatbot2k.event_scripts import EventScriptHandler
 from chatbot2k.event_scripts import EventScriptsOutcome
 from chatbot2k.event_scripts import ReplayError
-from chatbot2k.moderation.checks import TermAction
-from chatbot2k.moderation.checks import TermMatch
-from chatbot2k.moderation.text_moderation import add_term
-from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.effects import Effects
-from chatbot2k.script_runs.effects import TtsSayOutcome
-from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_runs.preview_effects import ChatMessageEffect
 from chatbot2k.script_runs.preview_effects import PreviewEffects
-from chatbot2k.script_runs.preview_effects import TtsEffect
-from chatbot2k.script_runs.runs import EventScriptResult
 from chatbot2k.script_versions import save_v3_script
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
-from chatbot2k.scripting_engine.analysis import check_script
-from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.event_data import EVENT_FIELDS
-from chatbot2k.scripting_engine.event_data import event_fields
-from chatbot2k.scripting_engine.lexer import Lexer
-from chatbot2k.scripting_engine.parser import Parser
-from chatbot2k.scripting_engine.runner import run_event_script
-from chatbot2k.scripting_engine.runner import run_script
-from chatbot2k.scripting_engine.triggers import TriggerKind
-from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.twitch_events.dispatcher import TwitchEventDispatcher
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import FollowEvent
-from chatbot2k.twitch_events.models import GiftSubsEvent
-from chatbot2k.twitch_events.models import HypeTrainBeginEvent
-from chatbot2k.twitch_events.models import HypeTrainContribution
-from chatbot2k.twitch_events.models import HypeTrainEndEvent
-from chatbot2k.twitch_events.models import HypeTrainProgressEvent
-from chatbot2k.twitch_events.models import RaidEvent
-from chatbot2k.twitch_events.models import ResubMessageEvent
-from chatbot2k.twitch_events.models import StreamOfflineEvent
-from chatbot2k.twitch_events.models import StreamOnlineEvent
-from chatbot2k.twitch_events.models import SubscribeEvent
 from chatbot2k.twitch_events.models import TwitchEvent
 from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.twitch_events.models import TwitchUser
 from chatbot2k.twitch_events.parsing import parse_notification
 from chatbot2k.utils.changes import ChangeSignal
-from test.mock_store import MockStore
-from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
+from test.mock_app_state import _app_state  # type: ignore[reportPrivateUsage]
 
 _NOW: Final = datetime(2026, 12, 21, 18, 0, 0, tzinfo=UTC)
 _BROADCASTER: Final = TwitchUser(user_id="1337", login="cool_user", display_name="Cool_User")
@@ -84,33 +53,6 @@ def _follow(message_id: str = "follow-1", *, at: datetime = _NOW) -> FollowEvent
     return FollowEvent(message_id=message_id, timestamp=at, broadcaster=_BROADCASTER, user=_VIEWER, followed_at=at)
 
 
-def _resub(message: str = "Love the stream https://example.com !!!!!!") -> ResubMessageEvent:
-    return ResubMessageEvent(
-        message_id="resub-1",
-        timestamp=_NOW,
-        broadcaster=_BROADCASTER,
-        user=_VIEWER,
-        tier=2,
-        message=message,
-        cumulative_months=14,
-        streak_months=None,
-        duration_months=3,
-    )
-
-
-def _anonymous_gift() -> GiftSubsEvent:
-    return GiftSubsEvent(
-        message_id="gift-1",
-        timestamp=_NOW,
-        broadcaster=_BROADCASTER,
-        user=None,
-        total=5,
-        tier=1,
-        is_anonymous=True,
-        cumulative_total=None,
-    )
-
-
 def _cheer() -> CheerEvent:
     return CheerEvent(
         message_id="cheer-1",
@@ -121,264 +63,6 @@ def _cheer() -> CheerEvent:
         message="Cheer250 hype!",
         is_anonymous=False,
     )
-
-
-def _hype_train_fields() -> dict[str, object]:
-    return {
-        "timestamp": _NOW,
-        "broadcaster": _BROADCASTER,
-        "hype_train_id": "train-1",
-        "level": 3,
-        "total": 4200,
-        "top_contributions": (HypeTrainContribution(user=_VIEWER, type="bits", total=1000),),
-        "started_at": _NOW - timedelta(minutes=4),
-        "train_type": "golden_kappa",
-        "is_shared_train": True,
-    }
-
-
-def _every_kind() -> list[TwitchEvent]:
-    """One event of every kind."""
-    return [
-        _follow(),
-        SubscribeEvent(
-            message_id="sub-1", timestamp=_NOW, broadcaster=_BROADCASTER, user=_VIEWER, tier=1, is_gift=True
-        ),
-        _resub(),
-        _anonymous_gift(),
-        _cheer(),
-        RaidEvent(message_id="raid-1", timestamp=_NOW, broadcaster=_BROADCASTER, user=_RAIDER, viewers=42),
-        HypeTrainBeginEvent(
-            message_id="hype-begin-1",
-            **_hype_train_fields(),  # type: ignore[arg-type]
-            progress=200,
-            goal=1800,
-            expires_at=_NOW + timedelta(minutes=5),
-            all_time_high_level=4,
-            all_time_high_total=9000,
-        ),
-        HypeTrainProgressEvent(
-            message_id="hype-progress-1",
-            **_hype_train_fields(),  # type: ignore[arg-type]
-            progress=300,
-            goal=1800,
-            expires_at=_NOW + timedelta(minutes=5),
-        ),
-        HypeTrainEndEvent(
-            message_id="hype-end-1",
-            **_hype_train_fields(),  # type: ignore[arg-type]
-            ended_at=_NOW,
-            cooldown_ends_at=_NOW + timedelta(hours=1),
-        ),
-        StreamOnlineEvent(
-            message_id="online-1",
-            timestamp=_NOW,
-            broadcaster=_BROADCASTER,
-            stream_id="stream-1",
-            stream_type="live",
-            started_at=_NOW - timedelta(seconds=10),
-        ),
-        StreamOfflineEvent(message_id="offline-1", timestamp=_NOW, broadcaster=_BROADCASTER),
-    ]
-
-
-def _parse(source: str, name: str = "alert") -> Script:
-    return Parser(name, Lexer(source).tokenize()).parse()
-
-
-async def _no_scripts(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
-    raise ExecutionError(f"Script '{script_name}' not found.")
-
-
-async def _run(
-    source: str,
-    event: TwitchEvent,
-    *,
-    effects: Optional[Effects] = None,
-    app_state: Optional[AppState] = None,
-) -> EventScriptResult:
-    return await run_event_script(
-        _parse(source),
-        event=event,
-        effects=PreviewEffects() if effects is None else effects,
-        persistent_store=MockStore(),
-        call_script=_no_scripts,
-        app_state=_app_state() if app_state is None else app_state,
-        timeout_seconds=5.0,
-    )
-
-
-# --- The event functions ---
-
-
-def test_every_kind_has_a_value_for_every_field() -> None:
-    kinds: Final = set[TwitchEventKind]()
-    for event in _every_kind():
-        fields = event_fields(event)
-        assert fields.keys() == EVENT_FIELDS.keys()
-        assert fields["kind"] == event.kind.value
-        # The fields that don't apply to the kind hold the field's empty value.
-        for name, field in EVENT_FIELDS.items():
-            assert type(fields[name]) is type(field.empty), name
-            if event.kind not in field.kinds:
-                assert fields[name] == field.empty, (event.kind, name)
-        kinds.add(event.kind)
-    assert kinds == set(TwitchEventKind)
-
-
-@pytest.mark.asyncio
-async def test_the_event_functions_read_a_follow() -> None:
-    result: Final = await _run(
-        "PRINT 'event_type'() + '|' + 'event_user'() + '|' + 'event_user_login'() + '|' + 'trigger'() + '|';"
-        + "PRINT 'event_field'('user_id') + '|' + 'event_field'('months') + '|' + 'event_field'('message') + '|';"
-        + "PRINT 'event_field'('is_gift') + '|' + 'event_field'('timestamp');",
-        _follow(),
-    )
-    assert result == EventScriptResult(
-        output=f"follow|Cool_Viewer|cool_viewer|event:follow|1234|0||false|{int(_NOW.timestamp())}", error=None
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_resub_has_the_months_the_tier_and_the_message() -> None:
-    result: Final = await _run(
-        "PRINT 'event_field'('months') + '|' + 'event_field'('amount') + '|' + 'event_field'('streak_months') + '|';"
-        + "PRINT 'event_field'('duration_months') + '|' + 'event_field'('tier') + '|';"
-        + "PRINT 'event_field'('message') + '|' + 'event_field'('message_raw') + '|';"
-        + "PRINT $'event_field'('months') >= 12 ? 'veteran' : 'new';",
-        _resub(),
-    )
-    assert result.error is None
-    assert result.output == "14|14|0|3|2|Love the stream !|Love the stream https://example.com !!!!!!|veteran"
-
-
-@pytest.mark.asyncio
-async def test_an_anonymous_gift_has_no_user() -> None:
-    result: Final = await _run(
-        "PRINT '[' + 'event_user'() + ']|' + 'event_field'('is_anonymous') + '|' + 'event_field'('gift_count') + '|';"
-        + "PRINT 'event_field'('amount') + '|' + 'event_field'('cumulative_gift_count');",
-        _anonymous_gift(),
-    )
-    assert result == EventScriptResult(output="[]|true|5|5|0", error=None)
-
-
-@pytest.mark.asyncio
-async def test_cheers_raids_hype_trains_and_stream_online_have_their_fields() -> None:
-    events: Final = {event.kind: event for event in _every_kind()}
-    cheer: Final = await _run(
-        "PRINT 'event_field'('bits') + '|' + 'event_field'('amount') + '|' + 'event_field'('message');",
-        events[TwitchEventKind.CHEER],
-    )
-    assert cheer.output == "250|250|hype!"
-    raid: Final = await _run(
-        "PRINT 'event_user'() + '|' + 'event_field'('viewers') + '|' + 'event_field'('amount');",
-        events[TwitchEventKind.RAID],
-    )
-    assert raid.output == "Raider|42|42"
-    begin: Final = await _run(
-        "PRINT 'event_field'('level') + '|' + 'event_field'('points') + '|' + 'event_field'('progress') + '|';"
-        + "PRINT 'event_field'('goal') + '|' + 'event_field'('all_time_high_level') + '|';"
-        + "PRINT 'event_field'('all_time_high_points') + '|' + 'event_field'('train_type') + '|';"
-        + "PRINT 'event_field'('is_shared_train') + '|' + 'event_user'();",
-        events[TwitchEventKind.HYPE_TRAIN_BEGIN],
-    )
-    assert begin.output == "3|4200|200|1800|4|9000|golden_kappa|true|"
-    end: Final = await _run(
-        "PRINT 'event_field'('cooldown_ends_at') + '|' + 'event_field'('progress');",
-        events[TwitchEventKind.HYPE_TRAIN_END],
-    )
-    assert end.output == f"{int((_NOW + timedelta(hours=1)).timestamp())}|0"
-    online: Final = await _run(
-        "PRINT 'event_field'('stream_type') + '|' + 'event_field'('started_at');",
-        events[TwitchEventKind.STREAM_ONLINE],
-    )
-    assert online.output == f"live|{int((_NOW - timedelta(seconds=10)).timestamp())}"
-
-
-@pytest.mark.asyncio
-async def test_an_unknown_field_fails_with_the_list_of_fields() -> None:
-    result: Final = await _run("LET name = 'mon' + 'ths'; PRINT 'event_field'(name + 'x');", _follow())
-    assert result.output is None
-    assert result.error is not None
-    assert "Events have no field 'monthsx'" in result.error
-    assert "months" in result.error
-    assert result.error_line == 1
-
-
-@pytest.mark.asyncio
-async def test_the_event_functions_fail_outside_of_event_scripts() -> None:
-    # E.g. called with a computed name, which the static check doesn't see.
-    with pytest.raises(ExecutionError, match="only available in event scripts"):
-        await run_script(
-            _parse("PRINT ('event_' + 'type')();"),
-            arguments=[],
-            environment=ExecutionEnvironment(
-                persistent_store=MockStore(), effects=PreviewEffects(), budget=ExecutionBudget()
-            ),
-            call_script=_no_scripts,
-            app_state=_app_state(),
-            timeout_seconds=5.0,
-        )
-
-
-@pytest.mark.asyncio
-async def test_the_viewer_text_of_an_event_is_checked_before_it_is_read_out() -> None:
-    app_state: Final = _app_state()
-    add_term(app_state.database, "fuck", match=TermMatch.WORD, action=TermAction.BLOCK)
-    effects: Final = PreviewEffects()
-    result: Final = await _run(
-        "PRINT 'tts_say'('event_user'() + ' says: ' + 'event_field'('message')) + '|';"
-        + "PRINT 'tts_say'('Thanks for ' + 'event_field'('months') + ' months!');",
-        _resub("f u c k this"),
-        effects=effects,
-        app_state=app_state,
-    )
-    assert result == EventScriptResult(output="blocked|played", error=None)
-    assert [(effect.text, effect.outcome) for effect in effects.recorded if isinstance(effect, TtsEffect)] == [
-        ("Cool_Viewer says: f u c k this", TtsSayOutcome.BLOCKED),
-        ("Thanks for 14 months!", TtsSayOutcome.PLAYED),
-    ]
-
-
-# --- The static checks ---
-
-
-@pytest.mark.parametrize(
-    "source",
-    ["PRINT 'event_type'();", "PRINT 'event_user'();", "PRINT 'event_user_login'();", "PRINT 'event_field'('bits');"],
-)
-def test_event_functions_are_only_allowed_in_event_scripts(source: str) -> None:
-    name: Final = source.split("'")[1]
-    script: Final = _parse(source)
-    assert check_script(script, TriggerKind.EVENT) == []
-    assert check_script(script, TriggerKind.COMMAND) == [f"'{name}' can only be used in event scripts."]
-    assert check_script(_parse(source + " PRINT 'redeem_fulfill'();"), TriggerKind.REWARD) == [
-        f"'{name}' can only be used in event scripts."
-    ]
-    assert check_script(script, [TriggerKind.EVENT, TriggerKind.COMMAND]) == [
-        f"'{name}' can only be used in event scripts, and this script also has other triggers (command)."
-    ]
-
-
-def test_event_scripts_can_read_texts_out_but_command_scripts_cannot() -> None:
-    script: Final = _parse("PRINT 'tts_say'('event_user'());")
-    assert check_script(script, TriggerKind.EVENT) == []
-    assert check_script(_parse("PRINT 'tts_say'('hi');"), TriggerKind.COMMAND) == [
-        "'tts_say' can only be used in event scripts and reward scripts."
-    ]
-    # Reward-only functions stay reward-only.
-    assert check_script(_parse("PRINT 'redeem_user'();"), TriggerKind.EVENT) == [
-        "'redeem_user' can only be used in reward scripts."
-    ]
-
-
-def test_unknown_fields_and_parameters_are_found_when_saving() -> None:
-    assert check_script(_parse("PRINT 'event_field'('month');"), TriggerKind.EVENT) == [
-        f"Events have no field 'month'. The fields are: {', '.join(EVENT_FIELDS)}."
-    ]
-    assert check_script(_parse("PARAMS name; PRINT name;"), TriggerKind.EVENT) == [
-        "An event script gets no arguments, so it can't have PARAMS."
-    ]
 
 
 # --- The handler ---
@@ -448,16 +132,11 @@ class _Setup:
             self.effects[f"{info.redemption_id}/{info.reward_title}"] = effects
             return effects
 
-        async def call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
-            await self.release.wait()
-            return ""
-
         self.handler = EventScriptHandler(
             app_state=self.app_state,
             database=database,
             event_log=self.event_log,
             make_effects=make_effects,
-            call_script=call_script,
             timeout_seconds=lambda: 5.0,
             now=lambda: self.now,
             changes=self.changes,
@@ -466,9 +145,7 @@ class _Setup:
 
     async def add(self, name: str, source: str, *kinds: TwitchEventKind) -> None:
         """Adds an event script in the new language (since the switch-over, #530, the only one that runs)."""
-        self.database.add_event_script(
-            name=name, source_code="", script_json="", stores=[], event_kinds=[kind.value for kind in kinds]
-        )
+        self.database.add_event_script(name=name, source_code="", stores=[], event_kinds=[kind.value for kind in kinds])
         save_v3_script(self.app_state, name, source, [V3TriggerKind(kind.value) for kind in kinds])
 
     def chat(self, message_id: str, script_name: str) -> list[str]:

@@ -27,7 +27,7 @@ from chatbot2k.stage.script_effects import StageEffect
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
-from test.test_execution import _MockAppState  # pyright: ignore[reportPrivateUsage]
+from test.mock_app_state import _MockAppState  # pyright: ignore[reportPrivateUsage]
 
 ANN: Final = user_value(Platform.TWITCH, "1", "ann", "Ann")
 

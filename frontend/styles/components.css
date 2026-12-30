@@ -1053,7 +1053,7 @@
         display: none;
     }
 
-    /* The Blockly workspace. Blockly draws the blocks; the theme (frontend/blocks_editor.js) has the colours. It fills
+    /* The Blockly workspace. Blockly draws the blocks; the theme (frontend/blocks_v3/common.js) has the colours. It fills
        the editor surface of the script editor page. */
     .blocks-workspace {
         height: 100%;

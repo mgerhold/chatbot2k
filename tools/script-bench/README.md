@@ -1,47 +1,43 @@
 # Script benchmark (issues #328 and #517)
 
-Measures how well the scripting engines cope with many scripts at the same time. It runs K scripts concurrently
+Measures how well the scripting engine copes with many scripts at the same time. It runs K scripts concurrently
 (each runs 10 times, 50 ms apart) through the shared run supervision (`supervise_run()`, with the concurrency cap),
 like chat commands and reward scripts do, and measures how late a 16 ms ticker on the event loop wakes up ("event loop
 lag"). While a script blocks the event loop, nothing else of the bot runs: no chat, no TTS, no overlay updates. The
 target is a **p99 below 20 ms with 200 concurrent scripts**.
 
-Every scenario exists twice: in the current language (engine `old`, `chatbot2k.scripting_engine`) and in the new
-language of #491 (engine `v3`, the closure compiler in `chatbot2k.scripting`). Both versions compute the same output
-(a unit test checks this). The new engine runs with its real built-ins (#518) and a small host that collects the
-output of `log`.
+The scenarios are written in the scripting language and run with its real built-ins (#518) and a small host that
+collects the output of `log`.
 
 ## Run
 
 ```bash
-uv run python tools/script-bench/bench.py                          # scenario 'eased', both engines, K = 10, 50, 200
+uv run python tools/script-bench/bench.py                          # scenario 'eased', K = 10, 50, 200
 uv run python tools/script-bench/bench.py --scenario all --k       # all scenarios, only the time of a single run
-uv run python tools/script-bench/bench.py --scenario heavy --engine v3 --runs 2
+uv run python tools/script-bench/bench.py --scenario heavy --runs 2
 uv run python tools/script-bench/bench.py --k 200 --max-running 2 --yield-interval 50   # try other values
 ```
 
-`--help` lists all options. `--yield-interval` sets the steps between yields of the engine that is measured (the old
-engine's `ExecutionBudget.yield_interval`, the new engine's `Run(yield_interval=…)`). Scenarios:
+`--help` lists all options. `--yield-interval` sets the steps between yields (`Run(yield_interval=…)`). Scenarios:
 
-- `eased`: 100 eased positions in a list comprehension (`map` in the new language), e.g. for an animation.
+- `eased`: 100 eased positions with `map`, e.g. for an animation.
 - `heavy`: builds 1,000 numbers, sorts them with a comparison and folds them.
-- `loop`: a loop of 1,000 iterations with arithmetic and a branch (`WHILE` in the old language, `for` in the new one).
+- `loop`: a `for` loop of 1,000 iterations with arithmetic and a branch.
 - `strings`: builds a text of 300 parts in a loop.
 
-The output gives the median time of one run per engine and the ratio, then a table per engine: the wall time of the
-whole load, the lag of the ticker (p50, p99, max), how many ticks were measured and how many came more than 20 ms
-late. A blocked event loop shows up as few ticks with a large lag.
+The output gives the median time of one run, then a table: the wall time of the whole load, the lag of the ticker
+(p50, p99, max), how many ticks were measured and how many came more than 20 ms late. A blocked event loop shows up as
+few ticks with a large lag.
 
-## Compare with another version
-
-The old engine's scenarios work with older versions of the engine, too (without `--max-running` and
-`--yield-interval`). Export the other version's sources, put them first on the Python path and measure only the old
-engine:
+To compare with another version, export its sources and put them first on the Python path:
 
 ```bash
 mkdir -p /tmp/main-src && git archive origin/main src/chatbot2k | tar -x -C /tmp/main-src
-PYTHONPATH=/tmp/main-src/src uv run python tools/script-bench/bench.py --engine old
+PYTHONPATH=/tmp/main-src/src uv run python tools/script-bench/bench.py
 ```
+
+The results below compare the new language with the old one (`chatbot2k.scripting_engine`, removed with PR 25 of
+#491); the benchmark measured both until then.
 
 ## Results: the new language (#517)
 

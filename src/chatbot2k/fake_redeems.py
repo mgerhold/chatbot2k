@@ -1,4 +1,5 @@
-"""Fake redeems (#302): the broadcaster tries a reward script in the editor and sees what would happen.
+"""Fake redeems (#302): the broadcaster tries a reward script in the editor and sees what would happen. The test runs
+themselves are in `chatbot2k.script_test_runs`; this module has the timeline they show and the effects that record it.
 
 A fake redeem takes the same steps as a real one (`chatbot2k.redemptions`): the checks of the viewer's text, then
 the script. It runs in one of two modes:
@@ -14,10 +15,6 @@ aren't sent, the stores' new values stay in memory, and the redemption isn't rec
 what happened, or would have happened.
 """
 
-import asyncio
-import json
-from collections.abc import Callable
-from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
@@ -25,15 +22,8 @@ from typing import Optional
 from typing import assert_never
 from typing import final
 from typing import override
-from uuid import uuid4
-
-from pydantic import TypeAdapter
 
 from chatbot2k.app_state import AppState
-from chatbot2k.command_handlers.loader import make_script_caller
-from chatbot2k.command_handlers.script_command_handler import script_max_steps
-from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
-from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.moderation.input_check import InputVerdict
 from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.moderation.input_check import check_input
@@ -54,20 +44,11 @@ from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.effects import TtsSayOutcome
 from chatbot2k.script_runs.preview_effects import ChatMessageEffect
 from chatbot2k.script_runs.preview_effects import DiscordMessageEffect
-from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.script_runs.preview_effects import RecordedEffect
 from chatbot2k.script_runs.preview_effects import ReviewEffect
 from chatbot2k.script_runs.preview_effects import TtsEffect
-from chatbot2k.script_runs.redemptions import Redemption
 from chatbot2k.script_runs.redemptions import RedemptionDecision
 from chatbot2k.script_runs.redemptions import RedemptionDecisionKind
-from chatbot2k.script_runs.stores import BasicPersistentStore
-from chatbot2k.script_runs.stores import PreviewPersistentStore
-from chatbot2k.script_runs.stores import StoreKey
-from chatbot2k.scripting_engine.compiler import CompiledScript
-from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
-from chatbot2k.scripting_engine.runner import run_reward_script
-from chatbot2k.scripting_engine.types.value import Value
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.animations import AnimationPreset
 from chatbot2k.stage.script_effects import OverlayHideEffect
@@ -80,7 +61,6 @@ from chatbot2k.stage.script_effects import StageEffect
 from chatbot2k.stage.script_effects import StageEffects
 from chatbot2k.stage.script_effects import StageWarningEffect
 from chatbot2k.translation_key import TranslationKey
-from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.tts.types import TtsLanguage
 from chatbot2k.utils.public_url import get_public_base_url
 
@@ -94,10 +74,6 @@ ON_STREAM_DETAIL: Final = (
     + "plays for real."
 )
 
-# Only one fake redeem at a time: synthesizing texts costs CPU, which the texts read out on stream need.
-_running: Final = asyncio.Lock()
-
-_VALUE_ADAPTER: Final = TypeAdapter[Value](Value)
 _LANGUAGE_NAMES: Final = {TtsLanguage.ENGLISH: "English", TtsLanguage.GERMAN: "German"}
 _REVIEW_DECISION_LABELS: Final = {
     ReviewDecision.ALLOWED: "A moderator allowed the text.",
@@ -105,11 +81,6 @@ _REVIEW_DECISION_LABELS: Final = {
     ReviewDecision.TIMEOUT: "No moderator decided within 10 minutes.",
     ReviewDecision.WITHDRAWN: "TTS was turned off while the text waited.",
 }
-
-
-@final
-class FakeRedeemBusyError(Exception):
-    pass
 
 
 @final
@@ -195,40 +166,6 @@ class FakeRedeem:
     user_display_name: str
     user_input: str
     review_decision: ReviewDecision
-
-
-async def run_fake_redeem(
-    app_state: AppState,
-    *,
-    compiled: CompiledScript,
-    stores: Sequence[ScriptStoreData],
-    checks: TextChecks,
-    reward_title: str,
-    cost: int,
-    twitch_reward_id: Optional[str],
-    redeem: FakeRedeem,
-    live_effects: Optional[Callable[[TtsRequestInfo], Effects]] = None,
-) -> list[TimelineEntry]:
-    """
-    Runs the compiled reward script for a fake redeem and returns what would have happened. `stores` are the
-    values of the reward script's own stores to start from. With `live_effects` (the bot's real effects, for where
-    the texts read out come from), the script's effects happen for real (on stream, #467); without, it is a preview.
-    Raises `FakeRedeemBusyError` if another fake redeem is running.
-    """
-    if _running.locked():
-        raise FakeRedeemBusyError("Another fake redeem is running. Try again in a moment.")
-    async with _running:
-        return await _run(
-            app_state,
-            compiled=compiled,
-            stores=stores,
-            checks=checks,
-            reward_title=reward_title,
-            cost=cost,
-            twitch_reward_id=twitch_reward_id,
-            redeem=redeem,
-            live_effects=live_effects,
-        )
 
 
 @final
@@ -376,94 +313,6 @@ class RedeemTimeline:
                 return self.entries
             case RedemptionDecisionKind.REFUND:
                 return self.refunded(decision.reason or REASON_FAILED, "The script refunded the redemption.")
-
-
-async def _run(
-    app_state: AppState,
-    *,
-    compiled: CompiledScript,
-    stores: Sequence[ScriptStoreData],
-    checks: TextChecks,
-    reward_title: str,
-    cost: int,
-    twitch_reward_id: Optional[str],
-    redeem: FakeRedeem,
-    live_effects: Optional[Callable[[TtsRequestInfo], Effects]],
-) -> list[TimelineEntry]:
-    user: Final = redeem.user_display_name
-    on_stream: Final = live_effects is not None
-    redeemed: Final = RedeemTimeline(
-        app_state, redeem=redeem, reward_title=reward_title, cost=cost, on_stream=on_stream
-    )
-    timeline: Final = redeemed.entries
-    checked: Final = redeemed.check_text(
-        checks,
-        input_help="The script gets this text as redemption.input; redemption.input_raw has the text as entered.",
-    )
-    if checked is None:
-        return timeline
-
-    redemption_id: Final = f"fake-{uuid4()}"
-    effects: Final = (
-        PreviewEffects(review_decision=redeem.review_decision, tts_player=app_state.tts_player)
-        if live_effects is None
-        else RecordingEffects(
-            live_effects(
-                TtsRequestInfo(
-                    redemption_id=redemption_id, user_display_name=user, reward_title=f"{reward_title} (test)"
-                )
-            ),
-            review_decision=redeem.review_decision,
-        )
-    )
-    persistent_store: Final = PreviewPersistentStore(StartingStores(compiled, stores, app_state))
-    result: Final = await run_reward_script(
-        compiled.script,
-        redemption=Redemption(
-            redemption_id=redemption_id,
-            reward_id=twitch_reward_id or "fake",
-            reward_title=reward_title,
-            cost=cost,
-            user_id="fake",
-            user_login=user.lower(),
-            user_display_name=user,
-            user_input=checked.cleaned,
-            user_input_raw=checked.raw,
-        ),
-        effects=effects,
-        persistent_store=persistent_store,
-        call_script=make_script_caller(app_state),
-        app_state=app_state,
-        timeout_seconds=script_timeout_seconds(app_state.database),
-        max_steps=script_max_steps(app_state.database),
-        max_waiting_seconds=FAKE_REDEEM_MAX_WAITING_SECONDS,
-        approved_texts=list(checked.approved_texts),
-    )
-    timeline.extend(live_effect_entry(effect) if on_stream else effect_entry(effect) for effect in effects.recorded)
-
-    changes: Final = persistent_store.changes()
-    if changes:
-        timeline.append(
-            TimelineEntry(
-                EntryKind.STORE_CHANGES,
-                "Stored values change",
-                detail="Only in this test: the stored values stay as they are.",
-                store_changes=tuple(
-                    StoreChange(
-                        name=store_label(key, compiled),
-                        before=None if before is None else _shown(before),
-                        after=_shown(after),
-                    )
-                    for key, (before, after) in changes.items()
-                ),
-            )
-        )
-    if result.error is not None:
-        where: Final = "" if result.error_line is None else f" (line {result.error_line})"
-        timeline.append(
-            TimelineEntry(EntryKind.ERROR, f"The script failed{where}", text=result.error, tone=Tone.DANGER)
-        )
-    return redeemed.decided(result.decision, missing="The script didn't fulfill or refund the redemption.")
 
 
 def effect_entry(effect: RecordedEffect) -> TimelineEntry:
@@ -618,41 +467,6 @@ def _review_entry(title: str, decision: ReviewDecision, *, text: Optional[str] =
         detail=f"{_REVIEW_DECISION_LABELS[decision]} (as chosen for this test)",
         tone=Tone.SUCCESS if decision == ReviewDecision.ALLOWED else Tone.WARNING,
     )
-
-
-def store_label(key: StoreKey, compiled: CompiledScript) -> str:
-    """How a changed store is named in the timeline: other scripts' stores with their script's name."""
-    return key.store_name if key.script_name == compiled.script.name else f"{key.script_name}: {key.store_name}"
-
-
-def _shown(value: Value) -> str:
-    return value.to_string()
-
-
-@final
-class StartingStores(BasicPersistentStore[Value]):
-    """The values a fake redeem (or a test run of a command) starts from: the script's own stores from `stores`, the
-    other scripts' stores from the database. Never written to (`PreviewPersistentStore` keeps the writes)."""
-
-    def __init__(self, compiled: CompiledScript, stores: Sequence[ScriptStoreData], app_state: AppState) -> None:
-        self._name: Final = compiled.script.name
-        self._own: Final = {
-            store.store_name: _VALUE_ADAPTER.validate_python(json.loads(store.value_json)) for store in stores
-        }
-        self._others: Final = DatabasePersistentStore(app_state.database)
-
-    @override
-    def read_values(self, keys: set[StoreKey]) -> dict[StoreKey, Value]:
-        own: Final = {key for key in keys if key.script_name == self._name}
-        result: Final = self._others.read_values(keys - own)
-        for key in own:
-            if key.store_name in self._own:
-                result[key] = self._own[key.store_name]
-        return result
-
-    @override
-    def store_values(self, values: dict[StoreKey, Value]) -> None:
-        raise AssertionError("A fake redeem must not change stored values.")
 
 
 @final

@@ -41,43 +41,31 @@ from chatbot2k.event_script_editing import MAX_NAME_LENGTH
 from chatbot2k.event_script_editing import NEW_V3_EVENT_SCRIPT_SOURCE
 from chatbot2k.event_script_editing import EventScriptError
 from chatbot2k.event_script_editing import EventScriptForm
-from chatbot2k.event_script_editing import default_test_kind
 from chatbot2k.event_script_editing import event_kind_choices
 from chatbot2k.event_script_editing import event_kinds_of
 from chatbot2k.event_script_templates import EVENT_SCRIPT_TEMPLATES
 from chatbot2k.event_script_templates import event_script_template
-from chatbot2k.event_scripts import EventScriptHandler
-from chatbot2k.fake_events import FAKE_EVENT_FIELDS
-from chatbot2k.fake_events import MAX_FAKE_MESSAGE_LENGTH
-from chatbot2k.fake_events import MAX_FAKE_USER_LENGTH
-from chatbot2k.fake_events import FakeEventMode
-from chatbot2k.fake_events import fake_event_defaults
 from chatbot2k.lanes import RunMode
 from chatbot2k.moderation.checks import TermAction
 from chatbot2k.redemptions import REDEMPTION_RETENTION_DAYS
 from chatbot2k.reward_scripts import RewardScriptService
-from chatbot2k.routes.admin_event_log import BOT_NOT_RUNNING
-from chatbot2k.routes.admin_event_log import get_event_script_handler
 from chatbot2k.routes.admin_reward_scripts import get_reward_script_service
 from chatbot2k.routes.admin_reward_scripts import get_rewards_api
 from chatbot2k.routes.admin_reward_scripts import is_channel_connected
 from chatbot2k.routes.admin_reward_scripts import redemption_cards
 from chatbot2k.routes.admin_reward_scripts import reward_cards
 from chatbot2k.routes.admin_reward_scripts import switched_on_first
-from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
 from chatbot2k.routes.script_editor_page import TEST_MODES
-from chatbot2k.routes.script_editor_page import form_blocks_layout
 from chatbot2k.routes.script_editor_page import run_settings_context
-from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
 from chatbot2k.routes.script_editor_page import saved_and_redirected
 from chatbot2k.routes.script_editor_page import script_editor_page
 from chatbot2k.routes.script_editor_page import v3_editor_context
 from chatbot2k.routes.script_editor_page import v3_form_settings
+from chatbot2k.script_triggers import TriggerKind
 from chatbot2k.script_versions import can_run
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
-from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.types.template_contexts import AdminDashboardActivePage
@@ -291,7 +279,6 @@ def _command_editor_errors(  # noqa: PLR0913
     script_name: Optional[str],
     form: CommandScriptForm,
     error: CommandScriptError,
-    blocks_layout: Optional[str],
 ) -> Response:
     """The editor's form again, with the user's input and inline errors (422); swapped into the page."""
     return templates.TemplateResponse(
@@ -301,7 +288,6 @@ def _command_editor_errors(  # noqa: PLR0913
             **_command_editor_context(
                 app_state, script_name=script_name, form=form, errors=error.errors, diagnostics=error.diagnostics
             ),
-            "blocks_layout": blocks_layout,
             **run_settings_context(app_state),
         },
         status_code=422,
@@ -399,7 +385,6 @@ async def command_script_editor(
             compile_error=script.compile_error,
             is_switched_off=script.is_switched_off,
         ),
-        blocks_layout=script.blocks_layout,
     )
 
 
@@ -413,7 +398,6 @@ async def add_command_script(
     is_code_public: _Checkbox = None,
     run_mode: _Text = "",
     lane: _Text = "",
-    blocks_layout: _Text = "",
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
@@ -442,9 +426,7 @@ async def add_command_script(
             script_name=None,
             form=form,
             error=e,
-            blocks_layout=form_blocks_layout(app_state, None, form.source_code, blocks_layout),
         )
-    save_blocks_layout(app_state, added, form.source_code, blocks_layout)
     # The script is named after its command (new-language scripts: their snake_case name).
     url: Final = command_script_editor_url(request, added)
     if not is_htmx_request(request):
@@ -462,7 +444,6 @@ async def update_command_script(
     is_code_public: _Checkbox = None,
     run_mode: _Text = "",
     lane: _Text = "",
-    blocks_layout: _Text = "",
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
@@ -490,9 +471,7 @@ async def update_command_script(
             script_name=name,
             form=form,
             error=e,
-            blocks_layout=form_blocks_layout(app_state, name, form.source_code, blocks_layout),
         )
-    save_blocks_layout(app_state, name, form.source_code, blocks_layout)
     if not is_htmx_request(request):
         return RedirectResponse(command_script_editor_url(request, name), status_code=303)
     return saved(f"!{command} saved.")
@@ -524,55 +503,6 @@ async def delete_command_script(
     return saved_and_redirected(_command_scripts_url(request), f"!{command} deleted.")
 
 
-@router.post("/scripts/command/test", name="test_command_script")
-async def test_command_script(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    handler: Annotated[Optional[EventScriptHandler], Depends(get_event_script_handler)],
-    name: _Text = "",
-    command: _Text = "",
-    source_code: _Text = "",
-    test_arguments: _Text = "",
-    test_mode: _Text = "",
-) -> Response:
-    """Runs the editor's script (saved or not) as if the command was sent in chat: as a preview that shows what would
-    happen, or on stream with real effects (#467)."""
-    on_stream: Final = test_mode == FakeEventMode.ON_STREAM
-
-    def result(*, timeline: Optional[list[object]] = None, errors: Optional[list[str]] = None) -> Response:
-        return templates.TemplateResponse(
-            request=request,
-            name="admin/partials/fake_redeem_result.html",
-            context={
-                "timeline": timeline or [],
-                "errors": errors or [],
-                "error_title": "The test can't run",
-                "timeline_label": "What happened" if on_stream else "What would happen",
-            },
-        )
-
-    script_name: Final = name or None
-    if script_name is not None:
-        command = _command(app_state, script_name)
-    try:
-        arguments: Final = command_scripts.split_arguments(test_arguments)
-    except ValueError:
-        return result(errors=["Arguments: a quote isn't closed."])
-    if on_stream and handler is None:
-        return result(errors=[ON_STREAM_NEEDS_THE_BOT])
-    outcome: Final = await command_scripts.run_test(
-        app_state,
-        script_name=script_name,
-        form=_form(command, source_code, None),
-        arguments=arguments,
-        live_effects=handler.live_effects_for if on_stream and handler is not None else None,
-    )
-    if outcome and isinstance(outcome[0], str):
-        return result(errors=[str(message) for message in outcome])
-    return result(timeline=list(outcome))
-
-
 def _event_editor_context(  # noqa: PLR0913
     app_state: AppState,
     *,
@@ -592,7 +522,6 @@ def _event_editor_context(  # noqa: PLR0913
         "event_kinds": event_kind_choices(),
         "max_name_length": MAX_NAME_LENGTH,
         "test_modes": TEST_MODES,
-        **_test_fields_context(default_test_kind(form.event_kinds)),
         **v3_editor_context(
             app_state,
             script_name=script_name,
@@ -617,7 +546,6 @@ def _event_editor_page(  # noqa: PLR0913
     form: EventScriptForm,
     compile_error: Optional[str] = None,
     is_switched_off: bool = False,
-    blocks_layout: Optional[str] = None,
 ) -> Response:
     """The page of the event script editor (#436): adding (`script_name=None`) or editing.
     `compile_error`: why the script is disabled (`Script.compile_error`); `is_switched_off`: whether the broadcaster
@@ -636,7 +564,6 @@ def _event_editor_page(  # noqa: PLR0913
             compile_error=compile_error,
             is_switched_off=is_switched_off,
         ),
-        blocks_layout=blocks_layout,
     )
 
 
@@ -648,7 +575,6 @@ def _event_editor_errors(  # noqa: PLR0913
     script_name: Optional[str],
     form: EventScriptForm,
     error: EventScriptError,
-    blocks_layout: Optional[str],
 ) -> Response:
     """The editor's form again, with the user's input and inline errors (422); swapped into the page."""
     return templates.TemplateResponse(
@@ -658,7 +584,6 @@ def _event_editor_errors(  # noqa: PLR0913
             **_event_editor_context(
                 app_state, script_name=script_name, form=form, errors=error.errors, diagnostics=error.diagnostics
             ),
-            "blocks_layout": blocks_layout,
             **run_settings_context(app_state),
         },
         status_code=422,
@@ -672,27 +597,6 @@ def event_script_editor_url(request: Request, script_name: str) -> str:
 
 def _event_scripts_url(request: Request) -> str:
     return f"{request.app.url_path_for('admin_scripts')}?trigger={TriggerKind.EVENT.value}"
-
-
-# The prefix of the fake event's fields in the editor's form (`test_months`), next to the script's own fields.
-_TEST_FIELD_PREFIX: Final = "test_"
-
-
-def _test_kind(text: str) -> TwitchEventKind:
-    try:
-        return TwitchEventKind(text)
-    except ValueError:
-        return TwitchEventKind.FOLLOW
-
-
-def _test_fields_context(kind: TwitchEventKind) -> dict[str, object]:
-    return {
-        "test_kind": kind.value,
-        "fields": FAKE_EVENT_FIELDS[kind],
-        "values": fake_event_defaults(kind),
-        "max_user_length": MAX_FAKE_USER_LENGTH,
-        "max_message_length": MAX_FAKE_MESSAGE_LENGTH,
-    }
 
 
 def _event_kinds(app_state: AppState, script_name: str) -> list[str]:
@@ -775,7 +679,6 @@ async def event_script_editor(
         form=EventScriptForm.of(script, kinds),
         compile_error=script.compile_error,
         is_switched_off=script.is_switched_off,
-        blocks_layout=script.blocks_layout,
     )
 
 
@@ -789,7 +692,6 @@ async def add_event_script(
     source_code: _Text = "",
     run_mode: _Text = "",
     lane: _Text = "",
-    blocks_layout: _Text = "",
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
@@ -816,9 +718,7 @@ async def add_event_script(
             script_name=None,
             form=form,
             error=e,
-            blocks_layout=form_blocks_layout(app_state, None, form.source_code, blocks_layout),
         )
-    save_blocks_layout(app_state, added, form.source_code, blocks_layout)
     if not is_htmx_request(request):
         return RedirectResponse(event_script_editor_url(request, added), status_code=303)
     return saved_and_redirected(event_script_editor_url(request, added), f"{added} added.")
@@ -834,7 +734,6 @@ async def update_event_script(
     source_code: _Text = "",
     run_mode: _Text = "",
     lane: _Text = "",
-    blocks_layout: _Text = "",
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
@@ -862,9 +761,7 @@ async def update_event_script(
             script_name=name,
             form=form,
             error=e,
-            blocks_layout=form_blocks_layout(app_state, name, form.source_code, blocks_layout),
         )
-    save_blocks_layout(app_state, name, form.source_code, blocks_layout)
     if not is_htmx_request(request):
         return RedirectResponse(event_script_editor_url(request, name), status_code=303)
     return saved(f"{name} saved.")
@@ -885,71 +782,6 @@ async def delete_event_script(
     if not is_htmx_request(request):
         return RedirectResponse(_event_scripts_url(request), status_code=303)
     return saved_and_redirected(_event_scripts_url(request), f"{name} deleted.")
-
-
-@router.get("/scripts/event/test-fields", name="event_script_test_fields")
-async def event_script_test_fields(
-    request: Request,
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    test_kind: str = "",
-) -> Response:
-    """The fields of a fake event of the kind, with their defaults (when another kind is chosen in the test)."""
-    return templates.TemplateResponse(
-        request=request,
-        name="admin/partials/event_script_test_fields.html",
-        context=_test_fields_context(_test_kind(test_kind)),
-    )
-
-
-@router.post("/scripts/event/test", name="test_event_script")
-async def test_event_script(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    handler: Annotated[Optional[EventScriptHandler], Depends(get_event_script_handler)],
-    name: _Text = "",
-    event_kinds: _Choices = [],  # noqa: B006 (FastAPI copies the default)
-    source_code: _Text = "",
-    test_kind: _Text = "",
-    test_mode: _Text = "",
-) -> Response:
-    """Runs the editor's script (saved or not) for a fake event (#343): as a preview, or on stream with real effects.
-    Shows what happened."""
-    on_stream: Final = test_mode == FakeEventMode.ON_STREAM
-
-    def result(*, timeline: Optional[list[object]] = None, errors: Optional[list[str]] = None) -> Response:
-        return templates.TemplateResponse(
-            request=request,
-            name="admin/partials/fake_redeem_result.html",
-            context={
-                "timeline": timeline or [],
-                "errors": errors or [],
-                "error_title": "The test can't run",
-                "timeline_label": "What happened" if on_stream else "What would happen",
-            },
-        )
-
-    # The editor sends the name when adding too: a saved script starts from its stored values.
-    script_name: Final = name if name and event_kinds_of(app_state, name) is not None else None
-    if on_stream and handler is None:
-        return result(errors=[BOT_NOT_RUNNING])
-    submitted: Final = await request.form()
-    values: Final = {
-        key.removeprefix(_TEST_FIELD_PREFIX): value
-        for key, value in submitted.multi_items()
-        if key.startswith(_TEST_FIELD_PREFIX) and key not in {"test_kind", "test_mode"} and isinstance(value, str)
-    }
-    outcome: Final = await event_script_editing.run_test(
-        app_state,
-        script_name=script_name,
-        form=_event_form(name, event_kinds, source_code),
-        kind=_test_kind(test_kind),
-        values=values,
-        live_effects=handler.live_effects if on_stream and handler is not None else None,
-    )
-    if outcome and isinstance(outcome[0], str):
-        return result(errors=[str(message) for message in outcome])
-    return result(timeline=list(outcome))
 
 
 @router.post("/scripts/switch", name="switch_script")

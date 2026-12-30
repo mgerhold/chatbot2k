@@ -760,7 +760,7 @@ def test_a_discord_only_viewer_sees_and_deletes_their_quotes(
 def _add_points(app_state: _AppState) -> CompiledScript:
     """A script `test` with a per-user store, in which the viewer and someone else have points (not saved yet)."""
     with Session(app_state.database._engine) as session:  # type: ignore[reportPrivateUsage]
-        session.add(Script(name="test", source_code="", script_json="{}"))
+        session.add(Script(name="test", source_code=""))
         session.commit()
     compiled: Final = compiled_script("store points: per User Int = 0;\nfunction main() {}")
     stores: Final = app_state.live_stores.for_script(compiled)

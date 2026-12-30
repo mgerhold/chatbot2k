@@ -1,10 +1,10 @@
-"""The editor for visual scripting (#436): the block palette and the conversions between code and blocks, for the
-"Blocks" tab of the script editors (`frontend/blocks_editor.js`).
+"""The block editor (#436, #491 spec §8): the "Blocks" tab of the script editors (`frontend/blocks_editor_v3.js`).
 
 The code stays the truth: the editor sends the code to get blocks, and the blocks to get code, which it puts into the
-code field. Saving and testing use that code as before.
+code field. Saving and testing use that code.
 
-Included in the admin router, so only the broadcaster can use it.
+`router` (the tab the editors open with) is included in the admin router; `v3_router` (the palette and the
+conversions) by `include_scripting_v3_routes()`. Only the broadcaster can use them.
 """
 
 from typing import Annotated
@@ -35,13 +35,7 @@ from chatbot2k.scripting.checker.main import trigger_kinds
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.libraries import imported_names
 from chatbot2k.scripting.parser import parse as parse_v3
-from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.types.user_info import UserInfo
-from chatbot2k.visual_scripts.blocks_to_code import blocks_to_code
-from chatbot2k.visual_scripts.code_to_blocks import NotConvertibleError
-from chatbot2k.visual_scripts.code_to_blocks import code_to_blocks
-from chatbot2k.visual_scripts.layout import apply_layout
-from chatbot2k.visual_scripts.palette import palette as old_palette
 
 router: Final = APIRouter()
 
@@ -57,12 +51,6 @@ def script_editor_view(app_state: AppState, user: Optional[UserInfo]) -> str:
     return view if view in SCRIPT_EDITOR_VIEWS else "code"
 
 
-@router.get("/scripts/blocks/palette", name="visual_script_palette")
-async def visual_script_palette(trigger: Optional[TriggerKind] = None) -> JSONResponse:
-    """The block definitions and the toolbox, which only offers the functions that scripts with `trigger` may call."""
-    return JSONResponse(old_palette(trigger), headers={"Cache-Control": "private, max-age=300"})
-
-
 @router.post("/scripts/blocks/view", name="visual_script_view")
 async def visual_script_view(
     app_state: Annotated[AppState, Depends(get_app_state)],
@@ -76,33 +64,8 @@ async def visual_script_view(
     return Response(status_code=204)
 
 
-@router.post("/scripts/blocks/from-code", name="visual_script_from_code")
-async def visual_script_from_code(
-    source_code: Annotated[str, Form()] = "", layout: Annotated[str, Form()] = ""
-) -> JSONResponse:
-    """The code as blocks, laid out as the script's stored `layout` says (if it belongs to this code); or (422) why
-    the code can't be opened as blocks."""
-    try:
-        workspace: Final = code_to_blocks(source_code.replace("\r\n", "\n"))
-    except NotConvertibleError as e:
-        return JSONResponse({"error": str(e)}, status_code=422)
-    return JSONResponse({"workspace": apply_layout(workspace, layout) if layout else workspace})
-
-
-@router.post("/scripts/blocks/to-code", name="visual_script_to_code")
-async def visual_script_to_code(request: Request) -> JSONResponse:
-    """The blocks (a Blockly workspace as JSON) as code, with the problems that keep it from compiling."""
-    try:
-        workspace: Final[object] = await request.json()
-    except ValueError:
-        return JSONResponse({"error": "The blocks couldn't be read."}, status_code=400)
-    generated: Final = blocks_to_code(workspace)
-    return JSONResponse({"code": generated.code, "problems": generated.problems})
-
-
-# The block editor of the new scripting language (#491, spec §8; PR 21). `v3_router` is included by `main.py` and the
-# e2e server, both through `include_scripting_v3_routes()`. The frontend (PR 22) uses these endpoints. All of them take
-# and return JSON; the code stays the truth, as above.
+# The block editor's endpoints (#491, spec §8). `v3_router` is included by `main.py` and the e2e server, both through
+# `include_scripting_v3_routes()`. All of them take and return JSON.
 
 v3_router: Final = APIRouter()
 

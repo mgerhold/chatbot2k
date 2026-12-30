@@ -157,9 +157,7 @@ def test_a_late_event_is_replayed_after_confirming(page: Page, e2e_state: E2EApp
     e2e_state.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
 
     def add_welcome() -> None:
-        e2e_state.database.add_event_script(
-            name="welcome", source_code="", script_json="", stores=[], event_kinds=["follow"]
-        )
+        e2e_state.database.add_event_script(name="welcome", source_code="", stores=[], event_kinds=["follow"])
         save_v3_script(e2e_state, "welcome", _REPLAY_ALERT, [V3TriggerKind.FOLLOW])  # type: ignore[arg-type]
 
     _in_server(e2e_state, add_welcome)

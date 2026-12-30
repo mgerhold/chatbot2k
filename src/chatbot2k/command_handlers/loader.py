@@ -1,5 +1,4 @@
 import logging
-from typing import Final
 
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.clip_handler import ClipHandler
@@ -7,14 +6,8 @@ from chatbot2k.command_handlers.command_handler import CommandHandler
 from chatbot2k.command_handlers.parameterized_response_command import ParameterizedResponseCommand
 from chatbot2k.command_handlers.static_response_command import StaticResponseCommand
 from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
-from chatbot2k.script_runs.errors import ExecutionError
-from chatbot2k.script_switch import switched_off_message
 from chatbot2k.script_versions import OLD_LANGUAGE
-from chatbot2k.script_versions import disabled_message
 from chatbot2k.script_versions import is_new_language
-from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.parser import Script
-from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 
 
 def load_commands(app_state: AppState) -> list[CommandHandler]:
@@ -89,36 +82,3 @@ def load_commands(app_state: AppState) -> list[CommandHandler]:
         )
 
     return result
-
-
-def make_script_caller(app_state: AppState) -> ScriptCaller:
-    """How a script calls another script by its name (e.g. `'!other'(arg)`; scripts added as chat commands are named
-    after their command), for scripts with any trigger. The called script runs with the caller's trigger."""
-
-    async def _call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
-        script_name = script_name.removeprefix("!").lower()
-        database_script: Final = app_state.database.get_script(script_name)
-        if database_script is None:
-            msg = f"Script '{script_name}' not found."
-            raise ExecutionError(msg)
-        if database_script.compile_error is not None:
-            raise ExecutionError(disabled_message(script_name, database_script.compile_error))
-        if database_script.is_switched_off:
-            raise ExecutionError(switched_off_message(script_name))
-        if is_new_language(database_script):
-            # The two languages don't call each other (old-language scripts don't run since the switch-over).
-            raise ExecutionError(f"The script '{script_name}' is written in the new scripting language.")
-        script: Final = Script.model_validate_json(database_script.script_json)
-        # Note: `Script.execute()` performs an arity check.
-        script_output: Final = await script.execute(
-            list(args),
-            environment=environment,
-            call_script=_call_script,
-            app_state=app_state,
-        )
-        if script_output is None:
-            msg = f"Script '{script_name}' did not return any output."
-            raise ExecutionError(msg)
-        return script_output
-
-    return _call_script

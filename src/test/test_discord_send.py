@@ -1,5 +1,5 @@
-"""Tests for posting to Discord from scripts with 'discord_send' (#367): the outcomes, the shared message limit, the
-previews and timelines, the static checks, the Discord connection, and an event script for `stream_offline`."""
+"""Tests for posting to Discord from scripts with 'discord_send' (#367): the outcomes, the previews and timelines, and
+the Discord connection. The built-in itself is tested in `test/scripting/test_builtins_effects.py`."""
 
 import asyncio
 from collections.abc import Iterator
@@ -17,14 +17,11 @@ from sqlmodel import SQLModel
 from chatbot2k import discord_messages
 from chatbot2k.chats.discord_chat import DiscordChat
 from chatbot2k.database.engine import Database
-from chatbot2k.fake_events import make_fake_event
-from chatbot2k.fake_events import run_fake_event
 from chatbot2k.fake_redeems import EntryKind
 from chatbot2k.fake_redeems import RecordingEffects
 from chatbot2k.fake_redeems import Tone
 from chatbot2k.fake_redeems import effect_entry
 from chatbot2k.fake_redeems import live_effect_entry
-from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.effects import MAX_DISCORD_MESSAGE_LENGTH
 from chatbot2k.script_runs.effects import DiscordMessage
 from chatbot2k.script_runs.effects import DiscordSendOutcome
@@ -32,30 +29,11 @@ from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.effects import UnavailableEffects
 from chatbot2k.script_runs.errors import ExecutionError
 from chatbot2k.script_runs.live_effects import LiveEffects
-from chatbot2k.script_runs.preview_effects import ChatMessageEffect
 from chatbot2k.script_runs.preview_effects import DiscordMessageEffect
 from chatbot2k.script_runs.preview_effects import PreviewEffects
-from chatbot2k.scripting_engine.analysis import check_script
-from chatbot2k.scripting_engine.compiler import CompileError
-from chatbot2k.scripting_engine.compiler import compile_script
-from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.event_data import EventContext
-from chatbot2k.scripting_engine.lexer import Lexer
-from chatbot2k.scripting_engine.parser import BuiltinArgumentTypeError
-from chatbot2k.scripting_engine.parser import Parser
-from chatbot2k.scripting_engine.runner import run_script
-from chatbot2k.scripting_engine.triggers import TriggerKind
-from chatbot2k.scripting_engine.types.ast import Script
-from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_NAMESPACES
-from chatbot2k.scripting_engine.types.builtin_signatures import BUILTIN_SIGNATURES
-from chatbot2k.scripting_engine.types.builtin_signatures import NAMESPACED_BUILTINS
-from chatbot2k.scripting_engine.types.data_types import StringType
-from chatbot2k.twitch_events.models import TwitchEventKind
 from chatbot2k.types.commands import RetrieveDiscordChatCommand
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
-from test.mock_store import MockStore
-from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
-from test.tts_fakes import RecordingPlayer
+from test.mock_app_state import _app_state  # type: ignore[reportPrivateUsage]
 
 _ANNOUNCEMENTS_ID: Final = 123456789012345678
 _PINGS_ID: Final = 223456789012345678
@@ -75,23 +53,9 @@ def database(tmp_path: Path) -> Iterator[Database]:
     yield database
 
 
-async def _run(source: str, effects: Effects, database: Database, *, in_event_script: bool = True) -> Optional[str]:
-    """Runs the code as an event script (for a follow), or without an event or redemption (e.g. a chat command)."""
-    event: Final = (
-        EventContext(make_fake_event(TwitchEventKind.FOLLOW, {}, broadcaster_login="Streamer"))
-        if in_event_script
-        else None
-    )
-    return await run_script(
-        Parser("script", Lexer(source).tokenize()).parse(),
-        arguments=[],
-        environment=ExecutionEnvironment(
-            persistent_store=MockStore(), effects=effects, budget=ExecutionBudget(), event=event
-        ),
-        call_script=AsyncMock(),
-        app_state=_app_state(database),
-        timeout_seconds=5.0,
-    )
+async def _send(effects: Effects, database: Database, channel: str, text: str) -> DiscordSendOutcome:
+    """Posts as 'discord_send'(channel, text) does."""
+    return await effects.send_discord_message(DiscordMessage.for_channel(database, channel, text))
 
 
 class _Sender:
@@ -119,7 +83,7 @@ def _live(sender: Optional[_Sender]) -> LiveEffects:
 async def test_a_preview_records_the_message_and_returns_sent(database: Database) -> None:
     effects: Final = PreviewEffects()
 
-    output: Final = await _run("PRINT 'discord_send'(' Announcements ', 'Thanks for watching!');", effects, database)
+    output: Final = await _send(effects, database, " Announcements ", "Thanks for watching!")
 
     assert output == "sent"
     assert effects.recorded == [
@@ -134,10 +98,10 @@ async def test_a_preview_records_the_message_and_returns_sent(database: Database
 async def test_an_unknown_channel_returns_unknown_channel(database: Database) -> None:
     sender: Final = _Sender()
 
-    assert await _run("PRINT 'discord_send'('elsewhere', 'hi');", _live(sender), database) == "unknown_channel"
-    assert await _run("PRINT 'discord_send'('', 'hi');", _live(sender), database) == "unknown_channel"
+    assert await _send(_live(sender), database, "elsewhere", "hi") == "unknown_channel"
+    assert await _send(_live(sender), database, "", "hi") == "unknown_channel"
     preview: Final = PreviewEffects()
-    assert await _run("PRINT 'discord_send'('elsewhere', 'hi');", preview, database) == "unknown_channel"
+    assert await _send(preview, database, "elsewhere", "hi") == "unknown_channel"
 
     assert sender.sent == []
     assert [effect.outcome for effect in preview.recorded if isinstance(effect, DiscordMessageEffect)] == [
@@ -149,7 +113,7 @@ async def test_an_unknown_channel_returns_unknown_channel(database: Database) ->
 async def test_live_effects_post_to_the_configured_channel(database: Database) -> None:
     sender: Final = _Sender()
 
-    output: Final = await _run("PRINT 'discord_send'('announcements', 'Bye!');", _live(sender), database)
+    output: Final = await _send(_live(sender), database, "announcements", "Bye!")
 
     assert output == "sent"
     assert sender.sent == [(_ANNOUNCEMENTS_ID, "Bye!")]
@@ -158,12 +122,12 @@ async def test_live_effects_post_to_the_configured_channel(database: Database) -
 @pytest.mark.asyncio
 async def test_pings_follow_the_channels_setting(database: Database) -> None:
     sender: Final = _Sender()
-    await _run("PRINT 'discord_send'('announcements', '@everyone hi');", _live(sender), database)
-    await _run("PRINT 'discord_send'('pings', '@everyone we are live');", _live(sender), database)
+    await _send(_live(sender), database, "announcements", "@everyone hi")
+    await _send(_live(sender), database, "pings", "@everyone we are live")
     assert sender.allow_pings == [False, True]
 
     preview: Final = PreviewEffects()
-    await _run("PRINT 'discord_send'('pings', '@everyone we are live');", preview, database)
+    await _send(preview, database, "pings", "@everyone we are live")
     (effect,) = preview.recorded
     assert isinstance(effect, DiscordMessageEffect)
     assert effect.message.allow_pings is True
@@ -173,25 +137,24 @@ async def test_pings_follow_the_channels_setting(database: Database) -> None:
 @pytest.mark.asyncio
 async def test_posting_fails_without_discord(database: Database) -> None:
     # Not connected: the connection says it didn't work.
-    assert await _run("PRINT 'discord_send'('announcements', 'Bye!');", _live(_Sender(False)), database) == "failed"
+    assert await _send(_live(_Sender(False)), database, "announcements", "Bye!") == "failed"
     # No Discord at all.
-    assert await _run("PRINT 'discord_send'('announcements', 'Bye!');", _live(None), database) == "failed"
+    assert await _send(_live(None), database, "announcements", "Bye!") == "failed"
 
 
 @pytest.mark.asyncio
 async def test_an_empty_text_fails_without_posting(database: Database) -> None:
     sender: Final = _Sender()
-    assert await _run("PRINT 'discord_send'('announcements', '  ');", _live(sender), database) == "failed"
+    assert await _send(_live(sender), database, "announcements", "  ") == "failed"
     assert sender.sent == []
-    assert await _run("PRINT 'discord_send'('announcements', '');", PreviewEffects(), database) == "failed"
+    assert await _send(PreviewEffects(), database, "announcements", "") == "failed"
 
 
 @pytest.mark.asyncio
 async def test_long_texts_are_cut_to_discords_limit(database: Database) -> None:
     sender: Final = _Sender()
 
-    long_text: Final = "fold 1..=2500 as '', text, i with text + 'x'"
-    await _run(f"PRINT 'discord_send'('announcements', {long_text});", _live(sender), database)
+    await _send(_live(sender), database, "announcements", "x" * 2500)
 
     ((_, text),) = sender.sent
     assert len(text) == MAX_DISCORD_MESSAGE_LENGTH
@@ -203,73 +166,6 @@ async def test_long_texts_are_cut_to_discords_limit(database: Database) -> None:
 async def test_discord_send_is_unavailable_without_effects() -> None:
     with pytest.raises(ExecutionError, match="Posting to Discord is not available here."):
         await UnavailableEffects().send_discord_message(DiscordMessage.of("a", 1, "hi"))
-
-
-# --- The limit ---
-
-
-@pytest.mark.asyncio
-async def test_discord_messages_are_limited(database: Database) -> None:
-    effects: Final = PreviewEffects()
-    with pytest.raises(ExecutionError, match="at most 5 chat messages"):
-        await _run("PRINT join(for 1..=6 as i yeet 'discord_send'('announcements', #i));", effects, database)
-    assert len(effects.recorded) == 5
-
-
-@pytest.mark.parametrize("effects_kind", ["preview", "live"])
-@pytest.mark.asyncio
-async def test_chat_and_discord_messages_share_the_limit(database: Database, effects_kind: str) -> None:
-    sender: Final = _Sender()
-    effects: Final = PreviewEffects() if effects_kind == "preview" else _live(sender)
-    source: Final = (
-        "PRINT join(for 1..=3 as i yeet 'chat_send'(#i)); "
-        + "PRINT join(for 1..=3 as i yeet 'discord_send'('unknown', #i));"
-    )
-
-    with pytest.raises(ExecutionError, match="'chat_send' and 'discord_send' together"):
-        await _run(source, effects, database)
-
-    if isinstance(effects, PreviewEffects):
-        assert [type(effect) for effect in effects.recorded] == [ChatMessageEffect] * 3 + [DiscordMessageEffect] * 2
-
-
-# --- The static checks ---
-
-
-def _parse(source: str) -> Script:
-    return Parser("script", Lexer(source).tokenize()).parse()
-
-
-def test_event_and_reward_scripts_may_post_to_discord() -> None:
-    post: Final = "PRINT 'discord_send'('announcements', 'hi');"
-    assert check_script(_parse(post), TriggerKind.EVENT) == []
-    assert check_script(_parse(post + " PRINT 'redeem_fulfill'();"), TriggerKind.REWARD) == []
-
-
-def test_chat_command_scripts_may_not_post_to_discord() -> None:
-    """Viewers can't post to Discord with a chat command (like 'tts_say')."""
-    post: Final = "PRINT 'discord_send'('announcements', 'hi');"
-    assert check_script(_parse(post), TriggerKind.COMMAND) == [
-        "'discord_send' can only be used in event scripts and reward scripts."
-    ]
-    assert check_script(_parse(post), [TriggerKind.EVENT, TriggerKind.COMMAND]) == [
-        "'discord_send' can only be used in event scripts and reward scripts, and this script also has other "
-        + "triggers (command)."
-    ]
-
-
-@pytest.mark.asyncio
-async def test_discord_send_fails_without_an_event_or_redemption(database: Database) -> None:
-    """E.g. a library script called by a chat command script, or a computed name, which the static checks miss."""
-    sender: Final = _Sender()
-    with pytest.raises(ExecutionError, match="'discord_send' is only available in reward scripts and event scripts."):
-        await _run(
-            "LET f = 'discord_' + 'send'; PRINT f('announcements', 'hi');",
-            _live(sender),
-            database,
-            in_event_script=False,
-        )
-    assert sender.sent == []
 
 
 # --- The timelines ---
@@ -312,38 +208,6 @@ async def test_recording_effects_record_what_was_posted() -> None:
     assert effects.recorded == [
         DiscordMessageEffect(message=DiscordMessage.of("a", 1, "hi"), outcome=DiscordSendOutcome.FAILED)
     ]
-
-
-# --- An event script for stream_offline ---
-
-_OFFLINE: Final = (
-    "LET result = 'discord_send'('announcements', 'The stream is over. Thanks for watching!'); PRINT result;"
-)
-
-
-@pytest.mark.parametrize("on_stream", [False, True])
-@pytest.mark.asyncio
-async def test_a_stream_offline_script_posts_to_a_configured_channel(database: Database, on_stream: bool) -> None:
-    app_state: Final = _app_state(database, RecordingPlayer().player)
-    compiled: Final = await compile_script("offline", _OFFLINE, TriggerKind.EVENT, app_state)
-    assert not isinstance(compiled, CompileError), compiled
-    sender: Final = _Sender()
-    event: Final = make_fake_event(TwitchEventKind.STREAM_OFFLINE, {}, broadcaster_login="Streamer")
-
-    timeline: Final = await run_fake_event(
-        app_state, compiled=compiled, stores=[], event=event, live_effects=_live(sender) if on_stream else None
-    )
-
-    (entry,) = [entry for entry in timeline if entry.kind == EntryKind.DISCORD_MESSAGE]
-    assert entry.text == "The stream is over. Thanks for watching!"
-    (output,) = [entry for entry in timeline if entry.kind == EntryKind.OUTPUT]
-    assert output.text == "sent"
-    if on_stream:
-        assert entry.title == "Posted to Discord #announcements"
-        assert sender.sent == [(_ANNOUNCEMENTS_ID, "The stream is over. Thanks for watching!")]
-    else:
-        assert entry.title == "Would post to Discord #announcements"
-        assert sender.sent == []
 
 
 # --- The Discord connection ---
@@ -452,59 +316,3 @@ def test_channel_names_and_ids_are_validated() -> None:
     assert discord_messages.parse_channel_id(" 123456789012345678 ") == 123456789012345678
     for text in ("", "1234", "12345678901234567x", "123456789012345678901"):
         assert discord_messages.parse_channel_id(text) is None, text
-
-
-# --- The call forms (#329) ---
-
-
-@pytest.mark.parametrize(
-    "call",
-    [
-        "discord_send('announcements', 'Bye!')",
-        "discord.send('announcements', 'Bye!')",
-        "'discord_send'('announcements', 'Bye!')",
-    ],
-)
-@pytest.mark.asyncio
-async def test_every_call_form_posts(database: Database, call: str) -> None:
-    sender: Final = _Sender()
-    assert await _run(f"LET result = {call}; PRINT result;", _live(sender), database) == "sent"
-    assert sender.sent == [(_ANNOUNCEMENTS_ID, "Bye!")]
-
-
-@pytest.mark.asyncio
-async def test_the_typed_call_returns_a_string(database: Database) -> None:
-    source: Final = "LET result = discord.send('nowhere', 'hi'); PRINT result == 'unknown_channel';"
-    assert await _run(source, PreviewEffects(), database) == "true"
-
-
-@pytest.mark.parametrize("call", ["discord.send('announcements', 'hi')", "discord_send('announcements', 'hi')"])
-def test_chat_command_scripts_may_not_post_to_discord_in_any_form(call: str) -> None:
-    assert check_script(_parse(f"LET r = {call}; PRINT r;"), TriggerKind.COMMAND) == [
-        "'discord_send' can only be used in event scripts and reward scripts."
-    ]
-    assert check_script(_parse(f"LET r = {call}; PRINT r;"), TriggerKind.EVENT) == []
-
-
-@pytest.mark.parametrize(
-    ("source", "message"),
-    [
-        (
-            "PRINT discord.send('announcements');",
-            r"'discord\.send' takes \(channel: string, text: string\), but got \(string\)",
-        ),
-        (
-            "PRINT discord_send('announcements', 1);",
-            r"'discord_send' takes \(channel: string, text: string\), but got \(string, number\)",
-        ),
-    ],
-)
-def test_the_arguments_are_checked_when_saving(source: str, message: str) -> None:
-    with pytest.raises(BuiltinArgumentTypeError, match=message):
-        _parse(source)
-
-
-def test_discord_send_has_a_signature_and_a_namespaced_name() -> None:
-    assert BUILTIN_SIGNATURES["discord_send"].result == StringType()
-    assert NAMESPACED_BUILTINS["discord.send"] == "discord_send"
-    assert "discord" in BUILTIN_NAMESPACES

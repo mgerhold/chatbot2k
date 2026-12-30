@@ -595,7 +595,7 @@ class _Handler:
 
 
 def _add_script(database: Database, name: str, kind: str) -> None:
-    database.add_event_script(name=name, source_code="PRINT 'x';", script_json="{}", stores=[], event_kinds=[kind])
+    database.add_event_script(name=name, source_code="PRINT 'x';", stores=[], event_kinds=[kind])
 
 
 def test_every_event_can_be_replayed(database: Database) -> None:

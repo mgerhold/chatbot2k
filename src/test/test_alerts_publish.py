@@ -147,7 +147,7 @@ def test_publishing_again_replaces_code_and_templates_and_keeps_name_and_switch(
 
 
 def test_names_taken_by_other_scripts_and_templates_are_avoided(service: AlertService, database: Database) -> None:
-    database.add_event_script(name="alert_cheers", source_code="", script_json="", stores=[], event_kinds=["follow"])
+    database.add_event_script(name="alert_cheers", source_code="", stores=[], event_kinds=["follow"])
     create_stored_template(database, StageTemplate(name="alert-cheers-otherwise", root=GroupNode()))
     alert: Final = _cheers(service)
     assert _publish(service, alert) == "alert_cheers_2"

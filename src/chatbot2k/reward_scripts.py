@@ -25,12 +25,12 @@ from chatbot2k.channel_rewards import TwitchRewardNotFoundError
 from chatbot2k.channel_rewards import TwitchRewardsApi
 from chatbot2k.channel_rewards import TwitchRewardsError
 from chatbot2k.database.engine import Database
-from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.database.tables import RewardScript
 from chatbot2k.lanes import RunMode
 from chatbot2k.lanes import RunSettings
 from chatbot2k.lanes import validate_run_settings
 from chatbot2k.moderation.input_check import TextChecks
+from chatbot2k.script_triggers import TriggerKind
 from chatbot2k.script_versions import CheckedV3Script
 from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import check_v3_script
@@ -43,9 +43,6 @@ from chatbot2k.script_versions import suggested_script_name
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
-from chatbot2k.scripting_engine.compiler import CompiledScript
-from chatbot2k.scripting_engine.compiler import carry_over_store_values
-from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.tts.state import is_tts_enabled
 from chatbot2k.tts.state import is_tts_reward
 from chatbot2k.tts.state import library_source
@@ -345,7 +342,6 @@ class RewardScriptService:
             is_enabled=twitch_settings.is_enabled,
             is_paused=twitch_settings.is_paused,
             source_code=form.source_code,
-            script_json="",
             twitch_reward_id=reward.id,
             created_at=datetime.now(UTC),
             script_name=script_name,
@@ -530,9 +526,3 @@ class RewardScriptService:
         return RewardScriptStatus(
             reward_script, SyncState.CHANGED_ON_TWITCH if differences else SyncState.IN_SYNC, differences
         )
-
-
-def keep_store_values(database: Database, reward_script_id: str, compiled: CompiledScript) -> list[ScriptStoreData]:
-    """The stores of the compiled script, with the values the reward script's stores have now if their types didn't
-    change (so that saving a script doesn't reset e.g. a counter), and the initial values otherwise."""
-    return carry_over_store_values(database.get_reward_script_stores(reward_script_id), compiled)

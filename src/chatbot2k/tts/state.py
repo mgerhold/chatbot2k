@@ -7,8 +7,6 @@ from typing import Optional
 
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import RewardScript
-from chatbot2k.scripting_engine.analysis import reads_text_out
-from chatbot2k.scripting_engine.types.ast import Script
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 
 if TYPE_CHECKING:
@@ -21,11 +19,11 @@ def is_tts_enabled(database: Database) -> bool:
 
 
 def is_tts_reward(reward_script: RewardScript, database: Database) -> bool:
-    """Whether the reward script reads texts out (calls 'tts_say', or `tts.say` in the new language, also through the
-    functions of the libraries it imports), so its reward is paused while TTS is off."""
-    if reward_script.language_version >= 3:  # noqa: PLR2004 (`chatbot2k.script_versions.is_new_language`)
-        return reads_text_out_v3(reward_script.source_code, library_source(database))
-    return reads_text_out(Script.model_validate_json(reward_script.script_json))
+    """Whether the reward script reads texts out (calls `tts.say`, also through the functions of the libraries it
+    imports), so its reward is paused while TTS is off. A script still in the old language doesn't run at all."""
+    if reward_script.language_version < 3:  # noqa: PLR2004 (`chatbot2k.script_versions.is_new_language`)
+        return False
+    return reads_text_out_v3(reward_script.source_code, library_source(database))
 
 
 def library_source(database: Database) -> Callable[[str], Optional[str]]:
@@ -43,7 +41,7 @@ def library_source(database: Database) -> Callable[[str], Optional[str]]:
 def reads_text_out_v3(source_code: str, libraries: Optional[Callable[[str], Optional[str]]] = None) -> bool:
     """Whether a new-language script (#491) calls `tts.say`: in its own functions, or through a function of a library
     it imports (`libraries` gives a library's source by name; directly or through the libraries that one imports).
-    Like `reads_text_out`, this only looks at the code: `tts` is a reserved namespace, so every `tts.say(…)` is the
+    This only looks at the code: `tts` is a reserved namespace, so every `tts.say(…)` is the
     built-in. Calls of library functions are recognized by name (`lib.f(…)`, and `x.f(…)` for UFCS on a library's
     type), so a method with the same name as a reading library function counts too."""
     # Imported here: the new engine imports much of the bot, which imports this module.

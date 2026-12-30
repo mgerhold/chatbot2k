@@ -12,9 +12,6 @@
   user's value is a `UserStoreValue` row with the user's platform, ID, login and display name.
 - **Test runs** (`PreviewStores`) read the real values and write to a private copy, and list what they changed.
 - **Listeners** (the store inspector and widgets, later) hear about every change (`LiveStores.add_listener`).
-
-The persistence of the old language (`script_runs.stores`, read at the start and written at the end of a run) stays
-for the old engine until it's removed; `StoreKey` is shared.
 """
 
 import asyncio
@@ -339,9 +336,7 @@ class _Entry:
         stored: Final[dict[str, Json]] = {"type": self.type_json}
         if not self.per_user:
             stored["value"] = value_json(self.value, self.type)
-        return ScriptStoreData(
-            store_name=self.key.store_name, store_json=_dumps(self.type_json), value_json=_dumps(stored)
-        )
+        return ScriptStoreData(store_name=self.key.store_name, value_json=_dumps(stored))
 
 
 def user_key(user: object) -> UserKey:

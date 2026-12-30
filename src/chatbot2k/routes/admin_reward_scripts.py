@@ -33,17 +33,8 @@ from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
-from chatbot2k.event_scripts import EventScriptHandler
-from chatbot2k.fake_events import FakeEventMode
-from chatbot2k.fake_redeems import MAX_FAKE_USER_LENGTH
-from chatbot2k.fake_redeems import FakeRedeem
-from chatbot2k.fake_redeems import FakeRedeemBusyError
-from chatbot2k.fake_redeems import TimelineEntry
-from chatbot2k.fake_redeems import run_fake_redeem
 from chatbot2k.lanes import RunMode
-from chatbot2k.moderation.input_check import TextChecks
 from chatbot2k.moderation.reviews import ADMIN_REVIEWS_PATH
-from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.moderator_activity import Moderator
 from chatbot2k.redemptions import RedemptionStatus
 from chatbot2k.reward_scripts import MAX_INPUT_LENGTH
@@ -53,28 +44,17 @@ from chatbot2k.reward_scripts import RewardScriptForm
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.reward_scripts import RewardScriptsOverview
 from chatbot2k.reward_scripts import SaveError
-from chatbot2k.reward_scripts import keep_store_values
-from chatbot2k.reward_scripts import validate_text_checks
-from chatbot2k.routes.admin_event_log import get_event_script_handler
-from chatbot2k.routes.script_editor_page import DEFAULT_FAKE_USER
-from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
-from chatbot2k.routes.script_editor_page import REVIEW_DECISION_CHOICES
 from chatbot2k.routes.script_editor_page import TEST_MODES
-from chatbot2k.routes.script_editor_page import form_blocks_layout
 from chatbot2k.routes.script_editor_page import run_settings_context
-from chatbot2k.routes.script_editor_page import save_blocks_layout
 from chatbot2k.routes.script_editor_page import saved
 from chatbot2k.routes.script_editor_page import saved_and_redirected
 from chatbot2k.routes.script_editor_page import script_editor_page
 from chatbot2k.routes.script_editor_page import v3_editor_context
 from chatbot2k.routes.script_editor_page import v3_form_settings
+from chatbot2k.script_triggers import TriggerKind
 from chatbot2k.script_versions import can_run
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
-from chatbot2k.scripting_engine.compiler import CompileError
-from chatbot2k.scripting_engine.compiler import compile_script
-from chatbot2k.scripting_engine.reward_script_store import reward_script_name
-from chatbot2k.scripting_engine.triggers import TriggerKind
 from chatbot2k.tts_switch import TtsSwitch
 from chatbot2k.types.template_contexts import CommandScriptCard
 from chatbot2k.types.template_contexts import CommonContext
@@ -271,10 +251,7 @@ def _editor_context(  # noqa: PLR0913
         "max_title_length": MAX_TITLE_LENGTH,
         "max_prompt_length": MAX_PROMPT_LENGTH,
         "max_input_length": MAX_INPUT_LENGTH,
-        "default_fake_user": DEFAULT_FAKE_USER,
-        "max_fake_user_length": MAX_FAKE_USER_LENGTH,
         "test_modes": TEST_MODES,
-        "review_decisions": REVIEW_DECISION_CHOICES,
         **v3_editor_context(
             app_state,
             script_name=_saved_script_name(app_state, reward_script_id),
@@ -299,7 +276,6 @@ def _editor_errors(  # noqa: PLR0913
     reward_script_id: Optional[str],
     form: RewardScriptForm,
     error: SaveError,
-    blocks_layout: Optional[str],
 ) -> Response:
     """The editor's form again, with the user's input and inline errors (422); swapped into the page (the block
     editor keeps the view it shows)."""
@@ -314,7 +290,6 @@ def _editor_errors(  # noqa: PLR0913
                 errors=error.errors,
                 diagnostics=error.diagnostics,
             ),
-            "blocks_layout": blocks_layout,
             **run_settings_context(app_state),
         },
         status_code=422,
@@ -419,7 +394,6 @@ async def reward_script_editor(
             compile_error=reward_script.compile_error,
             is_switched_off=reward_script.is_switched_off,
         ),
-        blocks_layout=form_blocks_layout(app_state, reward_script.script_name, reward_script.source_code, ""),
     )
 
 
@@ -444,7 +418,6 @@ async def add_reward_script(
     remove_noise: _Checkbox = None,
     run_mode: _Text = "",
     lane: _Text = "",
-    blocks_layout: _Text = "",
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
@@ -486,9 +459,7 @@ async def add_reward_script(
             reward_script_id=None,
             form=form,
             error=e,
-            blocks_layout=form_blocks_layout(app_state, None, form.source_code, blocks_layout),
         )
-    save_blocks_layout(app_state, reward_script.script_name, form.source_code, blocks_layout)
     url: Final = request.app.url_path_for("reward_script_editor", reward_script_id=reward_script.id)
     if not is_htmx_request(request):
         return RedirectResponse(url, status_code=303)
@@ -519,14 +490,12 @@ async def update_reward_script(
     remove_noise: _Checkbox = None,
     run_mode: _Text = "",
     lane: _Text = "",
-    blocks_layout: _Text = "",
     v3_settings: _Text = "",
     permission: _Text = "",
     may_control_obs: _Checkbox = None,
     called_by_scripts: _Checkbox = None,
 ) -> Response:
-    existing: Final = _get(app_state, reward_script_id)
-    script_name: Final = existing.script_name
+    _get(app_state, reward_script_id)  # 404 if it is gone.
     form: Final = _form(
         title,
         cost,
@@ -559,107 +528,12 @@ async def update_reward_script(
             reward_script_id=reward_script_id,
             form=form,
             error=e,
-            blocks_layout=form_blocks_layout(app_state, script_name, form.source_code, blocks_layout),
         )
-    save_blocks_layout(app_state, script_name, form.source_code, blocks_layout)
     if not is_htmx_request(request):
         return RedirectResponse(
             request.url_for("reward_script_editor", reward_script_id=reward_script_id), status_code=303
         )
     return saved(f"“{reward_script.title}” saved.")
-
-
-@router.post("/fake-redeem", name="fake_redeem_reward_script")
-async def fake_redeem_reward_script(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    handler: Annotated[Optional[EventScriptHandler], Depends(get_event_script_handler)],
-    reward_script_id: _Text = "",
-    title: _Title = "",
-    cost: _Text = "",
-    is_user_input_required: _Checkbox = None,
-    source_code: _Text = "",
-    max_input_length: _Text = "",
-    check_terms: _Checkbox = None,
-    remove_links: _Checkbox = None,
-    remove_noise: _Checkbox = None,
-    fake_user: _Text = "",
-    fake_text: _Text = "",
-    fake_review: _Text = "",
-    test_mode: _Text = "",
-) -> Response:
-    """Runs the editor's script (saved or not) for a fake redeem (#302): as a preview that shows what would happen, or
-    on stream with the script's effects for real (#467). Twitch isn't involved either way."""
-    on_stream: Final = test_mode == FakeEventMode.ON_STREAM
-
-    def result(*, timeline: Optional[list[TimelineEntry]] = None, errors: Optional[list[str]] = None) -> Response:
-        return templates.TemplateResponse(
-            request=request,
-            name="admin/partials/fake_redeem_result.html",
-            context={
-                "timeline": timeline or [],
-                "errors": errors or [],
-                "timeline_label": "What happened" if on_stream else "What would happen",
-            },
-        )
-
-    form: Final = RewardScriptForm(
-        title=title,
-        cost=cost,
-        is_user_input_required=is_user_input_required is not None,
-        source_code=source_code.replace("\r\n", "\n"),
-        max_input_length=max_input_length,
-        check_terms=check_terms is not None,
-        remove_links=remove_links is not None,
-        remove_noise=remove_noise is not None,
-    )
-    errors: Final[list[str]] = []
-    checks: Final = validate_text_checks(form)
-    if not isinstance(checks, TextChecks):
-        errors.extend(f"Maximum length: {message}" for message in checks.values())
-    user: Final = " ".join(fake_user.split()) or DEFAULT_FAKE_USER
-    if len(user) > MAX_FAKE_USER_LENGTH:
-        errors.append(f"Viewer: use at most {MAX_FAKE_USER_LENGTH} characters.")
-    text: Final = fake_text.replace("\r\n", "\n").strip() if form.is_user_input_required else ""
-    if form.is_user_input_required and not text:
-        errors.append("Viewer's text: enter a text (viewers must enter one for this reward).")
-    if len(text) > MAX_INPUT_LENGTH:
-        errors.append(f"Viewer's text: use at most {MAX_INPUT_LENGTH:,} characters.")
-    try:
-        review_decision: Final = ReviewDecision(fake_review or ReviewDecision.ALLOWED)
-    except ValueError:
-        raise HTTPException(status_code=422, detail="Unknown moderator decision.") from None
-    reward_script: Final = app_state.database.get_reward_script(reward_script_id) if reward_script_id else None
-    compiled: Final = await compile_script(
-        reward_script_name(reward_script.id if reward_script is not None else "new"),
-        form.source_code,
-        TriggerKind.REWARD,
-        app_state,
-    )
-    if isinstance(compiled, CompileError):
-        errors.extend(f"Script: {message}" for message in compiled.messages)
-    if on_stream and handler is None:
-        errors.append(ON_STREAM_NEEDS_THE_BOT)
-    if errors or isinstance(compiled, CompileError) or not isinstance(checks, TextChecks):
-        return result(errors=errors)
-    try:
-        timeline: Final = await run_fake_redeem(
-            app_state,
-            compiled=compiled,
-            stores=compiled.stores
-            if reward_script is None
-            else keep_store_values(app_state.database, reward_script.id, compiled),
-            checks=checks,
-            reward_title=form.title.strip() or "Untitled reward",
-            cost=int(form.cost) if form.cost.strip().isdigit() else 0,
-            twitch_reward_id=None if reward_script is None else reward_script.twitch_reward_id,
-            redeem=FakeRedeem(user_display_name=user, user_input=text, review_decision=review_decision),
-            live_effects=handler.live_effects_for if on_stream and handler is not None else None,
-        )
-    except FakeRedeemBusyError as e:
-        return result(errors=[str(e)])
-    return result(timeline=timeline)
 
 
 # Who turned TTS on or off, in the log.

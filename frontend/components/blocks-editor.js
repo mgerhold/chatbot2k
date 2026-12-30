@@ -2,7 +2,7 @@
 // on the script editor page).
 //
 // The tabs only show on large screens (CSS); on small screens there is only the code field. The block editor itself
-// (Blockly, frontend/blocks_editor.js) is a separate bundle that is only loaded when the Blocks tab is opened. The
+// (Blockly, frontend/blocks_editor_v3.js) is a separate bundle that is only loaded when the Blocks tab is opened. The
 // last used tab is remembered per user on the server (`data-view-url`); the page says which one it was
 // (`data-initial-view`).
 

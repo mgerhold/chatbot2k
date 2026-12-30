@@ -27,7 +27,6 @@ from chatbot2k.dependencies import get_common_context
 from chatbot2k.event_script_templates import EVENT_SCRIPT_TEMPLATES
 from chatbot2k.reward_scripts import RewardScriptService
 from chatbot2k.routes import admin
-from chatbot2k.routes import admin_event_log
 from chatbot2k.routes import admin_reward_scripts
 from chatbot2k.routes import commands as commands_routes
 from chatbot2k.routes import moderation
@@ -45,8 +44,7 @@ _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer"
 _HTMX: Final = {"HX-Request": "true"}
 _COUNTER: Final = 'store count: Int = 0;\nfunction main() {\n    count += 1;\n    chat.reply("Count: {count}");\n}\n'
 _FULFILL: Final = "function main() ~> Decision {\n    Decision::Fulfill\n}\n"
-# Test runs of the old language (`/admin/scripts/command/test`, `/admin/scripts/event/test`) stay until PR 25 (#531);
-# the editors' Test section runs new-language scripts (test_script_test_runs).
+# The editors' Test section is tested in test_script_test_runs.
 _HI: Final = 'function main() {\n    chat.reply("hi");\n}\n'
 
 
@@ -253,7 +251,7 @@ def test_the_editors_open_with_the_tab_used_last(client: TestClient, path: str) 
 
 
 def test_scripts_named_like_patterns_can_be_edited(client: TestClient, app_state: _AppState) -> None:
-    app_state.database.add_script(command=r"anders\+\+", source_code="PRINT 1;", script_json="{}", stores=[])
+    app_state.database.add_script(command=r"anders\+\+", source_code="PRINT 1;", stores=[])
 
     page: Final = client.get("/admin/scripts").text
     assert quote(r"anders\+\+", safe="") in page
@@ -274,39 +272,6 @@ def test_deleting_removes_the_script_and_the_command(client: TestClient, app_sta
     assert app_state.command_handlers == []
 
 
-def test_a_test_run_of_a_new_script_passes_the_arguments(client: TestClient) -> None:
-    response: Final = client.post(
-        "/admin/scripts/command/test",
-        data={"command": "hello", "source_code": "PARAMS a, b; PRINT b + a;", "test_arguments": "x 'y z'"},
-        headers=_HTMX,
-    )
-
-    assert "y zx" in response.text
-
-
-def test_a_test_run_reports_problems(client: TestClient) -> None:
-    response: Final = client.post(
-        "/admin/scripts/command/test",
-        data={"command": "hello", "source_code": "PARAMS a; PRINT a;", "test_arguments": ""},
-        headers=_HTMX,
-    )
-
-    assert "The script failed" in response.text
-    assert "expects 1 arguments" in response.text
-
-
-def test_a_test_run_on_stream_needs_the_running_bot(client: TestClient) -> None:
-    client.app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: None  # type: ignore[attr-defined]
-
-    response: Final = client.post(
-        "/admin/scripts/command/test",
-        data={"command": "hello", "source_code": "PRINT 'hi';", "test_mode": "on_stream"},
-        headers=_HTMX,
-    )
-
-    assert "The bot isn&#39;t running, so nothing can happen on stream." in response.text
-
-
 def test_the_command_editor_offers_tests_on_stream(client: TestClient) -> None:
     response: Final = client.get("/admin/scripts/command/new", headers=_HTMX)
 
@@ -316,7 +281,6 @@ def test_the_command_editor_offers_tests_on_stream(client: TestClient) -> None:
 # --- Scripts with Twitch event triggers (#340) ---
 
 _ALERT: Final = 'store count: Int = 0;\nfunction main() {\n    count += 1;\n    chat.send("Thanks!");\n}\n'
-_OLD_ALERT: Final = "STORE count = 0; count = count + 1; PRINT 'chat_send'('Thanks, ' + 'event_user'() + '!');"
 
 
 def _add_event_script(
@@ -481,16 +445,6 @@ def test_deleting_an_event_script_removes_it(client: TestClient, app_state: _App
 # --- Tests with fake events (#343) ---
 
 
-def _test(client: TestClient, **fields: str | list[str]) -> str:
-    response: Final = client.post(
-        "/admin/scripts/event/test",
-        data={"name": "alert", "event_kinds": ["cheer"], "source_code": _OLD_ALERT, "test_kind": "cheer"} | fields,
-        headers=_HTMX,
-    )
-    assert response.status_code == 200, response.text
-    return response.text
-
-
 def test_the_editor_offers_the_fields_of_the_first_chosen_kind(client: TestClient) -> None:
     _add_event_script(client, kinds=("raid", "cheer"))
 
@@ -500,41 +454,6 @@ def test_the_editor_offers_the_fields_of_the_first_chosen_kind(client: TestClien
     assert '<option value="cheer" selected>' in editor.text
     assert re.search(r'name="test_bits"\s+value="100"', editor.text)
     assert 'name="test_viewers"' not in editor.text
-
-
-def test_choosing_another_kind_loads_its_fields(client: TestClient) -> None:
-    response: Final = client.get("/admin/scripts/event/test-fields?test_kind=resub_message", headers=_HTMX)
-
-    assert response.status_code == 200
-    for name in ("test_user", "test_tier", "test_months", "test_streak_months", "test_duration_months", "test_message"):
-        assert f'name="{name}"' in response.text
-    assert 'name="test_bits"' not in response.text
-    offline: Final = client.get("/admin/scripts/event/test-fields?test_kind=stream_offline", headers=_HTMX)
-    assert "no fields to fill in" in offline.text
-
-
-def test_a_new_script_can_be_tested_before_it_is_saved(client: TestClient, app_state: _AppState) -> None:
-    text: Final = _test(client, name="new-alert", source_code="PRINT 'event_type'();", test_kind="raid")
-
-    assert "TestRaider raided with 25 viewers" in text
-    assert "raid" in text
-    assert app_state.database.get_scripts() == []
-
-
-def test_a_test_reports_problems_with_the_script_and_the_fields(client: TestClient) -> None:
-    text: Final = _test(client, source_code="PRINT 'redeem_input'();", test_bits="lots")
-
-    assert "The test can&#39;t run" in text
-    assert "Script:" in text
-    assert "Bits: enter a whole number." in text
-
-
-def test_on_stream_needs_the_running_bot(client: TestClient) -> None:
-    client.app.dependency_overrides[admin_event_log.get_event_script_handler] = lambda: None  # type: ignore[attr-defined]
-
-    text: Final = _test(client, test_mode="on_stream")
-
-    assert "The bot isn&#39;t running" in text
 
 
 def test_disabled_scripts_are_flagged_in_the_list_and_the_editor(client: TestClient, app_state: _AppState) -> None:
@@ -704,31 +623,6 @@ def test_switching_an_unknown_script_fails(client: TestClient) -> None:
 
     assert response.status_code == 404
     assert response.headers["HX-Reswap"] == "none"
-
-
-# --- Posting to Discord (#367) ---
-
-
-def test_an_event_test_for_stream_offline_shows_what_would_be_posted_to_discord(
-    client: TestClient, app_state: _AppState
-) -> None:
-    app_state.database.add_discord_script_channel(
-        name="announcements", discord_channel_id=123456789012345678, discord_channel_name="stream-news"
-    )
-    response: Final = client.post(
-        "/admin/scripts/event/test",
-        data={
-            "name": "offline",
-            "event_kinds": ["stream_offline"],
-            "source_code": "PRINT 'discord_send'('announcements', 'Thanks for watching!');",
-            "test_kind": "stream_offline",
-        },
-        headers=_HTMX,
-    )
-
-    assert response.status_code == 200, response.text
-    assert "Would post to Discord #announcements" in response.text
-    assert "Thanks for watching!" in response.text
 
 
 def test_event_scripts_can_start_from_a_template(client: TestClient, app_state: _AppState) -> None:

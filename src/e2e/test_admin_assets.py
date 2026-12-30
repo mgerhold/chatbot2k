@@ -93,7 +93,7 @@ def test_upload_preview_rename_and_delete(page: Page, data: E2EData) -> None:
     assert data.database.get_stage_asset("notes") is None
 
     # Renaming one that a script uses asks first.
-    data.database.add_script(command="ding", source_code="sound_play('pop');", script_json="{}", stores=[])
+    data.database.add_script(command="ding", source_code="sound_play('pop');", stores=[])
     page.reload()
     page.get_by_role("button", name="Edit the asset pop").click()
     sheet = page.get_by_role("dialog", name="pop")

@@ -33,7 +33,6 @@ from chatbot2k.app_state import AppState
 from chatbot2k.builtins import get_timezone_and_locale
 from chatbot2k.command_handlers.clip_handler import ClipHandler
 from chatbot2k.command_handlers.command_handler import CommandHandler
-from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
 from chatbot2k.command_handlers.v3_script_command_handler import V3ScriptCommandHandler
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
@@ -148,8 +147,6 @@ def _permission_badge(app_state: AppState, audience: Audience) -> Optional[str]:
 
 def _script_audience(handler: CommandHandler) -> Optional[Audience]:
     """Who may run a script command (its script's permission); `None` for other commands."""
-    if isinstance(handler, ScriptCommandHandler):
-        return handler.audience
     if isinstance(handler, V3ScriptCommandHandler):
         return handler.listed_audience  # The run checks it, so the handler admits everyone.
     return None
@@ -157,7 +154,7 @@ def _script_audience(handler: CommandHandler) -> Optional[Audience]:
 
 async def _script_command_data(
     app_state: AppState,
-    handler: ScriptCommandHandler | V3ScriptCommandHandler,
+    handler: V3ScriptCommandHandler,
     audience: Audience,
 ) -> Optional[ScriptCommandData]:
     """The script behind a script command, with its source code (fetched from its URL unless cached) if its code is
@@ -186,7 +183,7 @@ async def _script_commands(app_state: AppState, access: WebAccess) -> list[Scrip
     for handler in app_state.command_handlers:
         audience = _script_audience(handler)
         if (
-            isinstance(handler, ScriptCommandHandler | V3ScriptCommandHandler)
+            isinstance(handler, V3ScriptCommandHandler)
             and audience is not None
             and await _is_listed(app_state, access, audience)
         ):
@@ -385,7 +382,7 @@ async def refresh_script_source_code(
         (command for command in app_state.command_handlers if command.name.lower() == normalized_name),
         None,
     )
-    if not isinstance(handler, ScriptCommandHandler):
+    if not isinstance(handler, V3ScriptCommandHandler):
         raise HTTPException(status_code=404, detail=f"Script command '{script_name}' not found.")
     script: Final = app_state.database.get_script(handler.script_name)
     if script is None:
@@ -412,7 +409,7 @@ async def refresh_script_source_code(
             )
         return RedirectResponse(f"{request.url_for('main_page')}?section=scripts", status_code=303)
 
-    script_data: Final = await _script_command_data(app_state, handler, handler.audience)
+    script_data: Final = await _script_command_data(app_state, handler, handler.listed_audience)
     response: Final = templates.TemplateResponse(
         request=request,
         name="partials/script_card.html",

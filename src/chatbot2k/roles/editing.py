@@ -27,8 +27,6 @@ from typing import Final
 from typing import Optional
 from typing import final
 
-from pydantic import ValidationError
-
 from chatbot2k.database.engine import Database
 from chatbot2k.roles.audiences import AudienceKind
 from chatbot2k.roles.audiences import BuiltinCommand
@@ -46,8 +44,6 @@ from chatbot2k.scripting.rules import cycle_diagnostic
 from chatbot2k.scripting.rules import find_cycle
 from chatbot2k.scripting.rules import role_enum
 from chatbot2k.scripting.rules import trusted_roles
-from chatbot2k.scripting_engine.types.ast import Script as ScriptAst
-from chatbot2k.scripting_engine.types.ast import ScriptPermission
 
 MAX_KEY_LENGTH: Final = 40
 MAX_NAME_LENGTH: Final = 50
@@ -188,7 +184,7 @@ def role_usages(
                 use(dependency, f"the rule of the role {entry.key}")
     moderators: Final = table.enum.ids.get(BuiltinRole.MODERATORS.value)
     for script in database.get_scripts():
-        if _script_permission(script.language_version, script.permission, script.script_json) == "moderator":
+        if script.permission == "moderator":
             use(moderators, f"the permission of the script {script.name} (moderators)")
     for entry in table.entries:
         for name in scripts_using_role(entry.key):
@@ -201,17 +197,6 @@ def _command_label(command_key: str) -> str:
     if user_command is not None:
         return f"!{user_command}"
     return next((label for key, label in _COMMAND_LABELS.items() if key.value == command_key), command_key)
-
-
-def _script_permission(language_version: int, permission: str, script_json: str) -> Optional[str]:
-    """A script's permission: the new language's setting, or the old language's `PERMISSION` declaration."""
-    if language_version >= 3:  # noqa: PLR2004 (the new language)
-        return permission
-    try:
-        declared: Final = ScriptAst.model_validate_json(script_json).permission
-    except ValidationError:
-        return None
-    return declared.value if declared is ScriptPermission.MODERATOR else None
 
 
 # Checking a rule.

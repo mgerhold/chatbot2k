@@ -1,5 +1,5 @@
 """Tests for the lanes and run modes of scripts (#342, `chatbot2k.lanes`): order, limits, maximum age, drop if busy,
-clearing a lane, and `lane.busy(name)`."""
+clearing a lane."""
 
 import asyncio
 from collections.abc import Callable
@@ -19,14 +19,6 @@ from chatbot2k.lanes import RunOrigin
 from chatbot2k.lanes import RunSettings
 from chatbot2k.lanes import validate_lane_limits
 from chatbot2k.lanes import validate_run_settings
-from chatbot2k.script_runs.budget import ExecutionBudget
-from chatbot2k.script_runs.effects import UnavailableEffects
-from chatbot2k.script_runs.errors import ExecutionError
-from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.lexer import Lexer
-from chatbot2k.scripting_engine.parser import Parser
-from test.mock_store import MockStore
-from test.test_execution import _MockAppState  # type: ignore[reportPrivateUsage]
 
 _QUEUE: Final = RunSettings(mode=RunMode.QUEUE, lane="alerts")
 _DROP: Final = RunSettings(mode=RunMode.DROP_IF_BUSY, lane="alerts")
@@ -341,38 +333,3 @@ def test_lane_limits_are_validated() -> None:
         "max_age_seconds": "Enter a whole number of at least 1.",
     }
     assert "max_age_seconds" in validate_lane_limits("5", "100000")  # type: ignore[operator]
-
-
-async def _run_source(source: str, app_state: _MockAppState) -> str | None:
-    script: Final = Parser("!test", Lexer(source).tokenize()).parse()
-
-    async def call_script(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
-        raise ExecutionError("No callable scripts")
-
-    return await script.execute(
-        [],
-        environment=ExecutionEnvironment(
-            persistent_store=MockStore(initial_data={}), effects=UnavailableEffects(), budget=ExecutionBudget()
-        ),
-        call_script=call_script,
-        app_state=app_state,
-    )
-
-
-@pytest.mark.asyncio
-async def test_lane_busy_tells_whether_something_runs_or_waits_in_the_lane() -> None:
-    app_state: Final = _MockAppState()
-    source: Final = "PRINT 'lane_busy'('alerts') + ' ' + 'lane_busy'('effects');"
-    assert await _run_source(source, app_state) == "false false"
-    assert await _run_source("IF lane.busy('alerts') { PRINT 'busy'; } ELSE { PRINT 'idle'; }", app_state) == "idle"
-
-    log: Final[list[str]] = []
-    gate: Final = _Gate(log, "a")
-    running: Final = asyncio.create_task(app_state.lanes.run(_QUEUE, _origin("a"), gate.work()))
-    await _settle()
-
-    assert await _run_source(source, app_state) == "true false"
-    assert await _run_source("IF lane.busy('alerts') { PRINT 'busy'; } ELSE { PRINT 'idle'; }", app_state) == "busy"
-    gate.release.set()
-    await running
-    assert await _run_source(source, app_state) == "false false"

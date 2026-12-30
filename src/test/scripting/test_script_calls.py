@@ -18,6 +18,7 @@ from chatbot2k import command_scripts
 from chatbot2k.command_scripts import CommandScriptError
 from chatbot2k.database.engine import Database
 from chatbot2k.script_runs.preview_effects import PreviewEffects
+from chatbot2k.script_triggers import TriggerKind as StoredTriggerKind
 from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import remove_v3_triggers
 from chatbot2k.script_versions import save_v3_script
@@ -43,7 +44,6 @@ from chatbot2k.scripting.runtime.runs import RunStart
 from chatbot2k.scripting.runtime.runs import V3RunResult
 from chatbot2k.scripting.runtime.runs import run_v3_script
 from chatbot2k.scripting.runtime.values import UserValue
-from chatbot2k.scripting_engine.triggers import TriggerKind as StoredTriggerKind
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from test.scripting import spec_examples
 from test.scripting.fake_host import FakeHost
@@ -79,7 +79,7 @@ def app_state(database: Database) -> _AppState:
 
 def _add(app_state: _AppState, name: str, source: str, *, called: bool = True, permission: str = "viewer") -> None:
     """A new-language command script `name`, by default also called by scripts."""
-    app_state.database.add_script(command=name, source_code="", script_json="", stores=[])
+    app_state.database.add_script(command=name, source_code="", stores=[])
     if called:
         app_state.database.set_called_trigger(name, called=True)
     kinds: Final = [TriggerKind.COMMAND, TriggerKind.CALLED] if called else [TriggerKind.COMMAND]

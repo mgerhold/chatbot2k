@@ -1,6 +1,6 @@
 // The block editor of the new scripting language (#491, spec §8; PR 22): a Blockly workspace for the script in the
 // code field. Built separately (static/js/blocks_editor_v3.bundle.js) and loaded by the "Blocks | Code" tabs
-// (frontend/components/blocks-editor.js) like the editor of the current language; the markup says which bundle.
+// (frontend/components/blocks-editor.js).
 //
 // The code is the truth. Opening the tab asks the server for the blocks of the code; every change of the blocks asks
 // it for their code (always canonical) and puts that into the code field. The server also gives the palette: the
@@ -28,7 +28,7 @@ import {
     OverlayFlyoutMetrics,
     token,
     unknownBlockTypes,
-} from "./blocks_editor.js";
+} from "./blocks_v3/common.js";
 import { BLOCK_STYLES, editorHooks, refreshBlocks, registerCommentMenu } from "./blocks_v3/blocks.js";
 import { expectedType, fits, setPalette, stackOf, staticType, typeText } from "./blocks_v3/types.js";
 

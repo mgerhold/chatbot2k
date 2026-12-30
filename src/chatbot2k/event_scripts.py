@@ -37,9 +37,6 @@ from typing import Optional
 from typing import final
 
 from chatbot2k.app_state import AppState
-from chatbot2k.command_handlers.loader import make_script_caller
-from chatbot2k.command_handlers.script_command_handler import script_max_steps
-from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
 from chatbot2k.database.engine import Database
 from chatbot2k.database.engine import EventScript
 from chatbot2k.database.tables import Script as ScriptRow
@@ -52,11 +49,12 @@ from chatbot2k.script_runs.budget import DEFAULT_MAX_STEPS
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.live_effects import LiveEffects
 from chatbot2k.script_runs.runs import EventScriptResult
+from chatbot2k.script_runs.settings import script_max_steps
+from chatbot2k.script_runs.settings import script_timeout_seconds
 from chatbot2k.script_versions import OLD_LANGUAGE
 from chatbot2k.script_versions import compiled_v3_script
 from chatbot2k.script_versions import disabled_message
 from chatbot2k.script_versions import is_new_language
-from chatbot2k.scripting_engine.types.script_caller import ScriptCaller
 from chatbot2k.stage.script_effects import LiveStageEffects
 from chatbot2k.tts.player import TtsRequestInfo
 from chatbot2k.twitch_events.cheermotes import DEFAULT_CHEERMOTE_PREFIXES
@@ -114,7 +112,6 @@ class EventScriptHandler:
         # The effects of one script run: chat messages, TTS, Discord and the overlay. The info says where the texts read
         # out come from (for the moderators' view of the TTS queue).
         make_effects: Callable[[TtsRequestInfo], Effects],
-        call_script: ScriptCaller,
         timeout_seconds: Callable[[], float],
         # How many steps an event script may take (General Settings).
         max_steps: Callable[[], int] = lambda: DEFAULT_MAX_STEPS,
@@ -128,7 +125,6 @@ class EventScriptHandler:
         self._database: Final = database
         self._event_log: Final = event_log
         self._make_effects: Final = make_effects
-        self._call_script: Final = call_script
         self._timeout_seconds: Final = timeout_seconds
         self._max_steps: Final = max_steps
         self._now: Final = now
@@ -379,7 +375,6 @@ def create_event_script_handler(
         database=app_state.database,
         event_log=event_log,
         make_effects=make_effects,
-        call_script=make_script_caller(app_state),
         timeout_seconds=lambda: script_timeout_seconds(app_state.database),
         max_steps=lambda: script_max_steps(app_state.database),
         changes=app_state.twitch_event_changes,

@@ -29,7 +29,6 @@ from chatbot2k.command_handlers.giveaway_enter_handler import GiveawayEnterComma
 from chatbot2k.command_handlers.giveaway_handler import GiveawayCommand
 from chatbot2k.command_handlers.parameterized_response_command import ParameterizedResponseCommand
 from chatbot2k.command_handlers.quote_handler import QuoteHandler
-from chatbot2k.command_handlers.script_command_handler import ScriptCommandHandler
 from chatbot2k.command_handlers.soundboard_handlers import SoundboardHandler
 from chatbot2k.command_handlers.static_response_command import StaticResponseCommand
 from chatbot2k.command_handlers.tts_handler import TtsHandler
@@ -53,8 +52,6 @@ from chatbot2k.roles.setup import DEFAULT_MODERATORS_RULE
 from chatbot2k.roles.setup import apply_discord_moderator_role
 from chatbot2k.roles.setup import apply_quote_submitters_setting
 from chatbot2k.roles.setup import discord_role_rule
-from chatbot2k.scripting_engine.lexer import Lexer
-from chatbot2k.scripting_engine.parser import Parser
 from chatbot2k.types.chat_message import ChatMessage
 from chatbot2k.types.chat_message import ChatUser
 from chatbot2k.types.chat_platform import ChatPlatform
@@ -154,14 +151,6 @@ def _message(sender: _Sender, text: str = "!command") -> ChatMessage:
     )
 
 
-def _old_script(level: str) -> str:
-    return Parser("test", Lexer(f"PERMISSION {level}; PRINT 1;").tokenize()).parse().model_dump_json()
-
-
-async def _never_called(script_name: str, *args: str, environment: object) -> str:
-    raise AssertionError
-
-
 def _handlers(app_state: AppState) -> list[tuple[str, CommandHandler, _Level]]:
     """Every kind of command handler, with the level it needed before #505."""
     return [
@@ -179,23 +168,6 @@ def _handlers(app_state: AppState) -> list[tuple[str, CommandHandler, _Level]]:
         ("!command", CommandManagementCommand(app_state), _Level.MODERATOR),
         ("!soundboard", SoundboardHandler(app_state), _Level.ADMIN),
         ("!giveaway", GiveawayCommand(app_state), _Level.ADMIN),
-        *(
-            (
-                f"old-language script ({level.name.lower()})",
-                ScriptCommandHandler(
-                    app_state,
-                    name=f"script_{permission}",
-                    script_json=_old_script(permission),
-                    call_script=_never_called,  # type: ignore[arg-type]
-                ),
-                level,
-            )
-            for permission, level in (
-                ("viewer", _Level.VIEWER),
-                ("moderator", _Level.MODERATOR),
-                ("broadcaster", _Level.ADMIN),
-            )
-        ),
     ]
 
 

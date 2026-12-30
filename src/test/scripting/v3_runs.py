@@ -41,10 +41,10 @@ from chatbot2k.types.chat_platform import ChatPlatform
 from chatbot2k.types.chat_response import ChatResponse
 from chatbot2k.types.sender_facts import SenderFacts
 from chatbot2k.user_attributes.attributes import UserAttributes
+from test.mock_app_state import _MockAppState  # pyright: ignore[reportPrivateUsage]
 from test.roles_fakes import discord_member
 from test.roles_fakes import seed_builtin_roles
 from test.roles_fakes import twitch_badges
-from test.test_execution import _MockAppState  # pyright: ignore[reportPrivateUsage]
 from test.user_attributes_fakes import FakeDiscordMembers
 from test.user_attributes_fakes import FakeHelix
 

@@ -3,7 +3,7 @@ sub or raid.
 
 A fake event is an event model like the real ones (`make_fake_event`), built from the fields the broadcaster enters
 (`FAKE_EVENT_FIELDS`: only the fields of the chosen kind, with defaults). The script runs for it as for a real event
-(`run_fake_event`), in one of two modes:
+(a test run, `chatbot2k.script_test_runs`), in one of two modes:
 
 - **Preview**: nothing happens on stream or in the chat (`PreviewEffects`). Texts are synthesized for the broadcaster
   to listen to, and the effects are listed.
@@ -16,9 +16,7 @@ The result is a timeline (`TimelineEntry`, like a fake redeem's). The alert edit
 way.
 """
 
-import asyncio
 from collections.abc import Mapping
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
@@ -29,28 +27,6 @@ from typing import Optional
 from typing import final
 from uuid import uuid4
 
-from chatbot2k.app_state import AppState
-from chatbot2k.command_handlers.loader import make_script_caller
-from chatbot2k.command_handlers.script_command_handler import script_max_steps
-from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
-from chatbot2k.database.engine import ScriptStoreData
-from chatbot2k.event_log import describe
-from chatbot2k.event_log import record_of_event
-from chatbot2k.fake_redeems import FAKE_REDEEM_MAX_WAITING_SECONDS
-from chatbot2k.fake_redeems import EntryKind
-from chatbot2k.fake_redeems import RecordingEffects
-from chatbot2k.fake_redeems import StartingStores
-from chatbot2k.fake_redeems import StoreChange
-from chatbot2k.fake_redeems import TimelineEntry
-from chatbot2k.fake_redeems import Tone
-from chatbot2k.fake_redeems import effect_entry
-from chatbot2k.fake_redeems import live_effect_entry
-from chatbot2k.fake_redeems import store_label
-from chatbot2k.script_runs.effects import Effects
-from chatbot2k.script_runs.preview_effects import PreviewEffects
-from chatbot2k.script_runs.stores import PreviewPersistentStore
-from chatbot2k.scripting_engine.compiler import CompiledScript
-from chatbot2k.scripting_engine.runner import run_event_script
 from chatbot2k.twitch_events.models import CheerEvent
 from chatbot2k.twitch_events.models import FollowEvent
 from chatbot2k.twitch_events.models import GiftSubsEvent
@@ -73,9 +49,6 @@ MAX_FAKE_MESSAGE_LENGTH: Final = 500
 _MAX_NUMBER: Final = 10_000_000
 # The user ID of fake viewers and of the broadcaster in fake events.
 FAKE_USER_ID: Final = "fake"
-
-# Only one fake event at a time: synthesizing texts costs CPU, which the texts read out on stream need.
-_running: Final = asyncio.Lock()
 
 
 @final
@@ -120,11 +93,6 @@ class FakeEventError(Exception):
     def __init__(self, errors: list[str]) -> None:
         super().__init__(" ".join(errors))
         self.errors: Final = errors
-
-
-@final
-class FakeEventBusyError(Exception):
-    pass
 
 
 _TIERS: Final = (("1", "Tier 1"), ("2", "Tier 2"), ("3", "Tier 3"))
@@ -438,93 +406,3 @@ def make_fake_event(
     if read.errors:
         raise FakeEventError(read.errors)
     return event
-
-
-async def run_fake_event(
-    app_state: AppState,
-    *,
-    compiled: CompiledScript,
-    stores: Sequence[ScriptStoreData],
-    event: TwitchEvent,
-    live_effects: Optional[Effects] = None,
-) -> list[TimelineEntry]:
-    """Runs the compiled event script for the fake event and returns what happened. `stores` are the values of the
-    script's own stores to start from; they don't change. With `live_effects`, the effects happen for real (on
-    stream); without, it is a preview. Raises `FakeEventBusyError` if another fake event is running."""
-    if _running.locked():
-        raise FakeEventBusyError("Another test is running. Try again in a moment.")
-    async with _running:
-        return await _run(app_state, compiled=compiled, stores=stores, event=event, live_effects=live_effects)
-
-
-async def _run(
-    app_state: AppState,
-    *,
-    compiled: CompiledScript,
-    stores: Sequence[ScriptStoreData],
-    event: TwitchEvent,
-    live_effects: Optional[Effects],
-) -> list[TimelineEntry]:
-    record: Final = record_of_event(event)
-    on_stream: Final = live_effects is not None
-    timeline: Final = [
-        TimelineEntry(
-            EntryKind.EVENT,
-            describe(record),
-            text=record.user_message or None,
-            detail="A fake event, on stream: chat messages are sent, Discord messages are posted and texts are read "
-            + "out for real."
-            if on_stream
-            else "A fake event: nothing happens on stream or in the chat.",
-        )
-    ]
-    effects: Final = (
-        RecordingEffects(live_effects) if live_effects is not None else PreviewEffects(tts_player=app_state.tts_player)
-    )
-    persistent_store: Final = PreviewPersistentStore(StartingStores(compiled, stores, app_state))
-    result: Final = await run_event_script(
-        compiled.script,
-        event=event,
-        effects=effects,
-        persistent_store=persistent_store,
-        call_script=make_script_caller(app_state),
-        app_state=app_state,
-        timeout_seconds=script_timeout_seconds(app_state.database),
-        max_waiting_seconds=FAKE_REDEEM_MAX_WAITING_SECONDS,
-        max_steps=script_max_steps(app_state.database),
-    )
-    timeline.extend(live_effect_entry(effect) if on_stream else effect_entry(effect) for effect in effects.recorded)
-    changes: Final = persistent_store.changes()
-    if changes:
-        timeline.append(
-            TimelineEntry(
-                EntryKind.STORE_CHANGES,
-                "Stored values change",
-                detail="Only in this test: the stored values stay as they are.",
-                store_changes=tuple(
-                    StoreChange(
-                        name=store_label(key, compiled),
-                        before=None if before is None else before.to_string(),
-                        after=after.to_string(),
-                    )
-                    for key, (before, after) in changes.items()
-                ),
-            )
-        )
-    if result.output:
-        timeline.append(
-            TimelineEntry(
-                EntryKind.OUTPUT,
-                "The script prints",
-                text=result.output,
-                detail="Not sent to the chat. For real events, the Event Log shows it.",
-            )
-        )
-    if result.error is not None:
-        where: Final = "" if result.error_line is None else f" (line {result.error_line})"
-        timeline.append(
-            TimelineEntry(EntryKind.ERROR, f"The script failed{where}", text=result.error, tone=Tone.DANGER)
-        )
-    else:
-        timeline.append(TimelineEntry(EntryKind.FINISHED, "The script finished", tone=Tone.SUCCESS))
-    return timeline

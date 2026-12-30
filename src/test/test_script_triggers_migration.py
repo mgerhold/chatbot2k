@@ -13,12 +13,7 @@ from alembic.config import Config
 
 from chatbot2k.config import DATABASE_FILE_ENV_VARIABLE
 from chatbot2k.database.engine import Database
-from chatbot2k.script_runs.stores import StoreKey
-from chatbot2k.scripting_engine.database_persistent_store import DatabasePersistentStore
-from chatbot2k.scripting_engine.lexer import Lexer
-from chatbot2k.scripting_engine.parser import Parser
-from chatbot2k.scripting_engine.triggers import TriggerKind
-from chatbot2k.scripting_engine.types.value import NumberValue
+from chatbot2k.script_triggers import TriggerKind
 
 _BEFORE: Final = "a4d9e2c6b813"
 _REVISION: Final = "5d2c8e1f7a93"
@@ -51,7 +46,8 @@ def connection(database_file: Path, config: Config) -> Iterator[sqlite3.Connecti
 
 
 def _ast(name: str, source_code: str) -> str:
-    return Parser(name, Lexer(source_code).tokenize()).parse().model_dump_json()
+    """The saved AST of the old language, as far as the migration reads it: its name."""
+    return json.dumps({"name": name, "statements": []})
 
 
 def _number(value: float) -> str:
@@ -127,12 +123,8 @@ def test_command_scripts_become_scripts_with_a_command_trigger(
     }
     assert commands["hello"].source_code == "https://example.com/hello"
     assert all(script.is_code_public for script in commands.values())
-    store: Final = DatabasePersistentStore(database)
-    keys: Final = {StoreKey("counter", "count"), StoreKey("anders++", "count")}
-    assert store.read_values(keys) == {
-        StoreKey("counter", "count"): NumberValue(value=41),
-        StoreKey("anders++", "count"): NumberValue(value=176),
-    }
+    assert [store.value_json for store in database.get_script_stores("counter")] == [_number(41)]
+    assert [store.value_json for store in database.get_script_stores("anders++")] == [_number(176)]
     assert database.get_script_stores("gone") == []
 
 
@@ -162,10 +154,7 @@ def test_reward_scripts_become_scripts_with_a_reward_trigger(
     script: Final = database.get_script("reward-abc")
     assert script is not None and not script.is_code_public
     assert [trigger.kind for trigger in database.get_script_triggers("reward-abc")] == [TriggerKind.REWARD]
-    store: Final = DatabasePersistentStore(database)
-    assert store.read_values({StoreKey("reward-abc", "count")}) == {
-        StoreKey("reward-abc", "count"): NumberValue(value=7)
-    }
+    assert [store.value_json for store in database.get_script_stores("reward-abc")] == [_number(7)]
     redemptions: Final = {redemption.id: redemption for redemption in database.get_recent_reward_redemptions(limit=5)}
     assert redemptions["r1"].reward_script_id == "abc"
     assert database.get_reward_script("abc") is not None

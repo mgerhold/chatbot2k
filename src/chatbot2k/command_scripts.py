@@ -6,44 +6,20 @@ settings from the editor. It has a snake_case script name of its own (other scri
 afterwards.
 """
 
-import asyncio
 import re
-from collections.abc import Callable
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 from typing import Optional
 from typing import final
-from uuid import uuid4
-
-import requests
 
 from chatbot2k.app_state import AppState
 from chatbot2k.command_handlers.command_management_command import triggers_overlap
-from chatbot2k.command_handlers.loader import make_script_caller
-from chatbot2k.command_handlers.script_command_handler import script_timeout_seconds
-from chatbot2k.database.engine import ScriptStoreData
 from chatbot2k.database.tables import Script
-from chatbot2k.fake_redeems import FAKE_REDEEM_MAX_WAITING_SECONDS
-from chatbot2k.fake_redeems import ON_STREAM_DETAIL
-from chatbot2k.fake_redeems import EntryKind
-from chatbot2k.fake_redeems import RecordingEffects
-from chatbot2k.fake_redeems import StartingStores
-from chatbot2k.fake_redeems import StoreChange
-from chatbot2k.fake_redeems import TimelineEntry
-from chatbot2k.fake_redeems import Tone
-from chatbot2k.fake_redeems import effect_entry
-from chatbot2k.fake_redeems import live_effect_entry
-from chatbot2k.fake_redeems import store_label
 from chatbot2k.lanes import RunMode
 from chatbot2k.lanes import RunSettings
 from chatbot2k.lanes import validate_run_settings
-from chatbot2k.moderation.reviews import ReviewDecision
-from chatbot2k.script_runs.budget import ExecutionBudget
-from chatbot2k.script_runs.effects import Effects
-from chatbot2k.script_runs.preview_effects import PreviewEffects
-from chatbot2k.script_runs.runs import ScriptTimeoutError
-from chatbot2k.script_runs.stores import PreviewPersistentStore
+from chatbot2k.script_triggers import TriggerKind
 from chatbot2k.script_versions import CheckedV3Script
 from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import check_v3_script
@@ -57,22 +33,10 @@ from chatbot2k.script_versions import store_v3_script
 from chatbot2k.script_versions import suggested_script_name
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
-from chatbot2k.scripting_engine.compiler import CompiledScript
-from chatbot2k.scripting_engine.compiler import CompileError
-from chatbot2k.scripting_engine.compiler import carry_over_store_values
-from chatbot2k.scripting_engine.compiler import compile_script
-from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.runner import run_script
-from chatbot2k.scripting_engine.triggers import TriggerKind
-from chatbot2k.scripting_engine.types.ast import ScriptPermission
-from chatbot2k.tts.player import TtsRequestInfo
-from chatbot2k.types.chat_command import split_command_line
 from chatbot2k.utils.regular_expressions import parse_regular_expression
 
 # The longest command name (or pattern) the editor accepts.
 MAX_COMMAND_LENGTH: Final = 100
-# How long a test run may wait for its effects in total.
-_TEST_MAX_WAITING_SECONDS: Final = 30
 _WHITESPACE: Final = re.compile(r"\s")
 
 
@@ -118,30 +82,6 @@ class CommandScriptError(Exception):
         self.diagnostics: Final = tuple(diagnostics)
 
 
-def default_is_code_public(permission: ScriptPermission) -> bool:
-    """The default of the "show code publicly" setting: public for viewer scripts, hidden otherwise."""
-    return permission == ScriptPermission.VIEWER
-
-
-async def compile_command_script(
-    app_state: AppState,
-    name: str,
-    source_code: str,
-    triggers: frozenset[TriggerKind] = frozenset({TriggerKind.COMMAND}),
-) -> CompiledScript | CompileError:
-    """Compiles the script; if that fails and the source looks like a URL, compiles the code fetched from there
-    (scripts can be kept e.g. on a paste site)."""
-    compiled: Final = await compile_script(name, source_code, triggers, app_state)
-    if not isinstance(compiled, CompileError) or not source_code.strip().startswith(("http://", "https://")):
-        return compiled
-    try:
-        response: Final = await asyncio.to_thread(requests.get, source_code.strip(), timeout=10)
-        response.raise_for_status()
-    except Exception as e:
-        return CompileError(compiled.kind, [f"Failed to fetch script from URL: {e}"])
-    return await compile_script(name, response.text, triggers, app_state)
-
-
 def command_of(app_state: AppState, script_name: str) -> Optional[str]:
     """The (first) chat command of the script, or `None` if it has none."""
     return next(
@@ -151,14 +91,6 @@ def command_of(app_state: AppState, script_name: str) -> Optional[str]:
             if trigger.kind == TriggerKind.COMMAND and trigger.argument is not None
         ),
         None,
-    )
-
-
-def _trigger_kinds(app_state: AppState, script_name: str) -> frozenset[TriggerKind]:
-    """The kinds of the script's triggers (a script edited here has a chat command trigger)."""
-    return frozenset(
-        {TriggerKind.COMMAND}
-        | {TriggerKind(trigger.kind) for trigger in app_state.database.get_script_triggers(script_name)}
     )
 
 
@@ -227,7 +159,6 @@ def _create_v3(
     app_state.database.add_script(
         command=command,
         source_code=form.source_code,
-        script_json="",
         stores=[],
         is_code_public=form.is_code_public,
         name=name,
@@ -281,127 +212,3 @@ def delete(app_state: AppState, script_name: str) -> None:
         raise KeyError(script_name)
     forget_deleted_script(app_state, script)
     app_state.reload_command_handlers()
-
-
-def split_arguments(text: str) -> list[str]:
-    """The arguments of a test run, split like in chat (quotes keep spaces). Raises `ValueError`."""
-    return split_command_line(text)
-
-
-async def run_test(
-    app_state: AppState,
-    *,
-    script_name: Optional[str],
-    form: CommandScriptForm,
-    arguments: list[str],
-    live_effects: Optional[Callable[[TtsRequestInfo], Effects]] = None,
-) -> list[TimelineEntry] | list[str]:
-    """Runs the editor's script (saved or not) as if the command was sent in chat, and returns what would happen, or
-    the problems that keep it from running. Stored values don't change. Without `live_effects`, it is a preview:
-    nothing is sent to the chat. With `live_effects` (the bot's real effects, for where the texts read out come from),
-    it runs on stream (#467): its effects happen for real, and its answer is sent to the chat."""
-    name: Final = script_name or form.command.strip().removeprefix("!") or "new"
-    kinds: Final = frozenset({TriggerKind.COMMAND}) if script_name is None else _trigger_kinds(app_state, script_name)
-    compiled: Final = await compile_command_script(app_state, name, form.source_code, kinds)
-    if isinstance(compiled, CompileError):
-        return [f"Script: {message}" for message in compiled.messages]
-    stores: Final[list[ScriptStoreData]] = (
-        compiled.stores
-        if script_name is None
-        else carry_over_store_values(app_state.database.get_script_stores(script_name), compiled)
-    )
-    command: Final = form.command.strip().removeprefix("!") or name
-    # For the moderators' view of the TTS queue: the broadcaster tests the command.
-    info: Final = TtsRequestInfo(
-        redemption_id=f"test-{uuid4()}",
-        user_display_name=app_state.config.twitch_channel,
-        reward_title=f"!{command} (test)",
-    )
-    effects: Final = (
-        PreviewEffects(review_decision=ReviewDecision.ALLOWED, tts_player=app_state.tts_player)
-        if live_effects is None
-        else RecordingEffects(live_effects(info))
-    )
-    persistent_store: Final = PreviewPersistentStore(StartingStores(compiled, stores, app_state))
-    environment: Final = ExecutionEnvironment(
-        persistent_store=persistent_store,
-        effects=effects,
-        budget=ExecutionBudget(),
-        trigger=TriggerKind.COMMAND,
-    )
-    on_stream: Final = live_effects is not None
-    timeline: Final[list[TimelineEntry]] = []
-    permission: Final = _permission_detail(compiled.script.permission)
-    timeline.append(
-        TimelineEntry(
-            EntryKind.COMMAND,
-            "Someone sends the command",
-            text=" ".join([f"!{command}", *arguments]),
-            detail=f"A test. {ON_STREAM_DETAIL} {permission}" if on_stream else permission,
-        )
-    )
-    output: Optional[str] = None
-    error: Optional[str] = None
-    try:
-        output = await run_script(
-            compiled.script,
-            arguments=arguments,
-            environment=environment,
-            call_script=make_script_caller(app_state),
-            app_state=app_state,
-            timeout_seconds=script_timeout_seconds(app_state.database),
-            # On stream, texts wait in the TTS queue and are read out.
-            max_waiting_seconds=FAKE_REDEEM_MAX_WAITING_SECONDS if on_stream else _TEST_MAX_WAITING_SECONDS,
-        )
-    except ScriptTimeoutError as e:
-        error = f"Timed out: {e}"
-    except Exception as e:
-        error = str(e)
-    timeline.extend(live_effect_entry(effect) if on_stream else effect_entry(effect) for effect in effects.recorded)
-    changes: Final = persistent_store.changes()
-    if changes:
-        timeline.append(
-            TimelineEntry(
-                EntryKind.STORE_CHANGES,
-                "Stored values change",
-                detail="Only in this test: the stored values stay as they are.",
-                store_changes=tuple(
-                    StoreChange(
-                        name=store_label(key, compiled),
-                        before=None if before is None else before.to_string(),
-                        after=after.to_string(),
-                    )
-                    for key, (before, after) in changes.items()
-                ),
-            )
-        )
-    if error is not None:
-        timeline.append(
-            TimelineEntry(
-                EntryKind.ERROR,
-                "The script failed",
-                text=error,
-                detail="Not sent to the chat in this test." if on_stream else None,
-                tone=Tone.DANGER,
-            )
-        )
-    elif output is not None and live_effects is not None:
-        # Like the answer of a real run (`ScriptCommandHandler`); separate from the script's own messages, which have a
-        # limit per run.
-        await live_effects(info).send_chat_message(output)
-        timeline.append(TimelineEntry(EntryKind.CHAT_MESSAGE, "The bot answered", text=output, tone=Tone.SUCCESS))
-    elif output is not None:
-        timeline.append(TimelineEntry(EntryKind.CHAT_MESSAGE, "The bot answers", text=output, tone=Tone.SUCCESS))
-    else:
-        timeline.append(TimelineEntry(EntryKind.CHAT_MESSAGE, "The bot doesn't answer", tone=Tone.NEUTRAL))
-    return timeline
-
-
-def _permission_detail(permission: ScriptPermission) -> str:
-    match permission:
-        case ScriptPermission.VIEWER:
-            return "Everyone may run it."
-        case ScriptPermission.MODERATOR:
-            return "Only moderators and the broadcaster may run it from chat (PERMISSION moderator)."
-        case ScriptPermission.BROADCASTER:
-            return "Only the broadcaster may run it from chat (PERMISSION broadcaster)."

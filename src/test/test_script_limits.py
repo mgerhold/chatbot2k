@@ -1,8 +1,9 @@
-"""Tests for the engine's protection against long or many concurrent scripts (#328): yielding inside loops, the step
-budget, the call depth and the concurrency cap."""
+"""Tests for the protection against many concurrent script runs (#328): the concurrency cap and the time limits of
+`supervise_run`. The step budget of the engine is tested in `test/scripting`."""
 
 import asyncio
-import time
+from collections.abc import Awaitable
+from collections.abc import Callable
 from typing import Final
 from typing import Optional
 from typing import final
@@ -13,190 +14,16 @@ import pytest
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.script_runs.budget import ExecutionBudget
 from chatbot2k.script_runs.budget import ScriptRunLimiter
-from chatbot2k.script_runs.budget import step_budget_exceeded_message
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.effects import TtsSayOutcome
 from chatbot2k.script_runs.effects import UnavailableEffects
-from chatbot2k.script_runs.errors import ExecutionError
-from chatbot2k.script_runs.redemptions import Redemption
-from chatbot2k.scripting_engine.environment import ExecutionEnvironment
-from chatbot2k.scripting_engine.environment import RedemptionContext
-from chatbot2k.scripting_engine.lexer import Lexer
-from chatbot2k.scripting_engine.parser import Parser
-from chatbot2k.scripting_engine.runner import run_script
-from chatbot2k.scripting_engine.types.ast import Script
+from chatbot2k.script_runs.runs import ScriptTimeoutError
+from chatbot2k.script_runs.runs import ScriptTimeoutKind
+from chatbot2k.script_runs.runs import supervise_run
 from chatbot2k.tts.types import TtsLanguage
-from test.mock_store import MockStore
-from test.test_execution import _app_state  # type: ignore[reportPrivateUsage]
 
-_REDEMPTION: Final = Redemption(
-    redemption_id="redemption-1",
-    reward_id="reward-1",
-    reward_title="Read my message",
-    cost=500,
-    user_id="1234",
-    user_login="some_viewer",
-    user_display_name="Some_Viewer",
-    user_input="Hello, stream!",
-)
-
-
-def _parse(source: str, name: str = "!command") -> Script:
-    return Parser(name, Lexer(source).tokenize()).parse()
-
-
-def _environment(budget: ExecutionBudget, effects: Optional[Effects] = None) -> ExecutionEnvironment:
-    return ExecutionEnvironment(
-        persistent_store=MockStore(),
-        effects=UnavailableEffects() if effects is None else effects,
-        budget=budget,
-        # 'tts_say' is only available in reward scripts.
-        redemption=RedemptionContext(_REDEMPTION),
-    )
-
-
-async def _calls_itself(script_name: str, *args: str, environment: ExecutionEnvironment) -> str:
-    output: Final = await _parse("PRINT 'again'();", script_name).execute(
-        list(args), environment=environment, call_script=_calls_itself, app_state=_app_state()
-    )
-    return "" if output is None else output
-
-
-async def _execute(source: str, budget: ExecutionBudget) -> Optional[str]:
-    return await _parse(source).execute(
-        [], environment=_environment(budget), call_script=_calls_itself, app_state=_app_state()
-    )
-
-
-# region Yielding
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "source",
-    [
-        "LET xs = for 0..<200 as i yeet i * 2; PRINT 'done';",
-        "PRINT fold 0..<200 as 0, acc, x with acc + x;",
-        "LET xs = sort(for 0..<60 as i yeet (i * 37) % 60; a, b yeet a < b); PRINT 'done';",
-    ],
-    ids=["comprehension", "fold", "sort"],
-)
-async def test_loops_let_other_tasks_run(source: str) -> None:
-    # The script is a single statement, so the yields between statements alone wouldn't let the ticker run.
-    ticks = 0
-    finished = False
-
-    async def ticker() -> None:
-        nonlocal ticks
-        while not finished:
-            ticks += 1
-            await asyncio.sleep(0)
-
-    ticker_task: Final = asyncio.create_task(ticker())
-    await asyncio.sleep(0)
-    ticks_before: Final = ticks
-    await _execute(source, ExecutionBudget(yield_interval=10))
-    finished = True
-    await ticker_task
-    assert ticks - ticks_before >= 10
-
-
-@pytest.mark.asyncio
-async def test_a_huge_yield_interval_does_not_yield() -> None:
-    budget: Final = ExecutionBudget(yield_interval=1_000_000)
-    ticks = 0
-
-    async def ticker() -> None:
-        nonlocal ticks
-        while True:
-            ticks += 1
-            await asyncio.sleep(0)
-
-    ticker_task: Final = asyncio.create_task(ticker())
-    await asyncio.sleep(0)
-    ticks_before: Final = ticks
-    await _execute("LET xs = for 0..<200 as i yeet i * 2; PRINT 'done';", budget)
-    ticker_task.cancel()
-    assert ticks == ticks_before
-
-
-# endregion
-
-# region Step budget
-
-
-@pytest.mark.asyncio
-async def test_steps_are_counted_deterministically() -> None:
-    budget: Final = ExecutionBudget()
-    # 2 statements, 10 elements of the range, 10 iterations of the comprehension, 3 elements of the second range and
-    # 13 of the concatenation.
-    output: Final = await _execute("LET xs = for 0..<10 as i yeet i; PRINT 'length'(xs + (1..=3));", budget)
-    assert output == "13"
-    assert budget.steps == 2 + 10 + 10 + 3 + 13
-
-
-@pytest.mark.asyncio
-async def test_a_huge_comprehension_ends_with_a_clear_error() -> None:
-    with pytest.raises(ExecutionError) as error:
-        await _execute(
-            "LET xs = for 0..<100 as i yeet (for 0..<100 as j yeet i * j); PRINT 'done';",
-            ExecutionBudget(max_steps=1_000),
-        )
-    assert str(error.value) == step_budget_exceeded_message(1_000)
-    assert "1,000 steps" in str(error.value)
-
-
-@pytest.mark.asyncio
-async def test_a_huge_range_fails_before_it_is_created() -> None:
-    started: Final = time.monotonic()
-    with pytest.raises(ExecutionError, match="steps"):
-        await _execute("PRINT 'length'(0..<1000000000);", ExecutionBudget(max_steps=1_000))
-    assert time.monotonic() - started < 1.0
-
-
-@pytest.mark.asyncio
-async def test_doubling_a_list_ends_with_an_error() -> None:
-    with pytest.raises(ExecutionError, match="steps"):
-        await _execute("PRINT 'length'(fold 0..<64 as [1], acc, x with acc + acc);", ExecutionBudget(max_steps=10_000))
-
-
-@pytest.mark.asyncio
-async def test_the_default_sort_counts_its_elements() -> None:
-    budget: Final = ExecutionBudget()
-    output: Final = await _execute("PRINT sort([3, 1, 2, 1]);", budget)
-    assert output == "[1, 1, 2, 3]"
-    assert budget.steps == 1 + 4
-
-
-@pytest.mark.asyncio
-async def test_an_endless_recursion_ends_with_a_clear_error() -> None:
-    with pytest.raises(ExecutionError, match="levels deep"):
-        await _execute("PRINT 'again'();", ExecutionBudget())
-
-
-@pytest.mark.asyncio
-async def test_steps_of_called_scripts_count_against_the_caller() -> None:
-    budget: Final = ExecutionBudget(max_call_depth=1_000_000, max_steps=50)
-    with pytest.raises(ExecutionError, match="50 steps"):
-        await _execute("PRINT 'again'();", budget)
-
-
-@pytest.mark.asyncio
-async def test_run_script_reports_the_step_budget() -> None:
-    with pytest.raises(ExecutionError, match="steps"):
-        await run_script(
-            _parse("PRINT fold 0..<1000 as 0, acc, x with acc + x;"),
-            arguments=[],
-            environment=_environment(ExecutionBudget(max_steps=100)),
-            call_script=_calls_itself,
-            app_state=_app_state(),
-            timeout_seconds=5.0,
-        )
-
-
-# endregion
-
-# region Concurrency cap
+# A run: what it does with its budget and effects, and its output.
+type _Run = Callable[[ExecutionBudget, Effects], Awaitable[Optional[str]]]
 
 
 @final
@@ -229,14 +56,54 @@ class _GatedEffects(Effects):
         return ReviewDecision.ALLOWED
 
 
-async def _run(source: str, limiter: ScriptRunLimiter, effects: Optional[Effects] = None) -> Optional[str]:
-    return await run_script(
-        _parse(source),
-        arguments=[],
-        environment=_environment(ExecutionBudget(), effects),
-        call_script=_calls_itself,
-        app_state=_app_state(),
-        timeout_seconds=5.0,
+def _output(output: str) -> _Run:
+    async def run(budget: ExecutionBudget, effects: Effects) -> Optional[str]:
+        return output
+
+    return run
+
+
+def _chat_then(output: str) -> _Run:
+    """Sends a chat message (which counts as running), then ends with `output`."""
+
+    async def run(budget: ExecutionBudget, effects: Effects) -> Optional[str]:
+        await effects.send_chat_message("hi")
+        return output
+
+    return run
+
+
+async def _say(budget: ExecutionBudget, effects: Effects) -> Optional[str]:
+    """Reads out (which counts as waiting), as a script's 'tts_say' does."""
+    async with budget.waiting():
+        return await effects.say("hello", None)
+
+
+async def _count(budget: ExecutionBudget, effects: Effects) -> Optional[str]:
+    """Runs by itself for a while, letting other runs take turns."""
+    total = 0
+    for x in range(500):
+        total += x
+        await asyncio.sleep(0)
+    return str(total)
+
+
+async def _run(
+    run: _Run,
+    limiter: ScriptRunLimiter,
+    effects: Optional[Effects] = None,
+    *,
+    timeout_seconds: float = 5.0,
+    max_waiting_seconds: float = 5.0,
+) -> Optional[str]:
+    budget: Final = ExecutionBudget()
+    used: Final = UnavailableEffects() if effects is None else effects
+    return await supervise_run(
+        lambda: run(budget, used),
+        budget=budget,
+        effects=used,
+        timeout_seconds=timeout_seconds,
+        max_waiting_seconds=max_waiting_seconds,
         limiter=limiter,
     )
 
@@ -245,9 +112,9 @@ async def _run(source: str, limiter: ScriptRunLimiter, effects: Optional[Effects
 async def test_runs_beyond_the_cap_wait_in_a_queue() -> None:
     limiter: Final = ScriptRunLimiter(1)
     effects: Final = _GatedEffects()
-    first: Final = asyncio.create_task(_run("PRINT 'chat_send'('hi'); PRINT 'first';", limiter, effects))
+    first: Final = asyncio.create_task(_run(_chat_then("first"), limiter, effects))
     await asyncio.wait_for(effects.chat_started.wait(), timeout=1.0)
-    second: Final = asyncio.create_task(_run("PRINT 'second';", limiter))
+    second: Final = asyncio.create_task(_run(_output("second"), limiter))
     await asyncio.sleep(0.05)
     assert not second.done()
     assert (limiter.running_count, limiter.queued_count) == (1, 1)
@@ -262,12 +129,12 @@ async def test_runs_beyond_the_cap_wait_in_a_queue() -> None:
 async def test_waiting_runs_do_not_count_against_the_cap() -> None:
     limiter: Final = ScriptRunLimiter(1)
     effects: Final = _GatedEffects()
-    waiting: Final = asyncio.create_task(_run("PRINT 'tts_say'('hello');", limiter, effects))
+    waiting: Final = asyncio.create_task(_run(_say, limiter, effects))
     await asyncio.wait_for(effects.say_started.wait(), timeout=1.0)
     assert (limiter.running_count, limiter.waiting_count) == (0, 1)
 
     # The cap's only slot is free while the first run waits for its TTS.
-    assert await asyncio.wait_for(_run("PRINT 'meanwhile';", limiter), timeout=1.0) == "meanwhile"
+    assert await asyncio.wait_for(_run(_output("meanwhile"), limiter), timeout=1.0) == "meanwhile"
 
     effects.say_gate.set()
     assert await waiting == "played"
@@ -286,9 +153,7 @@ async def test_at_most_max_running_runs_run_at_the_same_time() -> None:
             await asyncio.sleep(0)
 
     watcher: Final = asyncio.create_task(watch())
-    outputs: Final = await asyncio.gather(
-        *(_run("PRINT fold 0..<500 as 0, acc, x with acc + x;", limiter) for _ in range(6))
-    )
+    outputs: Final = await asyncio.gather(*(_run(_count, limiter) for _ in range(6)))
     watcher.cancel()
     assert outputs == ["124750"] * 6
     assert most_running == 2
@@ -299,9 +164,9 @@ async def test_at_most_max_running_runs_run_at_the_same_time() -> None:
 async def test_a_cancelled_run_gives_its_slot_back() -> None:
     limiter: Final = ScriptRunLimiter(1)
     effects: Final = _GatedEffects()
-    first: Final = asyncio.create_task(_run("PRINT 'chat_send'('hi');", limiter, effects))
+    first: Final = asyncio.create_task(_run(_chat_then("first"), limiter, effects))
     await asyncio.wait_for(effects.chat_started.wait(), timeout=1.0)
-    queued: Final = asyncio.create_task(_run("PRINT 'queued';", limiter))
+    queued: Final = asyncio.create_task(_run(_output("queued"), limiter))
     await asyncio.sleep(0.01)
     queued.cancel()
     first.cancel()
@@ -309,7 +174,35 @@ async def test_a_cancelled_run_gives_its_slot_back() -> None:
         with pytest.raises(asyncio.CancelledError):
             await task
     assert (limiter.running_count, limiter.queued_count) == (0, 0)
-    assert await _run("PRINT 'next';", limiter) == "next"
+    assert await _run(_output("next"), limiter) == "next"
 
 
-# endregion
+@pytest.mark.asyncio
+async def test_waiting_does_not_count_against_the_timeout() -> None:
+    effects: Final = _GatedEffects()
+    effects.say_gate.set()
+
+    async def slow_say(budget: ExecutionBudget, effects: Effects) -> Optional[str]:
+        async with budget.waiting():
+            await asyncio.sleep(0.3)
+        return "done"
+
+    assert await _run(slow_say, ScriptRunLimiter(1), effects, timeout_seconds=0.1) == "done"
+
+
+@pytest.mark.asyncio
+async def test_waiting_too_long() -> None:
+    effects: Final = _GatedEffects()
+    with pytest.raises(ScriptTimeoutError) as error:
+        await _run(_say, ScriptRunLimiter(1), effects, max_waiting_seconds=0.1)
+    assert error.value.kind == ScriptTimeoutKind.WAITING
+    assert str(error.value) == "waited for longer than 0.1s"
+
+
+@pytest.mark.asyncio
+async def test_running_too_long() -> None:
+    effects: Final = _GatedEffects()
+    with pytest.raises(ScriptTimeoutError) as error:
+        await _run(_chat_then("never"), ScriptRunLimiter(1), effects, timeout_seconds=0.1)
+    assert error.value.kind == ScriptTimeoutKind.RUNNING
+    assert str(error.value) == "exceeded 0.1s"

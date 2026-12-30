@@ -15,7 +15,7 @@
 import * as Blockly from "blockly/core";
 import { FieldMultilineInput } from "@blockly/field-multilineinput";
 
-import { AdaptiveDragStrategy, BUTTON_SIZE, buttonImage } from "../blocks_editor.js";
+import { AdaptiveDragStrategy, BUTTON_SIZE, buttonImage } from "./common.js";
 import { FieldChoice, FieldFlag, FieldName, FieldShown } from "./fields.js";
 import {
     callSignature,
@@ -39,7 +39,7 @@ const ROWS = { parameter: "ParameterRow", field: "FieldRow", variant: "VariantRo
 // What the blocks ask the editor for (frontend/blocks_editor_v3.js sets them): "add missing arms" of a `match`.
 export const editorHooks = { addMissingArms: async () => {} };
 
-// The block styles of the theme (`defineTheme` of frontend/blocks_editor.js): the current editor's design tokens.
+// The block styles of the theme (`defineTheme` of frontend/blocks_v3/common.js): the current editor's design tokens.
 export const BLOCK_STYLES = [
     "control",
     "logic",

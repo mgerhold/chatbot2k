@@ -90,7 +90,7 @@ from chatbot2k.models.parameterized_command import ParameterizedCommand as Param
 from chatbot2k.roles.audiences import AudienceKind
 from chatbot2k.roles.audiences import user_command_key
 from chatbot2k.roles.audiences import user_command_of_key
-from chatbot2k.scripting_engine.triggers import TriggerKind
+from chatbot2k.script_triggers import TriggerKind
 from chatbot2k.translation_key import TranslationKey
 from chatbot2k.types.clip_placement import ClipPlacement
 from chatbot2k.types.clip_placement import placement_from_json
@@ -120,7 +120,6 @@ class ScriptStoreData(NamedTuple):
     """Data for a script store to be added to the database."""
 
     store_name: str
-    store_json: str
     value_json: str
 
 
@@ -182,7 +181,6 @@ def _reward_script(trigger: ScriptTrigger, reward: RewardTrigger, script: Script
     return RewardScript(
         id=trigger.id,
         source_code=script.source_code,
-        script_json=script.script_json,
         script_name=script.name,
         compile_error=script.compile_error,
         is_switched_off=script.is_switched_off,
@@ -194,20 +192,11 @@ def _reward_script(trigger: ScriptTrigger, reward: RewardTrigger, script: Script
     )
 
 
-def _set_script_json(script: Script, script_json: str) -> None:
-    """Saves a script's AST. A new AST comes from compiling the script, so a script disabled because it didn't compile
-    (`Script.compile_error`) is enabled again."""
-    if script.script_json != script_json:
-        script.script_json = script_json
-        script.compile_error = None
-
-
 def _store_rows(script_name: str, stores: Iterable[ScriptStoreData]) -> list[ScriptStore]:
     return [
         ScriptStore(
             script_name=script_name,
             store_name=store.store_name,
-            store_json=store.store_json,
             value_json=store.value_json,
         )
         for store in stores
@@ -703,7 +692,6 @@ class Database:
         *,
         command: str,
         source_code: str,
-        script_json: str,
         stores: list[ScriptStoreData],
         is_code_public: bool = True,
         name: Optional[str] = None,
@@ -714,7 +702,6 @@ class Database:
         Args:
             command: Command name (e.g., "hello-world"), also the script's name by default
             source_code: Original source code
-            script_json: JSON representation of the `Script` Pydantic model
             stores: List of `ScriptStoreData` containing store information
             is_code_public: Whether the public Commands page shows the code
 
@@ -730,7 +717,6 @@ class Database:
             script_object: Final = Script(
                 name=script_name,
                 source_code=source_code,
-                script_json=script_json,
                 is_code_public=is_code_public,
             )
             s.add(script_object)
@@ -739,40 +725,6 @@ class Database:
             s.commit()
             s.refresh(script_object)
             return script_object
-
-    def update_script(
-        self,
-        *,
-        name: str,
-        source_code: str,
-        script_json: str,
-        stores: list[ScriptStoreData],
-        is_code_public: bool,
-    ) -> None:
-        """Saves a changed script. Its stores are replaced by `stores`; its triggers stay. Raises `KeyError`."""
-        with self._session() as s:
-            script_object: Final = s.get(Script, name)
-            if script_object is None:
-                raise KeyError(f"Script '{name}' not found")
-            script_object.source_code = source_code
-            _set_script_json(script_object, script_json)
-            script_object.is_code_public = is_code_public
-            s.add(script_object)
-            self._replace_stores(s, name, stores)
-            s.commit()
-
-    def save_recompiled_script(self, name: str, *, script_json: str, stores: list[ScriptStoreData]) -> None:
-        """Saves the AST of a script compiled again from its source code (after the language changed), and enables it
-        if it was disabled. Its stores are replaced by `stores`. Raises `KeyError`."""
-        with self._session() as s:
-            script_object: Final = s.get(Script, name)
-            if script_object is None:
-                raise KeyError(f"Script '{name}' not found")
-            script_object.script_json = script_json
-            script_object.compile_error = None
-            s.add(script_object)
-            self._replace_stores(s, name, stores)
-            s.commit()
 
     def save_v3_script(  # noqa: PLR0913
         self,
@@ -784,7 +736,7 @@ class Database:
         is_code_public: Optional[bool] = None,
     ) -> None:
         """Saves a new-language script's code and settings (`chatbot2k.script_versions.save_v3_script`, which checked
-        them): language version 3, no AST, enabled, nothing left to review from the switch-over
+        them): language version 3, enabled, nothing left to review from the switch-over
         (`Script.migration_notes`). Its stores are saved separately (`chatbot2k.scripting.stores.save_stores`). Raises
         `KeyError`."""
         with self._session() as s:
@@ -793,7 +745,6 @@ class Database:
                 raise KeyError(f"Script '{name}' not found")
             script_object.language_version = 3
             script_object.source_code = source_code
-            script_object.script_json = ""
             script_object.compile_error = None
             script_object.migration_notes = None
             script_object.permission = permission
@@ -829,16 +780,6 @@ class Database:
             if script_object is None:
                 raise KeyError(f"Script '{name}' not found")
             script_object.is_switched_off = is_switched_off
-            s.add(script_object)
-            s.commit()
-
-    def set_script_blocks_layout(self, name: str, blocks_layout: Optional[str]) -> None:
-        """Saves the layout of the script's blocks (`Script.blocks_layout`). Raises `KeyError`."""
-        with self._session() as s:
-            script_object: Final = s.get(Script, name)
-            if script_object is None:
-                raise KeyError(f"Script '{name}' not found")
-            script_object.blocks_layout = blocks_layout
             s.add(script_object)
             s.commit()
 
@@ -907,7 +848,6 @@ class Database:
         *,
         name: str,
         source_code: str,
-        script_json: str,
         stores: list[ScriptStoreData],
         event_kinds: Iterable[str],
     ) -> None:
@@ -917,7 +857,7 @@ class Database:
         with self._session() as s:
             if s.get(Script, name) is not None:
                 raise ValueError(f"Script '{name}' already exists")
-            s.add(Script(name=name, source_code=source_code, script_json=script_json, is_code_public=False))
+            s.add(Script(name=name, source_code=source_code, is_code_public=False))
             s.add_all(
                 ScriptTrigger(id=uuid4().hex, script_name=name, kind=TriggerKind.EVENT, argument=kind)
                 for kind in sorted(set(event_kinds))
@@ -1822,7 +1762,6 @@ class Database:
                 Script(
                     name=reward_script.script_name,
                     source_code=reward_script.source_code,
-                    script_json=reward_script.script_json,
                     is_code_public=False,
                 )
             )
@@ -1868,7 +1807,6 @@ class Database:
             for name in _REWARD_SETTINGS:
                 setattr(reward, name, getattr(reward_script, name))
             script_object.source_code = reward_script.source_code
-            _set_script_json(script_object, reward_script.script_json)
             s.add(reward)
             s.add(script_object)
             if stores is not None:
@@ -3376,7 +3314,6 @@ class Database:
             row = Script(
                 name=script.name,
                 source_code=script.source_code,
-                script_json="",
                 is_code_public=False,
                 language_version=3,
                 managed_by_alert_id=alert_id,
@@ -3384,7 +3321,6 @@ class Database:
         elif row.managed_by_alert_id != alert_id:
             raise ValueError(f"Script '{script.name}' already exists")
         row.source_code = script.source_code
-        row.script_json = ""
         row.compile_error = None
         row.language_version = 3
         row.run_mode = script.run_mode
