@@ -11,8 +11,9 @@
   The generated code is shown read-only, generated from the draft.
 - The test event runs the operation `preview` (A6) for a fake event and lists what would happen. The preview card's
   canvas and timeline (A8, `frontend/components/alert-editor.js`) ask the same route for JSON (`canvas=1`): the timed
-  scene, the timeline of the variant that played, and the gains for playing its sounds dry. Their drags post the same
-  operations as the forms (`move_element`, `set_motion`, `update_tween`, `update_sound`).
+  scene, the timeline of the variant that played, and the mixer's settings, to play its sounds through the overlay's
+  mixer graph (#660, `frontend/mixer/mixer.js`). Their drags post the same operations as the forms (`move_element`,
+  `set_motion`, `update_tween`, `update_sound`).
 - "Test on stream" (A9) runs the operation `test_on_stream` for the same test event: the draft (or the published
   version) plays on the real overlay; chat messages are only recorded. "Convert to script" (A9) runs
   `convert_to_script` (after publishing the draft, if asked to) and opens the script's editor.
@@ -86,8 +87,6 @@ from chatbot2k.fake_events import MAX_FAKE_MESSAGE_LENGTH
 from chatbot2k.fake_events import MAX_FAKE_USER_LENGTH
 from chatbot2k.fake_events import fake_event_defaults
 from chatbot2k.lanes import RUN_MODE_CHOICES
-from chatbot2k.mixer import LayerStrip
-from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.roles.web import WebAccess
 from chatbot2k.routes.admin_scripts import event_script_editor_url
@@ -725,31 +724,6 @@ def _timeline_variant(document: AlertDocument, variant_id: Optional[str]) -> Opt
     }
 
 
-def _dry_gains(app_state: AppState) -> dict[str, Any]:
-    """The gains for playing the preview's sounds dry (design draft §6.3): the faders (and mutes) of a sound's layer,
-    its group and the master, without effects, input gains and solos. `layers`: by layer ID; `overlay` and `tts`: the
-    layer the overlay's sounds and TTS are routed to (or the master)."""
-    state: Final = load_mixer_state(app_state.database)
-    master: Final = 0.0 if state.master.is_muted else state.master.volume
-
-    def layer_gain(layer: Optional[LayerStrip]) -> float:
-        if layer is None:
-            return master
-        if layer.is_effectively_muted:
-            return 0.0
-        gain = layer.strip.volume
-        group = state.group_of(layer)
-        if group is not None:
-            gain *= 0.0 if group.strip.is_muted or not group.is_heard else group.strip.volume
-        return gain * master
-
-    return {
-        "layers": {str(layer.id): layer_gain(layer) for layer in state.layers},
-        "overlay": layer_gain(state.route(SoundKind.OVERLAY)),
-        "tts": layer_gain(state.route(SoundKind.TTS)),
-    }
-
-
 @router.post("/{alert_id}/preview", name="preview_alert")
 async def preview_alert(
     request: Request,
@@ -762,7 +736,8 @@ async def preview_alert(
     """Runs the draft's script for the test event (the operation `preview`, nothing leaves the page) and lists what
     would happen. With `canvas=1` (the preview card's canvas and timeline, A8), the answer is JSON: that list as HTML
     (`result_html`), the timed scene (`preview`), the variant that played as the timeline shows it (`variant`), the
-    draft's revision it ran (`revision`), and the gains for playing its sounds (`gains`). `seed`: the seed of the
+    draft's revision it ran (`revision`), and the saved mixer settings to play its sounds through (`mixer`, as the
+    overlay gets them). `seed`: the seed of the
     elements' random effects (empty: a new one)."""
     form: Final = _form_values(await request.form())
     is_canvas: Final = _first(form, "canvas") == "1"
@@ -804,7 +779,7 @@ async def preview_alert(
                 "revision": row.draft_revision if data is None else data["revision"],
                 "preview": data,
                 "variant": None if data is None else _timeline_variant(document, data["variant"]),
-                "gains": _dry_gains(app_state),
+                "mixer": load_mixer_state(app_state.database).model_dump(mode="json"),
             }
         )
     return templates.TemplateResponse(request=request, name="admin/partials/alert_preview_result.html", context=context)

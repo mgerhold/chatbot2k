@@ -107,7 +107,16 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
     <div class="grid items-start gap-6 lg:grid-cols-2 lg:grid-rows-[auto_1fr]">
         {#- The preview (A8): first on phones, top right on wide screens. Kept across the editor's swaps. -#}
         <section id="alert-preview-card" hx-preserve="true" class="card flex min-w-0 flex-col gap-4 lg:col-start-2 lg:row-start-1"
-                 aria-labelledby="alert-preview-heading" data-alert-preview data-testid="alert-preview-card">
+                 aria-labelledby="alert-preview-heading" data-alert-preview data-testid="alert-preview-card"
+                 {# What the mixer graph loads (#660): its worklet and the reverb's impulse responses. #}
+                 data-mixer-assets='{{ {
+                     "worklet": asset_url("overlay/mixer-worklet.js"),
+                     "reverb": {
+                         "room": asset_url("overlay/reverb/room.wav"),
+                         "hall": asset_url("overlay/reverb/hall.wav"),
+                         "cave": asset_url("overlay/reverb/cave.wav"),
+                     },
+                 } | tojson }}'>
             <h2 class="text-h3" id="alert-preview-heading">Preview</h2>
             <div class="alert-canvas" data-canvas tabindex="0" role="group" aria-roledescription="canvas"
                  aria-label="The alert on the overlay. Drag an element to move it; arrow keys move the selected element (Shift: 10 px)."

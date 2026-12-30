@@ -3,12 +3,13 @@
 {#- The alert editor (#349, A7): variants with their conditions, the elements of the variant's scene and their
     properties, sounds, TTS, the hold and the chat message, publishing, a test event and the generated code. Every
     form posts one operation and gets the editor back (`admin/partials/alert_editor.html`). The preview's canvas and
-    timeline (A8, `frontend/components/alert-editor.js`) play the test event's scene in the overlay's renderer, which
-    this page loads. -#}
+    timeline (A8, `frontend/components/alert-editor.js`) play the test event's scene in the overlay's renderer, with its
+    sounds through the overlay's mixer graph (#660), both of which this page loads. -#}
 
 {% block title %}{{ bot_name }} — {{ editor.alert.name }} · Alerts{% endblock %}
 
 {% block head_extra %}
+<script defer src="{{ asset_url('js/mixer.bundle.js') }}"></script>
 <script defer src="{{ asset_url('js/overlay.bundle.js') }}"></script>
 {% endblock %}
 

@@ -749,7 +749,9 @@ def test_the_canvas_gets_the_scene_and_the_timeline_as_json(client: TestClient, 
     (sound,) = variant["sounds"]
     assert (sound["asset"], sound["at_ms"], sound["volume"]) == ("chime", 500, 0.8)
     assert variant["hold"]["mode"] == "fixed"
-    assert data["gains"] == {"layers": {str(layer.id): 1.0}, "overlay": 1.0, "tts": 1.0}
+    # The saved mixer settings, as the overlay gets them (the preview plays its sounds through the mixer graph, #660).
+    assert [item["id"] for item in data["mixer"]["layers"]] == [layer.id]
+    assert data["mixer"]["master"]["volume"] == 1.0
 
 
 def test_the_canvas_reports_a_seed_that_isnt_a_number(client: TestClient, database: Database) -> None:

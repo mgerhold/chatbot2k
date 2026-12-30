@@ -1,4 +1,4 @@
-// AudioWorklet processors of the overlay's mixer (loaded by templates/overlay.html):
+// AudioWorklet processors of the mixer (loaded by frontend/mixer/mixer.js, for the overlay and the alert editor):
 //
 // - "level-meter" (#385): passes the audio through unchanged and reports its level.
 //     new AudioWorkletNode(context, "level-meter", { processorOptions: { reportIntervalSeconds, rmsWindowSeconds } })

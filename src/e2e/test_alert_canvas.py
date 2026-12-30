@@ -21,6 +21,11 @@ from chatbot2k.alerts.service import OperationRequest
 from chatbot2k.alerts.service import load_document
 from chatbot2k.config import ALERTS_ENV_VARIABLE
 from chatbot2k.database.engine import Database
+from chatbot2k.database.tables import MixerEffectChain
+from chatbot2k.mixer import EchoSettings
+from chatbot2k.mixer import LimiterSettings
+from chatbot2k.mixer import SoundKind
+from chatbot2k.mixer import effects_to_json
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
@@ -226,10 +231,44 @@ def test_the_canvas_plays_the_test_event_and_scrubs_to_the_same_frames(page: Pag
     preview.get_by_test_id("alert-play").click()
     expect(preview.get_by_test_id("alert-play")).to_have_text("Pause")
     scheduled: Final = page.evaluate("() => window.alertEditorPreview.scheduled")
-    assert [(cue["kind"], cue["at"], round(cue["offset"], 3), cue["gain"]) for cue in scheduled] == [
-        ("sound", 0, 0.1, 0.8)
+    assert [(cue["kind"], cue["at"], round(cue["offset"], 3), cue["volume"], cue["strip"]) for cue in scheduled] == [
+        ("sound", 0, 0.1, 0.8, None)
     ]
     page.wait_for_function("() => window.alertEditorPreview.position > 300")
+    preview.get_by_test_id("alert-play").click()
+    expect(preview.get_by_test_id("alert-play")).to_have_text("Play")
+
+
+def test_play_goes_through_the_mixer_graph(page: Page, data: E2EData) -> None:
+    """Play plays the sounds through the overlay's mixer graph with the saved settings (#660): the sound cue enters at
+    the strip of the element's layer (the one the overlay's sounds are routed to), with its effects, and the master's
+    limiter runs."""
+    layer: Final = data.database.add_stage_layer(name="Alerts")
+    data.database.set_stage_sound_route(SoundKind.OVERLAY, layer.id)
+    data.database.store_mixer_effect_chain(
+        MixerEffectChain(
+            channel=f"layer-{layer.id}", effects_json=effects_to_json([EchoSettings(id=1, is_bypassed=False)])
+        )
+    )
+    data.database.store_mixer_effect_chain(
+        MixerEffectChain(channel="master", effects_json=effects_to_json([LimiterSettings(id=1, is_bypassed=False)]))
+    )
+    alert: Final = _Alert(data.database)
+    _open(page, alert)
+    preview: Final = page.get_by_test_id("alert-preview-card")
+    strip: Final = f"layer-{layer.id}"
+
+    _seek(page, 0)
+    preview.get_by_test_id("alert-play").click()
+    expect(preview.get_by_test_id("alert-play")).to_have_text("Pause")
+    scheduled: Final = page.evaluate("() => window.alertEditorPreview.scheduled")
+    assert [(cue["kind"], cue["volume"], cue["strip"]) for cue in scheduled] == [("sound", 0.8, strip)]
+    view: Final = "window.alertEditorPreview.mixer.view"
+    assert page.evaluate(f"(key) => {view}.wiring(key)", strip) == [f"{strip}/1"]
+    assert page.evaluate(f"() => {view}.output('{strip}')") == "master"
+    assert page.evaluate(f"() => {view}.effects('master')") == [{"id": 1, "type": "limiter", "processes": True}]
+    # The limiter runs (it reports its meters while the audio context runs).
+    page.wait_for_function(f"() => {view}.activeLimiters().includes('master/1')")
     preview.get_by_test_id("alert-play").click()
     expect(preview.get_by_test_id("alert-play")).to_have_text("Play")
 

@@ -26,6 +26,8 @@ OVERLAY_FILES: Final[tuple[Path, ...]] = (
     _PROJECT_ROOT / "static" / "overlay" / "mixer-worklet.js",
     # The renderer (frontend/overlay/, built by `npm run build:overlay`).
     _PROJECT_ROOT / "static" / "js" / "overlay.bundle.js",
+    # The audio mixer (frontend/mixer/mixer.js, built by `npm run build:mixer`).
+    _PROJECT_ROOT / "static" / "js" / "mixer.bundle.js",
 )
 
 
