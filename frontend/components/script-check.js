@@ -164,6 +164,8 @@ function initScriptCheck(root) {
     }
 
     source.addEventListener("input", checkSoon);
+    // The code editor needs the result for its current code now (rename, #634).
+    source.addEventListener("script-check:run", () => check());
     source.addEventListener("keydown", (event) => {
         if (event.shiftKey && event.altKey && event.code === "KeyF") {
             event.preventDefault();
