@@ -1,7 +1,7 @@
 """Tests for the Alerts pages (#627, #349 A7): the list (`/admin/alerts`), creating an alert, and the alert editor,
 whose htmx forms each post one operation with the draft's revision (variants, conditions, elements and their
 properties, motions and tweens, sounds, TTS, the hold, the chat message, publishing, undo and redo), the read-only
-generated code and the test event's preview. Everything is behind the developer flag `CHATBOT2K_ALERTS`."""
+generated code and the test event's preview."""
 
 import json
 from collections.abc import Iterator
@@ -24,7 +24,6 @@ from chatbot2k.alerts.publish import AlertPublisher
 from chatbot2k.alerts.service import AlertService
 from chatbot2k.alerts.service import load_document
 from chatbot2k.alerts.test_on_stream import AlertStreamTester
-from chatbot2k.config import ALERTS_ENV_VARIABLE
 from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
@@ -68,12 +67,6 @@ def database(tmp_path: Path) -> Iterator[Database]:
     for name, kind in (("chime", "sound"), ("fanfare", "sound"), ("sparkle", "gif")):
         database.put_stage_asset(name=name, kind=kind, filename=f"{name}.bin", size_bytes=10, uploaded_at=_NOW)
     yield database
-
-
-@pytest.fixture(autouse=True)
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flag is on unless a test turns it off."""
-    monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
 
 
 @pytest.fixture
@@ -170,25 +163,13 @@ def _toast(response: Response) -> str:
     return response.headers.get("HX-Trigger", "")
 
 
-# --- The flag, the menu and the list ---
-
-
-def test_without_the_flag_the_pages_dont_exist(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    alert: Final = _create(client)
-    monkeypatch.delenv(ALERTS_ENV_VARIABLE)
-    assert client.get("/admin/alerts").status_code == 404
-    assert client.get(f"/admin/alerts/{alert}").status_code == 404
-    assert client.post("/admin/alerts/new", data={"name": "X", "event": "follow"}).status_code == 404
-    entry: Final = next(entry for group in ADMIN_NAV_GROUPS for entry in group.entries if entry.page == "alerts")
-    assert not entry.is_shown()
-    assert 'href="/admin/alerts"' not in client.get("/admin/assets").text
+# --- The menu and the list ---
 
 
 def test_the_menu_has_an_alerts_entry_in_the_live_group(client: TestClient) -> None:
     live: Final = next(group for group in ADMIN_NAV_GROUPS if group.key == "live")
     entry: Final = next(entry for entry in live.entries if entry.page == "alerts")
     assert entry.route_name == "admin_alerts"
-    assert entry.is_shown()
     assert 'href="/admin/alerts"' in client.get("/admin/alerts").text
 
 

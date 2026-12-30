@@ -18,14 +18,12 @@ from chatbot2k.alerts.operations import OPERATIONS
 from chatbot2k.alerts.operations import AlertPermission
 from chatbot2k.alerts.operations import OperationError
 from chatbot2k.alerts.operations import OperationKind
-from chatbot2k.alerts.publish import ALERTS_FLAG_NEEDED
 from chatbot2k.alerts.publish import AlertPublisher
 from chatbot2k.alerts.service import AlertService
 from chatbot2k.alerts.service import OperationRequest
 from chatbot2k.alerts.service import PermissionDenied
 from chatbot2k.alerts.test_on_stream import NEEDS_THE_BOT
 from chatbot2k.alerts.test_on_stream import AlertStreamTester
-from chatbot2k.config import ALERTS_ENV_VARIABLE
 from chatbot2k.database.engine import Database
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.preview_effects import ChatMessageEffect
@@ -72,11 +70,6 @@ def database(tmp_path: Path) -> Iterator[Database]:
     SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
     database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
     yield database
-
-
-@pytest.fixture(autouse=True)
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
 
 
 @pytest.fixture
@@ -198,11 +191,4 @@ def test_it_needs_the_running_bot(database: Database) -> None:
     service: Final = _service(database, AlertStreamTester(_AppState(database)))
     alert, _, _ = _cheers(service)
     with pytest.raises(OperationError, match=NEEDS_THE_BOT):
-        _test(service, alert, event=_EVENT)
-
-
-def test_it_needs_the_developer_flag(service: AlertService, monkeypatch: pytest.MonkeyPatch) -> None:
-    alert, _, _ = _cheers(service)
-    monkeypatch.delenv(ALERTS_ENV_VARIABLE)
-    with pytest.raises(OperationError, match=ALERTS_FLAG_NEEDED):
         _test(service, alert, event=_EVENT)

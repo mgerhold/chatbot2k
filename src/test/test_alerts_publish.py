@@ -1,5 +1,5 @@
 """Tests for publishing alerts (#609, #349): publish writes the generated v3 event script and the templates (checked
-first; a check error or a missing developer flag writes nothing), enable/disable switches the script, delete removes
+first; a check error writes nothing), enable/disable switches the script, delete removes
 script and templates, "convert to script" makes them ordinary, the editors refuse to save or delete a script an alert
 manages, and the migration that adds `script.managed_by_alert_id`."""
 
@@ -20,13 +20,10 @@ from sqlmodel import SQLModel
 
 from chatbot2k import event_script_editing
 from chatbot2k.alerts.operations import OperationError
-from chatbot2k.alerts.publish import ALERTS_FLAG_NEEDED
 from chatbot2k.alerts.publish import AlertPublisher
 from chatbot2k.alerts.publish import PublishError
 from chatbot2k.alerts.service import AlertService
-from chatbot2k.config import ALERTS_ENV_VARIABLE
 from chatbot2k.config import DATABASE_FILE_ENV_VARIABLE
-from chatbot2k.config import is_alerts_enabled
 from chatbot2k.database.engine import Database
 from chatbot2k.event_script_editing import EventScriptError
 from chatbot2k.event_script_editing import EventScriptForm
@@ -62,12 +59,6 @@ def database(tmp_path: Path) -> Iterator[Database]:
 @pytest.fixture
 def app_state(database: Database) -> _AppState:
     return _AppState(database)
-
-
-@pytest.fixture(autouse=True)
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flag is on unless a test turns it off."""
-    monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
 
 
 @pytest.fixture
@@ -166,40 +157,6 @@ def test_a_check_error_blocks_publishing_and_nothing_is_written(service: AlertSe
     assert database.get_stored_templates() == []
     row: Final = database.get_stage_alert(alert)
     assert row is not None and row.published_json is None and row.script_name is None
-
-
-def test_publishing_needs_the_developer_flag(
-    service: AlertService, database: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    alert: Final = _cheers(service)
-    monkeypatch.delenv(ALERTS_ENV_VARIABLE)
-    with pytest.raises(OperationError, match=ALERTS_FLAG_NEEDED):
-        edit(service, alert, "publish")
-    assert database.get_scripts() == []
-    assert database.get_stored_templates() == []
-
-
-def test_converting_needs_the_developer_flag(
-    service: AlertService, database: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    alert: Final = _cheers(service)
-    name: Final = _publish(service, alert)
-    monkeypatch.delenv(ALERTS_ENV_VARIABLE)
-    with pytest.raises(OperationError, match=ALERTS_FLAG_NEEDED):
-        edit(service, alert, "convert_to_script")
-    assert database.get_stage_alert(alert) is not None
-    script: Final = database.get_script(name)
-    assert script is not None and script.managed_by_alert_id == alert
-
-
-@pytest.mark.parametrize(
-    ("value", "enabled"), [("1", True), ("true", True), ("TRUE ", True), ("0", False), ("", False)]
-)
-def test_the_developer_flag_is_read_from_the_environment(
-    monkeypatch: pytest.MonkeyPatch, value: str, enabled: bool
-) -> None:
-    monkeypatch.setenv(ALERTS_ENV_VARIABLE, value)
-    assert is_alerts_enabled() is enabled
 
 
 # --- Enable, delete ---

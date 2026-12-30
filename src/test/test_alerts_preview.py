@@ -20,13 +20,11 @@ from chatbot2k.alerts.operations import OPERATIONS
 from chatbot2k.alerts.operations import Actor
 from chatbot2k.alerts.operations import OperationError
 from chatbot2k.alerts.preview import AlertPreviewer
-from chatbot2k.alerts.publish import ALERTS_FLAG_NEEDED
 from chatbot2k.alerts.publish import AlertPublisher
 from chatbot2k.alerts.service import AlertService
 from chatbot2k.alerts.service import OperationRequest
 from chatbot2k.alerts.service import OperationResult
 from chatbot2k.alerts.service import PermissionDenied
-from chatbot2k.config import ALERTS_ENV_VARIABLE
 from chatbot2k.database.engine import Database
 from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.tts.player import TtsPreview
@@ -80,11 +78,6 @@ def database(tmp_path: Path) -> Iterator[Database]:
 @pytest.fixture
 def app_state(database: Database) -> _AppState:
     return _AppState(database)
-
-
-@pytest.fixture(autouse=True)
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
 
 
 @pytest.fixture
@@ -226,9 +219,7 @@ def test_the_fake_events_fields_are_checked(service: AlertService) -> None:
         _preview(service, alert, event={"user": "Ada", "bits": "lots", "message": ""})
 
 
-def test_a_preview_needs_its_permission_and_the_developer_flag(
-    service: AlertService, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_preview_needs_its_permission(service: AlertService) -> None:
     alert, _, _ = _cheers(service)
     with pytest.raises(PermissionDenied, match="alerts.preview"):
         _preview(service, alert, actor=MODERATOR, event=_EVENT)
@@ -236,10 +227,6 @@ def test_a_preview_needs_its_permission_and_the_developer_flag(
         service.execute(BROADCASTER, OperationRequest(op="preview", alert=alert, args={"event": _EVENT}))
     with pytest.raises(OperationError, match="isn't a preview"):
         asyncio.run(service.preview(BROADCASTER, OperationRequest(op="list_alerts")))
-    monkeypatch.delenv(ALERTS_ENV_VARIABLE)
-    with pytest.raises(OperationError) as refused:
-        _preview(service, alert, event=_EVENT)
-    assert str(refused.value) == ALERTS_FLAG_NEEDED
 
 
 def test_previews_are_refused_without_a_previewer(database: Database) -> None:

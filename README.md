@@ -37,6 +37,8 @@ tiles under the same headings.
   hold permissions; a role in use keeps its key and can't be deleted
 - **Moderation** – A moderator area at `/moderation/` (see [Moderator Area](#moderator-area))
 - **Overlay** – Embedded media player for OBS/streaming software (see [Overlay and Audio Mixer](#overlay-and-audio-mixer))
+- **Alerts** – Alerts for follows, subs, cheers, raids and other Twitch events, made without code, previewed with test
+  events and published as scripts (see [Alerts](#alerts))
 
 ### Command Types
 - **Static Commands** – Simple text responses (e.g., `!discord` → "Join my Discord: discord.gg/...")
@@ -152,7 +154,7 @@ admin menu doesn't switch to the moderator area. Everything else under `/admin` 
 The overlay is one browser source in OBS (1920×1080). Its URL contains a secret key: copy it from the **Stage** page
 of the admin area (broadcaster only), which also explains the OBS setup and can generate a new key (the old URL stops
 working). The key is kept out of the bot's logs. The overlay shows elements from scripts (alerts made from templates,
-see [Overlay and Sound](#overlay-and-sound)) with PixiJS, and plays soundboard clips (also the clips of raid event
+see [Overlay and Sound](#overlay-and-sound), and the alerts of the [Alerts](#alerts) page) with PixiJS, and plays soundboard clips (also the clips of raid event
 actions), entrance sounds, TTS and the scripts' sounds. On the Stage page you can add **layers**: each can be shown,
 hidden, reordered, muted and given a volume, and each kind of sound can be put on a layer (a hidden layer hides its
 elements and mutes its sounds). The page shows whether an overlay is connected and what it renders with, a small live
@@ -208,6 +210,43 @@ Double-click or Ctrl+click (⌘+click on a Mac) a fader or a gain knob to set it
 own, set on the **Soundboard** page). Changes are saved and apply right away, also to sounds that are playing. The
 overlay uses the Web Audio API. In a normal browser (not OBS), it can only play sound after you have clicked the page
 once.
+
+### Alerts
+
+The **Alerts** page (Live group, broadcaster only) makes overlay alerts without code. An alert reacts to one kind of
+Twitch event (follow, sub, resub, gifted subs, cheer, raid, hype train, stream online or offline) and has **variants**:
+each one has its own look, sounds, TTS, duration and chat message, and **conditions** on the event's fields (e.g.
+bits ≥ 100, tier = 3, is anonymous), combined with AND. The variants are checked from top to bottom and the first one
+that matches plays; the last one, "Otherwise", has no conditions. A variant can also play no alert. Several alerts
+for the same kind of event all play, one after the other (the list warns about it). **Duplicate** copies an alert,
+also to another kind of event.
+
+The editor shows the selected variant's scene on a 1920×1080 canvas with a timeline:
+
+- **Elements:** texts with placeholders such as `{user}` and `{bits}` (fonts from the Assets page, a text can shrink to
+  fit its box), boxes, images, GIFs and videos, nested in groups. Drag them on the canvas, or use the arrow keys.
+- **Motion:** an enter and an exit motion per element or group (preset, start, duration, easing), and tweens of
+  position, scale, rotation and opacity (with yoyo). Drag the bars on the timeline to move them in time.
+- **Sound and TTS:** sound cues at a time and volume on the variant's layer, and TTS of a text with placeholders (e.g.
+  the viewer's message, only if there is one).
+- **Duration:** a fixed hold, or "until TTS ends, but at least N seconds", between the intro and the outro.
+- **Settings:** the lane and run mode (alerts queue in the lane `alerts` by default), the layer, and the name
+  anonymous viewers get.
+
+Every change is saved as a draft with its history (**Undo**, **Redo**, **Discard changes**); the live alert keeps
+playing the published version until you **Publish**. Publishing generates an ordinary event script and a template per
+variant. The script is listed on the Scripts page with an **Alert** badge and opens read-only there (the editor shows
+the generated code, too), and the alert's switch turns it off and on. **Convert to script** turns an alert into a
+normal script for good: you can then edit its code, but not with the alert editor any more.
+
+**Trying it out:**
+
+- **Preview:** the canvas plays the draft's script for a fake event (a test event whose fields you can change), with
+  its sounds through the Audio Mixer as on stream; scrubbing the playhead is silent. Selecting a variant fills in test
+  values that make it play. Nothing shows on stream or goes to the chat, and the seed of random effects can be rerolled.
+- **Test on stream:** plays the draft (or the published version) for the test event on the real overlay, with its
+  sounds and TTS. Chat messages are only listed, never sent; stored values don't change, and the Event Log doesn't
+  list it.
 
 ### Development Tools
 

@@ -9,7 +9,6 @@ import re
 from typing import Any
 from typing import Final
 
-import pytest
 from playwright.sync_api import Locator
 from playwright.sync_api import Page
 from playwright.sync_api import expect
@@ -19,7 +18,6 @@ from chatbot2k.alerts.operations import Actor
 from chatbot2k.alerts.service import AlertService
 from chatbot2k.alerts.service import OperationRequest
 from chatbot2k.alerts.service import load_document
-from chatbot2k.config import ALERTS_ENV_VARIABLE
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import MixerEffectChain
 from chatbot2k.mixer import EchoSettings
@@ -35,12 +33,6 @@ _BROADCASTER: Final = Actor(user_id="1", is_broadcaster=True)
 # The card pops in (450 ms), the title fades in from 150 ms (500 ms): the intro is 650 ms. It holds 1 s.
 _INTRO_MS: Final = 650
 _HIDE_MS: Final = 1650
-
-
-@pytest.fixture(autouse=True)
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flag is on (the e2e server runs in this process and reads it on every request)."""
-    monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
 
 
 class _Alert:

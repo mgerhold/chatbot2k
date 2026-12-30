@@ -4,7 +4,7 @@
 {% from "components/forms.html" import text_field %}
 
 {#- The Stage page (#346): the connected overlays, a live preview, the layers with their sound routes, the elements,
-    and at the bottom the overlay URL (with its secret key) and the OBS setup (#433). The mixer, and later alerts and
+    and at the bottom the overlay URL (with its secret key) and the OBS setup (#433). The mixer, the alerts, and later
     widgets, belong here too (see "More for the overlay"); the assets have their own page (#348). -#}
 
 {% block title %}{{ bot_name }} — Stage{% endblock %}
@@ -94,12 +94,8 @@
                 <span><a class="link" href="{{ request.app.url_path_for('admin_assets') }}">Assets</a>: images, GIFs,
                     videos, sounds and fonts for templates and scripts.</span></li>
             <li class="flex items-center gap-2">{{ icon("bell", size="sm") }}
-                {%- if is_alerts_enabled is defined and is_alerts_enabled() %}
                 <span><a class="link" href="{{ request.app.url_path_for('admin_alerts') }}">Alerts</a>: alerts for follows,
                     subs, cheers and raids, made without code and tried with test events.</span></li>
-                {%- else %}
-                <span>Alerts: edit alert templates and preview them with test events (planned).</span></li>
-                {%- endif %}
             <li class="flex items-center gap-2">{{ icon("layers", size="sm") }}
                 <span>Widgets: counters and goals on a layer (planned).</span></li>
         </ul>
