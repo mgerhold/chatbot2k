@@ -7,8 +7,9 @@
 // it as before: whoever sets its value dispatches an `input` event, and the editor takes the new code. The editor
 // listens for `code-editor:select` (detail: `{ from, to }`, UTF-16 offsets) on the textarea to select a range, and
 // for `script-check:result` (the live check's result, frontend/components/script-check.js) to show the problems in
-// the code: underlined, with the message on hover and the suggestion as a fix.
-import { closeBrackets } from "@codemirror/autocomplete";
+// the code: underlined, with the message on hover and the suggestion as a fix; its analysis feeds completion and
+// hover help (./code-editor/assist.js, with the built-ins from `data-catalogue-url`).
+import { closeBrackets, startCompletion } from "@codemirror/autocomplete";
 import { history, isolateHistory } from "@codemirror/commands";
 import { bracketMatching, indentOnInput, indentUnit } from "@codemirror/language";
 import { lintGutter, setDiagnostics } from "@codemirror/lint";
@@ -23,12 +24,30 @@ import {
     lineNumbers,
 } from "@codemirror/view";
 
+import { analysisEffect, assist } from "./code-editor/assist.js";
 import { editorKeymap, viewerKeymap } from "./code-editor/keymap.js";
 import { v3 } from "./code-editor/language.js";
 import { difference, positionIndex } from "./code-editor/positions.js";
 import { editorTheme, v3Highlighting } from "./code-editor/theme.js";
 
 const VIEWER_MAX_LINES = 20;
+
+// The catalogue of built-ins (one request per page, shared by the editors).
+const catalogues = new Map();
+
+function loadCatalogue(url) {
+    if (!catalogues.has(url)) {
+        const entry = { value: null };
+        entry.promise = fetch(url)
+            .then((response) => (response.ok ? response.json() : null))
+            .then((value) => {
+                entry.value = value;
+            })
+            .catch(() => {});
+        catalogues.set(url, entry);
+    }
+    return catalogues.get(url);
+}
 // The line height of the theme (frontend/code-editor/theme.js): larger on phones.
 const lineHeight = () => (matchMedia("(max-width: 40rem)").matches ? 24 : 20);
 
@@ -52,9 +71,11 @@ export function mountCodeEditor(textarea, options = {}) {
     const form = textarea.form;
     let syncing = false;
 
+    const catalogue = textarea.dataset.catalogueUrl ? loadCatalogue(textarea.dataset.catalogueUrl) : null;
     const actions = {
         save: () => form?.requestSubmit(),
         format: () => form?.querySelector("[data-script-format]")?.click(),
+        complete: (target) => startCompletion(target),
         ...options.actions,
     };
     const label = textarea.id ? document.querySelector(`label[for="${CSS.escape(textarea.id)}"]`) : null;
@@ -85,6 +106,7 @@ export function mountCodeEditor(textarea, options = {}) {
                 EditorState.tabSize.of(4),
                 closeBrackets(),
                 lintGutter(),
+                ...(catalogue ? assist(() => catalogue.value) : []),
                 editorKeymap(actions),
                 EditorView.contentAttributes.of(contentAttributes),
                 EditorView.updateListener.of((update) => {
@@ -131,6 +153,9 @@ export function mountCodeEditor(textarea, options = {}) {
     // The live check's problems, if they belong to the current code (a check of older code is followed by another
     // one; until then the problems shown move along with the edits).
     function showCheckResult(result) {
+        if (catalogue && result.analysis) {
+            view.dispatch({ effects: analysisEffect(view.state, result.analysis, result.text) });
+        }
         if (result.text !== view.state.doc.toString()) {
             return;
         }

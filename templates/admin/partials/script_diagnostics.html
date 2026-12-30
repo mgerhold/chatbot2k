@@ -4,7 +4,12 @@
     with their positions; each position is a button that selects the place in the code
     (frontend/components/script-check.js), and carries what the code editor (#634) needs to underline it (the code and
     the suggested replacement, if any). `message`: a problem without a position (e.g. no trigger). `checked`:
-    whether the code was checked (else nothing shows, e.g. before the first live check). -#}
+    whether the code was checked (else nothing shows, e.g. before the first live check). `analysis` (from the live
+    check, if the code parses): what the code editor's completion and hover help need (#634,
+    `chatbot2k.scripting.assist`). -#}
+{%- if analysis %}
+<script type="application/json" data-script-analysis>{{ analysis | tojson }}</script>
+{%- endif %}
 {%- if diagnostics %}
 <p class="field-message field-message-error">{{ icon("alert", size="sm") }}<span>{{ diagnostics | length }}
     {{- " problem" if diagnostics | length == 1 else " problems" }} in the code</span></p>

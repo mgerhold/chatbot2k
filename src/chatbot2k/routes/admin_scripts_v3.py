@@ -15,6 +15,7 @@ trigger of one of its trigger kinds, as a preview or on stream, and answers with
 (admin/partials/fake_redeem_result.html).
 """
 
+import functools
 from collections.abc import Callable
 from typing import Annotated
 from typing import Final
@@ -49,6 +50,7 @@ from chatbot2k.routes.admin_event_log import get_event_script_handler
 from chatbot2k.routes.script_editor_page import DEFAULT_FAKE_USER
 from chatbot2k.routes.script_editor_page import ON_STREAM_NEEDS_THE_BOT
 from chatbot2k.routes.script_editor_page import v3_test_fields_context
+from chatbot2k.script_assist import editor_analysis
 from chatbot2k.script_run_button import broadcaster_value
 from chatbot2k.script_run_button import start_run_button
 from chatbot2k.script_test_runs import MAX_SENDER_LENGTH
@@ -66,6 +68,8 @@ from chatbot2k.script_versions import compiled_v3_script
 from chatbot2k.script_versions import is_new_language
 from chatbot2k.script_versions import suggested_script_name
 from chatbot2k.script_versions import v3_trigger_kinds
+from chatbot2k.scripting.assist import Json
+from chatbot2k.scripting.assist import catalogue
 from chatbot2k.scripting.builtins.host import Platform
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.scripting.diagnostics import Diagnostic
@@ -133,7 +137,7 @@ async def v3_script_check(  # noqa: PLR0913
 ) -> Response:
     """The live check of the editor's code (`source_code`) with its settings: `triggers` (trigger kinds of the new
     language), `permission`, `may_control_obs`; `script_name`: the saved script's name, if it is saved. Answers with
-    the problems (HTML)."""
+    the problems (HTML), with the code editor's analysis of the code (#634) if it parses."""
     diagnostics, message = live_check(
         app_state,
         script_name=script_name,
@@ -142,11 +146,29 @@ async def v3_script_check(  # noqa: PLR0913
         permission=permission,
         may_control_obs=may_control_obs is not None,
     )
+    analysis: Final = editor_analysis(
+        app_state,
+        script_name=script_name or _UNNAMED,
+        source_code=_source(source_code),
+        kinds=[V3TriggerKind(trigger) for trigger in dict.fromkeys(triggers) if trigger in V3TriggerKind],
+        may_control_obs=may_control_obs is not None,
+    )
     return templates.TemplateResponse(
         request=request,
         name="admin/partials/script_diagnostics.html",
-        context={"diagnostics": list(diagnostics), "message": message, "checked": True},
+        context={"diagnostics": list(diagnostics), "message": message, "checked": True, "analysis": analysis},
     )
+
+
+@v3_editor_router.get("/scripts/v3/catalogue", name="v3_script_catalogue")
+async def v3_script_catalogue() -> JSONResponse:
+    """The built-ins and keywords for the code editor's completion and hover help (#634)."""
+    return JSONResponse(_catalogue())
+
+
+@functools.cache
+def _catalogue() -> dict[str, Json]:
+    return catalogue()
 
 
 @v3_editor_router.post("/scripts/v3/format", name="v3_script_format")
