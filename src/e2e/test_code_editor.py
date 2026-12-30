@@ -313,3 +313,20 @@ def test_a_tap_on_underlined_code_shows_its_problem(page: Page, data: E2EData, v
     problem.get_by_role("button", name="Replace with }}").tap()
     expect(field).to_have_value('function main() {\n    chat.reply("a }} b");\n}\n')
     expect(problem).to_have_count(0)
+
+
+def test_f2_on_a_name_from_a_library_or_another_script_says_where_it_is_defined(page: Page, data: E2EData) -> None:
+    field, content = _open(page, "import tools as t;\nfunction main() {\n    t.greet();\n    scripts.shoutout();\n}\n")
+    _wait_for_the_check(page, field)
+    lines: Final = content.locator(".cm-line")
+    lines.nth(2).locator("span", has_text=re.compile("^greet$")).click()
+    page.keyboard.press("F2")
+    expect(
+        page.get_by_role("status").filter(has_text="`greet` is defined in the library `tools`; rename it there.")
+    ).to_be_visible()
+    lines.nth(3).locator("span", has_text=re.compile("^shoutout$")).last.click()  # (Underlined: unknown script.)
+    page.keyboard.press("F2")
+    expect(
+        page.get_by_role("status").filter(has_text="`shoutout` is another script's name: change it in that script's")
+    ).to_be_visible()
+    expect(page.locator(".cm-rename")).to_have_count(0)

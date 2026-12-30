@@ -213,6 +213,32 @@ function occurrenceAt(analysis, pos) {
     return found.find(([, , index]) => VALUE_KINDS.has(analysis.symbols[index].kind)) ?? found[0] ?? null;
 }
 
+// Names from libraries and other scripts aren't renamed (decided in #663): where `lib.name`, `lib.Type::Variant` or
+// `scripts.name` at `pos` is defined, as a message, or `null` for other names.
+function definedElsewhere(state, analysis, pos) {
+    const line = state.doc.lineAt(pos);
+    const offset = pos - line.from;
+    for (const match of line.text.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+        if (offset < match.index || offset > match.index + match[0].length) {
+            continue;
+        }
+        const qualifier = /([a-z_][a-z0-9_]*)\s*\.\s*(?:[A-Z][A-Za-z0-9]*\s*::\s*)?$/.exec(line.text.slice(0, match.index));
+        if (!qualifier) {
+            return null;
+        }
+        if (qualifier[1] === "scripts") {
+            return `\`${match[0]}\` is another script's name: change it in that script's settings.`;
+        }
+        const alias = analysis.symbols.find((s) => s.kind === "import alias" && s.name === qualifier[1]);
+        if (alias) {
+            const library = /^import ([a-z_][a-z0-9_]*)/.exec(alias.detail)?.[1] ?? alias.name;
+            return `\`${match[0]}\` is defined in the library \`${library}\`; rename it there.`;
+        }
+        return null;
+    }
+    return null;
+}
+
 // The F2 command. `getCatalogue()`: the built-ins (for the clash check). `requestCheck()`: runs the live check now; resolves when its analysis is in the editor.
 // `tell(message)`: shows a message (a toast).
 export function renameCommand({ getCatalogue, requestCheck, tell }) {
@@ -229,6 +255,11 @@ export function renameCommand({ getCatalogue, requestCheck, tell }) {
         }
         const occurrence = occurrenceAt(analysis, pos);
         if (!occurrence) {
+            const elsewhere = definedElsewhere(view.state, analysis, pos);
+            if (elsewhere) {
+                tell(elsewhere);
+                return;
+            }
             tell(
                 "Put the cursor on a name the script declares (a function, constant, store, signal, parameter, variable, record, enum, field or variant) to rename it.",
             );
