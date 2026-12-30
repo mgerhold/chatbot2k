@@ -26,6 +26,12 @@
 // `#alert-editor-state`. Editing is only possible while the scene shows the selected variant at the draft's current
 // revision; otherwise the note under the canvas says why.
 //
+// **Pinning the selected variant** (#661): the runs after a change of the draft or the selection ask the server to fill
+// in test values that make the selected variant play (`pin`, `chatbot2k.alerts.pinning`), keeping the form's values
+// where they already do; the answer's values are written into the test event's form. "Preview" and "New seed" run the
+// form's values as they are; if those play another variant, the note says so and "Play …" pins the selected one again.
+// If no values make it play (a variant above catches all its events), the note says why.
+//
 // For the e2e tests: `window.alertEditorPreview` (`seek(t)`, `idle()`, `frame()`, `position`, `duration`, `scheduled`,
 // `bounds(id)`, `mixer.view`: the mixer graph's read-only view, frontend/mixer/mixer.js), and the card's
 // `data-state` ("loading", "ready", "error") and `data-scene-revision`.
@@ -109,6 +115,7 @@ class AlertPreview {
         this.soundButton = card.querySelector("[data-sound]");
         this.timeline = card.querySelector("[data-timeline]");
         this.testForm = card.querySelector("[data-test-form]");
+        this.pinButton = card.querySelector("[data-pin]");
         this.previewButton = this.testForm.querySelector('[type="submit"]');
         this.result = card.querySelector("#alert-preview-result");
 
@@ -132,6 +139,7 @@ class AlertPreview {
         this.running = false;
         this.again = false;
         this.refreshTimer = null;
+        this.pin = true; // whether the next run pins the selected variant
         this.pendingOperation = false;
         this.drag = null;
         this.nudge = null;
@@ -178,12 +186,13 @@ class AlertPreview {
         this.testForm.addEventListener("htmx:beforeRequest", (event) => {
             if (event.target !== this.testForm) return;
             event.preventDefault();
-            this.refresh(0);
+            this.refresh(0, { pin: false });
         });
+        this.pinButton.addEventListener("click", () => this.refresh(0, { pin: true }));
         this.playButton.addEventListener("click", () => (this.playing ? this.pause() : this.play()));
         this.rerollButton.addEventListener("click", () => {
             this.seed = null;
-            this.refresh(0);
+            this.refresh(0, { pin: false });
         });
         this.soundButton.addEventListener("click", () => {
             this.sound = !this.sound;
@@ -226,8 +235,9 @@ class AlertPreview {
 
     // --- Running the preview ---
 
-    refresh(delay = REFRESH_DELAY_MS) {
+    refresh(delay = REFRESH_DELAY_MS, { pin = true } = {}) {
         clearTimeout(this.refreshTimer);
+        this.pin = pin;
         this.card.dataset.state = "loading";
         this.refreshTimer = setTimeout(() => {
             this.refreshTimer = null;
@@ -248,6 +258,7 @@ class AlertPreview {
             const body = new FormData(this.testForm);
             body.set("canvas", "1");
             if (this.seed != null) body.set("seed", String(this.seed));
+            if (this.pin && this.state) body.set("pin", this.state.variant);
             const response = await fetch(this.testForm.getAttribute("action"), {
                 method: "POST",
                 body,
@@ -255,6 +266,7 @@ class AlertPreview {
             });
             if (!response.ok) throw new Error(`The server answered with status ${response.status}.`);
             const data = await response.json();
+            if (data.pin?.values) this.fillTestForm(data.pin.values);
             // (Rendered by the server, with everything escaped.)
             this.result.innerHTML = data.result_html;
             this.data = data;
@@ -275,6 +287,16 @@ class AlertPreview {
                 this.previewButton?.removeAttribute("aria-busy");
                 this.wakeIdle();
             }
+        }
+    }
+
+    /** Writes pinned test values (as the form sends them) into the test event's fields. */
+    fillTestForm(values) {
+        for (const [name, value] of Object.entries(values)) {
+            const input = this.testForm.elements.namedItem(`test_${name}`);
+            if (!input) continue;
+            if (input.type === "checkbox") input.checked = value !== "";
+            else input.value = value;
         }
     }
 
@@ -1195,14 +1217,33 @@ class AlertPreview {
             return "Updating the preview…";
         }
         if (data.errors.length) return "The preview didn't run (see below).";
-        if (!data.variant) return "The test event plays no alert: change it to see one.";
+        const pinned = data.pin && data.pin.variant === this.state.variant ? data.pin : null;
+        if (pinned?.problem && data.variant?.id !== this.state.variant) return pinned.problem;
+        if (!data.variant) {
+            return this.state.variant_plays === false
+                ? `“${this.state.variant_label}” plays no alert.`
+                : `The test event plays no alert, not “${this.state.variant_label}”.`;
+        }
         if (data.variant.id !== this.state.variant) {
-            return `The test event plays “${data.variant.label}”, not “${this.state.variant_label}”: change the test event or select “${data.variant.label}” to edit it here.`;
+            return `The test event plays “${data.variant.label}”, not “${this.state.variant_label}”: select “${data.variant.label}” to edit it here.`;
         }
         return "";
     }
 
+    /** Whether the form's values play another variant than the selected one, which pinning can fix. */
+    canPin() {
+        const data = this.data;
+        if (!this.state || !data || data.errors.length || this.pendingOperation) return false;
+        if (data.revision !== this.state.revision) return false;
+        const pinned = data.pin && data.pin.variant === this.state.variant ? data.pin : null;
+        if (pinned?.problem || this.state.variant_plays === false) return false;
+        return (data.variant?.id ?? null) !== this.state.variant;
+    }
+
     renderNote() {
+        const canPin = this.canPin();
+        this.pinButton.hidden = !canPin;
+        if (canPin) this.pinButton.querySelector("span:last-child").textContent = `Play “${this.state.variant_label}”`;
         const reason = this.isEditable() ? "" : this.lockedReason();
         if (reason) {
             this.setNote(reason);
