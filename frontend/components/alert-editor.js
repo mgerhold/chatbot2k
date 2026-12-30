@@ -1,0 +1,1244 @@
+// The alert editor's preview (#349, A8; templates/admin/partials/alert_editor.html): a canvas that plays the alert as
+// the overlay will, and a timeline of its variant.
+//
+// - **The scene:** the preview card asks the server for the timed scene of the test event (the operation `preview`,
+//   which runs the script generated from the draft, A6) and plays it in the overlay's renderer (overlay.bundle.js,
+//   loaded by the page) on its manual clock with the scene player (frontend/overlay/player.js). It runs again (debounced)
+//   after every change of the draft, and when the test event's "Preview" is pressed (that form's own request is
+//   replaced by this one, so only one preview runs at a time). The seed stays the same from run to run until "New seed".
+// - **The canvas:** dragging an element moves it; on release, one `move_element` goes to the server (design draft §3.2).
+//   An element inside the selected one's bounds is the selected one; otherwise the topmost element under the pointer
+//   (an element before a group). A click without moving selects the element. With the keyboard, the arrow keys move the
+//   selected element by 1 px (Shift: 10 px); the move is sent once the keys rest.
+// - **The timeline:** a row per element with its enter and exit motions and its tweens, the sound cues, TTS, and the
+//   phases (intro, hold, outro). Dragging a bar moves it in time, dragging its right edge changes its duration, in steps
+//   of 50 ms (the forms' step); on release, `set_motion`, `update_tween` or `update_sound` goes to the server. With the
+//   keyboard, a bar's arrow keys move it by 50 ms and Shift with the arrow keys changes its duration. A click on a bar or
+//   a row's name selects the element. The playhead is a slider: drag it (or anywhere on the ruler) to scrub, or use the
+//   arrow keys (Shift: 500 ms), Page Up/Down (1 s), Home and End. Scrubbing is silent (decision 23).
+// - **Play** plays from the playhead in real time with the sound cues and TTS of the scene, dry (design draft §6.3:
+//   clip volume times the faders of the layer, its group and the master, without effects); sounds that started earlier
+//   begin mid-clip. The sound switch mutes it.
+//
+// Edits go through the editor's operations exactly like its forms (`htmx.ajax` to the operation's route, with the
+// draft's revision): the answer swaps the editor, keeping this card (`hx-preserve`), and the new state comes in through
+// `#alert-editor-state`. Editing is only possible while the scene shows the selected variant at the draft's current
+// revision; otherwise the note under the canvas says why.
+//
+// For the e2e tests: `window.alertEditorPreview` (`seek(t)`, `idle()`, `frame()`, `position`, `duration`, `scheduled`,
+// `bounds(id)`), and the card's `data-state` ("loading", "ready", "error") and `data-scene-revision`.
+import htmx from "htmx.org";
+
+const STEP_MS = 50;
+const NUDGE_DELAY_MS = 600;
+const REFRESH_DELAY_MS = 250;
+// (Screen pixels.) How far the pointer must move before a press becomes a drag.
+const DRAG_THRESHOLD = 3;
+// The longest a clip may start after the show or hide, and the longest motion (`stage/templates.py`).
+const MAX_AT_MS = 60_000;
+const MAX_DURATION_MS = 10_000;
+// A sound whose length isn't known yet (not decoded) is drawn this long.
+const UNKNOWN_SOUND_MS = 1000;
+const MEDIA_KINDS = new Set(["image", "gif", "video"]);
+
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const snap = (ms) => Math.round(ms / STEP_MS) * STEP_MS;
+const seconds = (ms) => `${Math.round(ms) / 1000}`;
+const label = (ms) => `${(Math.max(0, ms) / 1000).toFixed(2)} s`;
+
+/** The flat rows of the timeline (with their depth) as a tree, for walking the renderer's display objects. */
+function treeOf(rows) {
+    const roots = [];
+    const stack = [];
+    for (const row of rows) {
+        const node = { ...row, children: [] };
+        while (stack.length > row.depth) stack.pop();
+        (stack.length ? stack[stack.length - 1].children : roots).push(node);
+        stack.push(node);
+    }
+    return roots;
+}
+
+/** Whether a display object looks like an image, GIF or video (a sprite, not a text, a box or a group). */
+function looksLikeMedia(object) {
+    return Boolean(object.texture) && typeof object.text !== "string" && !object.context;
+}
+
+/**
+ * Maps the elements of a group to the display objects the renderer built for them, in order. An image, GIF or video
+ * whose file couldn't be loaded has no display object (elements.js leaves it out), so those are skipped when the group
+ * has fewer children than elements.
+ */
+function matchChildren(container, nodes, found) {
+    const children = container?.children || [];
+    let missing = Math.max(0, nodes.length - children.length);
+    let index = 0;
+    for (const node of nodes) {
+        const object = children[index];
+        if (missing > 0 && MEDIA_KINDS.has(node.kind) && (!object || !looksLikeMedia(object))) {
+            missing -= 1;
+            continue;
+        }
+        if (!object) break;
+        index += 1;
+        found.set(node.id, object);
+        if (node.kind === "group") matchChildren(object, node.children, found);
+    }
+}
+
+function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+}
+
+class AlertPreview {
+    constructor(card) {
+        this.card = card;
+        this.host = card.querySelector("[data-canvas]");
+        this.selection = card.querySelector("[data-selection]");
+        this.message = card.querySelector("[data-canvas-message]");
+        this.note = card.querySelector("[data-canvas-note]");
+        this.playButton = card.querySelector("[data-play]");
+        this.time = card.querySelector("[data-time]");
+        this.seedLabel = card.querySelector("[data-seed]");
+        this.rerollButton = card.querySelector("[data-reroll]");
+        this.soundButton = card.querySelector("[data-sound]");
+        this.timeline = card.querySelector("[data-timeline]");
+        this.testForm = card.querySelector("[data-test-form]");
+        this.previewButton = this.testForm.querySelector('[type="submit"]');
+        this.result = card.querySelector("#alert-preview-result");
+
+        this.state = null; // the editor's state (#alert-editor-state)
+        this.data = null; // the last answer of the preview route
+        this.stage = null;
+        this.duration = 0;
+        this.position = 0;
+        this.target = 0;
+        this.shown = 0;
+        this.seeking = null;
+        this.hasPosition = false;
+        this.seed = null;
+        this.sound = true;
+        this.playing = null;
+        this.sources = [];
+        this.scheduled = [];
+        this.buffers = new Map(); // src -> Promise<AudioBuffer>
+        this.lengths = new Map(); // src -> ms
+        this.running = false;
+        this.again = false;
+        this.refreshTimer = null;
+        this.pendingOperation = false;
+        this.drag = null;
+        this.nudge = null;
+        this.timelineScale = 1;
+        this.idleWaiters = [];
+        this.decoding = 0; // sounds being decoded (their lengths are drawn once known)
+
+        this.message.textContent = "Loading the preview…";
+        this.ready = this.startRenderer();
+        this.listen();
+    }
+
+    // --- Setup ---
+
+    async startRenderer() {
+        for (let tries = 0; !window.StageRenderer && tries < 100; tries += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        if (!window.StageRenderer) {
+            this.message.textContent = "The overlay's renderer didn't load.";
+            return;
+        }
+        const stage = await window.StageRenderer.start({ host: this.host, preview: true, clock: "manual", seed: 1 });
+        if (!stage.renderer || !stage.player) {
+            this.message.textContent = `This browser can't render the preview${stage.error ? ` (${stage.error})` : ""}.`;
+            return;
+        }
+        this.stage = stage;
+        this.message.hidden = true;
+        // The renderer sizes its canvas on window resizes; the card can change its size without one.
+        let size = "";
+        new ResizeObserver(() => {
+            const next = `${this.host.clientWidth}x${this.host.clientHeight}`;
+            if (next === size) return;
+            size = next;
+            window.dispatchEvent(new Event("resize"));
+            this.renderSelection();
+        }).observe(this.host);
+        if (this.data) await this.load(this.data);
+    }
+
+    listen() {
+        // The test event's "Preview": this card runs it (one preview at a time), not the form's own request.
+        this.testForm.addEventListener("htmx:beforeRequest", (event) => {
+            if (event.target !== this.testForm) return;
+            event.preventDefault();
+            this.refresh(0);
+        });
+        this.playButton.addEventListener("click", () => (this.playing ? this.pause() : this.play()));
+        this.rerollButton.addEventListener("click", () => {
+            this.seed = null;
+            this.refresh(0);
+        });
+        this.soundButton.addEventListener("click", () => {
+            this.sound = !this.sound;
+            this.soundButton.setAttribute("aria-pressed", String(this.sound));
+            this.soundButton.querySelector(".sr-only").textContent = this.sound ? "Sound" : "Sound (muted)";
+            if (this.master) this.master.gain.value = this.sound ? 1 : 0;
+        });
+
+        this.host.addEventListener("pointerdown", (event) => this.canvasDown(event));
+        this.host.addEventListener("pointermove", (event) => this.canvasMove(event));
+        this.host.addEventListener("pointerup", (event) => this.canvasUp(event));
+        this.host.addEventListener("pointercancel", () => this.cancelDrag());
+        this.host.addEventListener("keydown", (event) => this.canvasKey(event));
+        this.host.addEventListener("blur", () => this.commitNudge());
+
+        this.timeline.addEventListener("pointerdown", (event) => this.timelineDown(event));
+        this.timeline.addEventListener("pointermove", (event) => this.timelineMove(event));
+        this.timeline.addEventListener("pointerup", (event) => this.timelineUp(event));
+        this.timeline.addEventListener("pointercancel", () => this.cancelDrag());
+        this.timeline.addEventListener("keydown", (event) => this.timelineKey(event));
+        this.timeline.addEventListener("focusout", (event) => {
+            if (this.nudge?.bar && event.target.closest?.("[data-bar]")) this.commitNudge();
+        });
+        this.timeline.addEventListener("click", (event) => {
+            const name = event.target.closest("[data-select]");
+            if (name) this.select(name.dataset.select);
+        });
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && this.drag) this.cancelDrag();
+        });
+    }
+
+    /** The editor was (re)rendered: its revision or selection may have changed. */
+    update(state) {
+        this.state = state;
+        this.pendingOperation = false;
+        this.refresh();
+        this.render();
+    }
+
+    // --- Running the preview ---
+
+    refresh(delay = REFRESH_DELAY_MS) {
+        clearTimeout(this.refreshTimer);
+        this.card.dataset.state = "loading";
+        this.refreshTimer = setTimeout(() => {
+            this.refreshTimer = null;
+            this.run();
+        }, delay);
+    }
+
+    async run() {
+        if (this.running) {
+            this.again = true;
+            return;
+        }
+        this.running = true;
+        this.card.dataset.state = "loading";
+        this.previewButton?.setAttribute("aria-busy", "true");
+        let failed = false;
+        try {
+            const body = new FormData(this.testForm);
+            body.set("canvas", "1");
+            if (this.seed != null) body.set("seed", String(this.seed));
+            const response = await fetch(this.testForm.getAttribute("action"), {
+                method: "POST",
+                body,
+                headers: { Accept: "application/json" },
+            });
+            if (!response.ok) throw new Error(`The server answered with status ${response.status}.`);
+            const data = await response.json();
+            // (Rendered by the server, with everything escaped.)
+            this.result.innerHTML = data.result_html;
+            this.data = data;
+            if (data.preview) this.seed = data.preview.seed;
+            await this.load(data);
+            failed = data.errors.length > 0;
+        } catch (error) {
+            failed = true;
+            this.data = null;
+            this.setNote(`The preview couldn't run: ${error.message || error}`);
+        } finally {
+            this.running = false;
+            if (this.again) {
+                this.again = false;
+                this.run();
+            } else {
+                this.card.dataset.state = failed ? "error" : "ready";
+                this.previewButton?.removeAttribute("aria-busy");
+                this.wakeIdle();
+            }
+        }
+    }
+
+    /** Loads the scene of a preview into the renderer and shows it where the playhead was (first: after the intro). */
+    async load(data) {
+        this.seedLabel.textContent = data.preview ? String(data.preview.seed) : "–";
+        this.rerollButton.disabled = false;
+        if (!this.stage) return;
+        this.pause();
+        const preview = data.preview;
+        const scene = preview
+            ? { duration_ms: preview.duration_ms, layers: preview.layers, events: preview.events }
+            : { duration_ms: 0, events: [] };
+        await this.waitForSeeks();
+        await this.stage.player.load(scene);
+        this.shown = 0;
+        this.duration = this.stage.player.duration;
+        const at = this.hasPosition ? Math.min(this.position, this.duration) : this.restTime();
+        this.hasPosition = Boolean(preview);
+        this.card.dataset.sceneRevision = String(data.revision);
+        this.playButton.disabled = !preview || this.duration <= 0;
+        this.preloadSounds();
+        this.render();
+        await this.seek(at);
+    }
+
+    // --- Times of the scene ---
+
+    /** The variant's element: when it shows and hides, its intro, and its element (`null`: nothing shows). */
+    timing() {
+        const events = this.data?.preview?.events || [];
+        const show = events.find((event) => event.element_show);
+        if (!show) return null;
+        const id = show.element_show.id;
+        const hide = events.find((event) => event.element_hide && event.element_hide.id === id);
+        const start = show.t_ms;
+        // The intro ends with the latest enter motion (design draft §4.2; the element's own enter is "none").
+        const rows = this.data.variant?.elements || [];
+        const intro = Math.max(0, ...rows.map((row) => (row.enter ? row.enter.at_ms + row.enter.duration_ms : 0)));
+        const hold = this.data.variant?.hold;
+        const holdMs = hold ? (hold.mode === "fixed" ? hold.ms : hold.min_ms) : 0;
+        const exits = rows.map((row) => (row.exit ? row.exit.at_ms + row.exit.duration_ms : 0));
+        return {
+            id,
+            show: show.element_show,
+            start,
+            intro,
+            hide: hide ? hide.t_ms : start + intro + holdMs,
+            outro: Math.max(0, ...exits),
+        };
+    }
+
+    restTime() {
+        const timing = this.timing();
+        return timing ? timing.start + timing.intro : 0;
+    }
+
+    /** Whether the scene shows the selected variant at the draft's revision, so it can be edited. */
+    isEditable() {
+        const data = this.data;
+        return Boolean(
+            this.stage &&
+                this.state &&
+                data?.preview &&
+                data.variant &&
+                !this.pendingOperation &&
+                data.errors.length === 0 &&
+                data.revision === this.state.revision &&
+                data.variant.id === this.state.variant,
+        );
+    }
+
+    // --- Seeking ---
+
+    /** Shows the scene at `t` ms (seeks that come while one runs are merged). Resolves with the position. */
+    seek(t) {
+        this.target = clamp(Number(t) || 0, 0, this.duration);
+        this.renderTime(this.target);
+        if (!this.seeking) this.seeking = this.drainSeeks();
+        return this.seeking;
+    }
+
+    async drainSeeks() {
+        // (Never finishes before `seek` stored the promise: otherwise `seeking` would stay set.)
+        await null;
+        try {
+            while (this.stage && this.target !== this.shown) {
+                const t = this.target;
+                await this.stage.player.seek(t);
+                this.shown = t;
+                this.position = t;
+            }
+        } finally {
+            this.seeking = null;
+        }
+        this.renderTime(this.position);
+        this.renderSelection();
+        return this.position;
+    }
+
+    async waitForSeeks() {
+        while (this.seeking) await this.seeking;
+    }
+
+    isBusy() {
+        return this.refreshTimer !== null || this.running || this.pendingOperation || this.decoding > 0;
+    }
+
+    /** Resolves once no preview runs or waits to run, no operation is pending and no seek either (for the tests). */
+    async idle() {
+        while (this.isBusy()) await new Promise((resolve) => this.idleWaiters.push(resolve));
+        await this.ready;
+        await this.waitForSeeks();
+        return this.position;
+    }
+
+    wakeIdle() {
+        for (const resolve of this.idleWaiters.splice(0)) resolve();
+    }
+
+    // --- Playing with sound ---
+
+    audioContext() {
+        if (!this.context) {
+            this.context = new AudioContext();
+            this.master = this.context.createGain();
+            this.master.gain.value = this.sound ? 1 : 0;
+            this.master.connect(this.context.destination);
+        }
+        return this.context;
+    }
+
+    buffer(src) {
+        if (!this.buffers.has(src)) {
+            const loading = fetch(src)
+                .then((response) => {
+                    if (!response.ok) throw new Error(`${src}: ${response.status}`);
+                    return response.arrayBuffer();
+                })
+                .then((bytes) => this.audioContext().decodeAudioData(bytes))
+                .then((buffer) => {
+                    this.lengths.set(src, Math.round(buffer.duration * 1000));
+                    return buffer;
+                });
+            loading.catch(() => {});
+            this.buffers.set(src, loading);
+        }
+        return this.buffers.get(src);
+    }
+
+    /** What plays and when: the elements' sound cues, sounds played by the script and TTS, with their dry gains. */
+    audioCues() {
+        const preview = this.data?.preview;
+        if (!preview) return [];
+        const gains = this.data.gains || { layers: {}, overlay: 1, tts: 1 };
+        const layerGain = (layerId) => gains.layers[String(layerId)] ?? gains.overlay;
+        const cues = [];
+        for (const event of preview.events) {
+            if (event.element_show) {
+                for (const cue of event.element_show.sounds || []) {
+                    if (!cue.src) continue;
+                    const gain = (cue.volume ?? 1) * layerGain(event.element_show.layer_id ?? null);
+                    cues.push({ src: cue.src, at: event.t_ms + (cue.at_ms || 0), gain, kind: "sound" });
+                }
+            } else if (event.sound?.src) {
+                cues.push({ src: event.sound.src, at: event.t_ms, gain: (event.sound.volume ?? 1) * gains.overlay, kind: "sound" });
+            } else if (event.tts) {
+                let at = event.t_ms;
+                for (const chunk of event.tts.chunks || []) {
+                    if (chunk.audio_url) cues.push({ src: chunk.audio_url, at, gain: gains.tts, kind: "tts" });
+                    at += chunk.duration_ms || 0;
+                }
+            }
+        }
+        return cues;
+    }
+
+    preloadSounds() {
+        const sources = new Set(this.audioCues().filter((cue) => cue.kind === "sound").map((cue) => cue.src));
+        for (const src of sources) {
+            if (this.lengths.has(src)) continue;
+            this.decoding += 1;
+            this.buffer(src)
+                .catch(() => {})
+                .finally(() => {
+                    this.decoding -= 1;
+                    // (Not while a bar is dragged: that would replace it.)
+                    if (!this.drag && !this.nudge) this.renderTimeline();
+                    this.wakeIdle();
+                });
+        }
+    }
+
+    async play() {
+        if (!this.stage || this.duration <= 0) return;
+        await this.waitForSeeks();
+        const from = this.position >= this.duration ? 0 : this.position;
+        const context = this.audioContext();
+        await context.resume().catch(() => {});
+        const cues = this.audioCues();
+        const buffers = await Promise.all(cues.map((cue) => this.buffer(cue.src).catch(() => null)));
+        this.stopSources();
+        const startAt = context.currentTime + 0.05;
+        this.scheduled = [];
+        cues.forEach((cue, index) => {
+            const buffer = buffers[index];
+            if (!buffer) return;
+            const offset = (from - cue.at) / 1000;
+            if (offset >= buffer.duration) return;
+            const source = context.createBufferSource();
+            source.buffer = buffer;
+            const gain = context.createGain();
+            gain.gain.value = cue.gain;
+            source.connect(gain).connect(this.master);
+            source.start(startAt + Math.max(0, -offset), Math.max(0, offset));
+            this.sources.push(source);
+            this.scheduled.push({ src: cue.src, kind: cue.kind, at: cue.at, offset: Math.max(0, offset), gain: cue.gain });
+        });
+        const playing = { startAt, from };
+        this.playing = playing;
+        this.renderPlayButton();
+        const tick = () => {
+            if (this.playing !== playing) return;
+            const t = from + Math.max(0, context.currentTime - startAt) * 1000;
+            if (t >= this.duration) {
+                this.seek(this.duration);
+                this.pause();
+                return;
+            }
+            if (!this.seeking) this.seek(t);
+            requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+    }
+
+    pause() {
+        if (!this.playing) return;
+        this.playing = null;
+        this.stopSources();
+        this.renderPlayButton();
+    }
+
+    stopSources() {
+        for (const source of this.sources.splice(0)) {
+            try {
+                source.stop();
+            } catch {
+                // (Not started yet.)
+            }
+        }
+    }
+
+    // --- The canvas ---
+
+    /** The display objects of the variant's elements, by element ID. */
+    objects() {
+        const found = new Map();
+        const timing = this.timing();
+        const rows = this.data?.variant?.elements;
+        if (!timing || !rows || !this.stage) return found;
+        const wrapper = this.stage.app.stage.getChildByLabel(`element ${timing.id}`, true);
+        const root = wrapper?.children[0];
+        if (root) matchChildren(root, treeOf(rows), found);
+        return found;
+    }
+
+    /** An element's bounds on the overlay (1920×1080), or null. */
+    bounds(id) {
+        const object = this.objects().get(id);
+        if (!object || object.destroyed) return null;
+        const bounds = object.getBounds();
+        return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    }
+
+    /** A pointer event's place on the overlay (1920×1080). */
+    stagePoint(event) {
+        const canvas = this.stage.app.canvas.getBoundingClientRect();
+        const scale = window.StageRenderer.STAGE_WIDTH / canvas.width;
+        return { x: (event.clientX - canvas.left) * scale, y: (event.clientY - canvas.top) * scale };
+    }
+
+    hitTest(point) {
+        const rows = this.data?.variant?.elements || [];
+        const objects = this.objects();
+        const contains = (id) => {
+            const object = objects.get(id);
+            if (!object || object.destroyed) return false;
+            const bounds = object.getBounds();
+            return (
+                point.x >= bounds.x &&
+                point.x <= bounds.x + bounds.width &&
+                point.y >= bounds.y &&
+                point.y <= bounds.y + bounds.height
+            );
+        };
+        if (this.state?.element && contains(this.state.element)) return this.state.element;
+        const reversed = [...rows].reverse();
+        return (
+            reversed.find((row) => row.kind !== "group" && contains(row.id))?.id ||
+            reversed.find((row) => row.kind === "group" && contains(row.id))?.id ||
+            null
+        );
+    }
+
+    row(id) {
+        return (this.data?.variant?.elements || []).find((row) => row.id === id) || null;
+    }
+
+    canvasDown(event) {
+        if (event.button !== 0 || !this.isEditable()) return;
+        this.commitNudge();
+        const point = this.stagePoint(event);
+        const id = this.hitTest(point);
+        if (!id) return;
+        const object = this.objects().get(id);
+        if (!object) return;
+        event.preventDefault();
+        this.host.focus({ preventScroll: true });
+        this.pause();
+        this.host.setPointerCapture(event.pointerId);
+        this.drag = {
+            kind: "canvas",
+            id,
+            object,
+            row: this.row(id),
+            point,
+            client: { x: event.clientX, y: event.clientY },
+            start: { x: object.x, y: object.y },
+            delta: { x: 0, y: 0 },
+            moved: false,
+        };
+    }
+
+    canvasMove(event) {
+        const drag = this.drag;
+        if (!drag || drag.kind !== "canvas") {
+            if (this.isEditable() && this.stage && event.pointerType === "mouse") {
+                this.host.toggleAttribute("data-hovering", Boolean(this.hitTest(this.stagePoint(event))));
+            }
+            return;
+        }
+        if (!drag.moved && Math.hypot(event.clientX - drag.client.x, event.clientY - drag.client.y) < DRAG_THRESHOLD) {
+            return;
+        }
+        drag.moved = true;
+        // In the coordinates of the element's group, so a scaled or rotated group moves it with the pointer.
+        const parent = drag.object.parent;
+        const from = parent.toLocal(drag.point);
+        const to = parent.toLocal(this.stagePoint(event));
+        drag.delta = { x: to.x - from.x, y: to.y - from.y };
+        drag.object.position.set(drag.start.x + drag.delta.x, drag.start.y + drag.delta.y);
+        this.renderSelection(drag.id);
+    }
+
+    canvasUp(event) {
+        const drag = this.drag;
+        if (!drag || drag.kind !== "canvas") return;
+        this.drag = null;
+        if (this.host.hasPointerCapture(event.pointerId)) this.host.releasePointerCapture(event.pointerId);
+        if (!drag.moved) {
+            if (drag.id !== this.state.element) this.select(drag.id);
+            return;
+        }
+        const x = Math.round(drag.row.x + drag.delta.x);
+        const y = Math.round(drag.row.y + drag.delta.y);
+        if (x === Math.round(drag.row.x) && y === Math.round(drag.row.y)) return;
+        this.operate("move_element", { element: drag.id, x, y });
+    }
+
+    cancelDrag() {
+        const drag = this.drag;
+        if (!drag) return;
+        this.drag = null;
+        if (drag.kind === "canvas") {
+            drag.object.position.set(drag.start.x, drag.start.y);
+            this.renderSelection();
+        } else if (drag.kind === "bar") {
+            drag.bar.removeAttribute("data-dragging");
+            this.renderTimeline();
+        } else if (drag.kind === "scrub") {
+            this.renderTime(this.position);
+        }
+    }
+
+    canvasKey(event) {
+        const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+        const move = moves[event.key];
+        if (!move || event.altKey || event.ctrlKey || event.metaKey) return;
+        event.preventDefault();
+        const id = this.state?.element;
+        if (!id || !this.isEditable()) {
+            this.setNote(id ? this.lockedReason() : "Select an element to move it with the arrow keys.");
+            return;
+        }
+        const object = this.objects().get(id);
+        if (!object) return;
+        const step = event.shiftKey ? 10 : 1;
+        if (!this.nudge || this.nudge.id !== id) {
+            this.nudge = { id, object, row: this.row(id), start: { x: object.x, y: object.y }, dx: 0, dy: 0 };
+        }
+        const nudge = this.nudge;
+        nudge.dx += move[0] * step;
+        nudge.dy += move[1] * step;
+        object.position.set(nudge.start.x + nudge.dx, nudge.start.y + nudge.dy);
+        this.renderSelection(id);
+        const x = Math.round(nudge.row.x + nudge.dx);
+        const y = Math.round(nudge.row.y + nudge.dy);
+        this.setNote(`“${nudge.row.name}” at ${x}, ${y}.`);
+        clearTimeout(nudge.timer);
+        nudge.timer = setTimeout(() => this.commitNudge(), NUDGE_DELAY_MS);
+    }
+
+    /** Sends the move or the timeline change made with the keyboard. */
+    commitNudge() {
+        const nudge = this.nudge;
+        if (!nudge) return;
+        this.nudge = null;
+        clearTimeout(nudge.timer);
+        if (nudge.bar) {
+            this.commitBar(nudge.bar, nudge.at, nudge.length);
+            return;
+        }
+        if (nudge.dx === 0 && nudge.dy === 0) return;
+        this.operate("move_element", {
+            element: nudge.id,
+            x: Math.round(nudge.row.x + nudge.dx),
+            y: Math.round(nudge.row.y + nudge.dy),
+        });
+    }
+
+    // --- The timeline ---
+
+    /** The bars of the timeline: per element its motions and tweens, then the sound cues and TTS. */
+    bars() {
+        const timing = this.timing();
+        const variant = this.data?.variant;
+        if (!timing || !variant) return [];
+        const bars = [];
+        for (const row of variant.elements) {
+            if (row.enter) {
+                bars.push({
+                    key: `enter:${row.id}`,
+                    kind: "enter",
+                    row,
+                    base: timing.start,
+                    at: row.enter.at_ms,
+                    length: row.enter.duration_ms,
+                    text: row.enter.preset,
+                    clip: row.enter,
+                });
+            }
+            for (const tween of row.tweens) {
+                bars.push({
+                    key: `tween:${row.id}:${tween.id}`,
+                    kind: "tween",
+                    row,
+                    base: timing.start,
+                    at: tween.at_ms,
+                    length: tween.duration_ms * (tween.yoyo ? 2 : 1),
+                    factor: tween.yoyo ? 2 : 1,
+                    text: `${tween.property} → ${tween.to}${tween.yoyo ? " ↺" : ""}`,
+                    clip: tween,
+                });
+            }
+            if (row.exit) {
+                bars.push({
+                    key: `exit:${row.id}`,
+                    kind: "exit",
+                    row,
+                    base: timing.hide,
+                    at: row.exit.at_ms,
+                    length: row.exit.duration_ms,
+                    text: row.exit.preset,
+                    clip: row.exit,
+                });
+            }
+        }
+        const cues = timing.show.sounds || [];
+        variant.sounds.forEach((sound, index) => {
+            const src = cues[index]?.src;
+            bars.push({
+                key: `sound:${sound.id}`,
+                kind: "sound",
+                base: timing.start,
+                at: sound.at_ms,
+                length: (src && this.lengths.get(src)) || UNKNOWN_SOUND_MS,
+                fixedLength: true,
+                text: sound.asset,
+                clip: sound,
+            });
+        });
+        for (const event of this.data.preview.events) {
+            if (!event.tts) continue;
+            const length = (event.tts.chunks || []).reduce((sum, chunk) => sum + (chunk.duration_ms || 0), 0);
+            bars.push({
+                key: `tts:${event.t_ms}`,
+                kind: "tts",
+                base: event.t_ms,
+                at: 0,
+                length,
+                fixedLength: true,
+                locked: true,
+                text: event.tts.text,
+            });
+        }
+        return bars;
+    }
+
+    /** The length the timeline shows (ms), a little longer than the scene and its bars. */
+    span(bars) {
+        const ends = bars.map((bar) => bar.base + bar.at + bar.length);
+        return Math.max(1000, Math.ceil((Math.max(this.duration, ...ends) * 1.1) / 500) * 500);
+    }
+
+    barTitle(bar) {
+        const what = { enter: "Enter", exit: "Exit", tween: "Tween", sound: "Sound", tts: "TTS" }[bar.kind];
+        const of = bar.row ? ` of “${bar.row.name}”` : "";
+        const from = bar.kind === "exit" ? "after the hide" : "after the show";
+        if (bar.locked) return `${what}: “${bar.text}”, at ${label(bar.base)} (from the script; not movable).`;
+        const keys = bar.fixedLength
+            ? "Arrow keys move it."
+            : "Arrow keys move it, Shift with the arrow keys changes its duration.";
+        return `${what}${of}: ${bar.text}, ${label(bar.at)} ${from}, ${label(bar.length)} long. ${keys}`;
+    }
+
+    renderTimeline() {
+        const focused = document.activeElement?.closest?.("[data-bar], [data-knob]");
+        const focusKey = focused && this.timeline.contains(focused) ? focused.dataset.bar || "knob" : null;
+        this.timeline.replaceChildren();
+        const timing = this.timing();
+        if (!timing || !this.data?.variant) return;
+        const bars = this.bars();
+        const span = this.span(bars);
+        this.timelineScale = span;
+        const pct = (ms) => `${(clamp(ms, 0, span) / span) * 100}%`;
+        const editable = this.isEditable();
+
+        const addRow = (name, options = {}) => {
+            const row = element("div", `alert-timeline-row${options.className ? ` ${options.className}` : ""}`);
+            let nameNode;
+            if (options.select) {
+                nameNode = element("button", "alert-timeline-label", name);
+                nameNode.type = "button";
+                nameNode.dataset.select = options.select;
+                nameNode.title = `Select “${name}”`;
+                if (options.select === this.state?.element) nameNode.dataset.selected = "";
+            } else {
+                nameNode = element("div", "alert-timeline-label", name);
+            }
+            nameNode.style.setProperty("--depth", String(options.depth || 0));
+            const track = element("div", "alert-timeline-track");
+            row.append(nameNode, track);
+            this.timeline.append(row);
+            return track;
+        };
+
+        // The ruler, with the playhead's knob.
+        const ruler = addRow("Time", { className: "alert-timeline-ruler" });
+        ruler.dataset.ruler = "";
+        const tick = span <= 4000 ? 500 : span <= 10_000 ? 1000 : 5000;
+        for (let t = 0; t <= span; t += tick) {
+            if (t / span > 0.97) break;
+            const mark = element("span", "alert-timeline-tick", `${t / 1000} s`);
+            mark.style.left = pct(t);
+            if (t === 0) mark.style.transform = "none";
+            ruler.append(mark);
+        }
+        const knob = element("div", "alert-timeline-knob");
+        knob.dataset.knob = "";
+        knob.tabIndex = 0;
+        knob.setAttribute("role", "slider");
+        knob.setAttribute("aria-label", "Playhead");
+        knob.setAttribute("aria-valuemin", "0");
+        knob.setAttribute("aria-valuemax", String(Math.round(this.duration)));
+        knob.dataset.testid = "alert-playhead";
+        ruler.append(knob);
+
+        // The phases.
+        const phases = addRow("Phases");
+        const outroEnd = Math.max(timing.hide + timing.outro, timing.hide);
+        for (const [name, from, to] of [
+            ["intro", timing.start, timing.start + timing.intro],
+            ["hold", timing.start + timing.intro, timing.hide],
+            ["outro", timing.hide, outroEnd],
+        ]) {
+            if (to <= from) continue;
+            const phase = element("span", "alert-timeline-phase", name);
+            phase.style.left = pct(from);
+            phase.style.width = `calc(${pct(to)} - ${pct(from)})`;
+            phase.title = `${name}: ${label(from)} to ${label(to)}`;
+            phases.append(phase);
+        }
+
+        const makeBar = (track, bar) => {
+            const node = element("button", "alert-timeline-bar", bar.text);
+            node.type = "button";
+            node.dataset.bar = bar.key;
+            node.dataset.kind = bar.kind;
+            node.dataset.testid = "alert-timeline-bar";
+            node.style.left = pct(bar.base + bar.at);
+            node.style.width = `calc(${pct(bar.base + bar.at + bar.length)} - ${pct(bar.base + bar.at)})`;
+            node.setAttribute("aria-label", this.barTitle(bar));
+            node.title = this.barTitle(bar);
+            if (!editable || bar.locked) node.setAttribute("aria-disabled", "true");
+            if (!bar.fixedLength && !bar.locked) {
+                const handle = element("span", "alert-timeline-handle");
+                handle.dataset.handle = "";
+                node.append(handle);
+            }
+            track.append(node);
+        };
+
+        for (const row of this.data.variant.elements) {
+            const track = addRow(row.name, { select: row.id, depth: row.depth });
+            track.dataset.element = row.id;
+            for (const bar of bars) if (bar.row === row) makeBar(track, bar);
+        }
+        const sounds = bars.filter((bar) => bar.kind === "sound");
+        if (sounds.length) {
+            const track = addRow("Sounds");
+            for (const bar of sounds) makeBar(track, bar);
+        }
+        const tts = bars.filter((bar) => bar.kind === "tts");
+        if (tts.length) {
+            const track = addRow("TTS");
+            for (const bar of tts) makeBar(track, bar);
+        }
+
+        // The playhead over every track.
+        const overlay = element("div", "alert-timeline-playhead-area");
+        overlay.style.cssText = "position:absolute;top:0;bottom:0;left:var(--label-width);right:0;pointer-events:none";
+        const playhead = element("div", "alert-timeline-playhead");
+        overlay.append(playhead);
+        this.timeline.append(overlay);
+        this.renderTime(this.target);
+
+        if (focusKey) {
+            const again =
+                focusKey === "knob"
+                    ? this.timeline.querySelector("[data-knob]")
+                    : this.timeline.querySelector(`[data-bar="${CSS.escape(focusKey)}"]`);
+            again?.focus({ preventScroll: true });
+        }
+    }
+
+    barData(key) {
+        return this.bars().find((bar) => bar.key === key) || null;
+    }
+
+    /** A time (ms) from a pointer's place on a track. */
+    trackTime(event, track) {
+        const rect = track.getBoundingClientRect();
+        return clamp(((event.clientX - rect.left) / rect.width) * this.timelineScale, 0, this.timelineScale);
+    }
+
+    timelineDown(event) {
+        if (event.button !== 0) return;
+        const barNode = event.target.closest("[data-bar]");
+        const ruler = event.target.closest("[data-ruler]");
+        if (ruler) {
+            event.preventDefault();
+            this.pause();
+            this.commitNudge();
+            this.timeline.setPointerCapture(event.pointerId);
+            this.drag = { kind: "scrub", track: ruler };
+            this.seek(this.trackTime(event, ruler));
+            this.timeline.querySelector("[data-knob]")?.focus({ preventScroll: true });
+            return;
+        }
+        if (!barNode) return;
+        const bar = this.barData(barNode.dataset.bar);
+        if (!bar) return;
+        event.preventDefault();
+        barNode.focus({ preventScroll: true });
+        this.commitNudge();
+        this.timeline.setPointerCapture(event.pointerId);
+        this.drag = {
+            kind: "bar",
+            bar,
+            node: barNode,
+            mode: event.target.closest("[data-handle]") ? "resize" : "move",
+            clientX: event.clientX,
+            width: barNode.parentElement.getBoundingClientRect().width,
+            at: bar.at,
+            length: bar.length,
+            moved: false,
+        };
+    }
+
+    timelineMove(event) {
+        const drag = this.drag;
+        if (!drag) return;
+        if (drag.kind === "scrub") {
+            this.seek(this.trackTime(event, drag.track));
+            return;
+        }
+        if (drag.kind !== "bar") return;
+        if (!drag.moved && Math.abs(event.clientX - drag.clientX) < DRAG_THRESHOLD) return;
+        if (!this.isEditable() || drag.bar.locked) return;
+        drag.moved = true;
+        drag.node.dataset.dragging = "";
+        const dt = ((event.clientX - drag.clientX) / drag.width) * this.timelineScale;
+        if (drag.mode === "move") {
+            drag.at = clamp(snap(drag.bar.at + dt), 0, MAX_AT_MS);
+        } else {
+            const factor = drag.bar.factor || 1;
+            drag.length = clamp(snap((drag.bar.length + dt) / factor), 0, MAX_DURATION_MS) * factor;
+        }
+        this.placeBar(drag.node, drag.bar, drag.at, drag.length);
+    }
+
+    placeBar(node, bar, at, length) {
+        const span = this.timelineScale;
+        const pct = (ms) => (clamp(ms, 0, span) / span) * 100;
+        node.style.left = `${pct(bar.base + at)}%`;
+        node.style.width = `${pct(bar.base + at + length) - pct(bar.base + at)}%`;
+        const changed = { ...bar, at, length };
+        node.setAttribute("aria-label", this.barTitle(changed));
+        node.title = this.barTitle(changed);
+    }
+
+    timelineUp(event) {
+        const drag = this.drag;
+        if (!drag) return;
+        this.drag = null;
+        if (this.timeline.hasPointerCapture(event.pointerId)) this.timeline.releasePointerCapture(event.pointerId);
+        if (drag.kind !== "bar") return;
+        drag.node.removeAttribute("data-dragging");
+        if (!drag.moved) {
+            // A click: the element (if it isn't selected) and the playhead to the bar's start.
+            this.seek(drag.bar.base + drag.bar.at);
+            if (drag.bar.row && drag.bar.row.id !== this.state.element) this.select(drag.bar.row.id);
+            return;
+        }
+        this.commitBar(drag.bar, drag.at, drag.length);
+    }
+
+    /** Sends a bar's new start (`at`, ms after the show or hide) and length as the operation of its kind. */
+    commitBar(bar, at, length) {
+        if (at === bar.at && length === bar.length) return;
+        if (!this.isEditable()) {
+            this.renderTimeline();
+            return;
+        }
+        const clip = bar.clip;
+        switch (bar.kind) {
+            case "enter":
+            case "exit":
+                this.operate("set_motion", {
+                    element: bar.row.id,
+                    phase: bar.kind,
+                    preset: clip.preset,
+                    at: seconds(at),
+                    duration: seconds(length),
+                    easing: clip.easing || "",
+                });
+                break;
+            case "tween":
+                this.operate("update_tween", {
+                    element: bar.row.id,
+                    tween: clip.id,
+                    property: clip.property,
+                    to: String(clip.to),
+                    at: seconds(at),
+                    duration: seconds(length / (bar.factor || 1)),
+                    easing: clip.easing,
+                    ...(clip.yoyo ? { yoyo: "on" } : {}),
+                });
+                break;
+            case "sound":
+                this.operate("update_sound", {
+                    sound: clip.id,
+                    asset: clip.asset,
+                    at: seconds(at),
+                    volume: String(Math.round(clip.volume * 1000) / 10),
+                });
+                break;
+            default:
+                break;
+        }
+    }
+
+    timelineKey(event) {
+        const knob = event.target.closest("[data-knob]");
+        if (knob) {
+            const steps = {
+                ArrowLeft: -STEP_MS,
+                ArrowDown: -STEP_MS,
+                ArrowRight: STEP_MS,
+                ArrowUp: STEP_MS,
+                PageDown: -1000,
+                PageUp: 1000,
+            };
+            let t = null;
+            if (event.key in steps) t = this.target + steps[event.key] * (event.shiftKey && event.key.startsWith("Arrow") ? 10 : 1);
+            else if (event.key === "Home") t = 0;
+            else if (event.key === "End") t = this.duration;
+            if (t === null) return;
+            event.preventDefault();
+            this.pause();
+            this.seek(t);
+            return;
+        }
+        const barNode = event.target.closest("[data-bar]");
+        if (!barNode) return;
+        if (event.key === "Enter" || event.key === " ") {
+            // (A button's click: handled like a click on the bar.)
+            event.preventDefault();
+            const bar = this.barData(barNode.dataset.bar);
+            if (!bar) return;
+            this.seek(bar.base + bar.at);
+            if (bar.row && bar.row.id !== this.state.element) this.select(bar.row.id);
+            return;
+        }
+        const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+        if (!direction || event.altKey || event.ctrlKey || event.metaKey) return;
+        event.preventDefault();
+        const bar = this.barData(barNode.dataset.bar);
+        if (!bar || bar.locked) return;
+        if (!this.isEditable()) {
+            this.setNote(this.lockedReason());
+            return;
+        }
+        if (!this.nudge || this.nudge.bar?.key !== bar.key) {
+            this.commitNudge();
+            this.nudge = { bar, at: bar.at, length: bar.length };
+        }
+        const nudge = this.nudge;
+        if (event.shiftKey && !bar.fixedLength) {
+            const factor = bar.factor || 1;
+            nudge.length = clamp(nudge.length / factor + direction * STEP_MS, 0, MAX_DURATION_MS) * factor;
+        } else {
+            nudge.at = clamp(nudge.at + direction * STEP_MS, 0, MAX_AT_MS);
+        }
+        this.placeBar(barNode, bar, nudge.at, nudge.length);
+        this.setNote(this.barTitle({ ...bar, at: nudge.at, length: nudge.length }).split(". ")[0] + ".");
+        clearTimeout(nudge.timer);
+        nudge.timer = setTimeout(() => this.commitNudge(), NUDGE_DELAY_MS);
+    }
+
+    // --- Operations and selection ---
+
+    /** Posts an operation like the editor's forms do; the answer swaps the editor (and calls `update`). */
+    operate(op, values) {
+        const state = this.state;
+        this.pendingOperation = true;
+        this.render();
+        const url = state.operation_url.replace("OPERATION", op);
+        const request = htmx.ajax("POST", url, {
+            target: "#alert-editor",
+            swap: "outerHTML",
+            values: { base_revision: state.revision, variant: state.variant, ...values },
+        });
+        Promise.resolve(request).finally(() => {
+            // Refused (nothing was swapped): back to the scene as it is.
+            if (this.pendingOperation && this.state === state) {
+                this.pendingOperation = false;
+                if (this.data) this.load(this.data);
+                this.wakeIdle();
+            }
+        });
+    }
+
+    select(id) {
+        const state = this.state;
+        if (!state) return;
+        const url = `${state.editor_url}?variant=${encodeURIComponent(state.variant)}&element=${encodeURIComponent(id)}`;
+        htmx.ajax("GET", url, { target: "#alert-editor", swap: "outerHTML" });
+    }
+
+    // --- Rendering ---
+
+    render() {
+        this.host.toggleAttribute("data-editable", this.isEditable());
+        this.card.toggleAttribute("data-editable", this.isEditable());
+        this.renderNote();
+        this.renderTimeline();
+        this.renderSelection();
+    }
+
+    lockedReason() {
+        const data = this.data;
+        if (!this.stage) return "The preview isn't ready.";
+        if (!data || this.pendingOperation || (this.state && data.revision !== this.state.revision)) {
+            return "Updating the preview…";
+        }
+        if (data.errors.length) return "The preview didn't run (see below).";
+        if (!data.variant) return "The test event plays no alert: change it to see one.";
+        if (data.variant.id !== this.state.variant) {
+            return `The test event plays “${data.variant.label}”, not “${this.state.variant_label}”: change the test event or select “${data.variant.label}” to edit it here.`;
+        }
+        return "";
+    }
+
+    renderNote() {
+        const reason = this.isEditable() ? "" : this.lockedReason();
+        if (reason) {
+            this.setNote(reason);
+            return;
+        }
+        this.setNote(
+            this.data.variant.elements.length
+                ? "Drag an element to move it, or a bar on the timeline to change when it plays."
+                : "Add an element to see it here.",
+        );
+    }
+
+    setNote(text) {
+        if (this.note.textContent !== text) this.note.textContent = text;
+    }
+
+    renderTime(t) {
+        this.time.textContent = `${label(t)} / ${label(this.duration)}`;
+        const knob = this.timeline.querySelector("[data-knob]");
+        const playhead = this.timeline.querySelector(".alert-timeline-playhead");
+        const left = `${(clamp(t, 0, this.timelineScale) / this.timelineScale) * 100}%`;
+        if (knob) {
+            knob.style.left = left;
+            knob.setAttribute("aria-valuenow", String(Math.round(t)));
+            knob.setAttribute("aria-valuetext", label(t));
+        }
+        if (playhead) playhead.style.left = left;
+    }
+
+    renderPlayButton() {
+        const playing = Boolean(this.playing);
+        this.playButton.querySelector("span:not(.sr-only)").textContent = playing ? "Pause" : "Play";
+        this.playButton.querySelector(".btn-leading-icon use")?.setAttribute("href", `/static/icons.svg#${playing ? "pause" : "play"}`);
+    }
+
+    /** The outline of the selected element (or of `id`, while it's dragged). */
+    renderSelection(id = this.state?.element) {
+        const bounds = id && this.stage ? this.bounds(id) : null;
+        if (!bounds) {
+            this.selection.hidden = true;
+            return;
+        }
+        const canvas = this.stage.app.canvas.getBoundingClientRect();
+        const host = this.host.getBoundingClientRect();
+        const scale = canvas.width / window.StageRenderer.STAGE_WIDTH;
+        Object.assign(this.selection.style, {
+            left: `${canvas.left - host.left + bounds.x * scale}px`,
+            top: `${canvas.top - host.top + bounds.y * scale}px`,
+            width: `${bounds.width * scale}px`,
+            height: `${bounds.height * scale}px`,
+        });
+        this.selection.hidden = false;
+    }
+
+    // --- For the tests ---
+
+    frame() {
+        return this.stage.clock.frame();
+    }
+}
+
+/** Runs for the page and for every swap of the editor: starts the preview once and passes it the editor's state. */
+export function initAlertEditorContent(root) {
+    const stateNode = root.id === "alert-editor-state" ? root : root.querySelector?.("#alert-editor-state");
+    if (!stateNode) return;
+    const card = document.querySelector("[data-alert-preview]");
+    if (!card) return;
+    let preview = card.alertPreview;
+    if (!preview) {
+        preview = new AlertPreview(card);
+        card.alertPreview = preview;
+        window.alertEditorPreview = preview;
+    }
+    preview.update(JSON.parse(stateNode.textContent));
+}

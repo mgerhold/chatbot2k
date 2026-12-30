@@ -1,0 +1,385 @@
+"""End-to-end tests for the alert editor's preview canvas and timeline (#639, #349 A8), on phones and desktops: the
+test event's scene plays in the overlay's renderer on its manual clock; dragging an element on the canvas moves it
+(`move_element`), dragging a bar on the timeline moves a motion, a tween or a sound in time (or changes its duration),
+the playhead scrubs to frames that are the same however it got there, and the keyboard does all of it, too. Every edit
+goes through the editor's operations (revision, undo)."""
+
+import hashlib
+import re
+from typing import Any
+from typing import Final
+
+import pytest
+from playwright.sync_api import Locator
+from playwright.sync_api import Page
+from playwright.sync_api import expect
+
+from chatbot2k.alerts.document import AlertDocument
+from chatbot2k.alerts.operations import Actor
+from chatbot2k.alerts.service import AlertService
+from chatbot2k.alerts.service import OperationRequest
+from chatbot2k.alerts.service import load_document
+from chatbot2k.config import ALERTS_ENV_VARIABLE
+from chatbot2k.database.engine import Database
+from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
+from e2e.helpers import E2EData
+from e2e.helpers import assert_accessible
+from e2e.helpers import expect_htmx_settled
+
+_BROADCASTER: Final = Actor(user_id="1", is_broadcaster=True)
+# The card pops in (450 ms), the title fades in from 150 ms (500 ms): the intro is 650 ms. It holds 1 s.
+_INTRO_MS: Final = 650
+_HIDE_MS: Final = 1650
+
+
+@pytest.fixture(autouse=True)
+def flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The developer flag is on (the e2e server runs in this process and reads it on every request)."""
+    monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
+
+
+class _Alert:
+    """A follow alert with a card (a box) and a title (a text), their motions, a tween and a sound cue."""
+
+    def __init__(self, database: Database) -> None:
+        database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
+        self.database: Final = database
+        self.service: Final = AlertService(database)
+        created: Final = self.service.execute(
+            _BROADCASTER, OperationRequest(op="create_alert", args={"name": "Follows", "event": "follow"})
+        )
+        assert created.alert is not None
+        self.id: Final = created.alert
+        self.variant: Final = self.document().otherwise.id
+        self.card: Final[str] = self.run(
+            "add_element",
+            kind="rect",
+            props={"x": -400, "y": -80, "width": 800, "height": 160, "fill": "#16112b", "stroke": "#8b5cf6"},
+        ).created
+        self.title: Final[str] = self.run(
+            "add_element",
+            kind="text",
+            props={"text": "{user} follows!", "x": -360, "y": -30, "font_size": 48, "fill": "#ffffff"},
+        ).created
+        for element, phase, clip in (
+            (self.card, "enter", {"preset": "pop", "at_ms": 0, "duration_ms": 450}),
+            (self.title, "enter", {"preset": "fade", "at_ms": 150, "duration_ms": 500}),
+            (self.card, "exit", {"preset": "fade", "at_ms": 0, "duration_ms": 400}),
+            (self.title, "exit", {"preset": "fade", "at_ms": 100, "duration_ms": 200}),
+        ):
+            self.run("set_motion", element=element, phase=phase, clip=clip)
+        self.run(
+            "add_tween",
+            element=self.title,
+            tween={"property": "scale", "to": 1.2, "at_ms": 800, "duration_ms": 200, "easing": "linear"},
+        )
+        self.run("add_sound", asset="chime", at_ms=0, volume=0.8)
+        self.run("set_hold", hold={"mode": "fixed", "ms": 1000})
+
+    def run(self, op: str, **args: object) -> Any:  # noqa: ANN401
+        revision: Final = self.service.draft(self.id)[1]
+        return self.service.execute(
+            _BROADCASTER,
+            OperationRequest(op=op, alert=self.id, base_revision=revision, args={"variant": self.variant, **args}),
+        )
+
+    def document(self) -> AlertDocument:
+        row: Final = self.database.get_stage_alert(self.id)
+        assert row is not None
+        return load_document(row.draft_json)
+
+    def revision(self) -> int:
+        return self.service.draft(self.id)[1]
+
+    def element(self, element_id: str) -> Any:  # noqa: ANN401
+        return next(element for element in self.document().otherwise.scene.elements if element.id == element_id)
+
+
+def _open(page: Page, alert: _Alert, element: str | None = None) -> None:
+    query: Final = f"?variant={alert.variant}" + (f"&element={element}" if element else "")
+    page.goto(f"/admin/alerts/{alert.id}{query}")
+    _settle(page, alert)
+
+
+def _settle(page: Page, alert: _Alert) -> None:
+    """Waits until the preview shows the draft's current revision."""
+    expect_htmx_settled(page)
+    page.wait_for_function("() => window.alertEditorPreview !== undefined")
+    card: Final = page.get_by_test_id("alert-preview-card")
+    expect(card).to_have_attribute("data-scene-revision", str(alert.revision()))
+    _idle(page)
+    expect(card).to_have_attribute("data-state", "ready")
+
+
+def _idle(page: Page) -> None:
+    """Waits until the preview runs no request and no seek (at most 20 s)."""
+    result: Final = page.evaluate(
+        """() => {
+            const preview = window.alertEditorPreview;
+            const timeout = new Promise((resolve) => setTimeout(() => resolve(JSON.stringify({
+                running: preview.running, timer: preview.refreshTimer, pending: preview.pendingOperation,
+                seeking: Boolean(preview.seeking), stage: Boolean(preview.stage), state: preview.card.dataset.state,
+            })), 20000));
+            return Promise.race([preview.idle().then(() => "idle"), timeout]);
+        }"""
+    )
+    assert result == "idle", result
+
+
+def _seek(page: Page, t: float) -> float:
+    return page.evaluate("(t) => window.alertEditorPreview.seek(t)", t)
+
+
+def _position(page: Page) -> float:
+    return page.evaluate("() => window.alertEditorPreview.position")
+
+
+def _frame(page: Page) -> str:
+    data_url: Final[str] = page.evaluate("() => window.alertEditorPreview.frame()")
+    assert data_url.startswith("data:image/png;base64,")
+    return hashlib.sha256(data_url.encode()).hexdigest()
+
+
+def _screen_point(page: Page, element: str) -> tuple[float, float, float]:
+    """The centre of an element on the screen, and the canvas's scale (screen pixels per overlay pixel)."""
+    page.get_by_test_id("alert-canvas").scroll_into_view_if_needed()
+    return tuple(
+        page.evaluate(
+            """(id) => {
+                const preview = window.alertEditorPreview;
+                const bounds = preview.bounds(id);
+                const canvas = preview.stage.app.canvas.getBoundingClientRect();
+                const scale = canvas.width / 1920;
+                return [canvas.left + (bounds.x + bounds.width / 2) * scale,
+                        canvas.top + (bounds.y + bounds.height / 2) * scale, scale];
+            }""",
+            element,
+        )
+    )
+
+
+def _bar(page: Page, kind: str, row: str | None = None) -> Locator:
+    timeline: Final = page.get_by_test_id("alert-timeline")
+    scope: Final = timeline.locator(f'[data-element="{row}"]') if row else timeline
+    return scope.locator(f'[data-testid="alert-timeline-bar"][data-kind="{kind}"]')
+
+
+def _drag(page: Page, start: tuple[float, float], end: tuple[float, float]) -> None:
+    page.mouse.move(*start)
+    page.mouse.down()
+    steps: Final = 8
+    for step in range(1, steps + 1):
+        page.mouse.move(start[0] + (end[0] - start[0]) * step / steps, start[1] + (end[1] - start[1]) * step / steps)
+    page.mouse.up()
+
+
+def _ms_per_pixel(page: Page, bar: Locator) -> float:
+    bar.scroll_into_view_if_needed()
+    width: Final = bar.evaluate("(node) => node.parentElement.getBoundingClientRect().width")
+    span: Final = page.evaluate("() => window.alertEditorPreview.timelineScale")
+    return span / width
+
+
+def test_the_canvas_plays_the_test_event_and_scrubs_to_the_same_frames(page: Page, data: E2EData) -> None:
+    alert: Final = _Alert(data.database)
+    _open(page, alert)
+    preview: Final = page.get_by_test_id("alert-preview-card")
+    expect(preview.get_by_test_id("alert-canvas-note")).to_contain_text("Drag an element")
+    # It starts after the intro, where every element has entered.
+    assert _position(page) == _INTRO_MS
+    expect(preview.get_by_test_id("alert-time")).to_have_text(f"0.65 s / {(_HIDE_MS + 400) / 1000:.2f} s")
+    expect(preview.get_by_test_id("alert-preview-result")).to_contain_text("The variant Otherwise plays")
+    assert_accessible(page)
+
+    # Frames at fixed times are the same however the playhead got there.
+    times: Final = (0, 100, 300, _INTRO_MS, 900, _HIDE_MS, 1800, 2050)
+    forwards: Final[dict[int, str]] = {}
+    for t in times:
+        assert _seek(page, t) == t
+        forwards[t] = _frame(page)
+    for t in reversed(times):
+        assert _seek(page, t) == t
+        assert _frame(page) == forwards[t], t
+    assert len({forwards[t] for t in (100, 300, _INTRO_MS, 900, 1800)}) == 5
+
+    # The timeline: the phases, a row per element and the sound cue.
+    timeline: Final = page.get_by_test_id("alert-timeline")
+    expect(timeline.locator(".alert-timeline-phase")).to_have_text(["intro", "hold", "outro"])
+    expect(_bar(page, "enter", alert.card)).to_have_text("pop")
+    expect(_bar(page, "tween", alert.title)).to_have_text("scale → 1.2")
+    expect(_bar(page, "exit", alert.title)).to_have_text("fade")
+    expect(_bar(page, "sound")).to_have_text("chime")
+
+    # Clicking the ruler scrubs there (silently, without playing).
+    ms_per_pixel: Final = _ms_per_pixel(page, _bar(page, "sound"))
+    ruler: Final = timeline.locator("[data-ruler]")
+    ruler.scroll_into_view_if_needed()
+    box: Final = ruler.bounding_box()
+    assert box is not None
+    page.mouse.click(box["x"] + 300 / ms_per_pixel, box["y"] + box["height"] / 2)
+    _idle(page)
+    assert abs(_position(page) - 300) <= ms_per_pixel + 1
+    assert page.evaluate("() => window.alertEditorPreview.playing") is None
+
+    # Play plays from the playhead, with the sound cue scheduled mid-clip if it started earlier.
+    _seek(page, 100)
+    preview.get_by_test_id("alert-play").click()
+    expect(preview.get_by_test_id("alert-play")).to_have_text("Pause")
+    scheduled: Final = page.evaluate("() => window.alertEditorPreview.scheduled")
+    assert [(cue["kind"], cue["at"], round(cue["offset"], 3), cue["gain"]) for cue in scheduled] == [
+        ("sound", 0, 0.1, 0.8)
+    ]
+    page.wait_for_function("() => window.alertEditorPreview.position > 300")
+    preview.get_by_test_id("alert-play").click()
+    expect(preview.get_by_test_id("alert-play")).to_have_text("Play")
+
+
+def test_dragging_an_element_on_the_canvas_moves_it(page: Page, data: E2EData) -> None:
+    alert: Final = _Alert(data.database)
+    _open(page, alert)
+    x, y, scale = _screen_point(page, alert.title)
+    _drag(page, (x, y), (x + 100 * scale, y + 40 * scale))
+    expect(page.get_by_test_id("alert-status")).to_contain_text("Moved")
+    _settle(page, alert)
+    node: Final = alert.element(alert.title).node
+    assert abs(node.x - (-360 + 100)) <= 2
+    assert abs(node.y - (-30 + 40)) <= 2
+    # The element that was dragged is selected, and the card stays where it was.
+    expect(page).to_have_url(re.compile(rf"element={alert.title}"))
+    assert (alert.element(alert.card).node.x, alert.element(alert.card).node.y) == (-400, -80)
+
+    # A click without moving selects the element under it; undo takes the move back.
+    x, y, _ = _screen_point(page, alert.card)
+    page.mouse.click(x, y - 60 * scale)
+    expect(page).to_have_url(re.compile(rf"element={alert.card}"))
+    expect(page.get_by_test_id("alert-element-card")).to_contain_text("Box")
+    page.get_by_test_id("alert-undo").click()
+    expect(page.get_by_test_id("alert-status")).to_contain_text("Undid")
+    _settle(page, alert)
+    assert alert.element(alert.title).node.x == -360
+
+
+def test_dragging_bars_on_the_timeline_moves_motions_tweens_and_sounds(page: Page, data: E2EData) -> None:
+    alert: Final = _Alert(data.database)
+    _open(page, alert)
+
+    # The title's enter motion, 200 ms later (in steps of 50 ms).
+    enter: Final = _bar(page, "enter", alert.title)
+    ms_per_pixel = _ms_per_pixel(page, enter)
+    box = enter.bounding_box()
+    assert box is not None
+    start = (box["x"] + box["width"] / 3, box["y"] + box["height"] / 2)
+    _drag(page, start, (start[0] + 200 / ms_per_pixel, start[1]))
+    expect(page.get_by_test_id("alert-status")).to_contain_text("enter")
+    _settle(page, alert)
+    motion = alert.element(alert.title).motion
+    assert motion.enter is not None
+    assert (motion.enter.at_ms, motion.enter.duration_ms) == (350, 500)
+
+    # The card's exit motion gets longer by its right edge.
+    exit_bar: Final = _bar(page, "exit", alert.card)
+    ms_per_pixel = _ms_per_pixel(page, exit_bar)
+    box = exit_bar.bounding_box()
+    assert box is not None
+    start = (box["x"] + box["width"] - 2, box["y"] + box["height"] / 2)
+    _drag(page, start, (start[0] + 300 / ms_per_pixel, start[1]))
+    expect(page.get_by_test_id("alert-status")).to_contain_text("exit")
+    _settle(page, alert)
+    motion = alert.element(alert.card).motion
+    assert motion.exit is not None
+    assert (motion.exit.at_ms, motion.exit.duration_ms) == (0, 700)
+
+    # The tween and the sound cue move, too.
+    for bar, ms in ((_bar(page, "tween", alert.title), 400), (_bar(page, "sound"), 500)):
+        ms_per_pixel = _ms_per_pixel(page, bar)
+        box = bar.bounding_box()
+        assert box is not None
+        start = (box["x"] + min(10, box["width"] / 3), box["y"] + box["height"] / 2)
+        revision = alert.revision()
+        _drag(page, start, (start[0] + ms / ms_per_pixel, start[1]))
+        page.wait_for_function(f"() => Number(document.getElementById('alert-editor').dataset.revision) > {revision}")
+        _settle(page, alert)
+    tween: Final = alert.element(alert.title).motion.tweens[0].tween
+    assert (tween.at_ms, tween.duration_ms, tween.to) == (1200, 200, 1.2)
+    assert alert.document().otherwise.sounds[0].at_ms == 500
+    assert alert.document().otherwise.sounds[0].volume == 0.8
+
+
+def test_the_canvas_and_the_timeline_work_with_the_keyboard(page: Page, data: E2EData) -> None:
+    alert: Final = _Alert(data.database)
+    _open(page, alert, element=alert.title)
+
+    # The arrow keys move the selected element (Shift: by 10 px), sent once they rest.
+    canvas: Final = page.get_by_test_id("alert-canvas")
+    canvas.focus()
+    for key in ("ArrowRight", "ArrowRight", "ArrowRight", "Shift+ArrowDown"):
+        canvas.press(key)
+    expect(page.get_by_test_id("alert-canvas-note")).to_contain_text("“Text” at -357, -20.")
+    expect(page.get_by_test_id("alert-status")).to_contain_text("Moved")
+    _settle(page, alert)
+    node: Final = alert.element(alert.title).node
+    assert (node.x, node.y) == (-357, -20)
+
+    # The playhead is a slider.
+    knob: Final = page.get_by_role("slider", name="Playhead")
+    knob.focus()
+    knob.press("Home")
+    _idle(page)
+    assert _position(page) == 0
+    knob.press("ArrowRight")
+    knob.press("Shift+ArrowRight")
+    _idle(page)
+    assert _position(page) == 550
+    expect(knob).to_have_attribute("aria-valuetext", "0.55 s")
+    knob.press("End")
+    _idle(page)
+    assert _position(page) == _HIDE_MS + 400
+
+    # A bar's arrow keys move it by 50 ms; with Shift, they change its duration.
+    enter: Final = _bar(page, "enter", alert.title)
+    enter.focus()
+    enter.press("ArrowRight")
+    enter.press("ArrowRight")
+    enter.press("Shift+ArrowLeft")
+    expect(page.get_by_test_id("alert-status")).to_contain_text("enter")
+    _settle(page, alert)
+    motion: Final = alert.element(alert.title).motion
+    assert motion.enter is not None
+    assert (motion.enter.at_ms, motion.enter.duration_ms) == (250, 450)
+    # The bar keeps the focus after the editor was swapped.
+    expect(_bar(page, "enter", alert.title)).to_be_focused()
+
+    # Enter on a bar selects its element; a row's name does, too.
+    _bar(page, "exit", alert.card).press("Enter")
+    expect(page).to_have_url(re.compile(rf"element={alert.card}"))
+    _settle(page, alert)
+    page.get_by_test_id("alert-timeline").get_by_role("button", name="Text", exact=True).click()
+    expect(page).to_have_url(re.compile(rf"element={alert.title}"))
+
+
+def test_another_variant_on_the_canvas_cant_be_edited_there(page: Page, data: E2EData) -> None:
+    alert: Final = _Alert(data.database)
+    big: Final = alert.service.execute(
+        _BROADCASTER,
+        OperationRequest(
+            op="add_variant", alert=alert.id, base_revision=alert.revision(), args={"copy_from": alert.variant}
+        ),
+    ).created
+    assert big is not None
+    alert.service.execute(
+        _BROADCASTER,
+        OperationRequest(
+            op="rename_variant", alert=alert.id, base_revision=alert.revision(), args={"variant": big, "label": "Big"}
+        ),
+    )
+    page.goto(f"/admin/alerts/{alert.id}?variant={alert.variant}")
+    # The copy has no conditions, so it plays for every event; "Otherwise" is selected.
+    _settle(page, alert)
+    note: Final = page.get_by_test_id("alert-canvas-note")
+    expect(note).to_contain_text("The test event plays “Big”, not “Otherwise”")
+    expect(page.get_by_test_id("alert-canvas")).not_to_have_attribute("data-editable", "")
+    revision: Final = alert.revision()
+    x, y, scale = _screen_point(page, alert.title)
+    _drag(page, (x, y), (x + 100 * scale, y))
+    page.wait_for_timeout(300)
+    assert alert.revision() == revision

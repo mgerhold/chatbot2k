@@ -3859,4 +3859,219 @@
             animation: none;
         }
     }
+
+    /* The alert editor's preview (#349 A8, frontend/components/alert-editor.js): the overlay's 1920×1080 canvas, with a
+       checkerboard for what's transparent and an outline around the selected element. */
+    .alert-canvas {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        overflow: hidden;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-md);
+        background:
+            repeating-conic-gradient(color-mix(in oklab, var(--cb-fg-muted) 14%, transparent) 0% 25%, transparent 0% 50%)
+            0 0 / 24px 24px,
+            var(--cb-surface);
+        touch-action: none;
+        user-select: none;
+    }
+
+    .alert-canvas > canvas {
+        display: block;
+    }
+
+    .alert-canvas[data-editable] {
+        cursor: crosshair;
+    }
+
+    .alert-canvas[data-hovering] {
+        cursor: move;
+    }
+
+    .alert-canvas-selection {
+        position: absolute;
+        outline: 2px solid var(--cb-accent);
+        outline-offset: 1px;
+        pointer-events: none;
+    }
+
+    .alert-canvas-selection[hidden],
+    .alert-canvas-message[hidden] {
+        display: none;
+    }
+
+    .alert-canvas-message {
+        position: absolute;
+        padding: 0 16px;
+        color: var(--cb-fg-secondary);
+        text-align: center;
+        font-size: var(--text-small);
+    }
+
+    /* The timeline: a ruler, one row per element (its enter and exit motions and tweens as bars), the sound cues and
+       TTS, and the phases (intro, hold, outro). The playhead runs over all of it. */
+    .alert-timeline {
+        --label-width: 7rem;
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        font-size: var(--text-caption);
+        user-select: none;
+    }
+
+    .alert-timeline:empty {
+        display: none;
+    }
+
+    .alert-timeline-row {
+        display: flex;
+        align-items: stretch;
+        min-height: 28px;
+        border-top: 1px solid var(--cb-divider);
+    }
+
+    .alert-timeline-label {
+        flex: none;
+        width: var(--label-width);
+        overflow: hidden;
+        padding: 4px 8px 4px calc(var(--depth, 0) * 0.75rem);
+        color: var(--cb-fg-secondary);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    button.alert-timeline-label {
+        border: 0;
+        background: none;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+    }
+
+    button.alert-timeline-label:hover {
+        color: var(--cb-fg);
+    }
+
+    .alert-timeline-label[data-selected] {
+        color: var(--cb-fg);
+        font-weight: 600;
+    }
+
+    .alert-timeline-track {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+        touch-action: none;
+    }
+
+    .alert-timeline-ruler .alert-timeline-track {
+        cursor: col-resize;
+    }
+
+    .alert-timeline-tick {
+        position: absolute;
+        top: 4px;
+        transform: translateX(-50%);
+        color: var(--cb-fg-muted);
+        font-variant-numeric: tabular-nums;
+        pointer-events: none;
+    }
+
+    .alert-timeline-phase {
+        position: absolute;
+        top: 4px;
+        bottom: 4px;
+        overflow: hidden;
+        padding: 0 4px;
+        border-radius: 4px;
+        background: color-mix(in oklab, var(--cb-fg-muted) 14%, transparent);
+        color: var(--cb-fg-secondary);
+        line-height: 20px;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        pointer-events: none;
+    }
+
+    .alert-timeline-bar {
+        position: absolute;
+        top: 4px;
+        bottom: 4px;
+        min-width: 6px;
+        overflow: hidden;
+        padding: 0 6px;
+        border: 0;
+        border-radius: 4px;
+        background: color-mix(in oklab, var(--cb-accent) 45%, var(--cb-surface));
+        color: var(--cb-fg);
+        font: inherit;
+        line-height: 20px;
+        text-align: left;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        cursor: grab;
+        touch-action: none;
+    }
+
+    .alert-timeline-bar[data-kind="tween"] {
+        background: color-mix(in oklab, var(--cb-info) 45%, var(--cb-surface));
+    }
+
+    .alert-timeline-bar[data-kind="exit"] {
+        background: color-mix(in oklab, var(--cb-warning) 40%, var(--cb-surface));
+    }
+
+    .alert-timeline-bar[data-kind="sound"],
+    .alert-timeline-bar[data-kind="tts"] {
+        background: color-mix(in oklab, var(--cb-success) 40%, var(--cb-surface));
+    }
+
+    .alert-timeline-bar[data-kind="tts"] {
+        cursor: default;
+    }
+
+    .alert-timeline-bar[data-dragging] {
+        cursor: grabbing;
+        outline: 2px solid var(--cb-accent);
+    }
+
+    .alert-timeline-bar:disabled {
+        cursor: default;
+        opacity: 0.6;
+    }
+
+    /* The bar's right edge: drag it to change the duration. */
+    .alert-timeline-handle {
+        position: absolute;
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: 8px;
+        cursor: ew-resize;
+    }
+
+    .alert-timeline-playhead {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 2px;
+        margin-left: -1px;
+        background: var(--cb-danger);
+        pointer-events: none;
+    }
+
+    /* The playhead's knob on the ruler: a slider for the keyboard. */
+    .alert-timeline-knob {
+        position: absolute;
+        top: 2px;
+        width: 14px;
+        height: 14px;
+        margin-left: -7px;
+        border-radius: 50%;
+        background: var(--cb-danger);
+        cursor: col-resize;
+    }
 }

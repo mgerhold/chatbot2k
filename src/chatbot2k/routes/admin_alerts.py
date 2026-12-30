@@ -9,8 +9,11 @@
   (another tab changed the alert) reloads the editor with a warning.
 - Edits change the draft; "Publish" runs A5's publish (code generation, the v3 checker, the script and templates).
   The generated code is shown read-only, generated from the draft.
-- The test event runs the operation `preview` (A6) for a fake event and lists what would happen. The canvas and the
-  timeline come with A8, "Test on stream" and "Convert to script" with A9.
+- The test event runs the operation `preview` (A6) for a fake event and lists what would happen. The preview card's
+  canvas and timeline (A8, `frontend/components/alert-editor.js`) ask the same route for JSON (`canvas=1`): the timed
+  scene, the timeline of the variant that played, and the gains for playing its sounds dry. Their drags post the same
+  operations as the forms (`move_element`, `set_motion`, `update_tween`, `update_sound`). "Test on stream" and
+  "Convert to script" come with A9.
 
 Everything here is behind the developer flag `CHATBOT2K_ALERTS` (`is_alerts_enabled`, decided 2026-12-29): without
 it, the routes answer 404 and the menu has no Alerts entry. Included in the admin router (broadcaster only).
@@ -28,11 +31,13 @@ from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
 from starlette.requests import Request
+from starlette.responses import JSONResponse
 from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k.alerts.document import AlertDocument
+from chatbot2k.alerts.document import AlertElement
 from chatbot2k.alerts.document import FixedHold
 from chatbot2k.alerts.document import condition_text
 from chatbot2k.alerts.document import walk_elements
@@ -78,6 +83,9 @@ from chatbot2k.fake_events import MAX_FAKE_MESSAGE_LENGTH
 from chatbot2k.fake_events import MAX_FAKE_USER_LENGTH
 from chatbot2k.fake_events import fake_event_defaults
 from chatbot2k.lanes import RUN_MODE_CHOICES
+from chatbot2k.mixer import LayerStrip
+from chatbot2k.mixer import SoundKind
+from chatbot2k.mixer import load_mixer_state
 from chatbot2k.roles.web import WebAccess
 from chatbot2k.stage.animations import AnimationPreset
 from chatbot2k.stage.animations import EasingName
@@ -641,6 +649,68 @@ def _texts(node: Mapping[str, Any]) -> list[str]:
     return found
 
 
+def _timeline_elements(elements: list[AlertElement], depth: int = 0) -> list[dict[str, Any]]:
+    """The rows of the timeline: every element (groups before their children) with its motions and tweens."""
+    rows: Final[list[dict[str, Any]]] = []
+    for element in elements:
+        motion = element.motion
+        rows.append(
+            {
+                "id": element.id,
+                "name": element.name,
+                "kind": element.kind,
+                "kind_label": _KIND_LABELS.get(element.kind, element.kind),
+                "depth": depth,
+                "x": element.node.x,
+                "y": element.node.y,
+                "enter": None if motion.enter is None else motion.enter.model_dump(mode="json"),
+                "exit": None if motion.exit is None else motion.exit.model_dump(mode="json"),
+                "tweens": [{"id": tween.id, **tween.tween.model_dump(mode="json")} for tween in motion.tweens],
+            }
+        )
+        rows.extend(_timeline_elements(element.children, depth + 1))
+    return rows
+
+
+def _timeline_variant(document: AlertDocument, variant_id: Optional[str]) -> Optional[dict[str, Any]]:
+    """What the canvas and the timeline edit: the variant that played, its elements, sound cues and hold."""
+    variant: Final = next((item for item in document.variants if item.id == variant_id), None)
+    if variant is None:
+        return None
+    return {
+        "id": variant.id,
+        "label": variant.label,
+        "elements": _timeline_elements(variant.scene.elements),
+        "sounds": [sound.model_dump(mode="json") for sound in variant.sounds],
+        "hold": variant.hold.model_dump(mode="json"),
+    }
+
+
+def _dry_gains(app_state: AppState) -> dict[str, Any]:
+    """The gains for playing the preview's sounds dry (design draft §6.3): the faders (and mutes) of a sound's layer,
+    its group and the master, without effects, input gains and solos. `layers`: by layer ID; `overlay` and `tts`: the
+    layer the overlay's sounds and TTS are routed to (or the master)."""
+    state: Final = load_mixer_state(app_state.database)
+    master: Final = 0.0 if state.master.is_muted else state.master.volume
+
+    def layer_gain(layer: Optional[LayerStrip]) -> float:
+        if layer is None:
+            return master
+        if layer.is_effectively_muted:
+            return 0.0
+        gain = layer.strip.volume
+        group = state.group_of(layer)
+        if group is not None:
+            gain *= 0.0 if group.strip.is_muted or not group.is_heard else group.strip.volume
+        return gain * master
+
+    return {
+        "layers": {str(layer.id): layer_gain(layer) for layer in state.layers},
+        "overlay": layer_gain(state.route(SoundKind.OVERLAY)),
+        "tts": layer_gain(state.route(SoundKind.TTS)),
+    }
+
+
 @router.post("/{alert_id}/preview", name="preview_alert")
 async def preview_alert(
     request: Request,
@@ -651,8 +721,13 @@ async def preview_alert(
     service: Annotated[AlertService, Depends(get_alert_service)],
 ) -> Response:
     """Runs the draft's script for the test event (the operation `preview`, nothing leaves the page) and lists what
-    would happen."""
+    would happen. With `canvas=1` (the preview card's canvas and timeline, A8), the answer is JSON: that list as HTML
+    (`result_html`), the timed scene (`preview`), the variant that played as the timeline shows it (`variant`), the
+    draft's revision it ran (`revision`), and the gains for playing its sounds (`gains`). `seed`: the seed of the
+    elements' random effects (empty: a new one)."""
     form: Final = _form_values(await request.form())
+    is_canvas: Final = _first(form, "canvas") == "1"
+    seed_text: Final = _first(form, "seed")
     event: Final = {
         key.removeprefix(_TEST_FIELD_PREFIX): values[-1]
         for key, values in form.items()
@@ -662,24 +737,39 @@ async def preview_alert(
     document: Final = load_document(row.draft_json)
     errors: list[str] = []
     data: Optional[Mapping[str, Any]] = None
-    try:
-        result = await service.preview(actor, OperationRequest(op="preview", alert=alert_id, args={"event": event}))
-        data = result.data
-    except OperationError as error:
-        errors = list(error.messages) or [str(error)]
+    args: Final[dict[str, Any]] = {"event": event}
+    if seed_text:
+        try:
+            args["seed"] = int(seed_text)
+        except ValueError:
+            errors.append("The seed must be a whole number.")
+    if not errors:
+        try:
+            result = await service.preview(actor, OperationRequest(op="preview", alert=alert_id, args=args))
+            data = result.data
+        except OperationError as error:
+            errors = list(error.messages) or [str(error)]
     variant_label: Optional[str] = None
     if data is not None and data["variant"] is not None:
         variant_label = next(
             (variant.label for variant in document.variants if variant.id == data["variant"]), data["variant"]
         )
-    return templates.TemplateResponse(
-        request=request,
-        name="admin/partials/alert_preview_result.html",
-        context={
-            "errors": errors,
-            "preview": data,
-            "variant_label": variant_label,
-            "lines": [] if data is None else _preview_lines(data),
-            "duration": None if data is None else _seconds(int(data["duration_ms"])),
-        },
-    )
+    context: Final = {
+        "errors": errors,
+        "preview": data,
+        "variant_label": variant_label,
+        "lines": [] if data is None else _preview_lines(data),
+        "duration": None if data is None else _seconds(int(data["duration_ms"])),
+    }
+    if is_canvas:
+        return JSONResponse(
+            {
+                "errors": errors,
+                "result_html": templates.get_template("admin/partials/alert_preview_result.html").render(context),
+                "revision": row.draft_revision if data is None else data["revision"],
+                "preview": data,
+                "variant": None if data is None else _timeline_variant(document, data["variant"]),
+                "gains": _dry_gains(app_state),
+            }
+        )
+    return templates.TemplateResponse(request=request, name="admin/partials/alert_preview_result.html", context=context)

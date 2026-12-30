@@ -19,9 +19,11 @@ from e2e.helpers import expect_htmx_settled
 
 
 @pytest.fixture(autouse=True)
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flag is on (the e2e server runs in this process and reads it on every request)."""
+def flag(monkeypatch: pytest.MonkeyPatch, data: E2EData) -> None:
+    """The developer flag is on (the e2e server runs in this process and reads it on every request), and the script
+    timeout is set, as the migrations do in a real database: the editor runs a preview after every change (A8)."""
     monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
+    data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
 
 
 def _status(page: Page, text: str) -> None:
@@ -37,8 +39,6 @@ def _preview(page: Page, bits: str) -> None:
 
 
 def test_create_edit_preview_and_publish_an_alert(page: Page, data: E2EData) -> None:
-    # (The migrations store it in a real database.)
-    data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
     page.goto("/admin/alerts")
     expect(page.get_by_role("heading", name="Alerts", level=1)).to_be_visible()
     expect(page.get_by_text("No alerts yet")).to_be_visible()

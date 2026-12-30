@@ -3,6 +3,7 @@ whose htmx forms each post one operation with the draft's revision (variants, co
 properties, motions and tweens, sounds, TTS, the hold, the chat message, publishing, undo and redo), the read-only
 generated code and the test event's preview. Everything is behind the developer flag `CHATBOT2K_ALERTS`."""
 
+import json
 from collections.abc import Iterator
 from datetime import UTC
 from datetime import datetime
@@ -564,3 +565,82 @@ def test_the_test_event_previews_the_draft(client: TestClient, database: Databas
 
     response = client.post(f"/admin/alerts/{editor.alert}/preview", data={"test_user": "Ada", "test_bits": "500"})
     assert "No alert plays" in response.text
+
+
+# --- The canvas and the timeline (A8) ---
+
+
+def test_the_canvas_moves_an_element(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "rect"})
+    response: Final = editor.post("move_element", {"x": "120", "y": "-45"})
+    assert response.status_code == 200
+    node: Final = editor.document().variants[0].scene.elements[0].node
+    assert (node.x, node.y) == (120, -45)
+    assert "Moved" in response.text
+    assert editor.post("move_element", {"x": "left", "y": "0"}).status_code == 422
+
+
+def test_the_editor_names_its_state_for_the_canvas(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    response: Final = editor.post("add_element", {"kind": "text"})
+    marker: Final = '<script type="application/json" id="alert-editor-state">'
+    state: Final = json.loads(response.text.partition(marker)[2].partition("</script>")[0])
+    assert state == {
+        "alert": editor.alert,
+        "revision": editor.revision(),
+        "variant": editor.variant,
+        "variant_label": "Otherwise",
+        "element": editor.element,
+        "operation_url": f"/admin/alerts/{editor.alert}/operations/OPERATION",
+        "editor_url": f"/admin/alerts/{editor.alert}",
+    }
+    # The preview card is kept when the editor is swapped.
+    assert 'id="alert-preview-card" hx-preserve="true"' in response.text
+
+
+def test_the_canvas_gets_the_scene_and_the_timeline_as_json(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "text"})
+    editor.post("set_motion", {"phase": "enter", "preset": "pop", "at": "0.15", "duration": "0.45", "easing": ""})
+    editor.post("set_motion", {"phase": "exit", "preset": "fade", "at": "0", "duration": "0.3", "easing": ""})
+    editor.post(
+        "add_tween",
+        {"property": "scale", "to": "1.2", "at": "1", "duration": "0.25", "easing": "backOut", "yoyo": "on"},
+    )
+    editor.post("add_sound", {"asset": "chime", "at": "0.5", "volume": "80"})
+    layer: Final = database.add_stage_layer(name="Alerts")
+
+    response: Final = client.post(
+        f"/admin/alerts/{editor.alert}/preview",
+        data={"canvas": "1", "seed": "7", "test_user": "Ada", "test_bits": "50"},
+    )
+    assert response.status_code == 200
+    data: Final = response.json()
+    assert data["errors"] == []
+    assert data["revision"] == editor.revision()
+    assert data["preview"]["seed"] == 7
+    assert [next(key for key in event if key != "t_ms") for event in data["preview"]["events"]][0] == "element_show"
+    assert "Otherwise" in data["result_html"]
+    variant: Final = data["variant"]
+    assert variant["id"] == editor.variant
+    (row,) = variant["elements"]
+    assert (row["id"], row["kind"], row["depth"]) == (editor.element, "text", 0)
+    assert row["enter"] == {"preset": "pop", "at_ms": 150, "duration_ms": 450, "easing": None}
+    assert row["exit"]["preset"] == "fade"
+    (tween,) = row["tweens"]
+    assert (tween["property"], tween["at_ms"], tween["yoyo"]) == ("scale", 1000, True)
+    (sound,) = variant["sounds"]
+    assert (sound["asset"], sound["at_ms"], sound["volume"]) == ("chime", 500, 0.8)
+    assert variant["hold"]["mode"] == "fixed"
+    assert data["gains"] == {"layers": {str(layer.id): 1.0}, "overlay": 1.0, "tts": 1.0}
+
+
+def test_the_canvas_reports_a_seed_that_isnt_a_number(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    response: Final = client.post(f"/admin/alerts/{editor.alert}/preview", data={"canvas": "1", "seed": "abc"})
+    data: Final = response.json()
+    assert data["errors"] == ["The seed must be a whole number."]
+    assert data["preview"] is None
+    assert data["variant"] is None
+    assert "The seed must be a whole number." in data["result_html"]
