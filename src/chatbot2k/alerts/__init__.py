@@ -6,9 +6,12 @@
 - `operations`: every operation, each with a JSON schema (its argument model) and a named permission.
 - `service`: drafts, publishing, the revision history with undo and redo, and the revision check.
 - `codegen`: the v3 event script and the templates generated from a document.
-- `publish`: publishing, deleting and converting an alert's script and templates (behind `CHATBOT2K_ALERTS`).
+- `publish`: publishing, deleting and converting an alert's script and templates.
 - `preview`: running the generated script of a draft as a preview on a virtual clock, with the timed scene as the
-  result (behind `CHATBOT2K_ALERTS`).
+  result.
+- `test_on_stream`: playing the generated script of a draft on the real overlay for a fake event (chat messages are
+  only recorded).
+- `pinning`: test event values that make a chosen variant play (the editor's canvas).
 
 The UI, a later LLM assistant and an MCP endpoint (#551) all go through the same operations.
 """

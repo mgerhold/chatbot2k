@@ -8,7 +8,6 @@ from typing import Any
 from typing import Final
 from typing import cast
 
-import pytest
 from playwright.sync_api import Page
 
 from chatbot2k.alerts.operations import Actor
@@ -17,7 +16,6 @@ from chatbot2k.alerts.publish import AlertPublisher
 from chatbot2k.alerts.service import AlertService
 from chatbot2k.alerts.service import OperationRequest
 from chatbot2k.app_state import AppState
-from chatbot2k.config import ALERTS_ENV_VARIABLE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from e2e.overlay import OverlayPage
 from e2e.server import E2EAppState
@@ -27,12 +25,6 @@ _BROADCASTER: Final = Actor(user_id="1", is_broadcaster=True)
 # holds 1 s and is hidden at 1650 ms; then the card fades out (400 ms) and the text 100 ms later (200 ms).
 _HIDE_MS: Final = 1650
 _TIMES_MS: Final = (0, 100, 300, 400, 650, 1200, _HIDE_MS, 1750, 1850, 2000, 2200)
-
-
-@pytest.fixture(autouse=True)
-def flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The developer flag is on (the e2e server runs in this process and reads it on every request)."""
-    monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
 
 
 def _run(service: AlertService, op: str, alert: str, **args: object) -> Any:  # noqa: ANN401

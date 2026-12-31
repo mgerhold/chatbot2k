@@ -13,8 +13,7 @@ Decided on #349 (decision 24 of 2026-12-27):
 
 The run takes as long as the alert does (real time, not the preview's virtual clock), and it shares the one slot of
 the script editors' test runs (`exclusive_test_run`). It doesn't wait for the alert's lane: it plays at once, like
-the script editors' on-stream tests. Behind the developer flag `CHATBOT2K_ALERTS` like publishing, until the alerts
-are switched on (A10).
+the script editors' on-stream tests.
 """
 
 from collections.abc import Callable
@@ -32,7 +31,6 @@ from chatbot2k.alerts.operations import OperationError
 from chatbot2k.alerts.operations import StreamTestArguments
 from chatbot2k.alerts.preview import compile_generated
 from chatbot2k.alerts.publish import AlertPublisher
-from chatbot2k.alerts.publish import refuse_without_flag
 from chatbot2k.app_state import AppState
 from chatbot2k.database.tables import StageAlert
 from chatbot2k.fake_events import FakeEventError
@@ -185,7 +183,6 @@ class AlertStreamTester:
     ) -> StreamTestResult:
         """Plays `document` (the draft at `revision`, or the published version) on stream for the fake event. Raises
         `OperationError`."""
-        refuse_without_flag()
         app_state: Final = self._app_state
         live: Final = self._live()
         names: Final = self._publisher.template_names(row, document)

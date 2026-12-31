@@ -386,7 +386,7 @@ def _admin_section_groups(app_state: AppState, pending_clips_count: int) -> list
     return [
         AdminSectionGroup(
             label=group.label,
-            sections=[summaries[entry.page] for entry in group.entries if entry.page in summaries and entry.is_shown()],
+            sections=[summaries[entry.page] for entry in group.entries if entry.page in summaries],
         )
         for group in ADMIN_NAV_GROUPS
     ]

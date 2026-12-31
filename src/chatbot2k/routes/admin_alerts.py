@@ -18,8 +18,7 @@
   version) plays on the real overlay; chat messages are only recorded. "Convert to script" (A9) runs
   `convert_to_script` (after publishing the draft, if asked to) and opens the script's editor.
 
-Everything here is behind the developer flag `CHATBOT2K_ALERTS` (`is_alerts_enabled`, decided 2026-12-29): without
-it, the routes answer 404 and the menu has no Alerts entry. Included in the admin router (broadcaster only).
+Included in the admin router (broadcaster only); the menu's Live group has the Alerts entry.
 """
 
 from collections.abc import Mapping
@@ -74,7 +73,6 @@ from chatbot2k.alerts.web import prop_fields
 from chatbot2k.alerts.web import selected_element
 from chatbot2k.alerts.web import selected_variant
 from chatbot2k.app_state import AppState
-from chatbot2k.config import is_alerts_enabled
 from chatbot2k.database.tables import StageAlert
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
@@ -110,13 +108,7 @@ from chatbot2k.utils.htmx import is_htmx_request
 from chatbot2k.utils.htmx import redirect_with_toast
 from chatbot2k.utils.htmx import trigger_toast
 
-
-async def _require_flag() -> None:
-    if not is_alerts_enabled():
-        raise HTTPException(status_code=404, detail="Not Found")
-
-
-router: Final = APIRouter(prefix="/alerts", dependencies=[Depends(_require_flag)])
+router: Final = APIRouter(prefix="/alerts")
 
 # The prefix of the test event's fields in the preview form (`test_bits`), as in the event script editor.
 _TEST_FIELD_PREFIX: Final = "test_"

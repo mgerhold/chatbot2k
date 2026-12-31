@@ -1,7 +1,7 @@
-"""End-to-end tests for the Alerts pages (#627, #349 A7) with the developer flag `CHATBOT2K_ALERTS` on: creating an
-alert, editing it in the browser (an element and its text, a variant with a condition, the hold), trying it with fake
-events (the test event runs the draft's script as a preview: nothing reaches the overlay or the chat), publishing it
-and reading the generated code. Without the flag, the pages and the menu entry don't exist."""
+"""End-to-end tests for the Alerts pages (#627, #349 A7): creating an alert, editing it in the browser (an element and
+its text, a variant with a condition, the hold), trying it with fake events (the test event runs the draft's script as
+a preview: nothing reaches the overlay or the chat), publishing it and reading the generated code, testing it on stream
+and converting it into a script (A9)."""
 
 import re
 from typing import Final
@@ -10,7 +10,6 @@ import pytest
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
-from chatbot2k.config import ALERTS_ENV_VARIABLE
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
@@ -20,10 +19,9 @@ from e2e.server import E2EAppState
 
 
 @pytest.fixture(autouse=True)
-def flag(monkeypatch: pytest.MonkeyPatch, data: E2EData) -> None:
-    """The developer flag is on (the e2e server runs in this process and reads it on every request), and the script
-    timeout is set, as the migrations do in a real database: the editor runs a preview after every change (A8)."""
-    monkeypatch.setenv(ALERTS_ENV_VARIABLE, "1")
+def script_timeout(data: E2EData) -> None:
+    """The script timeout is set, as the migrations do in a real database: the editor runs a preview after every change
+    (A8)."""
     data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
 
 
@@ -121,15 +119,6 @@ def test_create_edit_preview_and_publish_an_alert(page: Page, data: E2EData) -> 
     expect(row).to_contain_text("Cheers")
     expect(row).to_contain_text("2 variants")
     expect(row.get_by_test_id("alert-status")).to_contain_text("Unpublished changes")
-
-
-def test_without_the_flag_there_are_no_alert_pages(page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(ALERTS_ENV_VARIABLE)
-    page.goto("/admin/assets")
-    expect(page.get_by_role("heading", name="Assets", level=1)).to_be_visible()
-    expect(page.locator('a[href="/admin/alerts"]')).to_have_count(0)
-    response: Final = page.request.get("/admin/alerts")
-    assert response.status == 404
 
 
 def test_a_text_is_switched_to_shrink_to_fit_its_box(page: Page) -> None:
