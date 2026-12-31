@@ -16,6 +16,7 @@ from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.helpers import dismiss_toasts
 from e2e.helpers import expect_htmx_settled
+from e2e.server import E2EAppState
 
 
 @pytest.fixture(autouse=True)
@@ -163,3 +164,72 @@ def test_a_text_is_switched_to_shrink_to_fit_its_box(page: Page) -> None:
     page.reload()
     expect(page.get_by_test_id("alert-element-props").get_by_label("Smallest size")).to_have_value("18")
     assert_accessible(page)
+
+
+def test_test_on_stream_then_convert_to_script(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
+    """Test on stream (A9) plays the draft with the bot's effects but only lists the chat message; the published script
+    has the "Alert" badge and opens read-only; "Convert to script" makes it an ordinary script."""
+    page.goto("/admin/alerts")
+    page.get_by_test_id("new-alert").click()
+    dialog: Final = page.get_by_role("dialog", name="New alert")
+    dialog.get_by_label("Name").fill("Cheers")
+    dialog.get_by_label("Event").select_option("cheer")
+    dialog.get_by_role("button", name="Create").click()
+    expect(page.get_by_test_id("alert-name")).to_have_text("Cheers")
+    dismiss_toasts(page)
+    page.get_by_test_id("alert-add-text").click()
+    _status(page, "Added the text")
+    chat: Final = page.get_by_test_id("alert-chat").get_by_label("Message")
+    chat.fill("Thanks, {user}!")
+    chat.blur()
+    _status(page, "chat message")
+    seconds: Final = page.get_by_test_id("alert-hold").get_by_label("Seconds")
+    seconds.fill("0")
+    seconds.blur()
+    _status(page, "hold")
+
+    # Without the bot running, nothing can play on stream.
+    form: Final = page.get_by_test_id("alert-test-form")
+    form.get_by_label("Viewer", exact=True).fill("Ada")
+    form.get_by_test_id("alert-test-on-stream").click()
+    expect(page.locator("#toast-region .toast").filter(has_text="The bot isn't running")).to_be_visible()
+    dismiss_toasts(page)
+
+    e2e_state.use_event_script_handler()
+    form.get_by_test_id("alert-test-on-stream").click()
+    result: Final = page.get_by_test_id("alert-stream-test-result")
+    expect(result.get_by_test_id("alert-stream-test-variant")).to_have_text("Cheers / Otherwise")
+    expect(result.get_by_test_id("alert-stream-test-chat")).to_contain_text("Thanks, Ada!")
+    expect(page.locator("#toast-region .toast").filter(has_text="The chat message was not sent.")).to_be_visible()
+    assert e2e_state.sent_chat_messages == []
+    assert data.database.get_recent_twitch_events(limit=10) == []
+    assert data.database.get_scripts() == []
+    dismiss_toasts(page)
+
+    # Published, the script has the badge and opens read-only, with a link back to the alert.
+    page.get_by_test_id("alert-publish").click()
+    expect(page.get_by_test_id("alert-state")).to_contain_text("Live")
+    page.goto("/admin/scripts?trigger=event")
+    card: Final = page.get_by_test_id("event-script").filter(has_text="alert_cheers")
+    expect(card).to_contain_text("Alert")
+    page.goto("/admin/scripts/event/edit?name=alert_cheers")
+    view: Final = page.get_by_test_id("alert-script")
+    expect(view).to_contain_text("Generated from the alert Cheers")
+    expect(page.get_by_label("The generated code")).to_contain_text("let Trigger::Cheer(event) = trigger;")
+    assert_accessible(page)
+    page.get_by_test_id("alert-script-edit").click()
+    expect(page.get_by_test_id("alert-name")).to_have_text("Cheers")
+
+    # Convert to script: after confirming, the script's editor opens and the alert is gone.
+    page.get_by_test_id("alert-actions").click()
+    page.get_by_test_id("alert-convert").click()
+    convert: Final = page.get_by_test_id("alert-convert-form")
+    expect(convert).to_contain_text("This can't be undone.")
+    assert_accessible(page)
+    convert.get_by_test_id("alert-convert-confirm").click()
+    expect(page).to_have_url("/admin/scripts/event/edit?name=alert_cheers")
+    expect(page.get_by_test_id("event-script-editor")).to_be_visible()
+    assert data.database.get_stage_alerts() == []
+    script: Final = data.database.get_script("alert_cheers")
+    assert script is not None
+    assert script.managed_by_alert_id is None

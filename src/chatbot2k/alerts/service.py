@@ -14,7 +14,8 @@
   revision (another tab, or the assistant and a person editing at once), it's refused with `RevisionConflict`, which
   names the current revision.
 - The operation `preview` runs a script, so it is asynchronous: `preview` (not `execute`) runs it, with a previewer
-  (`alerts.preview.AlertPreviewer`, A6).
+  (`alerts.preview.AlertPreviewer`, A6). So does `test_on_stream` (`test_on_stream`, with a tester:
+  `alerts.test_on_stream.AlertStreamTester`, A9).
 """
 
 import json
@@ -49,6 +50,7 @@ from chatbot2k.alerts.operations import OperationKind
 from chatbot2k.alerts.operations import PreviewArguments
 from chatbot2k.alerts.operations import RestoreRevisionArguments
 from chatbot2k.alerts.operations import SetEnabledArguments
+from chatbot2k.alerts.operations import StreamTestArguments
 from chatbot2k.alerts.operations import document_warnings
 from chatbot2k.alerts.operations import duplicate_document
 from chatbot2k.alerts.operations import find_operation
@@ -65,6 +67,7 @@ from chatbot2k.database.tables import StageAlert
 if TYPE_CHECKING:
     from chatbot2k.alerts.preview import AlertPreviewer
     from chatbot2k.alerts.publish import AlertPublisher
+    from chatbot2k.alerts.test_on_stream import AlertStreamTester
 
 # How many draft revisions are kept (published ones are kept in addition).
 MAX_REVISIONS: Final = 100
@@ -133,7 +136,7 @@ class AlertService:
     """The one place that changes alerts. `context` gives what apply functions may look at (assets, layers, the ID
     source); `now` the time for the rows; `publisher` writes the alerts' scripts and templates (`None`: publishing
     only stores the published document, and converting is refused; for tests of the documents and the history);
-    `previewer` runs previews (`None`: they are refused)."""
+    `previewer` runs previews and `tester` tests on stream (`None`: they are refused)."""
 
     def __init__(
         self,
@@ -143,12 +146,14 @@ class AlertService:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         publisher: Optional["AlertPublisher"] = None,
         previewer: Optional["AlertPreviewer"] = None,
+        tester: Optional["AlertStreamTester"] = None,
     ) -> None:
         self._database: Final = database
         self._context: Final = context
         self._now: Final = now
         self._publisher: Final = publisher
         self._previewer: Final = previewer
+        self._tester: Final = tester
 
     def _checked(self, actor: Actor, request: OperationRequest) -> tuple[Operation[Any], Arguments]:
         """The operation and its arguments, after the permission check and the checks of the envelope."""
@@ -175,6 +180,10 @@ class AlertService:
                 return self._create(actor, operation, request.alert, args)
             case OperationKind.PREVIEW:
                 raise OperationError(f"'{operation.name}' runs a script: it goes through `AlertService.preview`.")
+            case OperationKind.TEST_ON_STREAM:
+                raise OperationError(
+                    f"'{operation.name}' runs a script: it goes through `AlertService.test_on_stream`."
+                )
             case _:
                 if request.alert is None or request.base_revision is None:
                     raise AssertionError("checked above")
@@ -195,12 +204,7 @@ class AlertService:
         row: Final = self._row(request.alert)
         if self._previewer is None:
             raise OperationError("Previews need code generation.")
-        if args.source == "published":
-            if row.published_json is None:
-                raise OperationError("The alert has never been published: preview its draft.")
-            document, revision = load_document(row.published_json), None
-        else:
-            document, revision = load_document(row.draft_json), row.draft_revision
+        document, revision = _source_document(row, args.source, "preview")
         preview: Final = await self._previewer.preview(row, document, revision, args)
         what: Final = "the published version" if revision is None else f"revision {revision}"
         return OperationResult(
@@ -209,6 +213,28 @@ class AlertService:
             summary=f"Previewed {what} of '{row.name}'",
             warnings=tuple(event["warning"] for event in preview.scene.events if "warning" in event),
             data=preview.to_json(),
+        )
+
+    async def test_on_stream(self, actor: Actor, request: OperationRequest) -> OperationResult:
+        """Runs the operation `test_on_stream` (A9): the alert's draft, or its published version, on the real overlay
+        for a fake event. `data` is what played (`StreamTestResult.to_json`, with the draft's revision it ran, or
+        `None` for the published version). Raises `OperationError`."""
+        operation, args = self._checked(actor, request)
+        if operation.kind is not OperationKind.TEST_ON_STREAM or not isinstance(args, StreamTestArguments):
+            raise OperationError(f"'{operation.name}' isn't a test on stream: it goes through `AlertService.execute`.")
+        if request.alert is None:
+            raise AssertionError("checked above")
+        row: Final = self._row(request.alert)
+        if self._tester is None:
+            raise OperationError("Tests on stream need code generation.")
+        document, revision = _source_document(row, args.source, "test")
+        tested: Final = await self._tester.test_on_stream(row, document, revision, args)
+        what: Final = "the published version" if revision is None else f"revision {revision}"
+        return OperationResult(
+            alert=row.id,
+            revision=row.draft_revision,
+            summary=f"Tested {what} of '{row.name}' on stream",
+            data=tested.to_json(),
         )
 
     # --- Reading ---
@@ -524,6 +550,15 @@ class AlertService:
             warnings=("The draft's unpublished changes were dropped.",) if lost else (),
             data={"script": script_name},
         )
+
+
+def _source_document(row: StageAlert, source: str, verb: str) -> tuple[AlertDocument, Optional[int]]:
+    """The document a preview or a test runs: the published one (and `None`), or the draft and its revision."""
+    if source == "published":
+        if row.published_json is None:
+            raise OperationError(f"The alert has never been published: {verb} its draft.")
+        return load_document(row.published_json), None
+    return load_document(row.draft_json), row.draft_revision
 
 
 def _summary(row: StageAlert, script: Optional[Script]) -> dict[str, Any]:

@@ -50,6 +50,7 @@
     <span class="font-mono font-medium break-words{% if script.is_switched_off %} text-fg-secondary{% endif %}">{{ script.script_name }}</span>
     <div class="flex flex-wrap gap-2">
         {%- if script.is_switched_off %}{{ pill("Off") }}{% endif %}
+        {%- if script.alert %}{{ pill("Alert", icon_name="bell") }}{% endif %}
         {%- for event in script.events %}{{ pill(event, tone="info") }}{% endfor %}
         {%- if script.compile_error %}{{ pill("Disabled: doesn't compile", tone="danger", icon_name="alert") }}{% endif %}
         {%- if script.is_converted %}{{ pill("Converted: review it", tone="warning") }}{% endif %}</div>

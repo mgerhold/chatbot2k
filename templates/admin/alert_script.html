@@ -1,0 +1,37 @@
+{% extends "admin/base.html" %}
+{% from "components/buttons.html" import button %}
+{% from "components/badges.html" import pill %}
+
+{#- The read-only view of a script that an alert generated (#349, A9; decision 17 of 2026-12-27): the Scripts page opens
+    it instead of the event script editor. Its code can be read (and learned from) but not saved: it changes when the
+    alert is published again, or becomes an ordinary script with "Convert to script" in the alert editor. Expects
+    `script_name`, `alert_id`, `alert_name`, `events`, `lane`, `run_mode`, `is_switched_off` and `source_code`. -#}
+
+{% block title %}{{ bot_name }} — {{ script_name }} · Scripts{% endblock %}
+
+{% block dashboard_content %}
+<div class="flex flex-col gap-6" data-testid="alert-script">
+    <header class="flex flex-col gap-3">
+        <p class="eyebrow">Broadcaster / <a class="link" href="{{ request.app.url_path_for('admin_scripts') }}?trigger=event">Scripts</a></p>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex min-w-0 flex-wrap items-center gap-3">
+                <h1 class="text-h1 font-mono break-all lg:text-display">{{ script_name }}</h1>
+                {{ pill("Alert", tone="info", icon_name="bell") }}
+                {%- if is_switched_off %}{{ pill("Off") }}{% endif %}
+            </div>
+            {{ button("Edit the alert", variant="primary", icon="edit",
+                      href=request.app.url_path_for("alert_editor", alert_id=alert_id), attrs={"data-testid": "alert-script-edit"}) }}
+        </div>
+        <p class="text-fg-secondary">Generated from the alert <a class="link" href="{{ request.app.url_path_for('alert_editor', alert_id=alert_id) }}">{{ alert_name }}</a>.
+            The code is read-only: change the alert and publish it, or turn it into an ordinary script with
+            “Convert to script” in the alert editor.</p>
+        <p class="text-small text-fg-secondary">Events: {{ events | join(", ") }} · Lane: {{ lane or "none (parallel)" }} ({{ run_mode }})</p>
+    </header>
+    <section class="card flex flex-col gap-3" aria-labelledby="alert-script-code-heading">
+        <h2 class="text-h3" id="alert-script-code-heading">Code</h2>
+        <div class="code-viewer" data-code-viewer data-code-editor="{{ asset_url('js/code_editor.bundle.js') }}">
+            <pre class="code-viewer-fallback" tabindex="0" aria-label="The generated code"><code>{{ source_code }}</code></pre>
+        </div>
+    </section>
+</div>
+{% endblock %}

@@ -1,0 +1,17 @@
+{% from "components/feedback.html" import alert %}
+{#- The result of "Test on stream" in the alert editor (#349, A9): what played on the real overlay, and the messages that
+    were only recorded. Expects `test` (`StreamTestResult.to_json`) and `played` ("Alert / Variant", or none). -#}
+<div class="flex flex-col gap-3" data-testid="alert-stream-test-result">
+    <p>{% if played %}Played <strong data-testid="alert-stream-test-variant">{{ played }}</strong>
+        {%- if test.is_overlay_connected %} on the overlay{% else %}, but no overlay is connected{% endif %}{% else %}<span data-testid="alert-stream-test-variant">No variant played</span>{% endif %}
+        <span class="text-fg-secondary">({{ "the published version" if test.revision is none else "draft revision " ~ test.revision }}, on stream)</span>.</p>
+    {%- if test.error %}
+    {{ alert("The script stopped with an error", test.error, tone="danger") }}
+    {%- endif %}
+    <ul class="flex flex-col gap-1 text-small" data-testid="alert-stream-test-lines">
+        {%- for sound in test.sounds %}<li><span class="font-semibold">Sound</span> {{ sound }}</li>{% endfor %}
+        {%- for tts in test.tts %}<li><span class="font-semibold">TTS</span> {{ tts.text }} <span class="text-fg-secondary">({{ tts.outcome }})</span></li>{% endfor %}
+        {%- for message in test.chat %}<li data-testid="alert-stream-test-chat"><span class="font-semibold">Chat (not sent)</span> {{ message }}</li>{% endfor %}
+        {%- for message in test.discord %}<li><span class="font-semibold">Discord #{{ message.channel }} (not posted)</span> {{ message.text }}</li>{% endfor %}
+    </ul>
+</div>
