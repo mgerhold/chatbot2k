@@ -50,6 +50,7 @@ from chatbot2k.alerts.operations import OperationError
 from chatbot2k.alerts.operations import OperationKind
 from chatbot2k.alerts.operations import apply_edit
 from chatbot2k.alerts.operations import find_operation
+from chatbot2k.alerts.pinning import pin_test_values
 from chatbot2k.alerts.placeholders import ConditionKind
 from chatbot2k.alerts.placeholders import PlaceholderKind
 from chatbot2k.alerts.placeholders import condition_fields
@@ -737,14 +738,19 @@ async def preview_alert(
     would happen. With `canvas=1` (the preview card's canvas and timeline, A8), the answer is JSON: that list as HTML
     (`result_html`), the timed scene (`preview`), the variant that played as the timeline shows it (`variant`), the
     draft's revision it ran (`revision`), and the saved mixer settings to play its sounds through (`mixer`, as the
-    overlay gets them). `seed`: the seed of the
-    elements' random effects (empty: a new one)."""
+    overlay gets them). `seed`: the seed of the elements' random effects (empty: a new one). `pin` (canvas only,
+    #661): a variant to play, whose test values (`alerts.pinning`) replace the form's where they don't make it play;
+    the answer's `pin` has them (or why there are none), so the canvas writes them into the form."""
     form: Final = _form_values(await request.form())
     is_canvas: Final = _first(form, "canvas") == "1"
     seed_text: Final = _first(form, "seed")
     event: Final = _test_event(form)
     row: Final = _row(app_state, alert_id)
     document: Final = load_document(row.draft_json)
+    pin: Final = _first(form, "pin")
+    pinned: Final = None if not pin or not is_canvas else pin_test_values(document, pin, event)
+    if pinned is not None and pinned.values is not None:
+        event.update(pinned.values)
     errors: list[str] = []
     data: Optional[Mapping[str, Any]] = None
     args: Final[dict[str, Any]] = {"event": event}
@@ -780,6 +786,14 @@ async def preview_alert(
                 "preview": data,
                 "variant": None if data is None else _timeline_variant(document, data["variant"]),
                 "mixer": load_mixer_state(app_state.database).model_dump(mode="json"),
+                "pin": None
+                if pinned is None
+                else {
+                    "variant": pin,
+                    "values": pinned.values,
+                    "changed": list(pinned.changed),
+                    "problem": pinned.problem,
+                },
             }
         )
     return templates.TemplateResponse(request=request, name="admin/partials/alert_preview_result.html", context=context)

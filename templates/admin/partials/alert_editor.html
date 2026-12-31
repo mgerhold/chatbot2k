@@ -54,6 +54,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
         "revision": revision,
         "variant": variant.id,
         "variant_label": variant.label,
+        "variant_plays": variant.plays,
         "element": element.id if element else none,
         "operation_url": request.app.url_path_for("alert_operation", alert_id=alert_id, op="OPERATION") | string,
         "editor_url": request.app.url_path_for("alert_editor", alert_id=alert_id) | string,
@@ -124,7 +125,10 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 <div class="alert-canvas-selection" data-selection hidden></div>
                 <p class="alert-canvas-message" data-canvas-message>The preview needs JavaScript.</p>
             </div>
-            <p class="min-h-5 text-small text-fg-secondary" id="alert-canvas-note" aria-live="polite" data-canvas-note data-testid="alert-canvas-note"></p>
+            <div class="flex flex-wrap items-center gap-2">
+                <p class="min-h-5 flex-1 text-small text-fg-secondary" id="alert-canvas-note" aria-live="polite" data-canvas-note data-testid="alert-canvas-note"></p>
+                {{ button("Play the selected variant", variant="ghost", icon="play", attrs={"data-pin": "", "hidden": "", "data-testid": "alert-pin"}) }}
+            </div>
             <div class="flex flex-wrap items-center gap-2" data-testid="alert-preview-controls">
                 {{ button("Play", icon="play", disabled=True, attrs={"data-play": "", "data-testid": "alert-play"}) }}
                 <span class="font-mono text-small tabular-nums" data-time data-testid="alert-time">0 s / 0 s</span>
@@ -136,7 +140,8 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
             <div class="alert-timeline" data-timeline data-testid="alert-timeline"></div>
 
             <h3 class="text-h4 font-semibold">Test event</h3>
-            <p class="text-small text-fg-secondary">The preview runs the draft's script for this fake event. Nothing shows on stream or goes to the chat.</p>
+            <p class="text-small text-fg-secondary">The preview runs the draft's script for this fake event. Nothing shows on stream or goes to the chat.
+                When you select a variant, the values change so that it plays.</p>
             {%- set preview_url = request.app.url_path_for("preview_alert", alert_id=alert_id) %}
             <form method="post" action="{{ preview_url }}" hx-post="{{ preview_url }}" hx-target="#alert-preview-result" hx-swap="innerHTML"
                   class="flex flex-col gap-3" data-testid="alert-test-form" data-test-form>

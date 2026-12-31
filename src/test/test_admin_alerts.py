@@ -707,6 +707,7 @@ def test_the_editor_names_its_state_for_the_canvas(client: TestClient, database:
         "revision": editor.revision(),
         "variant": editor.variant,
         "variant_label": "Otherwise",
+        "variant_plays": True,
         "element": editor.element,
         "operation_url": f"/admin/alerts/{editor.alert}/operations/OPERATION",
         "editor_url": f"/admin/alerts/{editor.alert}",
@@ -762,3 +763,35 @@ def test_the_canvas_reports_a_seed_that_isnt_a_number(client: TestClient, databa
     assert data["preview"] is None
     assert data["variant"] is None
     assert "The seed must be a whole number." in data["result_html"]
+
+
+# --- Pinning a variant (#661) ---
+
+
+def test_the_canvas_pins_the_selected_variant(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "text"})
+    otherwise: Final = editor.variant
+    editor.post("add_variant", {"copy_from": otherwise})
+    editor.post("rename_variant", {"label": "Big"})
+    editor.post("set_conditions", {"add_field": "bits", "add": "1"})
+    editor.post("set_conditions", {"field": "bits", "op": ">=", "value": "100"})
+    big: Final = editor.variant
+    url: Final = f"/admin/alerts/{editor.alert}/preview"
+
+    data = client.post(url, data={"canvas": "1", "test_user": "Ada", "test_bits": "50", "pin": big}).json()
+    assert data["pin"] == {"variant": big, "values": {"bits": "100"}, "changed": ["bits"], "problem": None}
+    assert data["variant"]["id"] == big
+    data = client.post(url, data={"canvas": "1", "test_bits": "500", "pin": otherwise}).json()
+    assert data["pin"]["values"] == {"bits": "99"}
+    assert data["variant"]["id"] == otherwise
+    # Without a pin, the form's values play as they are.
+    data = client.post(url, data={"canvas": "1", "test_bits": "500"}).json()
+    assert data["pin"] is None
+    assert data["variant"]["id"] == big
+
+    # "Big" without conditions catches everything: "Otherwise" can't be pinned.
+    editor.post("set_conditions", {"remove": "0"})
+    data = client.post(url, data={"canvas": "1", "test_bits": "500", "pin": otherwise}).json()
+    assert data["pin"]["values"] is None
+    assert "“Big” above it has no conditions" in data["pin"]["problem"]

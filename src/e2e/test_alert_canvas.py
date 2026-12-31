@@ -412,13 +412,65 @@ def test_another_variant_on_the_canvas_cant_be_edited_there(page: Page, data: E2
         ),
     )
     page.goto(f"/admin/alerts/{alert.id}?variant={alert.variant}")
-    # The copy has no conditions, so it plays for every event; "Otherwise" is selected.
+    # The copy has no conditions, so it plays for every event; "Otherwise" is selected, and no test event plays it.
     _settle(page, alert)
     note: Final = page.get_by_test_id("alert-canvas-note")
-    expect(note).to_contain_text("The test event plays “Big”, not “Otherwise”")
+    expect(note).to_contain_text("“Otherwise” never plays: “Big” above it has no conditions")
+    expect(page.get_by_test_id("alert-pin")).to_be_hidden()
     expect(page.get_by_test_id("alert-canvas")).not_to_have_attribute("data-editable", "")
     revision: Final = alert.revision()
     x, y, scale = _screen_point(page, alert.title)
     _drag(page, (x, y), (x + 100 * scale, y))
     page.wait_for_timeout(300)
     assert alert.revision() == revision
+
+
+def test_selecting_a_variant_fills_in_a_test_event_that_plays_it(page: Page, data: E2EData) -> None:
+    """Pinning (#661): the editor fills in test values for the selected variant; "Preview" runs the form's own values,
+    and "Play …" pins the selected variant again."""
+    alert: Final = _Alert(data.database)
+    database: Final = data.database
+    service: Final = alert.service
+    cheers: Final = service.execute(
+        _BROADCASTER, OperationRequest(op="duplicate_alert", alert=alert.id, args={"name": "Cheers", "event": "cheer"})
+    ).created
+    assert cheers is not None
+    row = database.get_stage_alert(cheers)
+    assert row is not None
+    otherwise: Final = load_document(row.draft_json).otherwise.id
+
+    def run(op: str, **args: object) -> Any:  # noqa: ANN401
+        revision = service.draft(cheers)[1]
+        return service.execute(_BROADCASTER, OperationRequest(op=op, alert=cheers, base_revision=revision, args=args))
+
+    big: Final = run("add_variant", copy_from=otherwise).created
+    run("rename_variant", variant=big, label="Big")
+    run("set_conditions", variant=big, when=[{"field": "bits", "op": ">=", "value": 500}])
+
+    page.goto(f"/admin/alerts/{cheers}?variant={big}")
+    expect_htmx_settled(page)
+    page.wait_for_function("() => window.alertEditorPreview !== undefined")
+    card: Final = page.get_by_test_id("alert-preview-card")
+    expect(card).to_have_attribute("data-state", "ready")
+    bits: Final = page.get_by_test_id("alert-test-form").get_by_label("Bits")
+    expect(bits).to_have_value("500")
+    expect(page.get_by_test_id("alert-canvas-note")).to_contain_text("Drag an element")
+    expect(page.get_by_test_id("alert-canvas")).to_have_attribute("data-editable", "")
+
+    # The form's own values play "Otherwise": the note says so, and "Play “Big”" pins it again.
+    bits.fill("50")
+    page.get_by_test_id("alert-preview").click()
+    expect(page.get_by_test_id("alert-canvas-note")).to_contain_text("The test event plays “Otherwise”, not “Big”")
+    pin: Final = page.get_by_test_id("alert-pin")
+    expect(pin).to_be_visible()
+    expect(pin).to_contain_text("Play “Big”")
+    assert_accessible(page)
+    pin.click()
+    expect(bits).to_have_value("500")
+    expect(pin).to_be_hidden()
+    expect(page.get_by_test_id("alert-canvas")).to_have_attribute("data-editable", "")
+
+    # Selecting "Otherwise" fills in a value below the threshold.
+    page.get_by_test_id("alert-variant").filter(has_text="Otherwise").get_by_role("link").first.click()
+    expect(bits).to_have_value("499")
+    expect(page.get_by_test_id("alert-canvas")).to_have_attribute("data-editable", "")
