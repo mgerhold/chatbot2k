@@ -16,9 +16,10 @@
 //   keyboard, a bar's arrow keys move it by 50 ms and Shift with the arrow keys changes its duration. A click on a bar or
 //   a row's name selects the element. The playhead is a slider: drag it (or anywhere on the ruler) to scrub, or use the
 //   arrow keys (Shift: 500 ms), Page Up/Down (1 s), Home and End. Scrubbing is silent (decision 23).
-// - **Play** plays from the playhead in real time with the sound cues and TTS of the scene, dry (design draft §6.3:
-//   clip volume times the faders of the layer, its group and the master, without effects); sounds that started earlier
-//   begin mid-clip. The sound switch mutes it.
+// - **Play** plays from the playhead in real time with the sound cues and TTS of the scene, through the overlay's mixer
+//   graph with the saved mixer settings (#660, decision 21; frontend/mixer/mixer.js, loaded by the page): the strips
+//   of the layers, groups and master with their input gains, effect chains, sends, solos and mutes, as on stream.
+//   Sounds that started earlier begin mid-clip. The sound switch mutes it.
 //
 // Edits go through the editor's operations exactly like its forms (`htmx.ajax` to the operation's route, with the
 // draft's revision): the answer swaps the editor, keeping this card (`hx-preserve`), and the new state comes in through
@@ -26,7 +27,8 @@
 // revision; otherwise the note under the canvas says why.
 //
 // For the e2e tests: `window.alertEditorPreview` (`seek(t)`, `idle()`, `frame()`, `position`, `duration`, `scheduled`,
-// `bounds(id)`), and the card's `data-state` ("loading", "ready", "error") and `data-scene-revision`.
+// `bounds(id)`, `mixer.view`: the mixer graph's read-only view, frontend/mixer/mixer.js), and the card's
+// `data-state` ("loading", "ready", "error") and `data-scene-revision`.
 import htmx from "htmx.org";
 
 const STEP_MS = 50;
@@ -122,7 +124,8 @@ class AlertPreview {
         this.seed = null;
         this.sound = true;
         this.playing = null;
-        this.sources = [];
+        this.sources = []; // { source, disconnect }
+        this.mixer = null; // the mixer graph (made with the audio context)
         this.scheduled = [];
         this.buffers = new Map(); // src -> Promise<AudioBuffer>
         this.lengths = new Map(); // src -> ms
@@ -293,6 +296,8 @@ class AlertPreview {
         this.hasPosition = Boolean(preview);
         this.card.dataset.sceneRevision = String(data.revision);
         this.playButton.disabled = !preview || this.duration <= 0;
+        // (The settings of the moment the preview ran: a change on the mixer page counts from the next run.)
+        if (data.mixer) this.mixer?.apply(data.mixer);
         this.preloadSounds();
         this.render();
         await this.seek(at);
@@ -394,12 +399,31 @@ class AlertPreview {
 
     // --- Playing with sound ---
 
+    /** The audio context of the mixer graph (made on first use; its master goes through the sound switch). */
     audioContext() {
         if (!this.context) {
-            this.context = new AudioContext();
-            this.master = this.context.createGain();
-            this.master.gain.value = this.sound ? 1 : 0;
-            this.master.connect(this.context.destination);
+            let assets = {};
+            try {
+                assets = JSON.parse(this.card.dataset.mixerAssets || "{}");
+            } catch {
+                // (No worklet effects and reverbs then; the rest still plays.)
+            }
+            const mixer = window.StageMixer.createMixer({
+                workletUrl: assets.worklet,
+                reverbUrls: assets.reverb || {},
+                meters: false,
+                output: (context) => {
+                    this.master = context.createGain();
+                    this.master.gain.value = this.sound ? 1 : 0;
+                    this.master.connect(context.destination);
+                    return this.master;
+                },
+            });
+            const context = mixer.context();
+            if (!context) throw new Error("This browser can't play sound.");
+            this.mixer = mixer;
+            this.context = context;
+            if (this.data?.mixer) mixer.apply(this.data.mixer);
         }
         return this.context;
     }
@@ -422,26 +446,29 @@ class AlertPreview {
         return this.buffers.get(src);
     }
 
-    /** What plays and when: the elements' sound cues, sounds played by the script and TTS, with their dry gains. */
+    /**
+     * What plays and when: the elements' sound cues, sounds played by the script and TTS, with their clip volumes and
+     * where they enter the mixer as on the overlay (overlay.html): a cue on its element's layer (`layer`; null: none,
+     * straight to the master), a sound of the script and TTS on the layer their kind is routed to (`route`).
+     */
     audioCues() {
         const preview = this.data?.preview;
         if (!preview) return [];
-        const gains = this.data.gains || { layers: {}, overlay: 1, tts: 1 };
-        const layerGain = (layerId) => gains.layers[String(layerId)] ?? gains.overlay;
         const cues = [];
         for (const event of preview.events) {
             if (event.element_show) {
                 for (const cue of event.element_show.sounds || []) {
                     if (!cue.src) continue;
-                    const gain = (cue.volume ?? 1) * layerGain(event.element_show.layer_id ?? null);
-                    cues.push({ src: cue.src, at: event.t_ms + (cue.at_ms || 0), gain, kind: "sound" });
+                    const at = event.t_ms + (cue.at_ms || 0);
+                    const layer = event.element_show.layer_id ?? null;
+                    cues.push({ src: cue.src, at, volume: cue.volume ?? 1, layer, kind: "sound" });
                 }
             } else if (event.sound?.src) {
-                cues.push({ src: event.sound.src, at: event.t_ms, gain: (event.sound.volume ?? 1) * gains.overlay, kind: "sound" });
+                cues.push({ src: event.sound.src, at: event.t_ms, volume: event.sound.volume ?? 1, route: "overlay", kind: "sound" });
             } else if (event.tts) {
                 let at = event.t_ms;
                 for (const chunk of event.tts.chunks || []) {
-                    if (chunk.audio_url) cues.push({ src: chunk.audio_url, at, gain: gains.tts, kind: "tts" });
+                    if (chunk.audio_url) cues.push({ src: chunk.audio_url, at, volume: 1, route: "tts", kind: "tts" });
                     at += chunk.duration_ms || 0;
                 }
             }
@@ -469,10 +496,18 @@ class AlertPreview {
         if (!this.stage || this.duration <= 0) return;
         await this.waitForSeeks();
         const from = this.position >= this.duration ? 0 : this.position;
-        const context = this.audioContext();
+        let context;
+        try {
+            context = this.audioContext();
+        } catch (error) {
+            this.setNote(String(error.message || error));
+            return;
+        }
         await context.resume().catch(() => {});
         const cues = this.audioCues();
         const buffers = await Promise.all(cues.map((cue) => this.buffer(cue.src).catch(() => null)));
+        // (The limiters, compressors and bitcrushers, and the reverbs, need their files: on the first play, too.)
+        await this.mixer.ready();
         this.stopSources();
         const startAt = context.currentTime + 0.05;
         this.scheduled = [];
@@ -483,12 +518,12 @@ class AlertPreview {
             if (offset >= buffer.duration) return;
             const source = context.createBufferSource();
             source.buffer = buffer;
-            const gain = context.createGain();
-            gain.gain.value = cue.gain;
-            source.connect(gain).connect(this.master);
+            const layer = cue.route ? this.mixer.routeOf(cue.route) : cue.layer;
+            const disconnect = this.mixer.connectSource(source, cue.volume, layer);
             source.start(startAt + Math.max(0, -offset), Math.max(0, offset));
-            this.sources.push(source);
-            this.scheduled.push({ src: cue.src, kind: cue.kind, at: cue.at, offset: Math.max(0, offset), gain: cue.gain });
+            this.sources.push({ source, disconnect });
+            const strip = layer != null && this.data.mixer?.layers?.some((item) => item.id === layer) ? `layer-${layer}` : null;
+            this.scheduled.push({ src: cue.src, kind: cue.kind, at: cue.at, offset: Math.max(0, offset), volume: cue.volume, strip });
         });
         const playing = { startAt, from };
         this.playing = playing;
@@ -515,12 +550,13 @@ class AlertPreview {
     }
 
     stopSources() {
-        for (const source of this.sources.splice(0)) {
+        for (const { source, disconnect } of this.sources.splice(0)) {
             try {
                 source.stop();
             } catch {
                 // (Not started yet.)
             }
+            disconnect();
         }
     }
 

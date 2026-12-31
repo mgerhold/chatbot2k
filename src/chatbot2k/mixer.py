@@ -32,7 +32,7 @@ Solo ("solo in place"): while any layer or group is soloed, only these are heard
 soloed group, and a group that is soloed or has a soloed layer (so that layer can be heard through it). Sounds that go
 straight to the master are silent then, too. The master is never silenced by a solo. Mute wins over solo.
 
-The overlay mixes the sound itself (Web Audio API, see `templates/overlay.html`), so this works in OBS with "Control
+The overlay mixes the sound itself (Web Audio API, `frontend/mixer/mixer.js`), so this works in OBS with "Control
 audio via OBS" (#345); an overlay that seems to ignore the mixer is an old page (#382).
 
 Strips are named by a key: "master", "layer-<id>" or "group-<id>" (the meters, the effects and the overlay use it); an
@@ -46,7 +46,7 @@ is sent to the connected overlays at once (`MixerEvent`), so it also changes sou
 To add a kind of sound: add it to `SoundKind`, `_KIND_LABELS` and `_KIND_ICONS`, and send the kind along with the
 overlay event that plays the sound. To add a type of effect: add its type to `EffectType`, `EFFECT_LABELS` and
 `EFFECT_DESCRIPTIONS`, its settings model to `EffectSettings`, its settings to `templates/components/mixer.html`, and
-its nodes to the overlay (`EFFECT_BUILDERS` in `templates/overlay.html`).
+its nodes to the overlay (`EFFECT_BUILDERS` in `frontend/mixer/mixer.js`).
 """
 
 import logging
