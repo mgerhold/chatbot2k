@@ -14,7 +14,7 @@
 - `scripts`: the scripts it can call (`scripts.<name>`).
 
 `catalogue()` is the part that doesn't depend on the script: the built-in namespaces, functions and methods with their
-signatures and flags, and the language's keywords.
+signatures, flags and descriptions (`catalogue.descriptions`, #663), and the language's keywords.
 
 Positions are `[line, column]` (from 1, columns in code points) of the source that was analysed.
 """
@@ -26,8 +26,13 @@ from dataclasses import fields
 from dataclasses import is_dataclass
 from typing import Final
 from typing import Optional
+from typing import final
 
 from chatbot2k.scripting import ast
+from chatbot2k.scripting.catalogue.descriptions import FUNCTION_DESCRIPTIONS
+from chatbot2k.scripting.catalogue.descriptions import METHOD_DESCRIPTIONS
+from chatbot2k.scripting.catalogue.descriptions import Description
+from chatbot2k.scripting.catalogue.descriptions import restrictions
 from chatbot2k.scripting.catalogue.functions import FREE_FUNCTIONS
 from chatbot2k.scripting.catalogue.functions import NAMESPACE_FUNCTIONS
 from chatbot2k.scripting.catalogue.functions import BuiltinFunction
@@ -37,6 +42,7 @@ from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
 from chatbot2k.scripting.catalogue.records import BUILTIN_RECORDS
 from chatbot2k.scripting.catalogue.signatures import Signature
 from chatbot2k.scripting.checker.declarations import CheckContext
+from chatbot2k.scripting.checker.declarations import DeclarationCheck
 from chatbot2k.scripting.checker.declarations import LibraryFunction
 from chatbot2k.scripting.checker.names import NAMESPACES
 from chatbot2k.scripting.checker.scopes import Symbol
@@ -46,6 +52,7 @@ from chatbot2k.scripting.checker.types import BUILTIN_TYPES
 from chatbot2k.scripting.checker.types import GENERIC_TYPES
 from chatbot2k.scripting.checker.types import EnumType
 from chatbot2k.scripting.checker.types import Field
+from chatbot2k.scripting.checker.types import OptionType
 from chatbot2k.scripting.checker.types import RecordType
 from chatbot2k.scripting.checker.types import Type
 from chatbot2k.scripting.checker.types import describe
@@ -99,29 +106,32 @@ def _signature_json(signature: Signature, text: str) -> dict[str, Json]:
     }
 
 
+def _description_json(description: Description) -> dict[str, Json]:
+    return {"description": description.text, "example": description.example}
+
+
 def _function_json(function: BuiltinFunction) -> dict[str, Json]:
     flags: Final[list[Json]] = [
         flag
-        for flag, on in (
-            ("waits", function.waits),
-            ("effect", function.effect),
-            ("writes state", function.writes),
-            ('needs "may control OBS"', function.needs_obs_permission),
-            ("only in the script's own functions", function.own_functions_only),
-        )
+        for flag, on in (("waits", function.waits), ("effect", function.effect), ("writes state", function.writes))
         if on
     ]
     return {
         **_signature_json(function.signature, function.text),
+        **_description_json(FUNCTION_DESCRIPTIONS[function.qualified_name]),
         "namespace": function.namespace,
         "flags": flags,
-        "triggers": _texts(sorted(trigger.value for trigger in function.triggers)),
+        "notes": _texts(restrictions(function)),
         "available": function.available and function.in_scripts,
     }
 
 
-def _method_json(method: Method) -> dict[str, Json]:
-    return _signature_json(method.signature, method.text)
+def _method_json(receiver: str, method: Method) -> dict[str, Json]:
+    return {
+        **_signature_json(method.signature, method.text),
+        **_description_json(METHOD_DESCRIPTIONS[f"{receiver}.{method.name}"]),
+        "flags": ["waits"] if method.waits else [],
+    }
 
 
 def catalogue() -> dict[str, Json]:
@@ -131,7 +141,7 @@ def catalogue() -> dict[str, Json]:
     ]
     functions.extend(_function_json(function) for function in FREE_FUNCTIONS.values())
     methods: Final[dict[str, Json]] = {
-        receiver: [_method_json(method) for method in table.values() if method.in_scripts]
+        receiver: [_method_json(receiver, method) for method in table.values() if method.in_scripts]
         for receiver, table in METHODS.items()
     }
     return {
@@ -311,6 +321,101 @@ class _Symbols:
         )
         return index
 
+    def add(self, entry: dict[str, Json]) -> int:
+        """A symbol that isn't a value: one of the script's records and enums, their fields and variants (#663)."""
+        self.json.append(entry)
+        return len(self.json) - 1
+
+
+@final
+class _OwnTypes:
+    """The records and enums the script declares, with their fields and variants (and the fields of the variants), as
+    symbols for rename and hover help (#663). Type names live in their own namespace and can't be shadowed (§4.14),
+    so a type name written without a library is the script's own type if it declares one of that name; a field is the
+    record's if the record literal names the record, or the value before the `.` has the record's type (the checker's
+    expression types)."""
+
+    def __init__(self, script: ast.Script, declarations: DeclarationCheck, symbols: _Symbols) -> None:
+        self.types: Final[dict[str, int]] = {}
+        self.fields: Final[dict[tuple[str, str], int]] = {}  # By record and field name.
+        self.variants: Final[dict[tuple[str, str], int]] = {}  # By enum and variant name.
+        self.declarations: Final[list[tuple[ast.Name, int]]] = []
+        self._records: Final[dict[int, str]] = {}  # The record's name by `id()` of its checker type.
+        for item in script.items:
+            match item:
+                case ast.RecordDeclaration(name=name, fields=fields):
+                    self._type(symbols, "record", name)
+                    record = declarations.types.get(name.text)
+                    if isinstance(record, RecordType):
+                        self._records[id(record)] = name.text
+                    for field in fields:
+                        index = self._member(symbols, "field", field.name, f"{name.text}.{field.name.text}", fields)
+                        self.fields[name.text, field.name.text] = index
+                case ast.EnumDeclaration(name=name, variants=variants):
+                    self._type(symbols, "enum", name)
+                    for variant in variants:
+                        qualified = f"{name.text}::{variant.name.text}"
+                        index = self._member(symbols, "variant", variant.name, qualified, variants, variant.fields)
+                        self.variants[name.text, variant.name.text] = index
+                        variant_fields = variant.fields or ()
+                        for field in variant_fields:
+                            self._member(
+                                symbols, "variant field", field.name, f"{qualified}({field.name.text})", variant_fields
+                            )
+                case _:
+                    pass
+
+    def _type(self, symbols: _Symbols, kind: str, name: ast.Name) -> None:
+        index: Final = symbols.add(
+            {
+                "name": name.text,
+                "kind": kind,
+                "type": None,
+                "detail": f"{kind} {name.text}",
+                "declaration": _span(name.span),
+                "scope": None,
+            }
+        )
+        self.types.setdefault(name.text, index)
+        self.declarations.append((name, index))
+
+    def _member(
+        self,
+        symbols: _Symbols,
+        kind: str,
+        name: ast.Name,
+        qualified: str,
+        all_members: tuple[ast.FieldDeclaration | ast.VariantDeclaration, ...],
+        variant_fields: Optional[tuple[ast.FieldDeclaration, ...]] = None,
+    ) -> int:
+        """A field or variant; `siblings` are the other names of its record, enum or variant (for the clash check)."""
+        member: Final = next(member for member in all_members if member.name is name)
+        if isinstance(member, ast.FieldDeclaration):
+            detail = f"{qualified}: {print_type(member.type)}"
+        elif variant_fields is None:
+            detail = qualified
+        else:
+            detail = qualified + "(" + ", ".join(f"{f.name.text}: {print_type(f.type)}" for f in variant_fields) + ")"
+        index: Final = symbols.add(
+            {
+                "name": name.text,
+                "kind": kind,
+                "type": None,
+                "detail": detail,
+                "declaration": _span(name.span),
+                "scope": None,
+                "siblings": _texts(other.name.text for other in all_members if other is not member),
+            }
+        )
+        self.declarations.append((name, index))
+        return index
+
+    def record_of(self, type_: Optional[Type]) -> Optional[str]:
+        """The name of the script's record that `type_` (or `type_?`) is, if it is one."""
+        if isinstance(type_, OptionType):
+            type_ = type_.inner
+        return self._records.get(id(type_)) if isinstance(type_, RecordType) else None
+
 
 def _option(label: str, kind: str, detail: str, apply: Optional[str] = None) -> Json:
     option: Final[dict[str, Json]] = {"label": label, "type": kind, "detail": detail}
@@ -346,25 +451,47 @@ def _libraries_json(script: ast.Script, context: CheckContext) -> dict[str, Json
     return found
 
 
-def analyse(script: ast.Script, check: ScriptCheck, context: CheckContext) -> dict[str, Json]:
+def analyse(script: ast.Script, check: ScriptCheck, context: CheckContext) -> dict[str, Json]:  # noqa: C901, PLR0912
     """The symbols, occurrences, expression types, calls and types of a parsed and checked script."""
     declarations: Final = check.declarations
     calls: Final = Calls(script, declarations, check.expressions)
     symbols: Final = _Symbols(calls.functions)
+    own: Final = _OwnTypes(script, declarations, symbols)
     occurrences: Final[list[Json]] = []
+    seen: Final[set[tuple[int, int, int, int, int]]] = set()
     expressions: Final[list[Json]] = []
     call_targets: Final[list[Json]] = []
+    # `Entry { user }`: the name is both the field and the variable (`user: user`); rename writes it out.
+    shorthands: Final = {
+        id(node.name) for node, _ in _walk(script) if isinstance(node, ast.FieldInitializer) and node.shorthand
+    }
+    # `x.f(…)`: `f` is a method or a function (UFCS), not a field.
+    callees: Final = {id(node.callee) for node, _ in _walk(script) if isinstance(node, ast.Call)}
 
-    def occurrence(name: ast.Name, index: Optional[int]) -> None:
-        if index is not None:
-            occurrences.append([*_span(name.span), index])
+    def occurrence(name: ast.Name, index: Optional[int], receiver: Optional[Type] = None) -> None:
+        if index is None:
+            return
+        key: Final = (name.span.start.line, name.span.start.column, name.span.end.line, name.span.end.column, index)
+        if key in seen:  # (A shorthand's name is the field's and the value's: the walk meets it twice.)
+            return
+        seen.add(key)
+        extra: Final[dict[str, Json]] = {}
+        if id(name) in shorthands:
+            extra["shorthand"] = True
+        if receiver is not None:  # UFCS: a method of this type would take the name's place (the clash check).
+            extra["receiver"] = describe(receiver)
+        occurrences.append([*_span(name.span), index, *([extra] if extra else [])])
 
     # The top-level names first: their scope is the whole script.
     for item in script.items:
+        if isinstance(item, ast.RecordDeclaration | ast.EnumDeclaration):
+            continue
         name = item.alias or item.library if isinstance(item, ast.ImportDeclaration) else item.name
         symbol = declarations.scope.lookup_here(name.text)
         if symbol is not None and symbol.declaration is name:
             occurrence(name, symbols.index(symbol))
+    for name, index in own.declarations:
+        occurrence(name, index)
 
     for node, ancestors in _walk(script):
         match node:
@@ -386,11 +513,28 @@ def analyse(script: ast.Script, check: ScriptCheck, context: CheckContext) -> di
                     if isinstance(callee, ast.FieldAccess):  # UFCS: `x.f()` names the script's function `f`.
                         symbol = declarations.scope.lookup_here(callee.field.text)
                         if symbol is not None:
-                            occurrence(callee.field, symbols.index(symbol))
+                            receiver = check.expressions.types.get(callee.target)
+                            occurrence(callee.field, symbols.index(symbol), receiver)
                 elif target.kind is CallKind.LIBRARY and target.library_function is not None:
                     detail = _library_function_text(target.library or "", target.library_function)
                 if detail is not None:
                     call_targets.append([*_span(name_span), target.kind.value, detail])
+            case ast.NamedType(library=None, name=name):
+                occurrence(name, own.types.get(name.text))
+            case ast.RecordLiteral(library=None, name=name, fields=fields):
+                occurrence(name, own.types.get(name.text))
+                for field in fields:
+                    occurrence(field.name, own.fields.get((name.text, field.name.text)))
+            case (
+                ast.VariantReference(library=None, enum=enum, variant=variant)
+                | ast.VariantPattern(library=None, enum=enum, variant=variant)
+            ):
+                occurrence(enum, own.types.get(enum.text))
+                occurrence(variant, own.variants.get((enum.text, variant.text)))
+            case ast.FieldAccess(target=target, field=field) if id(node) not in callees:
+                record = own.record_of(check.expressions.types.get(target))
+                if record is not None:
+                    occurrence(field, own.fields.get((record, field.text)))
             case _:
                 pass
         if isinstance(node, ast.NameReference | ast.FieldAccess | ast.Call | ast.Index):

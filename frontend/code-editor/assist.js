@@ -12,6 +12,8 @@
 // - in a string literal that is an argument of a name type (`Asset`, `Clip`, `Template`, `Layer`): the names that
 //   exist (e.g. the assets for `overlay.show_image("…")`);
 // - elsewhere: the names in scope at the cursor, the namespaces, free built-ins, types and keywords.
+// Built-ins come with their descriptions (src/chatbot2k/scripting/catalogue/descriptions.py, #663): beside the
+// completion list, and in the hover help with their flags, where they may be called and an example.
 import { autocompletion, closeCompletion, startCompletion, acceptCompletion, moveCompletionSelection } from "@codemirror/autocomplete";
 import { syntaxTree } from "@codemirror/language";
 import { ChangeSet, Prec, StateEffect, StateField } from "@codemirror/state";
@@ -32,7 +34,8 @@ function fromServer(data, text) {
             ...symbol,
             scope: symbol.scope ? span(symbol.scope) : null,
         })),
-        occurrences: data.occurrences.map(([l, c, el, ec, symbol]) => [...span([l, c, el, ec]), symbol]),
+        // `extra` (optional): `{ shorthand }` for `Entry { user }`, `{ receiver }` (its type) for `x.f()` by UFCS.
+        occurrences: data.occurrences.map(([l, c, el, ec, symbol, extra]) => [...span([l, c, el, ec]), symbol, extra ?? null]),
         expressions: data.expressions.map(([l, c, el, ec, type]) => [...span([l, c, el, ec]), type]),
         calls: data.calls.map(([l, c, el, ec, kind, detail]) => [...span([l, c, el, ec]), kind, detail]),
         types: new Map(data.types.map((type) => [type.name, type])),
@@ -51,7 +54,7 @@ function mapAnalysis(analysis, changes) {
             ...symbol,
             scope: symbol.scope ? [changes.mapPos(symbol.scope[0], -1), changes.mapPos(symbol.scope[1], 1)] : null,
         })),
-        occurrences: analysis.occurrences.map(([from, to, symbol]) => [...range(from, to), symbol]),
+        occurrences: analysis.occurrences.map(([from, to, symbol, extra]) => [...range(from, to), symbol, extra]),
         expressions: analysis.expressions.map(([from, to, type]) => [changes.mapPos(from, 1), changes.mapPos(to, -1), type]),
         calls: analysis.calls.map(([from, to, kind, detail]) => [...range(from, to), kind, detail]),
         fresh: false,
@@ -112,7 +115,7 @@ function members(catalogue, analysis, type, optional) {
         }
     }
     for (const method of catalogue?.methods[head] ?? []) {
-        options.push({ label: method.name, type: "method", detail: method.text, apply: `${method.name}(` });
+        options.push({ label: method.name, type: "method", detail: method.text, apply: `${method.name}(`, info: docInfo(method) });
     }
     return options;
 }
@@ -130,10 +133,16 @@ const SYMBOL_TYPES = {
     variable: "variable",
 };
 
+// The kinds of symbols that are values (the others are the script's types, their fields and variants).
+export const VALUE_KINDS = new Set(Object.keys(SYMBOL_TYPES));
+
 // The names visible at `pos`: top-level names everywhere, locals inside their scope (the innermost wins).
 function namesInScope(analysis, pos) {
     const found = new Map();
     for (const symbol of analysis?.symbols ?? []) {
+        if (!VALUE_KINDS.has(symbol.kind)) {
+            continue;
+        }
         if (symbol.scope && !(symbol.scope[0] <= pos && pos <= symbol.scope[1])) {
             continue;
         }
@@ -154,7 +163,7 @@ function namesInScope(analysis, pos) {
 function namespaceOptions(catalogue, namespace) {
     return (catalogue?.functions ?? [])
         .filter((f) => f.namespace === namespace && f.available)
-        .map((f) => ({ label: f.name, type: "function", detail: f.text, apply: `${f.name}(` }));
+        .map((f) => ({ label: f.name, type: "function", detail: f.text, apply: `${f.name}(`, info: docInfo(f) }));
 }
 
 // The call around `pos` (its callee as written, e.g. `overlay.show_image`, and the argument's index), if `pos` is
@@ -297,7 +306,7 @@ function completionSource(getCatalogue) {
             ...(catalogue?.namespaces ?? []).map((name) => ({ label: name, type: NAMESPACE_KIND })),
             ...(catalogue?.functions ?? [])
                 .filter((f) => f.namespace === null)
-                .map((f) => ({ label: f.name, type: "function", detail: f.text, apply: `${f.name}(` })),
+                .map((f) => ({ label: f.name, type: "function", detail: f.text, apply: `${f.name}(`, info: docInfo(f) })),
             ...[...(analysis?.types.keys() ?? []), ...(catalogue?.builtinTypes ?? [])]
                 .filter((name, index, all) => !name.includes(".") && all.indexOf(name) === index)
                 .map((name) => ({ label: name, type: "type", boost: -1 })),
@@ -319,33 +328,97 @@ function smallest(items, pos) {
     return best;
 }
 
+// Text of the catalogue's descriptions (#663) into `element`: plain text with `code` in backticks.
+function appendRichText(element, text) {
+    text.split(/(`[^`]+`)/).forEach((part) => {
+        if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) {
+            const code = document.createElement("code");
+            code.textContent = part.slice(1, -1);
+            element.append(code);
+        } else if (part) {
+            element.append(part);
+        }
+    });
+}
+
+// `lines`: plain texts, `{ rich }` (a description with `code`) or `{ example }` (a line of code).
+function appendLines(dom, lines) {
+    for (const line of lines) {
+        const element = document.createElement(line.example ? "pre" : "p");
+        if (line.example) {
+            element.className = "cm-hover-example";
+            element.textContent = line.example;
+        } else if (line.rich) {
+            appendRichText(element, line.rich);
+        } else {
+            element.textContent = line;
+        }
+        dom.append(element);
+    }
+}
+
 function hoverContent(title, lines) {
     const dom = document.createElement("div");
     dom.className = "cm-hover-help";
     const code = document.createElement("code");
     code.textContent = title;
     dom.append(code);
-    for (const line of lines) {
-        const text = document.createElement("p");
-        text.textContent = line;
-        dom.append(text);
-    }
+    appendLines(dom, lines);
     return dom;
 }
 
-function builtinNotes(catalogue, text) {
-    const builtin = catalogue?.functions.find((f) => f.text === text);
-    if (!builtin) {
+const capitalized = (text) => text.replace(/^./, (c) => c.toUpperCase());
+
+// What the hover help and completion say about a built-in function or method of the catalogue: its description,
+// flags (waits, effect), where it may be called, an example.
+function docLines(entry) {
+    if (!entry) {
         return [];
     }
-    const notes = [];
-    if (builtin.flags.length) {
-        notes.push(builtin.flags.join(", ").replace(/^./, (c) => c.toUpperCase()) + ".");
+    const lines = [];
+    if (entry.description) {
+        lines.push({ rich: entry.description });
     }
-    if (builtin.triggers.length) {
-        notes.push(`Triggers: ${builtin.triggers.join(", ")}.`);
+    if (entry.flags?.length) {
+        lines.push(capitalized(entry.flags.join(", ")) + ".");
     }
-    return notes;
+    lines.push(...(entry.notes ?? []));
+    if (entry.example) {
+        lines.push({ example: entry.example });
+    }
+    return lines;
+}
+
+// The completion option's side panel: the built-in's documentation.
+function docInfo(entry) {
+    if (!entry?.description) {
+        return undefined;
+    }
+    return () => {
+        const dom = document.createElement("div");
+        dom.className = "cm-hover-help cm-completion-doc";
+        appendLines(dom, docLines(entry));
+        return dom;
+    };
+}
+
+// The catalogue's built-in function or method whose signature text is `text`.
+function catalogueEntry(catalogue, text) {
+    const builtin = catalogue?.functions.find((f) => f.text === text);
+    if (builtin) {
+        return builtin;
+    }
+    for (const methods of Object.values(catalogue?.methods ?? {})) {
+        const method = methods.find((m) => m.text === text);
+        if (method) {
+            return method;
+        }
+    }
+    return null;
+}
+
+function builtinNotes(catalogue, text) {
+    return docLines(catalogueEntry(catalogue, text));
 }
 
 function hoverSource(getCatalogue) {
@@ -366,7 +439,8 @@ function hoverSource(getCatalogue) {
             const occurrence = smallest(analysis.occurrences, pos);
             if (occurrence) {
                 const symbol = analysis.symbols[occurrence[2]];
-                return make(occurrence[0], occurrence[1], symbol.detail, [symbol.kind.replace(/^./, (c) => c.toUpperCase())]);
+                const declared = symbol.kind === "record" || symbol.kind === "enum" ? analysis.types.get(symbol.name) : null;
+                return make(occurrence[0], occurrence[1], symbol.detail, [capitalized(symbol.kind), ...(declared ? [typeSummary(declared)] : [])]);
             }
             const expression = smallest(analysis.expressions, pos);
             if (expression) {
@@ -432,4 +506,4 @@ export function assist(getCatalogue) {
     ];
 }
 
-export { startCompletion };
+export { startCompletion, typeHead };
