@@ -251,7 +251,13 @@ class AlertStreamTester:
             is_overlay_connected=is_connected,
             shown=tuple(shown),
             sounds=tuple(effect.asset for effect in recorded if isinstance(effect, SoundEffect)),
-            tts=tuple((effect.text, effect.outcome.value) for effect in recorded if isinstance(effect, TtsEffect)),
+            tts=tuple(
+                (effect.text, effect.outcome.value)
+                if isinstance(effect, TtsEffect)
+                else (effect.text, TtsSayOutcome.PLAYED.value if effect.ready else TtsSayOutcome.SKIPPED.value)
+                for effect in recorded
+                if isinstance(effect, TtsEffect | PrepareSpeechEffect)
+            ),
             chat=tuple(effect.text for effect in recorded if isinstance(effect, ChatMessageEffect)),
             discord=tuple(
                 (effect.message.channel, effect.message.text, effect.outcome.value)

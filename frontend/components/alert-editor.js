@@ -190,6 +190,15 @@ class AlertPreview {
 
     listen() {
         // The test event's "Preview": this card runs it (one preview at a time), not the form's own request.
+        // A removal keeps the current start times of what followed the removed item (#683): the server gets them
+        // from the scene this preview shows.
+        this.onConfigRequest = (event) => {
+            if (!this.card.isConnected) return;
+            const path = event.detail.path || "";
+            if (!/\/(remove_element|remove_audio)$/.test(path)) return;
+            event.detail.parameters.starts = JSON.stringify(this.starts());
+        };
+        document.body.addEventListener("htmx:configRequest", this.onConfigRequest);
         this.testForm.addEventListener("htmx:beforeRequest", (event) => {
             if (event.target !== this.testForm) return;
             event.preventDefault();
@@ -353,20 +362,37 @@ class AlertPreview {
         const id = show.element_show.id;
         const hide = events.find((event) => event.element_hide && event.element_hide.id === id);
         const start = show.t_ms;
-        // The intro ends with the latest enter motion (design draft §4.2; the element's own enter is "none").
-        const rows = this.data.variant?.elements || [];
-        const intro = Math.max(0, ...rows.map((row) => (row.enter ? row.enter.at_ms + row.enter.duration_ms : 0)));
+        // The scene the generated script played (#683): each item's times, by the ID of the rule it came from.
+        const scene = show.element_show.scene || null;
+        const items = new Map((scene?.items || []).map((item) => [item.rule, item]));
+        const itemStart = (rowId) => items.get(rowId)?.start_ms || 0;
+        // The intro ends with the latest entrance of the elements that stay until the outro; the outro has their exits.
+        const rows = (this.data.variant?.elements || []).filter((row) => !row.has_end);
+        const intro = Math.max(
+            0,
+            ...rows.map((row) => itemStart(row.id) + (row.enter ? row.enter.at_ms + row.enter.duration_ms : 0)),
+        );
         const hold = this.data.variant?.hold;
         const holdMs = hold ? (hold.mode === "fixed" ? hold.ms : hold.min_ms) : 0;
         const exits = rows.map((row) => (row.exit ? row.exit.at_ms + row.exit.duration_ms : 0));
+        const outroStart = scene ? start + scene.outro_start_ms : null;
         return {
             id,
             show: show.element_show,
             start,
             intro,
-            hide: hide ? hide.t_ms : start + intro + holdMs,
+            items,
+            itemStart,
+            hide: outroStart ?? (hide ? hide.t_ms : start + intro + holdMs),
             outro: Math.max(0, ...exits),
         };
+    }
+
+    /** The items' start times (ms after the show) as the preview shows them, for a removal (#683). */
+    starts() {
+        const timing = this.timing();
+        if (!timing || this.data?.variant?.id !== this.state?.variant) return {};
+        return Object.fromEntries([...timing.items].map(([rule, item]) => [rule, item.start_ms]));
     }
 
     restTime() {
@@ -792,12 +818,14 @@ class AlertPreview {
         if (!timing || !variant) return [];
         const bars = [];
         for (const row of variant.elements) {
+            const rowStart = timing.start + timing.itemStart(row.id);
+            const rowEnd = row.has_end ? timing.items.get(row.id)?.end_ms : null;
             if (row.enter) {
                 bars.push({
                     key: `enter:${row.id}`,
                     kind: "enter",
                     row,
-                    base: timing.start,
+                    base: rowStart,
                     at: row.enter.at_ms,
                     length: row.enter.duration_ms,
                     text: row.enter.preset,
@@ -809,7 +837,7 @@ class AlertPreview {
                     key: `tween:${row.id}:${tween.id}`,
                     kind: "tween",
                     row,
-                    base: timing.start,
+                    base: rowStart,
                     at: tween.at_ms,
                     length: tween.duration_ms * (tween.yoyo ? 2 : 1),
                     factor: tween.yoyo ? 2 : 1,
@@ -817,7 +845,20 @@ class AlertPreview {
                     clip: tween,
                 });
             }
-            if (row.exit) {
+            if (row.exit && rowEnd != null) {
+                // Its own lifetime: the exit ends exactly at its end (set its length in the form).
+                bars.push({
+                    key: `exit:${row.id}`,
+                    kind: "exit",
+                    row,
+                    base: timing.start + rowEnd - row.exit.duration_ms,
+                    at: 0,
+                    length: row.exit.duration_ms,
+                    locked: true,
+                    text: row.exit.preset,
+                    clip: row.exit,
+                });
+            } else if (row.exit) {
                 bars.push({
                     key: `exit:${row.id}`,
                     kind: "exit",
@@ -830,32 +871,22 @@ class AlertPreview {
                 });
             }
         }
-        const cues = timing.show.sounds || [];
-        variant.sounds.forEach((sound, index) => {
-            const src = cues[index]?.src;
+        // Sounds and TTS, where the scene played them; one with a start "at a time" moves with its time.
+        for (const audio of variant.audio || []) {
+            const item = timing.items.get(audio.id);
+            if (!item) continue;
+            const fixed = audio.start.mode === "at";
+            const length = item.end_ms != null ? item.end_ms - item.start_ms : audio.kind === "sound" ? UNKNOWN_SOUND_MS : 0;
             bars.push({
-                key: `sound:${sound.id}`,
-                kind: "sound",
-                base: timing.start,
-                at: sound.at_ms,
-                length: (src && this.lengths.get(src)) || UNKNOWN_SOUND_MS,
-                fixedLength: true,
-                text: sound.asset,
-                clip: sound,
-            });
-        });
-        for (const event of this.data.preview.events) {
-            if (!event.tts) continue;
-            const length = (event.tts.chunks || []).reduce((sum, chunk) => sum + (chunk.duration_ms || 0), 0);
-            bars.push({
-                key: `tts:${event.t_ms}`,
-                kind: "tts",
-                base: event.t_ms,
-                at: 0,
+                key: `audio:${audio.id}`,
+                kind: audio.kind === "sound" ? "sound" : "tts",
+                base: fixed ? timing.start : timing.start + item.start_ms,
+                at: fixed ? audio.start.at_ms : 0,
                 length,
                 fixedLength: true,
-                locked: true,
-                text: event.tts.text,
+                locked: !fixed,
+                text: audio.name,
+                clip: audio,
             });
         }
         // A bar's change that is being sent shows where it was dropped.
@@ -875,7 +906,7 @@ class AlertPreview {
         const what = { enter: "Enter", exit: "Exit", tween: "Tween", sound: "Sound", tts: "TTS" }[bar.kind];
         const of = bar.row ? ` of “${bar.row.name}”` : "";
         const from = bar.kind === "exit" ? "after the hide" : "after the show";
-        if (bar.locked) return `${what}: “${bar.text}”, at ${label(bar.base)} (from the script; not movable).`;
+        if (bar.locked) return `${what}${of}: “${bar.text}”, at ${label(bar.base + bar.at)} (from its start rule; change it in the form).`;
         const keys = bar.fixedLength
             ? "Arrow keys move it."
             : "Arrow keys move it, Shift with the arrow keys changes its duration.";
@@ -1128,12 +1159,8 @@ class AlertPreview {
                 }, optimistic);
                 break;
             case "sound":
-                this.operate("update_sound", {
-                    sound: clip.id,
-                    asset: clip.asset,
-                    at: seconds(at),
-                    volume: String(Math.round(clip.volume * 1000) / 10),
-                }, optimistic);
+            case "tts":
+                this.operate("set_start", { item: clip.id, mode: "at", at: seconds(at) }, optimistic);
                 break;
             default:
                 break;

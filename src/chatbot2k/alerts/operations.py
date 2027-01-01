@@ -36,28 +36,35 @@ from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import ValidationError
 
+from chatbot2k.alerts.document import MAX_AUDIO
 from chatbot2k.alerts.document import MAX_VARIANTS
 from chatbot2k.alerts.document import OTHERWISE_LABEL
+from chatbot2k.alerts.document import AfterStart
+from chatbot2k.alerts.document import AlertAudio
 from chatbot2k.alerts.document import AlertDocument
 from chatbot2k.alerts.document import AlertElement
 from chatbot2k.alerts.document import AlertSound
+from chatbot2k.alerts.document import AlertSpeech
 from chatbot2k.alerts.document import AlertTween
+from chatbot2k.alerts.document import AtStart
 from chatbot2k.alerts.document import Condition
 from chatbot2k.alerts.document import DisplayName
 from chatbot2k.alerts.document import ElementId
 from chatbot2k.alerts.document import EventTrigger
 from chatbot2k.alerts.document import Hold
+from chatbot2k.alerts.document import ItemId
 from chatbot2k.alerts.document import LaneName
 from chatbot2k.alerts.document import LaneSettings
 from chatbot2k.alerts.document import Point
 from chatbot2k.alerts.document import SoundId
-from chatbot2k.alerts.document import TtsSettings
+from chatbot2k.alerts.document import StartRule
 from chatbot2k.alerts.document import TweenId
-from chatbot2k.alerts.document import UntilTtsHold
+from chatbot2k.alerts.document import UntilLastHold
 from chatbot2k.alerts.document import Variant
 from chatbot2k.alerts.document import VariantId
 from chatbot2k.alerts.document import condition_problem
 from chatbot2k.alerts.document import condition_text
+from chatbot2k.alerts.document import has_end
 from chatbot2k.alerts.document import walk_elements
 from chatbot2k.alerts.placeholders import TextLiteral
 from chatbot2k.alerts.placeholders import has_message
@@ -67,6 +74,8 @@ from chatbot2k.lanes import RunMode
 from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import AssetResolver
 from chatbot2k.stage.templates import BUILTIN_FONTS
+from chatbot2k.stage.templates import MAX_LOOPS
+from chatbot2k.stage.templates import MAX_TEXT_LENGTH
 from chatbot2k.stage.templates import Coordinate
 from chatbot2k.stage.templates import GifNode
 from chatbot2k.stage.templates import GroupNode
@@ -75,7 +84,6 @@ from chatbot2k.stage.templates import MotionClip
 from chatbot2k.stage.templates import Node
 from chatbot2k.stage.templates import RectNode
 from chatbot2k.stage.templates import TextNode
-from chatbot2k.stage.templates import TimelineMs
 from chatbot2k.stage.templates import TweenClip
 from chatbot2k.stage.templates import VideoNode
 from chatbot2k.twitch_events.models import TwitchEventKind
@@ -398,15 +406,54 @@ def _node_asset_checks(context: EditContext, node: Node) -> tuple[str, ...]:
 
 def document_warnings(document: AlertDocument) -> tuple[str, ...]:
     """What's allowed but probably not meant: a variant without conditions above others (the ones below it never
-    play), a hold until TTS ends without TTS."""
+    play)."""
     warnings: Final[list[str]] = []
     for variant in document.variants[:-1]:
         if not variant.when:
             warnings.append(f"Variant '{variant.label}' has no conditions, so the variants below it never play.")
-    for variant in document.variants:
-        if isinstance(variant.hold, UntilTtsHold) and variant.tts is None:
-            warnings.append(f"Variant '{variant.label}' holds until TTS ends but has no TTS: it holds the minimum.")
     return tuple(warnings)
+
+
+def _detached[T: AlertElement | AlertSound | AlertSpeech](
+    item: T, removed: AbstractSet[str], starts: Mapping[str, int]
+) -> T:
+    """An item that started after a removed item starts at its current time instead (`starts`: the times the editor
+    shows, from the preview's scene; 0 if it doesn't know it). Decided on #683."""
+    rule: Final = item.start
+    if not isinstance(rule, AfterStart) or rule.item not in removed:
+        return item
+    at: Final = max(0, min(starts.get(item.id, 0), MAX_START_MS))
+    return item.model_copy(update={"start": AtStart(at_ms=at)})
+
+
+def _without_items(variant: Variant, removed: AbstractSet[str], starts: Mapping[str, int]) -> Variant:
+    """The variant with the items in `removed` taken out (elements with their children) and what followed them
+    detached (`_detached`)."""
+
+    def keep(elements: list[AlertElement]) -> list[AlertElement]:
+        return [
+            _detached(element, removed, starts).model_copy(update={"children": keep(element.children)})
+            for element in elements
+            if element.id not in removed
+        ]
+
+    audio: Final = [_detached(item, removed, starts) for item in variant.audio if item.id not in removed]
+    scene: Final = variant.scene.model_copy(update={"elements": keep(variant.scene.elements)})
+    return variant.model_copy(update={"scene": scene, "audio": audio})
+
+
+def dependents(variant: Variant, item_id: str) -> list[str]:
+    """The names of the items that start after the item (or one of a group's children), for the confirmation."""
+    items: Final = variant.items()
+    removed: Final = {item_id}
+    found: Final = items.get(item_id)
+    if isinstance(found, AlertElement):
+        removed.update(element.id for element in walk_elements(found.children))
+    return [
+        item.name
+        for item in items.values()
+        if item.id not in removed and isinstance(item.start, AfterStart) and item.start.item in removed
+    ]
 
 
 def _edit(
@@ -535,9 +582,16 @@ class AddElementArguments(_VariantArguments):
     props: dict[str, Any] = Field(default_factory=dict[str, Any])
 
 
+# The latest start a rule can get when its item is detached (`TimelineMs`).
+MAX_START_MS: Final = 60_000
+
+
 @final
 class RemoveElementArguments(_ElementArguments):
-    """Removes an element (a group with its children)."""
+    """Removes an element (a group with its children). Items that start after it start at their current time instead
+    (`starts`: the items' current start times in ms, as the editor shows them)."""
+
+    starts: dict[str, int] = Field(default_factory=dict[str, int])
 
 
 @final
@@ -634,8 +688,11 @@ class RemoveTweenArguments(_ElementArguments):
 
 @final
 class AddSoundArguments(_VariantArguments):
+    """A new sound; `start` `None`: after the last audio item ends (at the show without one)."""
+
     asset: str = Field(min_length=1, max_length=200)
-    at_ms: TimelineMs = 0
+    name: Optional[DisplayName] = None
+    start: Optional[StartRule] = None
     volume: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
@@ -643,18 +700,56 @@ class AddSoundArguments(_VariantArguments):
 class UpdateSoundArguments(_VariantArguments):
     sound: SoundId
     asset: str = Field(min_length=1, max_length=200)
-    at_ms: TimelineMs = 0
+    name: Optional[DisplayName] = None
     volume: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
 @final
-class RemoveSoundArguments(_VariantArguments):
-    sound: SoundId
+class AddSpeechArguments(_VariantArguments):
+    """A new text read out (TTS); `start` `None`: after the last audio item ends (at the show without one)."""
+
+    text: str = Field(min_length=1, max_length=MAX_TEXT_LENGTH)
+    name: Optional[DisplayName] = None
+    only_with_message: bool = False
+    language: Optional[Literal["en", "de"]] = None
+    start: Optional[StartRule] = None
+    volume: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
 @final
-class SetTtsArguments(_VariantArguments):
-    tts: Optional[TtsSettings] = None
+class UpdateSpeechArguments(_VariantArguments):
+    sound: SoundId
+    text: str = Field(min_length=1, max_length=MAX_TEXT_LENGTH)
+    name: Optional[DisplayName] = None
+    only_with_message: bool = False
+    language: Optional[Literal["en", "de"]] = None
+    volume: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
+@final
+class RemoveAudioArguments(_VariantArguments):
+    """Removes a sound or TTS item; items that start after it start at their current time instead (`starts`, as for
+    `remove_element`)."""
+
+    sound: SoundId
+    starts: dict[str, int] = Field(default_factory=dict[str, int])
+
+
+@final
+class SetStartArguments(_VariantArguments):
+    """When an element or audio item starts: at a time after the show, or after another item ends or has entered."""
+
+    item: ItemId
+    start: StartRule
+
+
+@final
+class SetRepeatArguments(_ElementArguments):
+    """How often a GIF or video plays (`None`: forever). With a count it has its own lifetime, unless
+    `keep_last_frame`: then its last frame stays until the outro."""
+
+    repeat: Optional[int] = Field(default=None, ge=1, le=MAX_LOOPS)
+    keep_last_frame: bool = False
 
 
 @final
@@ -724,7 +819,8 @@ class StreamTestArguments(Arguments):
 
 
 def new_document(alert_id: str, name: str, event: TwitchEventKind, context: EditContext) -> AlertDocument:
-    """A new alert: one empty "Otherwise" variant, lane `alerts` in queue mode, a fixed hold."""
+    """A new alert: one empty "Otherwise" variant, lane `alerts` in queue mode, a hold until the last timed item
+    ends (at least 4 s)."""
     variant_id: Final = context.new_id("va", {alert_id})
     return validated(
         AlertDocument(
@@ -769,24 +865,31 @@ def _retarget_variant(
             node = node.model_copy(update={"text": fix(node.text, f"from '{element.name}'")})
         return element.model_copy(update={"node": node, "children": children})
 
-    tts = variant.tts
-    if tts is not None:
-        tts = tts.model_copy(update={"text": fix(tts.text, "from the TTS text")})
-        if tts.only_with_message and not has_message(event):
-            tts = tts.model_copy(update={"only_with_message": False})
-            warnings.append(f"Variant '{variant.label}': TTS 'only with a message' was switched off.")
-        if not tts.text:
-            tts = None
+    audio: Final[list[AlertAudio]] = []
+    emptied: Final[set[str]] = set()
+    for item in variant.audio:
+        if isinstance(item, AlertSpeech):
+            text = fix(item.text, f"from '{item.name}'")
+            if not text:
+                emptied.add(item.id)
+                warnings.append(f"Variant '{variant.label}': '{item.name}' had only such placeholders and was removed.")
+                continue
+            item = item.model_copy(update={"text": text})
+            if item.only_with_message and not has_message(event):
+                item = item.model_copy(update={"only_with_message": False})
+                warnings.append(f"Variant '{variant.label}': TTS 'only with a message' was switched off.")
+        audio.append(item)
     chat: Final = None if variant.chat is None else (fix(variant.chat, "from the chat message") or None)
     elements: Final = [fix_element(element) for element in variant.scene.elements]
-    return variant.model_copy(
+    fixed: Final = variant.model_copy(
         update={
             "when": when,
-            "tts": tts,
+            "audio": audio,
             "chat": chat,
             "scene": variant.scene.model_copy(update={"elements": elements}),
         }
     )
+    return _without_items(fixed, emptied, {}) if emptied else fixed
 
 
 def retarget(document: AlertDocument, event: TwitchEventKind) -> tuple[AlertDocument, tuple[str, ...]]:
@@ -976,9 +1079,13 @@ def _remove_element(document: AlertDocument, args: RemoveElementArguments, conte
     del context
     variant: Final = _variant(document, args.variant)
     found: Final = _element(variant, args.element)
-    elements: Final = _remove(variant.scene.elements, args.element)
+    removed: Final = {element.id for element in walk_elements([found.element])}
     summary: Final = f"Removed '{found.element.name}' from '{variant.label}'"
-    return _edit(_with_elements(document, variant, elements), summary, (_element_path(variant, args.element),))
+    return _edit(
+        _replace_variant(document, _without_items(variant, removed, args.starts)),
+        summary,
+        (_element_path(variant, args.element),),
+    )
 
 
 def _change_element(
@@ -1234,26 +1341,47 @@ def _remove_tween(document: AlertDocument, args: RemoveTweenArguments, context: 
 # --- Apply functions: sounds, TTS, chat, hold ---
 
 
-def _sound(variant: Variant, sound_id: str) -> AlertSound:
-    found: Final = next((sound for sound in variant.sounds if sound.id == sound_id), None)
+def _audio(variant: Variant, sound_id: str) -> AlertAudio:
+    found: Final = next((item for item in variant.audio if item.id == sound_id), None)
     if found is None:
-        raise OperationError(f"Variant '{variant.label}' has no sound '{sound_id}'.")
+        raise OperationError(f"Variant '{variant.label}' has no sound or TTS '{sound_id}'.")
     return found
 
 
-def _with_sounds(document: AlertDocument, variant: Variant, sounds: list[AlertSound]) -> AlertDocument:
-    return _replace_variant(document, variant.model_copy(update={"sounds": sounds}))
+def _with_audio(document: AlertDocument, variant: Variant, audio: list[AlertAudio]) -> AlertDocument:
+    return _replace_variant(document, variant.model_copy(update={"audio": audio}))
+
+
+def _new_audio_start(variant: Variant, start: Optional[StartRule]) -> StartRule:
+    """A new audio item's start: as given, else after the last audio item ends (at the show without one)."""
+    if start is not None:
+        return start
+    if variant.audio:
+        return AfterStart(item=variant.audio[-1].id)
+    return AtStart()
+
+
+def _check_audio_room(variant: Variant) -> None:
+    if len(variant.audio) >= MAX_AUDIO:
+        raise OperationError(f"A variant can have at most {MAX_AUDIO} sounds and TTS items.")
 
 
 def _add_sound(document: AlertDocument, args: AddSoundArguments, context: EditContext) -> Edit:
     variant: Final = _variant(document, args.variant)
+    _check_audio_room(variant)
     warnings: Final = _asset_check(context, args.asset, AssetKind.SOUND)
     sound_id: Final = context.new_id("sn", document.ids())
-    sound: Final = AlertSound(id=sound_id, asset=args.asset, at_ms=args.at_ms, volume=args.volume)
+    sound: Final = AlertSound(
+        id=sound_id,
+        name=args.name or args.asset,
+        asset=args.asset,
+        start=_new_audio_start(variant, args.start),
+        volume=args.volume,
+    )
     return _edit(
-        _with_sounds(document, variant, [*variant.sounds, sound]),
-        f"Added the sound '{args.asset}' to '{variant.label}' at {args.at_ms} ms",
-        (f"{_variant_path(variant)}/sounds",),
+        _with_audio(document, variant, [*variant.audio, sound]),
+        f"Added the sound '{args.asset}' to '{variant.label}'",
+        (f"{_variant_path(variant)}/audio",),
         warnings,
         created=sound_id,
     )
@@ -1261,38 +1389,133 @@ def _add_sound(document: AlertDocument, args: AddSoundArguments, context: EditCo
 
 def _update_sound(document: AlertDocument, args: UpdateSoundArguments, context: EditContext) -> Edit:
     variant: Final = _variant(document, args.variant)
-    _sound(variant, args.sound)
+    current: Final = _audio(variant, args.sound)
+    if not isinstance(current, AlertSound):
+        raise OperationError(f"'{current.name}' isn't a sound.")
     warnings: Final = _asset_check(context, args.asset, AssetKind.SOUND)
-    sound: Final = AlertSound(id=args.sound, asset=args.asset, at_ms=args.at_ms, volume=args.volume)
-    sounds: Final = [sound if other.id == args.sound else other for other in variant.sounds]
+    sound: Final = current.model_copy(
+        update={"asset": args.asset, "volume": args.volume, "name": args.name or current.name}
+    )
+    audio: Final = [sound if other.id == args.sound else other for other in variant.audio]
     return _edit(
-        _with_sounds(document, variant, sounds),
-        f"Changed the sound '{args.asset}' of '{variant.label}'",
-        (f"{_variant_path(variant)}/sounds",),
+        _with_audio(document, variant, audio),
+        f"Changed the sound '{sound.name}' of '{variant.label}'",
+        (f"{_variant_path(variant)}/audio",),
         warnings,
     )
 
 
-def _remove_sound(document: AlertDocument, args: RemoveSoundArguments, context: EditContext) -> Edit:
-    del context
+def _add_speech(document: AlertDocument, args: AddSpeechArguments, context: EditContext) -> Edit:
     variant: Final = _variant(document, args.variant)
-    sound: Final = _sound(variant, args.sound)
-    sounds: Final = [other for other in variant.sounds if other.id != sound.id]
+    _check_audio_room(variant)
+    sound_id: Final = context.new_id("sn", document.ids())
+    speech: Final = AlertSpeech(
+        id=sound_id,
+        name=args.name or "TTS",
+        text=args.text,
+        only_with_message=args.only_with_message,
+        language=args.language,
+        start=_new_audio_start(variant, args.start),
+        volume=args.volume,
+    )
     return _edit(
-        _with_sounds(document, variant, sounds),
-        f"Removed the sound '{sound.asset}' from '{variant.label}'",
-        (f"{_variant_path(variant)}/sounds",),
+        _with_audio(document, variant, [*variant.audio, speech]),
+        f"Added the TTS '{speech.name}' to '{variant.label}'",
+        (f"{_variant_path(variant)}/audio",),
+        created=sound_id,
     )
 
 
-def _set_tts(document: AlertDocument, args: SetTtsArguments, context: EditContext) -> Edit:
+def _update_speech(document: AlertDocument, args: UpdateSpeechArguments, context: EditContext) -> Edit:
     del context
     variant: Final = _variant(document, args.variant)
-    summary: Final = f"{'Removed' if args.tts is None else 'Set'} the TTS of '{variant.label}'"
+    current: Final = _audio(variant, args.sound)
+    if not isinstance(current, AlertSpeech):
+        raise OperationError(f"'{current.name}' isn't a TTS item.")
+    speech: Final = current.model_copy(
+        update={
+            "text": args.text,
+            "only_with_message": args.only_with_message,
+            "language": args.language,
+            "volume": args.volume,
+            "name": args.name or current.name,
+        }
+    )
+    audio: Final = [speech if other.id == args.sound else other for other in variant.audio]
     return _edit(
-        _replace_variant(document, variant.model_copy(update={"tts": args.tts})),
-        summary,
-        (f"{_variant_path(variant)}/tts",),
+        _with_audio(document, variant, audio),
+        f"Changed the TTS '{speech.name}' of '{variant.label}'",
+        (f"{_variant_path(variant)}/audio",),
+    )
+
+
+def _remove_audio(document: AlertDocument, args: RemoveAudioArguments, context: EditContext) -> Edit:
+    del context
+    variant: Final = _variant(document, args.variant)
+    item: Final = _audio(variant, args.sound)
+    return _edit(
+        _replace_variant(document, _without_items(variant, {item.id}, args.starts)),
+        f"Removed '{item.name}' from '{variant.label}'",
+        (f"{_variant_path(variant)}/audio",),
+    )
+
+
+def start_text(rule: StartRule, variant: Variant) -> str:
+    """A start rule as people read it ("at 0.4 s", "after 'Cheer sound' ends, -0.3 s")."""
+    if isinstance(rule, AtStart):
+        return f"at {rule.at_ms / 1000:g} s"
+    target: Final = variant.items().get(rule.item)
+    name: Final = f"'{target.name}'" if target is not None else rule.item
+    edge: Final = "ends" if rule.edge == "end" else "has entered"
+    offset: Final = "" if rule.offset_ms == 0 else f", {rule.offset_ms / 1000:+g} s"
+    return f"after {name} {edge}{offset}"
+
+
+def _set_start(document: AlertDocument, args: SetStartArguments, context: EditContext) -> Edit:
+    del context
+    variant: Final = _variant(document, args.variant)
+    item: Final = variant.items().get(args.item)
+    if item is None:
+        raise OperationError(f"Variant '{variant.label}' has no item '{args.item}'.")
+    changed: Final = item.model_copy(update={"start": args.start})
+    if isinstance(changed, AlertElement):
+        updated = _change_element(document, variant, changed.id, lambda _: changed)
+    else:
+        audio = [changed if other.id == changed.id else other for other in variant.audio]
+        updated = _with_audio(document, variant, audio)
+    summary: Final = f"'{item.name}' starts {start_text(args.start, variant)}"
+    return _edit(updated, summary, (f"{_variant_path(variant)}/items/{item.id}/start",))
+
+
+def _set_repeat(document: AlertDocument, args: SetRepeatArguments, context: EditContext) -> Edit:
+    del context
+    variant: Final = _variant(document, args.variant)
+    element: Final = _element(variant, args.element).element
+    if not isinstance(element.node, GifNode | VideoNode):
+        raise OperationError(f"'{element.name}' is a {element.kind}: only GIFs and videos repeat.")
+    if args.keep_last_frame and args.repeat is None:
+        raise OperationError("Only a GIF or video that plays a number of times can keep its last frame.")
+    changed: Final = element.model_copy(update={"repeat": args.repeat, "keep_last_frame": args.keep_last_frame})
+    if not has_end(changed):
+        followers = [
+            item.name
+            for item in variant.items().values()
+            if isinstance(item.start, AfterStart) and item.start.item == element.id and item.start.edge == "end"
+        ]
+        if followers:
+            raise OperationError(
+                f"{', '.join(repr(name) for name in followers)} start(s) after '{element.name}' ends: without its "
+                + "own lifetime it has no end. Change their start first."
+            )
+    how: Final = (
+        "forever"
+        if args.repeat is None
+        else f"{args.repeat}×" + (", then keeps its last frame" if args.keep_last_frame else "")
+    )
+    return _edit(
+        _change_element(document, variant, element.id, lambda _: changed),
+        f"'{element.name}' plays {how}",
+        (_element_path(variant, element.id),),
     )
 
 
@@ -1311,7 +1534,11 @@ def _set_hold(document: AlertDocument, args: SetHoldArguments, context: EditCont
     del context
     variant: Final = _variant(document, args.variant)
     hold: Final = args.hold
-    what: Final = f"until TTS ends, at least {hold.min_ms} ms" if isinstance(hold, UntilTtsHold) else f"{hold.ms} ms"
+    what: Final = (
+        f"until the last timed item ends, at least {hold.min_ms} ms"
+        if isinstance(hold, UntilLastHold)
+        else f"{hold.ms} ms"
+    )
     return _edit(
         _replace_variant(document, variant.model_copy(update={"hold": hold})),
         f"Set the hold of '{variant.label}' to {what}",
@@ -1394,7 +1621,10 @@ def _operations() -> Iterator[Operation[Any]]:
         "add_element", "Adds an element (or an empty group) to a variant's scene.", AddElementArguments, _add_element
     )
     yield _edit_operation(
-        "remove_element", "Removes an element (a group with its children).", RemoveElementArguments, _remove_element
+        "remove_element",
+        "Removes an element (a group with its children; items that start after it start at their current time).",
+        RemoveElementArguments,
+        _remove_element,
     )
     yield _edit_operation("rename_element", "Renames an element.", RenameElementArguments, _rename_element)
     yield _edit_operation(
@@ -1429,10 +1659,28 @@ def _operations() -> Iterator[Operation[Any]]:
     yield _edit_operation("add_tween", "Adds a tween to an element.", AddTweenArguments, _add_tween)
     yield _edit_operation("update_tween", "Changes a tween of an element.", UpdateTweenArguments, _update_tween)
     yield _edit_operation("remove_tween", "Removes a tween of an element.", RemoveTweenArguments, _remove_tween)
-    yield _edit_operation("add_sound", "Adds a sound cue to a variant.", AddSoundArguments, _add_sound)
-    yield _edit_operation("update_sound", "Changes a sound cue of a variant.", UpdateSoundArguments, _update_sound)
-    yield _edit_operation("remove_sound", "Removes a sound cue of a variant.", RemoveSoundArguments, _remove_sound)
-    yield _edit_operation("set_tts", "Sets or removes a variant's TTS.", SetTtsArguments, _set_tts)
+    yield _edit_operation("add_sound", "Adds a sound to a variant.", AddSoundArguments, _add_sound)
+    yield _edit_operation("update_sound", "Changes a sound of a variant.", UpdateSoundArguments, _update_sound)
+    yield _edit_operation("add_speech", "Adds a text read out (TTS) to a variant.", AddSpeechArguments, _add_speech)
+    yield _edit_operation("update_speech", "Changes a TTS item of a variant.", UpdateSpeechArguments, _update_speech)
+    yield _edit_operation(
+        "remove_audio",
+        "Removes a sound or TTS item (items that start after it start at their current time).",
+        RemoveAudioArguments,
+        _remove_audio,
+    )
+    yield _edit_operation(
+        "set_start",
+        "Sets when an element or audio item starts: at a time, or after another item ends or has entered.",
+        SetStartArguments,
+        _set_start,
+    )
+    yield _edit_operation(
+        "set_repeat",
+        "Sets how often a GIF or video plays, and whether it keeps its last frame until the outro.",
+        SetRepeatArguments,
+        _set_repeat,
+    )
     yield _edit_operation(
         "set_chat_message", "Sets or removes a variant's chat message.", SetChatMessageArguments, _set_chat_message
     )

@@ -38,17 +38,23 @@ from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
+from chatbot2k.alerts.document import AfterStart
 from chatbot2k.alerts.document import AlertDocument
 from chatbot2k.alerts.document import AlertElement
 from chatbot2k.alerts.document import FixedHold
+from chatbot2k.alerts.document import TimedItem
+from chatbot2k.alerts.document import Variant
 from chatbot2k.alerts.document import condition_text
+from chatbot2k.alerts.document import has_end
 from chatbot2k.alerts.document import walk_elements
 from chatbot2k.alerts.operations import Actor
 from chatbot2k.alerts.operations import EditContext
 from chatbot2k.alerts.operations import OperationError
 from chatbot2k.alerts.operations import OperationKind
 from chatbot2k.alerts.operations import apply_edit
+from chatbot2k.alerts.operations import dependents
 from chatbot2k.alerts.operations import find_operation
+from chatbot2k.alerts.operations import start_text
 from chatbot2k.alerts.pinning import pin_test_values
 from chatbot2k.alerts.placeholders import ConditionKind
 from chatbot2k.alerts.placeholders import PlaceholderKind
@@ -356,6 +362,51 @@ def _parent_of(document: AlertDocument, variant_id: str, element_id: str) -> str
     return ""
 
 
+def _seconds_text(ms: int) -> str:
+    return f"{ms / 1000:g}"
+
+
+def _start_view(variant: Variant, item: TimedItem) -> dict[str, Any]:
+    """An item's start rule for its form (#683): the mode, the time or the item it follows with the offset, the items
+    it can follow (those without an end are listed but can't be chosen), and the rule as a sentence."""
+    rule: Final = item.start
+    choices: Final[list[dict[str, Any]]] = []
+    for other in variant.items().values():
+        if other.id == item.id:
+            continue
+        choices.append(
+            {
+                "value": f"{other.id}:end",
+                "label": f"{other.name} ends"
+                if has_end(other)
+                else f"{other.name} ends (no end: stays until the outro)",
+                "disabled": not has_end(other),
+            }
+        )
+        if isinstance(other, AlertElement):
+            choices.append({"value": f"{other.id}:entered", "label": f"{other.name} has entered", "disabled": False})
+    return {
+        "mode": rule.mode,
+        "at": _seconds_text(rule.at_ms) if not isinstance(rule, AfterStart) else "0",
+        "after": f"{rule.item}:{rule.edge}" if isinstance(rule, AfterStart) else "",
+        "offset": _seconds_text(rule.offset_ms) if isinstance(rule, AfterStart) else "0",
+        "choices": choices,
+        "text": start_text(rule, variant),
+    }
+
+
+def _audio_rows(variant: Variant) -> list[dict[str, Any]]:
+    """The variant's sounds and TTS items for their forms, with their start rules and what follows them."""
+    return [
+        {
+            **item.model_dump(mode="json"),
+            "start_view": _start_view(variant, item),
+            "dependents": dependents(variant, item.id),
+        }
+        for item in variant.audio
+    ]
+
+
 def _generated_code(app_state: AppState, row: StageAlert, document: AlertDocument) -> tuple[str, Optional[str]]:
     try:
         return AlertPublisher(app_state).generated(row, document).source, None
@@ -392,6 +443,9 @@ def _editor_view(
         kind = media_kind(element.kind)
         element_view = {
             **element.model_dump(mode="json"),
+            "start_view": _start_view(variant, element),
+            "dependents": dependents(variant, element.id),
+            "has_end": element.has_end,
             "kind": element.kind,
             "kind_label": _KIND_LABELS.get(element.kind, element.kind),
             "is_group": element.is_group,
@@ -422,6 +476,7 @@ def _editor_view(
         "has_anonymous": any(item.kind is PlaceholderKind.OPTIONAL_USER for item in placeholders(event)),
         "has_message": has_message(event),
         "sound_assets": [(name, name) for name in assets[AssetKind.SOUND]],
+        "audio": _audio_rows(variant),
         "fonts": [
             *((font, font.capitalize()) for font in BUILTIN_FONTS),
             *((name, name) for name in assets[AssetKind.FONT]),
@@ -658,8 +713,26 @@ def _preview_lines(data: Mapping[str, Any]) -> list[dict[str, Any]]:
     for event in data["events"]:
         at = _seconds(int(event["t_ms"]))
         if "element_show" in event:
-            texts = _texts(event["element_show"].get("root", {}))
-            lines.append({"at": at, "kind": "Shows", "text": " · ".join(texts) or event["element_show"]["template"]})
+            show = event["element_show"]
+            texts = _texts(show.get("root", {}))
+            lines.append({"at": at, "kind": "Shows", "text": " · ".join(texts) or show["template"]})
+            # A scene's sounds and TTS (#683) play at their times in it.
+            scene: Mapping[str, Any] = show.get("scene") or {}
+            items: list[Mapping[str, Any]] = scene.get("items", [])
+            for item in items:
+                if item["kind"] == "node":
+                    continue
+                item_at = _seconds(int(event["t_ms"]) + int(item["start_ms"]))
+                kind = "Sound" if item["kind"] == "sound" else "TTS"
+                lines.append({"at": item_at, "kind": kind, "text": str(item.get("label", ""))})
+        elif "prepared_speech" in event:
+            speech = event["prepared_speech"]
+            text = (
+                speech["text"]
+                if speech["ready"]
+                else f"{speech['text']} (not read out: {speech['reason'] or 'unknown'})"
+            )
+            lines.append({"at": at, "kind": "TTS ready", "text": text})
         elif "element_hide" in event:
             lines.append({"at": at, "kind": "Hides", "text": ""})
         elif "sound" in event:
@@ -694,6 +767,8 @@ def _timeline_elements(elements: list[AlertElement], depth: int = 0) -> list[dic
                 "depth": depth,
                 "x": element.node.x,
                 "y": element.node.y,
+                "start": element.start.model_dump(mode="json"),
+                "has_end": element.has_end,
                 "enter": None if motion.enter is None else motion.enter.model_dump(mode="json"),
                 "exit": None if motion.exit is None else motion.exit.model_dump(mode="json"),
                 "tweens": [{"id": tween.id, **tween.tween.model_dump(mode="json")} for tween in motion.tweens],
@@ -712,7 +787,7 @@ def _timeline_variant(document: AlertDocument, variant_id: Optional[str]) -> Opt
         "id": variant.id,
         "label": variant.label,
         "elements": _timeline_elements(variant.scene.elements),
-        "sounds": [sound.model_dump(mode="json") for sound in variant.sounds],
+        "audio": [item.model_dump(mode="json") for item in variant.audio],
         "hold": variant.hold.model_dump(mode="json"),
     }
 

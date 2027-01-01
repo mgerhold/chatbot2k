@@ -7,6 +7,7 @@ fields are described once (`PROP_FIELDS`): the template renders the properties f
 `element_props` reads them back, sending only what changed, so the history says what was changed.
 """
 
+import json
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -15,6 +16,7 @@ from typing import Any
 from typing import Final
 from typing import Literal
 from typing import Optional
+from typing import cast
 from typing import final
 
 from chatbot2k.alerts.document import AlertDocument
@@ -458,27 +460,71 @@ def _sound(form: FormValues) -> dict[str, Any]:
     return {
         "variant": _variant_id(form),
         "asset": _value(form, "asset"),
-        "at_ms": _ms(form, "at", "Start"),
+        "name": _optional(form, "name"),
         "volume": _percent(form, "volume", "Volume"),
     }
 
 
-def _tts(form: FormValues) -> dict[str, Any]:
-    if not _checked(form, "enabled"):
-        return {"variant": _variant_id(form), "tts": None}
+def _speech(form: FormValues) -> dict[str, Any]:
     return {
         "variant": _variant_id(form),
-        "tts": {
-            "text": _value(form, "text"),
-            "only_with_message": _checked(form, "only_with_message"),
-            "language": _optional(form, "language"),
-        },
+        "text": _value(form, "text"),
+        "name": _optional(form, "name"),
+        "only_with_message": _checked(form, "only_with_message"),
+        "language": _optional(form, "language"),
+        "volume": _percent(form, "volume", "Volume") if _value(form, "volume") else 1.0,
+    }
+
+
+def _start(form: FormValues) -> dict[str, Any]:
+    """`mode` "at" with `at` (seconds), or "after" with `after` ("<item>:end" or "<item>:entered") and `offset`
+    (seconds)."""
+    if _value(form, "mode") == "after":
+        item, _, edge = _value(form, "after").partition(":")
+        if not item:
+            raise OperationError("Choose the item it starts after.")
+        start: dict[str, object] = {
+            "mode": "after",
+            "item": item,
+            "edge": edge or "end",
+            "offset_ms": _ms(form, "offset", "Offset") if _value(form, "offset") else 0,
+        }
+    else:
+        start = {"mode": "at", "at_ms": _ms(form, "at", "Start")}
+    return {"variant": _variant_id(form), "item": _value(form, "item"), "start": start}
+
+
+def _repeat(form: FormValues) -> dict[str, Any]:
+    """`plays` "forever" or "count" (with `repeat`), and `lifetime` "own" or "keep_last_frame"."""
+    counted: Final = _value(form, "plays") == "count"
+    return {
+        "variant": _variant_id(form),
+        "element": _element_id(form),
+        "repeat": (_integer(form, "repeat", "Times") if _value(form, "repeat") else 1) if counted else None,
+        "keep_last_frame": counted and _value(form, "lifetime") == "keep_last_frame",
+    }
+
+
+def _starts(form: FormValues) -> dict[str, int]:
+    """The items' current start times (ms) that a removal keeps for what followed the removed item, as the editor's
+    preview shows them (a JSON object in `starts`; missing or broken: none)."""
+    try:
+        parsed: Final[object] = json.loads(_value(form, "starts") or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    entries: Final = cast(dict[object, object], parsed)
+    return {
+        str(key): round(value)
+        for key, value in entries.items()
+        if isinstance(value, int | float) and not isinstance(value, bool)
     }
 
 
 def _hold(form: FormValues) -> dict[str, Any]:
-    if _value(form, "mode") == "until_tts":
-        hold: dict[str, object] = {"mode": "until_tts", "min_ms": _ms(form, "min_seconds", "At least")}
+    if _value(form, "mode") == "until_last":
+        hold: dict[str, object] = {"mode": "until_last", "min_ms": _ms(form, "min_seconds", "At least")}
     else:
         hold = {"mode": "fixed", "ms": _ms(form, "seconds", "Duration")}
     return {"variant": _variant_id(form), "hold": hold}
@@ -505,7 +551,11 @@ _PARSERS: Final[Mapping[str, _Parser]] = {
         "kind": _value(form, "kind"),
         "props": _default_props(_value(form, "kind"), form, assets),
     },
-    "remove_element": lambda form, document, assets: {"variant": _variant_id(form), "element": _element_id(form)},
+    "remove_element": lambda form, document, assets: {
+        "variant": _variant_id(form),
+        "element": _element_id(form),
+        "starts": _starts(form),
+    },
     "rename_element": lambda form, document, assets: {
         "variant": _variant_id(form),
         "element": _element_id(form),
@@ -544,8 +594,15 @@ _PARSERS: Final[Mapping[str, _Parser]] = {
     },
     "add_sound": lambda form, document, assets: _sound(form),
     "update_sound": lambda form, document, assets: {**_sound(form), "sound": _value(form, "sound")},
-    "remove_sound": lambda form, document, assets: {"variant": _variant_id(form), "sound": _value(form, "sound")},
-    "set_tts": lambda form, document, assets: _tts(form),
+    "add_speech": lambda form, document, assets: _speech(form),
+    "update_speech": lambda form, document, assets: {**_speech(form), "sound": _value(form, "sound")},
+    "remove_audio": lambda form, document, assets: {
+        "variant": _variant_id(form),
+        "sound": _value(form, "sound"),
+        "starts": _starts(form),
+    },
+    "set_start": lambda form, document, assets: _start(form),
+    "set_repeat": lambda form, document, assets: _repeat(form),
     "set_chat_message": lambda form, document, assets: {
         "variant": _variant_id(form),
         "text": _optional(form, "text"),

@@ -95,18 +95,41 @@ CHEERS: Final[dict[str, Any]] = {
                     },
                 ],
             },
-            "sounds": [{"id": "sn_fanfare", "asset": "fanfare", "at_ms": 0, "volume": 0.8}],
-            "tts": {"text": "{user} says: {message}", "only_with_message": True, "language": "de"},
+            "audio": [
+                {"kind": "sound", "id": "sn_fanfare", "name": "Fanfare", "asset": "fanfare", "volume": 0.8},
+                {
+                    "kind": "speech",
+                    "id": "sn_tts",
+                    "name": "Read message",
+                    "text": "{user} says: {message}",
+                    "only_with_message": True,
+                    "language": "de",
+                    "start": {"mode": "after", "item": "sn_fanfare", "offset_ms": -300},
+                },
+            ],
             "chat": "Thank you, {user}!",
-            "hold": {"mode": "until_tts", "min_ms": 4000},
+            "hold": {"mode": "until_last", "min_ms": 4000},
         },
         {
             "id": "va_default",
             "label": "Otherwise",
             "scene": {
-                "elements": [{"id": "el_title", "name": "Title", "node": {"type": "text", "text": "{user}: {bits}"}}]
+                "elements": [
+                    {"id": "el_title", "name": "Title", "node": {"type": "text", "text": "{user}: {bits}"}},
+                    {
+                        "id": "el_burst",
+                        "name": "Confetti burst",
+                        "node": {"type": "gif", "asset": "confetti"},
+                        "repeat": 3,
+                        "start": {"mode": "after", "item": "el_title", "edge": "entered", "offset_ms": 200},
+                        "motion": {
+                            "enter": {"preset": "pop", "duration_ms": 500},
+                            "exit": {"preset": "fade", "duration_ms": 500},
+                        },
+                    },
+                ]
             },
-            "tts": {"text": "{message}"},
+            "audio": [{"kind": "speech", "id": "sn_tts", "name": "TTS", "text": "{message}"}],
             "hold": {"mode": "fixed", "ms": 4500},
         },
     ],
@@ -129,27 +152,60 @@ function main(trigger: Trigger) {
 
 function variant_100_bits(event: CheerEvent) {
     let user = event.user?.name ?? "An anonymous cheerer";
-    let card = overlay.show_texts(
-        "alert-cheers-100-bits",
-        ["el_title": "{user} cheered {event.bits} bits! \\"Wow\\" {{not a placeholder}}"],
-        none,
-        "Alerts",
-    );
+    // Prepared first, so its length is known.
+    let read_message: Speech? = if event.message.is_empty() { none } else {
+        tts.prepare("{user} says: {event.message}", Language::De)
+    };
+    // When each item starts and ends, from the show.
+    let card_start = 0s;
+    let texts_start = 0s;
+    let title_start = 0s;
+    let fanfare_start = 0s;
+    let fanfare_end = fanfare_start + (overlay.asset_length("fanfare") ?? 0s);
+    let read_message_start = (fanfare_end - 300ms).max(0s);
+    let read_message_end = read_message_start + (read_message?.length ?? 0s);
+    let intro_end = (card_start + 450ms).max(texts_start + 650ms).max(title_start);
+    // The outro: after the hold, once every item with an end has ended.
+    let outro_start = (intro_end + 4s).max(fanfare_end).max(read_message_end);
     chat.send("Thank you, {user}!");
-    if not event.message.is_empty() {
-        let _ = tts.say("{user} says: {event.message}", Language::De);
-    }
-    overlay.wait(card, 4s);
-    overlay.hide(card);
-    time.wait(400ms);  // the outro, so the next alert doesn't overlap
+    overlay.play(Scene {
+        template: "alert-cheers-100-bits",
+        texts: ["el_title": "{user} cheered {event.bits} bits! \\"Wow\\" {{not a placeholder}}"],
+        items: [
+            overlay.node("el_card", card_start),
+            overlay.node("el_group", texts_start),
+            overlay.node("el_title", title_start),
+            overlay.sound("sn_fanfare", "fanfare", fanfare_start, 0.8),
+            overlay.speech("sn_tts", read_message, read_message_start),
+        ],
+        outro_start: outro_start,
+        layer: "Alerts",
+    });
 }
 
 function otherwise(event: CheerEvent) {
     let user = event.user?.name ?? "An anonymous cheerer";
-    let card = overlay.show_texts("alert-cheers-otherwise", ["el_title": "{user}: {event.bits}"], none, "Alerts");
-    spawn tts.say("{event.message}");
-    overlay.wait(card, 4500ms);
-    overlay.hide(card);
+    // Prepared first, so its length is known.
+    let tts_item = tts.prepare("{event.message}");
+    // When each item starts and ends, from the show.
+    let title_start = 0s;
+    let confetti_burst_start = title_start + 200ms;
+    let confetti_burst_end = confetti_burst_start + (overlay.asset_length("confetti") ?? 0s) * 3;
+    let tts_item_start = 0s;
+    let intro_end = title_start;
+    // The outro: after the hold.
+    let outro_start = intro_end + 4500ms;
+    overlay.play(Scene {
+        template: "alert-cheers-otherwise",
+        texts: ["el_title": "{user}: {event.bits}"],
+        items: [
+            overlay.node("el_title", title_start),
+            overlay.node("el_burst", confetti_burst_start, confetti_burst_end),
+            overlay.speech("sn_tts", tts_item, tts_item_start),
+        ],
+        outro_start: outro_start,
+        layer: "Alerts",
+    });
 }
 """
 
@@ -166,6 +222,7 @@ CHEERS_BIG_TEMPLATE: Final[dict[str, Any]] = {
         "children": [
             {
                 "type": "rect",
+                "id": "el_card",
                 "x": -460.0,
                 "y": -90.0,
                 "width": 920.0,
@@ -178,11 +235,13 @@ CHEERS_BIG_TEMPLATE: Final[dict[str, Any]] = {
             },
             {
                 "type": "group",
+                "id": "el_group",
                 "x": -260.0,
                 "motion": {"enter": {"preset": "slide-left", "at_ms": 150, "duration_ms": 500}},
                 "children": [
                     {
                         "type": "text",
+                        "id": "el_title",
                         "text": '{user} cheered {bits} bits! "Wow" {{not a placeholder}}',
                         "slot": "el_title",
                         "motion": {
@@ -202,7 +261,6 @@ CHEERS_BIG_TEMPLATE: Final[dict[str, Any]] = {
             },
         ],
     },
-    "sounds": [{"asset": "fanfare", "at_ms": 0, "volume": 0.8}],
 }
 
 
@@ -219,7 +277,7 @@ def _diagnostics(document: AlertDocument, generated: GeneratedAlert) -> list[str
     settings: Final = ScriptSettings.of([TriggerKind.for_event(document.event)], may_control_obs=False)
     names: Final[dict[str, frozenset[str]]] = {
         "Template": frozenset(template.name for template in generated.templates),
-        "Asset": frozenset[str](),
+        "Asset": frozenset({"fanfare", "confetti"}),
         "Clip": frozenset[str](),
         "Layer": LAYERS,
     }
@@ -262,7 +320,19 @@ def test_the_cheer_example_generates_the_golden_templates() -> None:
                 "type": "group",
                 "x": 960,
                 "y": 190,
-                "children": [{"type": "text", "text": "{user}: {bits}", "slot": "el_title"}],
+                "children": [
+                    {"type": "text", "id": "el_title", "text": "{user}: {bits}", "slot": "el_title"},
+                    {
+                        "type": "gif",
+                        "id": "el_burst",
+                        "asset": "confetti",
+                        "loops": 3,
+                        "motion": {
+                            "enter": {"preset": "pop", "duration_ms": 500},
+                            "exit": {"preset": "fade", "duration_ms": 500},
+                        },
+                    },
+                ],
             },
         }
     )
@@ -302,16 +372,25 @@ function main() {
 }
 
 function otherwise() {
-    let card = overlay.show_texts("alert-follows-otherwise", ["el_t": "Thanks!"]);
-    overlay.wait(card, 4s);
-    overlay.hide(card);
+    // When each item starts and ends, from the show.
+    let t_start = 0s;
+    let intro_end = t_start;
+    // The outro: after the hold, once every item with an end has ended.
+    let outro_start = intro_end + 4s;
+    overlay.play(Scene {
+        template: "alert-follows-otherwise",
+        texts: ["el_t": "Thanks!"],
+        items: [overlay.node("el_t", t_start)],
+        outro_start: outro_start,
+        layer: none,
+    });
 }
 """
     )
     assert _diagnostics(document, generated) == []
 
 
-def test_a_scene_without_texts_is_shown_with_overlay_show() -> None:
+def test_a_scene_without_texts_or_items_plays_an_empty_scene() -> None:
     document: Final = _document(
         {
             "id": "al_r",
@@ -325,7 +404,8 @@ def test_a_scene_without_texts_is_shown_with_overlay_show() -> None:
         }
     )
     generated: Final = _generate(document)
-    assert 'let card = overlay.show("alert-raid-big", "", none, "Alerts");' in generated.source
+    assert "        texts: [:],\n        items: [],\n" in generated.source
+    assert "    let outro_start = 4s;\n" in generated.source
     assert "    if event.viewers >= 10 {\n        big();\n    }\n}\n" in generated.source
     assert [template.name for template in generated.templates] == ["alert-raid-big"]
     assert _diagnostics(document, generated) == []
@@ -376,9 +456,13 @@ def _all_fields_document(event: TwitchEventKind) -> AlertDocument:
                     "label": field.name,
                     "when": [condition],
                     "scene": Scene(elements=[AlertElement(id="el_t", name="T", node=TextNode(text=text))]),
-                    "tts": {"text": text, "only_with_message": message} if index % 2 else None,
+                    "audio": [
+                        {"kind": "speech", "id": "sn_t", "name": "TTS", "text": text, "only_with_message": message}
+                    ]
+                    if index % 2
+                    else [],
                     "chat": text,
-                    "hold": {"mode": "until_tts", "min_ms": 3000} if index % 2 else {"mode": "fixed", "ms": 2000},
+                    "hold": {"mode": "until_last", "min_ms": 3000} if index % 2 else {"mode": "fixed", "ms": 2000},
                 }
             )
         )
@@ -459,7 +543,7 @@ def test_function_names_avoid_keywords_namespaces_and_the_codes_own_names() -> N
         }
     )
     generated: Final = _generate(document)
-    for name in ("main_alert", "chat_alert", "if_alert", "card_alert", "user_alert", "bits_alert", "event_alert"):
+    for name in ("main_alert", "chat_alert", "if_alert", "card", "user_alert", "bits_alert", "event_alert"):
         assert f"function {name}(" in generated.source
     assert _diagnostics(document, generated) == []
 

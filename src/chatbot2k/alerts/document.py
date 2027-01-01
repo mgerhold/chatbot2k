@@ -1,17 +1,25 @@
 """The alert document (#349, decisions of 2026-12-27): what an alert made with the alert editor is, as plain JSON.
 
 - An alert reacts to **one Twitch event kind** (`trigger`; rewards and commands may come later).
-- It has an ordered list of **variants**, each a complete alert body: its own scene, sounds, TTS, hold and optional
-  chat message. Variants are checked top to bottom and the first whose conditions all hold plays. Conditions are fixed
-  comparisons on the event's fields (`alerts.placeholders`), combined with AND. The **last variant is the explicit
-  "Otherwise"** and has no conditions. A variant can be "no alert" (`plays` off).
+- It has an ordered list of **variants**, each a complete alert body: its own scene, audio (sounds and TTS), hold and
+  optional chat message. Variants are checked top to bottom and the first whose conditions all hold plays.
+  Conditions are fixed comparisons on the event's fields (`alerts.placeholders`), combined with AND. The **last
+  variant is the explicit "Otherwise"** and has no conditions. A variant can be "no alert" (`plays` off).
 - The **scene** is a tree of elements around an anchor point: groups (which can be nested and are animated together)
   and the template nodes of `stage.templates` (text, rect, image, GIF, video), so an element is the same thing in a
   template and in an alert. Each element has an enter and an exit motion and tweens (intro / hold / outro, #577).
+- **Timing (#683, decided 2027-01-01):** every element and audio item has a start rule: at a time after the show, or
+  after another item ends or (for elements) has entered, with an offset that may be negative. Items with an end are
+  the sounds and TTS items, and GIFs and videos that play a number of times with their own lifetime (the entrance at
+  their start, the exit ending exactly at their end); the others stay until the outro. Only items with an end can be
+  followed ("after X ends"). The hold lasts "until the last timed item ends, at least N" or a fixed time, after the
+  intro (the last entrance of the elements that stay until the outro). The generated script computes all of this at
+  run time (`codegen`), so lengths that depend on the run (TTS) and the assets are exact.
 - Texts are written with placeholders (`{user}`); a text that uses a placeholder its event doesn't have is invalid.
-- IDs (`al_…`, `va_…`, `el_…`, `sn_…`, `tw_…`) are stable and short, so operations, undo and an assistant refer to
-  things by ID, not by index. Alert and variant IDs are unique in the document; element, tween and sound IDs are
-  unique in their variant, and a copy of a variant keeps them, so the same element has the same ID in each variant.
+- IDs (`al_…`, `va_…`, `el_…`, `sn_…` for audio items, `tw_…`) are stable and short, so operations, undo and an
+  assistant refer to things by ID, not by index. Alert and variant IDs are unique in the document; element, tween and
+  audio IDs are unique in their variant, and a copy of a variant keeps them, so the same element has the same ID in
+  each variant.
 
 A document is only ever valid: the models check everything that depends on the event kind, too, so an operation that
 would produce an invalid document is refused. Code generation (A5) turns the published document into a v3 event
@@ -37,25 +45,32 @@ from chatbot2k.alerts.placeholders import find_condition_field
 from chatbot2k.alerts.placeholders import has_message
 from chatbot2k.lanes import MAX_LANE_NAME_LENGTH
 from chatbot2k.lanes import RunMode
+from chatbot2k.stage.templates import MAX_LOOPS
 from chatbot2k.stage.templates import MAX_TEXT_LENGTH
 from chatbot2k.stage.templates import MAX_TWEENS
 from chatbot2k.stage.templates import Coordinate
+from chatbot2k.stage.templates import GifNode
 from chatbot2k.stage.templates import GroupNode
 from chatbot2k.stage.templates import MotionClip
 from chatbot2k.stage.templates import Node
 from chatbot2k.stage.templates import TextNode
 from chatbot2k.stage.templates import TimelineMs
 from chatbot2k.stage.templates import TweenClip
+from chatbot2k.stage.templates import VideoNode
 from chatbot2k.twitch_events.models import TwitchEventKind
 
-SCHEMA_VERSION: Final = 1
+# 2: the timing model of #683 (start rules, repeat counts, audio items, the hold "until the last timed item ends").
+SCHEMA_VERSION: Final = 2
 
 MAX_VARIANTS: Final = 8
 MAX_CONDITIONS: Final = 8
 # Elements per scene, groups included, and how deep groups may be nested.
 MAX_ELEMENTS: Final = 30
 MAX_GROUP_DEPTH: Final = 5
-MAX_SOUNDS: Final = 8
+# Audio items (sounds and TTS) per variant.
+MAX_AUDIO: Final = 8
+# How far an "after" rule may shift an item (either way).
+MAX_OFFSET_MS: Final = 60_000
 MAX_NAME_LENGTH: Final = 60
 # A Twitch chat message.
 MAX_CHAT_LENGTH: Final = 500
@@ -70,11 +85,15 @@ type AlertId = Annotated[str, Field(pattern=r"^al_[a-z0-9]{1,16}$")]
 type VariantId = Annotated[str, Field(pattern=r"^va_[a-z0-9]{1,16}$")]
 type ElementId = Annotated[str, Field(pattern=r"^el_[a-z0-9]{1,16}$")]
 type SoundId = Annotated[str, Field(pattern=r"^sn_[a-z0-9]{1,16}$")]
+# An element or an audio item: what a start rule can follow.
+type ItemId = Annotated[str, Field(pattern=r"^(el|sn)_[a-z0-9]{1,16}$")]
 type TweenId = Annotated[str, Field(pattern=r"^tw_[a-z0-9]{1,16}$")]
 type DisplayName = Annotated[str, Field(min_length=1, max_length=MAX_NAME_LENGTH)]
 type LaneName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]*$", max_length=MAX_LANE_NAME_LENGTH)]
 
-_LOCKED_NODE_FIELDS: Final = ("motion", "src", "font_src", "slot")
+# `id` and `loops` come from the element (its ID and repeat count).
+_LOCKED_NODE_FIELDS: Final = ("motion", "src", "font_src", "slot", "id", "loops")
+_REPEATABLE: Final = (GifNode, VideoNode)
 
 
 class _Model(BaseModel):
@@ -113,8 +132,32 @@ class AlertTween(_Model):
 
 
 @final
+class AtStart(_Model):
+    """Starts `at_ms` after the show."""
+
+    mode: Literal["at"] = "at"
+    at_ms: TimelineMs = 0
+
+
+@final
+class AfterStart(_Model):
+    """Starts when another item of the variant ends (`edge` "end"; only items with an end) or has entered (`edge`
+    "entered": an element's start plus its entrance), shifted by `offset_ms` (negative: earlier, e.g. to overlap). A
+    start before the show is at the show."""
+
+    mode: Literal["after"] = "after"
+    item: ItemId
+    edge: Literal["end", "entered"] = "end"
+    offset_ms: int = Field(default=0, ge=-MAX_OFFSET_MS, le=MAX_OFFSET_MS)
+
+
+type StartRule = Annotated[AtStart | AfterStart, Field(discriminator="mode")]
+
+
+@final
 class ElementMotion(_Model):
-    """An element's timeline: `enter` from the show, `exit` from the hide, `tweens` from the show (#577)."""
+    """An element's motions (#577): `enter` from its start, `exit` in the outro (or, for an element with its own
+    lifetime, ending at its end), `tweens` from its start."""
 
     enter: Optional[MotionClip] = None
     exit: Optional[MotionClip] = None
@@ -133,6 +176,11 @@ class AlertElement(_Model):
     node: Node
     children: list["AlertElement"] = Field(default_factory=list["AlertElement"], max_length=MAX_ELEMENTS)
     motion: ElementMotion = Field(default_factory=ElementMotion)
+    start: StartRule = Field(default_factory=AtStart)
+    # GIFs and videos: how often they play (`None`: forever). With a repeat count the element has its own lifetime
+    # (it ends when it has played), unless `keep_last_frame`: then its last frame stays until the outro.
+    repeat: Optional[int] = Field(default=None, ge=1, le=MAX_LOOPS)
+    keep_last_frame: bool = False
 
     @property
     def kind(self) -> str:
@@ -141,6 +189,11 @@ class AlertElement(_Model):
     @property
     def is_group(self) -> bool:
         return isinstance(self.node, GroupNode)
+
+    @property
+    def has_end(self) -> bool:
+        """Whether it has its own lifetime (a GIF or video that plays a number of times): it can be followed."""
+        return self.repeat is not None and not self.keep_last_frame
 
     @model_validator(mode="after")
     def _check(self) -> "AlertElement":
@@ -152,6 +205,10 @@ class AlertElement(_Model):
         for name in _LOCKED_NODE_FIELDS:
             if getattr(self.node, name, None) is not None:
                 raise ValueError(f"An element's node can't set '{name}'.")
+        if self.repeat is not None and not isinstance(self.node, _REPEATABLE):
+            raise ValueError(f"Only GIFs and videos have a repeat count, not a {self.node.type}.")
+        if self.keep_last_frame and self.repeat is None:
+            raise ValueError("Only a GIF or video that plays a number of times can keep its last frame.")
         return self
 
 
@@ -181,22 +238,35 @@ class Scene(_Model):
 
 @final
 class AlertSound(_Model):
-    """A sound cue on the variant's timeline, played by the overlay through the layer's mixer channel (#577)."""
+    """A sound, played by the overlay through the layer's mixer channel (#577). It ends when the asset has played."""
 
+    kind: Literal["sound"] = "sound"
     id: SoundId
+    name: DisplayName
     asset: str = Field(min_length=1, max_length=200)
-    at_ms: TimelineMs = 0
+    start: StartRule = Field(default_factory=AtStart)
     volume: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
 @final
-class TtsSettings(_Model):
-    """What TTS reads out after the scene shows (`only_with_message`: only if the user wrote a message)."""
+class AlertSpeech(_Model):
+    """A text read out (TTS) in the TTS channel of the mixer (`only_with_message`: only if the user wrote a message).
+    The script prepares it before the alert plays, so its length is known (#683); it ends when it has been read."""
 
+    kind: Literal["speech"] = "speech"
+    id: SoundId
+    name: DisplayName
     text: str = Field(min_length=1, max_length=MAX_TEXT_LENGTH)
     only_with_message: bool = False
     # `None`: the TTS default.
     language: Optional[Literal["en", "de"]] = None
+    start: StartRule = Field(default_factory=AtStart)
+    volume: float = Field(default=1.0, ge=0.0, le=1.0)
+
+
+type AlertAudio = Annotated[AlertSound | AlertSpeech, Field(discriminator="kind")]
+# Anything with a start rule.
+type TimedItem = AlertElement | AlertSound | AlertSpeech
 
 
 @final
@@ -206,14 +276,14 @@ class FixedHold(_Model):
 
 
 @final
-class UntilTtsHold(_Model):
-    """Holds until TTS has finished, but at least `min_ms`."""
+class UntilLastHold(_Model):
+    """Holds until the last item with an end has ended, but at least `min_ms` after the intro."""
 
-    mode: Literal["until_tts"] = "until_tts"
+    mode: Literal["until_last"] = "until_last"
     min_ms: TimelineMs = DEFAULT_HOLD_MS
 
 
-type Hold = Annotated[FixedHold | UntilTtsHold, Field(discriminator="mode")]
+type Hold = Annotated[FixedHold | UntilLastHold, Field(discriminator="mode")]
 
 
 @final
@@ -224,15 +294,24 @@ class Variant(_Model):
     # "No alert": nothing shows, plays or is sent when this variant matches.
     plays: bool = True
     scene: Scene = Field(default_factory=Scene)
-    sounds: list[AlertSound] = Field(default_factory=list[AlertSound], max_length=MAX_SOUNDS)
-    tts: Optional[TtsSettings] = None
+    audio: list[AlertAudio] = Field(default_factory=list[AlertAudio], max_length=MAX_AUDIO)
+    # Sent when the alert starts.
     chat: Optional[str] = Field(default=None, min_length=1, max_length=MAX_CHAT_LENGTH)
-    hold: Hold = Field(default_factory=FixedHold)
+    hold: Hold = Field(default_factory=UntilLastHold)
+
+    def items(self) -> dict[str, TimedItem]:
+        """Every element (nested ones too) and audio item, by ID."""
+        found: Final[dict[str, TimedItem]] = {element.id: element for element in walk_elements(self.scene.elements)}
+        found.update((item.id, item) for item in self.audio)
+        return found
+
+    def speech_items(self) -> list[AlertSpeech]:
+        return [item for item in self.audio if isinstance(item, AlertSpeech)]
 
 
 @final
 class AlertDocument(_Model):
-    schema_version: Literal[1] = SCHEMA_VERSION
+    schema_version: Literal[2] = SCHEMA_VERSION
     id: AlertId
     name: DisplayName
     trigger: EventTrigger
@@ -287,7 +366,7 @@ def _variant_ids(variant: Variant) -> Iterator[str]:
     for element in walk_elements(variant.scene.elements):
         yield element.id
         yield from (tween.id for tween in element.motion.tweens)
-    yield from (sound.id for sound in variant.sounds)
+    yield from (item.id for item in variant.audio)
 
 
 def _all_ids(document: AlertDocument) -> Iterator[str]:
@@ -324,8 +403,69 @@ def _check_variant(variant: Variant, event: TwitchEventKind) -> None:
             check_text(text, event)
         except ValueError as error:
             raise ValueError(f"{where}: {error}") from None
-    if variant.tts is not None and variant.tts.only_with_message and not has_message(event):
-        raise ValueError(f"{where}: TTS 'only with a message' needs an event with a message.")
+    for speech in variant.speech_items():
+        if speech.only_with_message and not has_message(event):
+            raise ValueError(f"{where}: TTS 'only with a message' needs an event with a message.")
+    timing: Final = timing_problem(variant)
+    if timing is not None:
+        raise ValueError(f"{where}: {timing}")
+
+
+def has_end(item: TimedItem) -> bool:
+    """Whether an item has an end that others can follow: audio items, and elements with their own lifetime."""
+    return item.has_end if isinstance(item, AlertElement) else True
+
+
+def timing_problem(variant: Variant) -> Optional[str]:
+    """Why the start rules of a variant can't be computed (an unknown or endless item, itself, a cycle); `None` if
+    they can."""
+    items: Final = variant.items()
+    for item in items.values():
+        rule = item.start
+        if not isinstance(rule, AfterStart):
+            continue
+        target = items.get(rule.item)
+        if target is None:
+            return f"'{item.name}' starts after '{rule.item}', which isn't in the variant."
+        if target is item:
+            return f"'{item.name}' can't start after itself."
+        if rule.edge == "end" and not has_end(target):
+            return (
+                f"'{item.name}' starts after '{target.name}' ends, but '{target.name}' has no end "
+                + "(it stays until the outro)."
+            )
+        if rule.edge == "entered" and not isinstance(target, AlertElement):
+            return f"'{item.name}' starts after '{target.name}' has entered, but only elements enter."
+    try:
+        timing_order(variant)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def timing_order(variant: Variant) -> list[TimedItem]:
+    """The variant's items in an order in which each comes after the item its start follows: elements in drawing
+    order, then the audio items, with each moved after what it follows. Raises `ValueError` for a cycle."""
+    items: Final = variant.items()
+    order: Final[list[TimedItem]] = []
+    state: Final[dict[str, int]] = {}  # 1: being placed, 2: placed
+
+    def place(item: TimedItem, chain: tuple[str, ...]) -> None:
+        if state.get(item.id) == 2:
+            return
+        if state.get(item.id) == 1:
+            names = " → ".join(f"'{items[id_].name}'" for id_ in (*chain, item.id))
+            raise ValueError(f"The start rules go in a circle: {names}.")
+        state[item.id] = 1
+        rule = item.start
+        if isinstance(rule, AfterStart) and rule.item in items:
+            place(items[rule.item], (*chain, item.id))
+        state[item.id] = 2
+        order.append(item)
+
+    for item in items.values():
+        place(item, ())
+    return order
 
 
 def variant_texts(variant: Variant) -> Iterator[str]:
@@ -333,8 +473,8 @@ def variant_texts(variant: Variant) -> Iterator[str]:
     for element in walk_elements(variant.scene.elements):
         if isinstance(element.node, TextNode):
             yield element.node.text
-    if variant.tts is not None:
-        yield variant.tts.text
+    for speech in variant.speech_items():
+        yield speech.text
     if variant.chat is not None:
         yield variant.chat
 

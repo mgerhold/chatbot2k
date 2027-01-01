@@ -11,7 +11,8 @@ exactly what the alert will do. Here:
    runs as a preview test run (`Origin.TEST_PREVIEW`: effects recorded, stored values untouched, not in the Event Log,
    nothing on stream or in the chat), with the generated templates in front of the stored ones for this run tree only.
 3. **Virtual time** (`chatbot2k.script_runs.virtual_time`): every effect gets its time, and the waits advance the
-   clock instead of sleeping. TTS is always synthesized (decided), so the hold "until TTS ends" is exact.
+   clock instead of sleeping. TTS is always synthesized (decided on #683; `tts.prepare` caches it per text and voice),
+   so the scene's times are exact.
 4. The result is the timed scene (`chatbot2k.script_runs.scene`): the messages the overlay would get, which the
    overlay renderer's scene player (`frontend/overlay/player.js`) replays to any time on its manual clock, plus TTS,
    sounds, the chat message and warnings, with the seed of the elements' random effects (given, or a new one) and the

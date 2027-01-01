@@ -15,6 +15,7 @@ from playwright.sync_api import Route
 from playwright.sync_api import expect
 
 from chatbot2k.alerts.document import AlertDocument
+from chatbot2k.alerts.document import AtStart
 from chatbot2k.alerts.operations import Actor
 from chatbot2k.alerts.service import AlertService
 from chatbot2k.alerts.service import OperationRequest
@@ -71,7 +72,7 @@ class _Alert:
             element=self.title,
             tween={"property": "scale", "to": 1.2, "at_ms": 800, "duration_ms": 200, "easing": "linear"},
         )
-        self.run("add_sound", asset="chime", at_ms=0, volume=0.8)
+        self.run("add_sound", asset="chime", volume=0.8)
         self.run("set_hold", hold={"mode": "fixed", "ms": 1000})
 
     def run(self, op: str, **args: object) -> Any:  # noqa: ANN401
@@ -421,8 +422,9 @@ def test_dragging_bars_on_the_timeline_moves_motions_tweens_and_sounds(page: Pag
         _settle(page, alert)
     tween: Final = alert.element(alert.title).motion.tweens[0].tween
     assert (tween.at_ms, tween.duration_ms, tween.to) == (1200, 200, 1.2)
-    assert alert.document().otherwise.sounds[0].at_ms == 500
-    assert alert.document().otherwise.sounds[0].volume == 0.8
+    sound: Final = alert.document().otherwise.audio[0]
+    assert sound.start == AtStart(at_ms=500)
+    assert sound.volume == 0.8
 
 
 def test_the_canvas_and_the_timeline_work_with_the_keyboard(page: Page, data: E2EData) -> None:

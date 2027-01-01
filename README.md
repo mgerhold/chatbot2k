@@ -225,19 +225,26 @@ The editor shows the selected variant's scene on a 1920×1080 canvas with a time
 
 - **Elements:** texts with placeholders such as `{user}` and `{bits}` (fonts from the Assets page, a text can shrink to
   fit its box), boxes, images, GIFs and videos, nested in groups. Drag them on the canvas, or use the arrow keys.
+- **Timing:** every element, sound and TTS starts at a time or after another item ends (or, for an element, has
+  entered), with an offset, e.g. "the TTS starts 0.3 s before the sound ends". GIFs and videos play forever or a
+  number of times: then they have their own lifetime (their entrance and exit play inside it), or keep their last
+  frame until the outro.
 - **Motion:** an enter and an exit motion per element or group (preset, start, duration, easing), and tweens of
   position, scale, rotation and opacity (with yoyo). Drag the bars on the timeline to move them in time.
-- **Sound and TTS:** sound cues at a time and volume on the variant's layer, and TTS of a text with placeholders (e.g.
-  the viewer's message, only if there is one).
-- **Duration:** a fixed hold, or "until TTS ends, but at least N seconds", between the intro and the outro.
+- **Sound and TTS:** sounds with a volume on the variant's layer, and TTS of a text with placeholders (e.g. the
+  viewer's message, only if there is one).
+- **Duration:** a fixed hold, or "until the last timed item ends, but at least N seconds", between the intro and the
+  outro.
 - **Settings:** the lane and run mode (alerts queue in the lane `alerts` by default), the layer, and the name
   anonymous viewers get.
 
 Every change is saved as a draft with its history (**Undo**, **Redo**, **Discard changes**); the live alert keeps
 playing the published version until you **Publish**. Publishing generates an ordinary event script and a template per
-variant. The script is listed on the Scripts page with an **Alert** badge and opens read-only there (the editor shows
-the generated code, too), and the alert's switch turns it off and on. **Convert to script** turns an alert into a
-normal script for good: you can then edit its code, but not with the alert editor any more.
+variant. The script prepares the TTS first (the next alert in the lane is prepared while the current one plays),
+computes when each item starts and ends, and plays the whole alert as one scene. The script is listed on the Scripts
+page with an **Alert** badge and opens read-only there (the editor shows the generated code, too), and the alert's
+switch turns it off and on. **Convert to script** turns an alert into a normal script for good: you can then edit its
+code, but not with the alert editor any more.
 
 **Trying it out:**
 

@@ -35,6 +35,35 @@
 </form>
 {%- endmacro %}
 
+{#- When an item starts (#683): at a time, or after another item ends or has entered (`view`: `_start_view`). -#}
+{%- macro start_form(item_id, view, prefix) -%}
+{%- call op_form("set_start", auto=True, class="grid items-end gap-3 sm:grid-cols-3", testid="alert-start") %}
+<input type="hidden" name="item" value="{{ item_id }}">
+{{ select_field("mode", "Starts", [("at", "At a time"), ("after", "After another item")], selected=view.mode, id=prefix ~ "-start-mode") }}
+{%- if view.mode == "after" %}
+<div class="field">
+    <label class="field-label" for="{{ prefix }}-start-after">After</label>
+    <div class="select-wrapper">
+        <select class="input" id="{{ prefix }}-start-after" name="after">
+            {%- for choice in view.choices %}
+            <option value="{{ choice.value }}"{% if choice.value == view.after %} selected{% endif %}{% if choice.disabled %} disabled{% endif %}>{{ choice.label }}</option>
+            {%- endfor %}
+        </select>
+        {{ icon("chevron", size="sm") }}
+    </div>
+</div>
+{{ text_field("offset", "Offset (s)", value=view.offset, type="number", id=prefix ~ "-start-offset",
+              help="Negative: earlier, e.g. to overlap.", attrs={"step": "0.05"}) }}
+<input type="hidden" name="at" value="0">
+{%- else %}
+{{ text_field("at", "At (s after the show)", value=view.at, type="number", id=prefix ~ "-start-at", attrs={"step": "0.05", "min": 0}) }}
+{%- set first = view.choices | rejectattr("disabled") | first %}
+<input type="hidden" name="after" value="{{ first.value if first else '' }}">
+{%- endif %}
+<p class="field-help sm:col-span-3" data-testid="alert-start-text">Starts {{ view.text }}.</p>
+{%- endcall %}
+{%- endmacro %}
+
 {#- A button that posts the operation `op` with `values` (and the selection). -#}
 {%- macro op_button(op, label, values={}, variant_="secondary", icon_name=None, icon_only=False, disabled=False, with_element=False, testid=None) -%}
 {%- call op_form(op, with_element=with_element, class="contents") %}
@@ -372,8 +401,22 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 {%- endcall %}
                 {%- endif %}
 
+                <h3 class="text-h4 font-semibold">Timing</h3>
+                {{ start_form(element.id, element.start_view, "alert-element") }}
+                {%- if element.kind in ("gif", "video") %}
+                {%- call op_form("set_repeat", auto=True, with_element=True, class="grid items-end gap-3 sm:grid-cols-3", testid="alert-repeat") %}
+                {{ select_field("plays", "Plays", [("forever", "Forever (loops)"), ("count", "A number of times")],
+                                selected="forever" if element.repeat is none else "count", id="alert-element-plays") }}
+                {%- if element.repeat is not none %}
+                {{ text_field("repeat", "Times", value=element.repeat, type="number", id="alert-element-repeat", attrs={"step": "1", "min": 1, "max": 1000}) }}
+                {{ select_field("lifetime", "Lifetime", [("own", "Its own: entrance and exit inside it"), ("keep_last_frame", "Until the outro, last frame stays")],
+                                selected="keep_last_frame" if element.keep_last_frame else "own", id="alert-element-lifetime") }}
+                {%- endif %}
+                {%- endcall %}
+                {%- endif %}
+
                 <h3 class="text-h4 font-semibold">Motion</h3>
-                {%- for phase, phase_label, help in (("enter", "Enter", "From the moment the alert shows."), ("exit", "Exit", "From the moment it hides.")) %}
+                {%- for phase, phase_label, help in (("enter", "Enter", "From the element's start."), ("exit", "Exit", "Ending at its end (its own lifetime), else in the outro.")) %}
                 {%- set clip = element.motion[phase] %}
                 {%- call op_form("set_motion", auto=True, with_element=True, class="grid gap-3 sm:grid-cols-4", testid="alert-motion-" ~ phase) %}
                 <input type="hidden" name="phase" value="{{ phase }}">
@@ -389,7 +432,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 {%- endfor %}
 
                 <h3 class="text-h4 font-semibold">Tweens</h3>
-                <p class="text-small text-fg-secondary">Change a value over time, from the moment the alert shows; “back and forth” returns to the start.</p>
+                <p class="text-small text-fg-secondary">Change a value over time, from the element's start; “back and forth” returns to the start.</p>
                 {%- for tween in element.motion.tweens %}
                 {%- set clip = tween.tween %}
                 {%- call op_form("update_tween", auto=True, with_element=True, class="grid items-end gap-3 sm:grid-cols-6", testid="alert-tween") %}
@@ -416,63 +459,75 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                     {{ op_button("ungroup_element", "Ungroup", with_element=True) }}
                     {%- endif %}
                     {{ op_button("remove_element", "Remove " ~ element.name, variant_="danger", with_element=True, testid="alert-remove-element") }}
+                    {%- if element.dependents %}
+                    <p class="field-help w-full">{{ element.dependents | join(", ") }} start{{ "s" if element.dependents | length == 1 else "" }} after it: removing it makes {{ "it" if element.dependents | length == 1 else "them" }} start at {{ "its" if element.dependents | length == 1 else "their" }} current time.</p>
+                    {%- endif %}
                 </div>
             </section>
             {%- endif %}
         </div>
 
         <div class="flex min-w-0 flex-col gap-6 lg:col-start-2">
-            {#- Sounds and TTS -#}
+            {#- Sounds and TTS (#683: each with its own start) -#}
             <section class="card flex flex-col gap-4" aria-labelledby="alert-sound-heading">
                 <h2 class="text-h3" id="alert-sound-heading">Sound &amp; TTS</h2>
-                {%- for sound in variant.sounds %}
-                {%- call op_form("update_sound", auto=True, class="grid items-end gap-3 sm:grid-cols-[1fr_7rem_7rem_auto]", testid="alert-sound") %}
-                <input type="hidden" name="sound" value="{{ sound.id }}">
-                {{ select_field("asset", "Sound", editor.sound_assets if sound.asset in editor.sound_assets | map("first") | list
-                                else [(sound.asset, sound.asset ~ " (missing)")] + editor.sound_assets,
-                                selected=sound.asset, id="alert-sound-" ~ sound.id ~ "-asset") }}
-                {{ text_field("at", "Start (s)", value=seconds(sound.at_ms), type="number", id="alert-sound-" ~ sound.id ~ "-at", attrs={"step": "0.05", "min": 0}) }}
-                {{ text_field("volume", "Volume (%)", value=number(sound.volume * 100), type="number", id="alert-sound-" ~ sound.id ~ "-volume", attrs={"step": "1", "min": 0, "max": 100}) }}
-                {{ button("Remove the sound " ~ sound.asset, variant="ghost", icon="x", icon_only=True,
-                          attrs={"hx-post": request.app.url_path_for("alert_operation", alert_id=alert_id, op="remove_sound")}) }}
+                {%- for item in editor.audio %}
+                <div class="flex flex-col gap-3 border-b border-border pb-4" data-testid="alert-audio-item">
+                {%- if item.kind == "sound" %}
+                {%- call op_form("update_sound", auto=True, class="grid items-end gap-3 sm:grid-cols-[1fr_1fr_7rem]", testid="alert-sound") %}
+                <input type="hidden" name="sound" value="{{ item.id }}">
+                {{ text_field("name", "Name", value=item.name, id="alert-sound-" ~ item.id ~ "-name", required=True, attrs={"maxlength": 60}) }}
+                {{ select_field("asset", "Sound", editor.sound_assets if item.asset in editor.sound_assets | map("first") | list
+                                else [(item.asset, item.asset ~ " (missing)")] + editor.sound_assets,
+                                selected=item.asset, id="alert-sound-" ~ item.id ~ "-asset") }}
+                {{ text_field("volume", "Volume (%)", value=number(item.volume * 100), type="number", id="alert-sound-" ~ item.id ~ "-volume", attrs={"step": "1", "min": 0, "max": 100}) }}
                 {%- endcall %}
+                {%- else %}
+                {%- call op_form("update_speech", auto=True, class="grid items-end gap-3 sm:grid-cols-2", testid="alert-tts") %}
+                <input type="hidden" name="sound" value="{{ item.id }}">
+                {{ text_field("name", "Name", value=item.name, id="alert-tts-" ~ item.id ~ "-name", required=True, attrs={"maxlength": 60}) }}
+                {{ text_field("volume", "Volume (%)", value=number(item.volume * 100), type="number", id="alert-tts-" ~ item.id ~ "-volume", attrs={"step": "1", "min": 0, "max": 100}) }}
+                {{ textarea_field("text", "Text read out", value=item.text, id="alert-tts-" ~ item.id ~ "-text", rows=2, required=True, class="sm:col-span-2", attrs={"maxlength": 500}) }}
+                <p class="field-help -mt-2 sm:col-span-2">{{ placeholder_help() }}</p>
+                {%- if editor.has_message %}
+                {{ checkbox("only_with_message", "Only when the viewer wrote a message", checked=item.only_with_message, id="alert-tts-" ~ item.id ~ "-only-with-message") }}
+                {%- endif %}
+                {{ select_field("language", "Language", [("", "Default"), ("en", "English"), ("de", "German")],
+                                selected=item.language or "", id="alert-tts-" ~ item.id ~ "-language") }}
+                {%- endcall %}
+                {%- endif %}
+                {{ start_form(item.id, item.start_view, "alert-audio-" ~ item.id) }}
+                <div>{{ op_button("remove_audio", "Remove " ~ item.name, values={"sound": item.id}, variant_="danger", testid="alert-remove-audio") }}</div>
+                {%- if item.dependents %}
+                <p class="field-help">{{ item.dependents | join(", ") }} start{{ "s" if item.dependents | length == 1 else "" }} after it: removing it makes {{ "it" if item.dependents | length == 1 else "them" }} start at {{ "its" if item.dependents | length == 1 else "their" }} current time.</p>
+                {%- endif %}
+                </div>
                 {%- endfor %}
+                {%- if editor.audio | length < 8 %}
+                <div class="flex flex-wrap items-end gap-2">
                 {%- if editor.sound_assets %}
-                {%- if variant.sounds | length < 8 %}
                 {%- call op_form("add_sound", class="flex flex-wrap items-end gap-2", testid="alert-add-sound") %}
-                <input type="hidden" name="at" value="0">
                 <input type="hidden" name="volume" value="100">
                 {{ select_field("asset", "Add a sound", editor.sound_assets, id="alert-sound-new-asset", class="min-w-40 flex-1") }}
                 {{ button("Add sound", type="submit", icon="plus") }}
                 {%- endcall %}
                 {%- endif %}
-                {%- else %}
+                {{ op_button("add_speech", "Add TTS", values={"text": "{message}" if editor.has_message else "Thank you!", "only_with_message": "on" if editor.has_message else "", "name": "Read message" if editor.has_message else "TTS"},
+                             icon_name="plus", testid="alert-add-tts") }}
+                </div>
+                {%- endif %}
+                {%- if not editor.sound_assets %}
                 <p class="text-small text-fg-secondary">Upload sounds on the <a class="link" href="{{ request.app.url_path_for('admin_assets') }}">Assets</a> page to use them here.</p>
                 {%- endif %}
-
-                {%- call op_form("set_tts", auto=True, class="flex flex-col gap-3", testid="alert-tts") %}
-                {{ checkbox("enabled", "Read a text out (TTS)", checked=variant.tts is not none, id="alert-tts-enabled") }}
-                {%- if variant.tts is not none %}
-                {{ textarea_field("text", "Text", value=variant.tts.text, id="alert-tts-text", rows=2, required=True, attrs={"maxlength": 500}) }}
-                <p class="field-help -mt-2">{{ placeholder_help() }}</p>
-                {%- if editor.has_message %}
-                {{ checkbox("only_with_message", "Only when the viewer wrote a message", checked=variant.tts.only_with_message, id="alert-tts-only-with-message") }}
-                {%- endif %}
-                {{ select_field("language", "Language", [("", "Default"), ("en", "English"), ("de", "German")],
-                                selected=variant.tts.language or "", id="alert-tts-language") }}
-                {%- else %}
-                <input type="hidden" name="text" value="{{ '{message}' if editor.has_message else 'Thank you!' }}">
-                {%- if editor.has_message %}<input type="hidden" name="only_with_message" value="on">{% endif %}
-                {%- endif %}
-                {%- endcall %}
+                <p class="text-small text-fg-secondary">New sounds and TTS start after the last one ends. TTS is prepared before the alert starts, so its length is known.</p>
             </section>
 
             {#- The hold -#}
             <section class="card flex flex-col gap-3" aria-labelledby="alert-hold-heading">
                 <h2 class="text-h3" id="alert-hold-heading">Duration</h2>
-                <p class="text-small text-fg-secondary">How long the alert stays between its enter and exit motions.</p>
+                <p class="text-small text-fg-secondary">How long the alert stays after the intro (the last entrance of the elements that stay until the outro), before the exits play.</p>
                 {%- call op_form("set_hold", auto=True, class="flex flex-col gap-3", testid="alert-hold") %}
-                {{ radio_group("mode", "Hold", [("fixed", "A fixed time"), ("until_tts", "Until TTS ends, but at least")], selected=variant.hold.mode) }}
+                {{ radio_group("mode", "Hold", [("until_last", "Until the last timed item ends, but at least"), ("fixed", "A fixed time")], selected=variant.hold.mode) }}
                 {%- if variant.hold.mode == "fixed" %}
                 {{ text_field("seconds", "Seconds", value=editor.hold_seconds, type="number", id="alert-hold-seconds", attrs={"step": "0.1", "min": 0, "max": 60}) }}
                 <input type="hidden" name="min_seconds" value="{{ editor.hold_seconds }}">
