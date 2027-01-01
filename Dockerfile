@@ -2,7 +2,9 @@
 # so the image uses them as they are and needs no Node build stage.
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim
 
+# ffprobe (from ffmpeg) measures the length of uploaded videos (#683).
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
     locales \
  && sed -i 's/# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen \
  && locale-gen \

@@ -10,6 +10,7 @@ that browsers (OBS) never keep a replaced file from their cache. Included in the
 can use it.
 """
 
+import asyncio
 import logging
 import re
 from datetime import UTC
@@ -36,6 +37,8 @@ from chatbot2k.database.tables import StageAsset
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.stage.asset_lengths import format_length
+from chatbot2k.stage.asset_lengths import measure_asset_length_ms
 from chatbot2k.stage.assets import ASSET_UPLOAD_ACCEPT_ATTRIBUTE
 from chatbot2k.stage.assets import KIND_LABELS
 from chatbot2k.stage.assets import MAX_ASSET_NAME_LENGTH
@@ -94,6 +97,7 @@ def _entry(row: StageAsset) -> AssetEntry:
         url=asset_url(row.filename),
         format=row.filename.rsplit(".", 1)[-1].upper() if "." in row.filename else "",
         size_label=_size_label(row.size_bytes),
+        length_label=format_length(row.length_ms),
         description=row.description,
     )
 
@@ -285,12 +289,15 @@ async def upload_asset(
         path.write_bytes(contents)
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"The file couldn't be saved: {e}") from e
+    # How long it plays (#683): scripts look it up at run time.
+    length_ms: Final = await asyncio.to_thread(measure_asset_length_ms, path, detected.kind)
     replaced: Final = app_state.database.put_stage_asset(
         name=normalized,
         kind=detected.kind.value,
         filename=filename,
         size_bytes=len(contents),
         uploaded_at=datetime.now(UTC),
+        length_ms=length_ms,
     )
     if replaced is not None and replaced.filename != filename:
         _delete_file(replaced.filename)

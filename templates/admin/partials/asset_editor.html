@@ -14,7 +14,7 @@
 </div>
 <div class="dialog-body flex flex-col gap-4" data-testid="asset-editor">
     <div class="flex flex-col gap-2" data-testid="asset-preview">
-        <p class="text-small text-fg-secondary">{{ asset.kind_label }} · {{ asset.format }} · {{ asset.size_label }}</p>
+        <p class="text-small text-fg-secondary">{{ asset.kind_label }} · {{ asset.format }} · {{ asset.size_label }}{% if asset.length_label %} · {{ asset.length_label }}{% endif %}</p>
         {%- if asset.kind in ("image", "gif") %}
         <div class="flex justify-center rounded-md bg-raised p-3">
             <img src="{{ asset.url }}" alt="Preview of {{ asset.name }}" class="max-h-64 max-w-full object-contain">

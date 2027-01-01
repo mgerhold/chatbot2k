@@ -26,6 +26,7 @@ from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 
+from chatbot2k import constants
 from chatbot2k.constants import STATIC_FILES_DIRECTORY
 from chatbot2k.core import run_main_loop
 from chatbot2k.dependencies import NotAuthenticatedException
@@ -47,6 +48,7 @@ from chatbot2k.routes import login
 from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
+from chatbot2k.stage.asset_lengths import measure_unmeasured_assets
 from chatbot2k.types.template_contexts import ErrorContext
 from chatbot2k.utils.htmx import HX_REDIRECT_HEADER
 from chatbot2k.utils.htmx import htmx_error_response
@@ -69,6 +71,10 @@ type _SignalHandler = Callable[[int, Optional[FrameType]], None]
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     app_state: Final = get_app_state()
     main_task: Final = asyncio.create_task(run_main_loop(app_state))
+    # Assets uploaded before their lengths were measured (#683) are measured once, in the background.
+    measuring_task: Final = asyncio.create_task(
+        asyncio.to_thread(measure_unmeasured_assets, app_state.database, constants.STAGE_ASSETS_DIRECTORY)
+    )
 
     original_handlers: Final[dict[int, _SignalHandler]] = {
         signal.SIGINT: cast(_SignalHandler, signal.signal(signal.SIGINT, signal.SIG_DFL)),
@@ -97,8 +103,11 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         # Ensure shutdown event is set (in case shutdown wasn't triggered by signal)
         app_state.shut_down()
         main_task.cancel()
+        measuring_task.cancel()
         with suppress(asyncio.CancelledError):
             await main_task
+        with suppress(Exception, asyncio.CancelledError):
+            await measuring_task
         app_state.live_stores.flush()  # Store values written right before the end.
 
 

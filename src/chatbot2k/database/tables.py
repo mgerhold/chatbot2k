@@ -886,6 +886,11 @@ class StageAsset(SQLModel, table=True):
     size_bytes: int
     description: str = ""
     uploaded_at: datetime
+    # How long it plays (#683): a sound's or video's length, one loop of a GIF (`chatbot2k.stage.asset_lengths`).
+    # `None`: it has no length (images, fonts, still GIFs) or it couldn't be measured.
+    length_ms: Optional[int] = None
+    # Whether `length_ms` was measured (assets uploaded before #683 are measured once at startup).
+    length_measured: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
 
 
 @final
