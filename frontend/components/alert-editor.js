@@ -10,6 +10,10 @@
 //   An element inside the selected one's bounds is the selected one; otherwise the topmost element under the pointer
 //   (an element before a group). A click without moving selects the element. With the keyboard, the arrow keys move the
 //   selected element by 1 px (Shift: 10 px); the move is sent once the keys rest.
+// - **Optimistic edits** (#681): a moved element, and a moved or resized bar, stay where they were dropped while the
+//   server stores the change and the preview runs again (`optimistic`). Only if the server refuses the change (nothing
+//   is swapped; its toast says why) do they go back, and the note says so. If the draft changed meanwhile (a revision
+//   conflict), the editor comes back with the current draft and its warning, and the preview shows that.
 // - **The timeline:** a row per element with its enter and exit motions and its tweens, the sound cues, TTS, and the
 //   phases (intro, hold, outro). Dragging a bar moves it in time, dragging its right edge changes its duration, in steps
 //   of 50 ms (the forms' step); on release, `set_motion`, `update_tween` or `update_sound` goes to the server. With the
@@ -141,6 +145,9 @@ class AlertPreview {
         this.refreshTimer = null;
         this.pin = true; // whether the next run pins the selected variant
         this.pendingOperation = false;
+        // The change being sent, shown before the server has it (#681): `{ revision, element, dx, dy }` (a canvas move,
+        // in the coordinates of the element's group) or `{ revision, bar: { key, at, length } }` (a timeline bar).
+        this.optimistic = null;
         this.drag = null;
         this.nudge = null;
         this.timelineScale = 1;
@@ -229,6 +236,8 @@ class AlertPreview {
     update(state) {
         this.state = state;
         this.pendingOperation = false;
+        // (The same revision: the operation stored nothing, so there's nothing to show on top.)
+        if (this.optimistic && state.revision === this.optimistic.revision) this.optimistic = null;
         this.refresh();
         this.render();
     }
@@ -304,6 +313,8 @@ class AlertPreview {
     async load(data) {
         this.seedLabel.textContent = data.preview ? String(data.preview.seed) : "–";
         this.rerollButton.disabled = false;
+        // (A scene of another revision has the change, or not: either way, it's no longer shown on top.)
+        if (this.optimistic && data.revision !== this.optimistic.revision) this.optimistic = null;
         if (!this.stage) return;
         this.pause();
         const preview = data.preview;
@@ -323,6 +334,13 @@ class AlertPreview {
         this.preloadSounds();
         this.render();
         await this.seek(at);
+        // A scene of the revision the move was made from (a preview that was already running): the move again.
+        const moved = this.optimistic;
+        if (moved?.element && moved.revision === data.revision) {
+            const object = this.objects().get(moved.element);
+            if (object && !object.destroyed) object.position.set(object.x + moved.dx, object.y + moved.dy);
+            this.renderSelection();
+        }
     }
 
     // --- Times of the scene ---
@@ -696,7 +714,7 @@ class AlertPreview {
         const x = Math.round(drag.row.x + drag.delta.x);
         const y = Math.round(drag.row.y + drag.delta.y);
         if (x === Math.round(drag.row.x) && y === Math.round(drag.row.y)) return;
-        this.operate("move_element", { element: drag.id, x, y });
+        this.operate("move_element", { element: drag.id, x, y }, { element: drag.id, dx: drag.delta.x, dy: drag.delta.y });
     }
 
     cancelDrag() {
@@ -753,11 +771,11 @@ class AlertPreview {
             return;
         }
         if (nudge.dx === 0 && nudge.dy === 0) return;
-        this.operate("move_element", {
-            element: nudge.id,
-            x: Math.round(nudge.row.x + nudge.dx),
-            y: Math.round(nudge.row.y + nudge.dy),
-        });
+        this.operate(
+            "move_element",
+            { element: nudge.id, x: Math.round(nudge.row.x + nudge.dx), y: Math.round(nudge.row.y + nudge.dy) },
+            { element: nudge.id, dx: nudge.dx, dy: nudge.dy },
+        );
     }
 
     // --- The timeline ---
@@ -835,6 +853,10 @@ class AlertPreview {
                 text: event.tts.text,
             });
         }
+        // A bar's change that is being sent shows where it was dropped.
+        const pending = this.optimistic?.bar;
+        const changed = pending && bars.find((bar) => bar.key === pending.key);
+        if (changed) Object.assign(changed, { at: pending.at, length: pending.length });
         return bars;
     }
 
@@ -1075,6 +1097,7 @@ class AlertPreview {
             return;
         }
         const clip = bar.clip;
+        const optimistic = { bar: { key: bar.key, at, length } };
         switch (bar.kind) {
             case "enter":
             case "exit":
@@ -1085,7 +1108,7 @@ class AlertPreview {
                     at: seconds(at),
                     duration: seconds(length),
                     easing: clip.easing || "",
-                });
+                }, optimistic);
                 break;
             case "tween":
                 this.operate("update_tween", {
@@ -1097,7 +1120,7 @@ class AlertPreview {
                     duration: seconds(length / (bar.factor || 1)),
                     easing: clip.easing,
                     ...(clip.yoyo ? { yoyo: "on" } : {}),
-                });
+                }, optimistic);
                 break;
             case "sound":
                 this.operate("update_sound", {
@@ -1105,7 +1128,7 @@ class AlertPreview {
                     asset: clip.asset,
                     at: seconds(at),
                     volume: String(Math.round(clip.volume * 1000) / 10),
-                });
+                }, optimistic);
                 break;
             default:
                 break;
@@ -1172,25 +1195,36 @@ class AlertPreview {
 
     // --- Operations and selection ---
 
-    /** Posts an operation like the editor's forms do; the answer swaps the editor (and calls `update`). */
-    operate(op, values) {
+    /**
+     * Posts an operation like the editor's forms do; the answer swaps the editor (and calls `update`). `optimistic`:
+     * the change as the canvas or the timeline already shows it (see `this.optimistic`), kept until the preview has it.
+     */
+    operate(op, values, optimistic = null) {
         const state = this.state;
+        this.optimistic = optimistic ? { ...optimistic, revision: state.revision } : null;
         this.pendingOperation = true;
         this.render();
         const url = state.operation_url.replace("OPERATION", op);
+        // (Settled at once: `update` runs with the swap, before the request's promise resolves. With htmx's default
+        // settle delay the promise came first, and the check below took the swap for a refusal, #681.)
         const request = htmx.ajax("POST", url, {
             target: "#alert-editor",
-            swap: "outerHTML",
+            swap: "outerHTML settle:0ms",
             values: { base_revision: state.revision, variant: state.variant, ...values },
         });
-        Promise.resolve(request).finally(() => {
-            // Refused (nothing was swapped): back to the scene as it is.
-            if (this.pendingOperation && this.state === state) {
+        Promise.resolve(request)
+            .catch(() => {})
+            .then(async () => {
+                // Refused (nothing was swapped; the toast says why): back to the scene as it is.
+                if (!this.pendingOperation || this.state !== state) return;
                 this.pendingOperation = false;
-                if (this.data) this.load(this.data);
+                const undone = this.optimistic !== null;
+                this.optimistic = null;
+                if (this.data) await this.load(this.data);
+                else this.render();
+                if (undone) this.setNote("The change wasn't saved, so it was taken back.");
                 this.wakeIdle();
-            }
-        });
+            });
     }
 
     select(id) {
