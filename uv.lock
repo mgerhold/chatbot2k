@@ -1999,7 +1999,7 @@ wheels = [
 
 [[package]]
 name = "twitchapi"
-version = "4.5.0"
+version = "4.6.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -2007,9 +2007,9 @@ dependencies = [
     { name = "python-dateutil" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b0/09/894e49db07bc2ba58193f3e5377c53b674195124025cd1d8b142dda26f81/twitchapi-4.5.0.tar.gz", hash = "sha256:06849800c5931d6b6e5d817a2ada7a18d55fa0d0af1dc3109ea6c699a71f8db7", size = 111278, upload-time = "2025-05-23T12:50:22.558Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3b/96/677b899bf3b833305fe97cd51ec9673e84d41f2f5f89cd24a3d53846790e/twitchapi-4.6.1.tar.gz", hash = "sha256:39d39707524ad67bef8efbf9dfa6a3d40bbb70fdcf5347f20b44ff92fe7fae5f", size = 112504, upload-time = "2026-12-07T20:57:27.945Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/84/f6/00ba809687db199105a6bbbe8e861625ce3c9739ef32e0bb2b30e051ce66/twitchapi-4.5.0-py3-none-any.whl", hash = "sha256:b54486f72d6a3ebb235b11b53d08d092418563f3f4c48c07f5d0c396d3a9178b", size = 116879, upload-time = "2025-05-23T12:50:20.926Z" },
+    { url = "https://files.pythonhosted.org/packages/a0/1c/8f19ab143edd0aa789da75f282d4d10978c536f40439310531a107491e9a/twitchapi-4.6.1-py3-none-any.whl", hash = "sha256:be75f80f4b15c533313e03c0a7aa338949cda0fbc356ae363df2af9d2e220223", size = 117995, upload-time = "2026-12-07T20:57:26.398Z" },
 ]
 
 [[package]]
