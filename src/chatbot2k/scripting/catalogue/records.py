@@ -1,7 +1,8 @@
 """The built-in records and enums (spec §6.2, payload and event records of §5.3).
 
 They are written as source, copied from the spec, and built into checker types when this module is imported. Built-in
-records are read-only: scripts can read their fields but can't construct them (`builtin=True`). Built-in enums are
+records are read-only: scripts can read their fields but can't construct them (`builtin=True`), except the ones in
+`CONSTRUCTIBLE_RECORDS` (`Scene`, #683), which scripts build with a record literal. Built-in enums are
 ordinary enums: scripts write their variants (`Decision::Refund("…")`, `Animation::SlideIn(Side::Left)`).
 
 `User` is the `RecordType` of `checker.types` (§4.2 lists it); this module fills in its fields. `StoreEntry<T>` is the
@@ -36,7 +37,37 @@ record User {
 
 record ChatterCount { user: User, messages: Int }     // chat.top_chatters (#366, planned)
 record StreamSummary {}                                // stream.summary (#363, planned; fields decided there)
+
+// #683: a text prepared for a scene (tts.prepare).
+record Speech {
+    text: String,          // the text as it is read out
+    length: Duration,      // how long it plays (0s if it doesn't)
+    ready: Bool,           // false: it won't play (blocked by the moderation, TTS off, or synthesis failed)
+    id: String,            // identifies the prepared audio
+}
+
+// #683: a part of a scene, made with overlay.node, overlay.sound or overlay.speech.
+record SceneItem {
+    rule: String,          // a template node's ID (nodes), or the name of an audio item
+    start: Duration,       // from the start of the scene
+    end: Duration?,        // a node's end (none: until the outro); an audio item's end (none: unknown length)
+    sound: Asset?,         // the sound of a sound item
+    speech: Speech?,       // the speech of a speech item
+    volume: Float,         // audio items: 0.0 to 1.0
+}
+
+// #683: a whole run of an element, every time computed (overlay.play). Scripts build it: Scene { … }.
+record Scene {
+    template: Template,
+    texts: Map<String, String>,   // the texts of the template's slots, by slot name
+    items: List<SceneItem>,
+    outro_start: Duration,        // when the element is hidden: the exits of the nodes without an end play
+    layer: Layer?,                // none: the layer the overlay's sounds are routed to
+}
 """
+
+# Built-in records that scripts may build with a record literal (the others are read-only).
+CONSTRUCTIBLE_RECORDS: Final = frozenset({"Scene"})
 
 # §5.3: the payloads of the non-event trigger kinds.
 _PAYLOADS_SOURCE: Final = """\
@@ -154,7 +185,7 @@ def _build() -> tuple[dict[str, RecordType], dict[str, EnumType]]:
         if name in records or name in enums:
             raise ValueError(f"built-in type `{name}` is declared twice")
         if isinstance(declaration, ast.RecordDeclaration):
-            records[name] = USER if name == USER.name else RecordType(name, builtin=True)
+            records[name] = USER if name == USER.name else RecordType(name, builtin=name not in CONSTRUCTIBLE_RECORDS)
         else:
             enums[name] = EnumType(name, builtin=True)
     known: Final[dict[str, Type]] = {**BUILTIN_TYPES, **records, **enums}

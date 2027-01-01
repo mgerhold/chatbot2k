@@ -6,7 +6,11 @@ so the overlay renderer's scene player (`frontend/overlay/player.js`) can play t
 clock, and a timeline can show them:
 
 - `{"t_ms": 0, "element_show": {…}}`: an element as the overlay gets it (`ElementShow`: the filled-in tree, its
-  animations, layer, sound cues and seed);
+  animations, layer, sound cues and seed). The element of a scene (`overlay.play`, #683) also has `hide_at_ms`,
+  `remove_at_ms` and its timing (`scene`: each item with its rule, start and end): the overlay hides and removes it by
+  itself, so it has no `element_hide`;
+- `{"t_ms": …, "prepared_speech": {"text", "ready", "length_ms", "reason"}}`: a text prepared for a scene
+  (`tts.prepare`); it plays as part of the scene's element;
 - `{"t_ms": 4450, "element_hide": {"id": …, "exit": {…}}}`: it leaves (with the exit it would leave with);
 - `{"t_ms": …, "sound": {"asset", "src", "volume"}}`: a sound played with `sound.play` or a clip (sound cues of a
   template are in its element);
@@ -27,6 +31,7 @@ from typing import final
 
 from chatbot2k.script_runs.preview_effects import ChatMessageEffect
 from chatbot2k.script_runs.preview_effects import DiscordMessageEffect
+from chatbot2k.script_runs.preview_effects import PrepareSpeechEffect
 from chatbot2k.script_runs.preview_effects import RecordedEffect
 from chatbot2k.script_runs.preview_effects import ReviewEffect
 from chatbot2k.script_runs.preview_effects import TtsEffect
@@ -65,9 +70,13 @@ def timed_scene(timed: Iterable[tuple[int, RecordedEffect]]) -> TimedScene:
         event: Optional[SceneEvent] = None
         match effect:
             case OverlayShowEffect(element=ElementShow() as element):
-                elements[effect.handle] = (element, effect.outro_ms)
                 event = {"element_show": element.model_dump(mode="json")}
                 ends.append(t_ms + element.enter.duration_ms)
+                if element.remove_at_ms is not None:
+                    # A scene (#683): the overlay hides and removes it by itself.
+                    ends.append(t_ms + element.remove_at_ms)
+                else:
+                    elements[effect.handle] = (element, effect.outro_ms)
             case OverlayHideEffect(found=True) if effect.handle in elements:
                 element, outro_ms = elements.pop(effect.handle)
                 exit = effect.exit or element.exit
@@ -95,6 +104,15 @@ def timed_scene(timed: Iterable[tuple[int, RecordedEffect]]) -> TimedScene:
                     }
                 }
                 ends.append(t_ms + sum(_ms(chunk.duration_seconds) for chunk in chunks))
+            case PrepareSpeechEffect():
+                event = {
+                    "prepared_speech": {
+                        "text": effect.text,
+                        "ready": effect.ready,
+                        "length_ms": effect.length_ms,
+                        "reason": effect.reason,
+                    }
+                }
             case ChatMessageEffect():
                 event = {"chat": {"text": effect.text, "is_reply": effect.is_reply}}
             case DiscordMessageEffect():

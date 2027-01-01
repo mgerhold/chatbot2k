@@ -158,6 +158,7 @@ _FUNCTIONS: Final = (
         effect=True,
         triggers=_ALL_BUT_DAEMON,
     ),
+    _function("tts.prepare(text: String, language: Language? = none) ~> Speech", waits=True, triggers=_ALL_BUT_DAEMON),
     _function("text.check(text: String) ~> CheckResult"),
     _function("text.clean(text: String) ~> String"),
     _function("text.language(text: String) ~> Language"),
@@ -182,6 +183,12 @@ _FUNCTIONS: Final = (
     _function("overlay.wait(element: Element, duration: Duration? = none) ~> Bool", waits=True),
     _function("overlay.persist(element: Element) ~> Bool", effect=True),
     _function("overlay.connected() ~> Bool"),
+    # #683: scenes.
+    _function("overlay.node(id: String, start: Duration, end: Duration? = none) ~> SceneItem"),
+    _function("overlay.sound(name: String, asset: Asset, start: Duration, volume: Float? = none) ~> SceneItem"),
+    _function("overlay.speech(name: String, speech: Speech?, start: Duration, volume: Float? = none) ~> SceneItem"),
+    _function("overlay.play(scene: Scene)", waits=True, effect=True),
+    _function("overlay.asset_length(asset: Asset) ~> Duration?"),
     _function("sound.play(asset: Asset)", effect=True),
     _function("sound.clip(clip: Clip)", effect=True),
     # §6.3.6 `store`.

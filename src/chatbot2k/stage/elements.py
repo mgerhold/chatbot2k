@@ -35,6 +35,7 @@ from chatbot2k.mixer import SoundKind
 from chatbot2k.stage.animations import NO_ANIMATION
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.layers import load_stage_layers
+from chatbot2k.stage.scenes import SceneTiming
 from chatbot2k.stage.templates import Node
 from chatbot2k.stage.templates import SoundCue
 from chatbot2k.stage.templates import StageTemplate
@@ -79,6 +80,11 @@ class ElementShow(BaseModel):
     # Shown as it is after its intro: enter motions and tweens have ended, its sounds have played (a persistent element
     # replayed to an overlay that connects).
     at_rest: bool = False
+    # A scene (`overlay.play`, #683): the overlay hides it by itself at `hide_at_ms` (from the show; its exit and the
+    # nodes' exits play) and removes it at `remove_at_ms`, on its own clock. `scene`: the timing, for timelines.
+    hide_at_ms: Optional[int] = None
+    remove_at_ms: Optional[int] = None
+    scene: Optional[SceneTiming] = None
 
 
 @final
@@ -159,8 +165,12 @@ async def show_element(
     exit: Animation,
     layer_id: Optional[int],
     sounds: tuple[SoundCue, ...] = (),
+    hide_at_ms: Optional[int] = None,
+    remove_at_ms: Optional[int] = None,
+    scene: Optional[SceneTiming] = None,
 ) -> ShownElement:
-    """Sends a new element to the overlays (if none is connected, nothing shows) and returns it."""
+    """Sends a new element to the overlays (if none is connected, nothing shows) and returns it. `hide_at_ms`,
+    `remove_at_ms`, `scene`: a scene's element, which the overlay hides and removes by itself (#683)."""
     elements: Final = app_state.stage.elements
     if len(elements) >= MAX_ELEMENTS:
         raise ElementError(f"At most {MAX_ELEMENTS} elements can show on the overlay at the same time.")
@@ -174,6 +184,9 @@ async def show_element(
         text=text,
         sounds=list(sounds),
         seed=secrets.randbits(32),
+        hide_at_ms=hide_at_ms,
+        remove_at_ms=remove_at_ms,
+        scene=scene,
     )
     shown: Final = ShownElement(
         element=element, shown_at=time.monotonic(), duration_ms=template.duration_ms, intro_ms=template.intro_ms
@@ -204,6 +217,12 @@ async def hide_element(app_state: "AppState", element_id: str, exit: Optional[An
     )
     app_state.stage.changes.notify()
     return True
+
+
+def forget_element(app_state: "AppState", element_id: str) -> None:
+    """Forgets an element that the overlay removed by itself (a scene that has ended, #683)."""
+    if app_state.stage.elements.pop(element_id, None) is not None:
+        app_state.stage.changes.notify()
 
 
 def persist_element(app_state: "AppState", element_id: str) -> bool:

@@ -71,6 +71,13 @@ FUNCTION_DESCRIPTIONS: Final[Mapping[str, Description]] = {
         + "A text that contains or may contain a blocked term isn't read out (`Blocked`, `Uncertain`); `Skipped` "
         + "if a moderator skipped it or TTS is off, `Rejected` if it is empty, too long or too many texts wait."
     ),
+    "tts.prepare": _D(
+        "Synthesizes the text now, without reading it out, and returns it with its length, to be played as part of a "
+        + "scene (`overlay.speech`). The text is moderated like in `tts.say`: a text that contains or may contain a "
+        + "blocked term, an empty or too long one, and any text while TTS is off gives a speech that isn't `ready` "
+        + "and lasts `0s`. Texts are cached for a while, so preparing the same text again is quick.",
+        'let speech = tts.prepare("{user} says: {event.message}");',
+    ),
     "text.check": _D(
         "Checks the text against the terms of the Text Moderation page: `Allowed`, `Blocked` or `Uncertain`."
     ),
@@ -107,6 +114,34 @@ FUNCTION_DESCRIPTIONS: Final[Mapping[str, Description]] = {
         + "Stage page; `false` if it doesn't show."
     ),
     "overlay.connected": _D("Whether an overlay is connected (the Stage page's preview doesn't count)."),
+    "overlay.node": _D(
+        "A scene item that times the template's node with this `id`: it shows from `start` (its entrance and tweens "
+        + "count from there, a GIF or video starts playing there). With `end`, its exit ends exactly at `end` and it's "
+        + "gone afterwards; without, it stays until the scene's outro.",
+        'overlay.node("el_confetti", title_end, title_end + 3s)',
+    ),
+    "overlay.sound": _D(
+        "A scene item that plays a sound asset at `start` (`volume` 0.0 to 1.0, default 1.0). Its `end` is known if "
+        + "the asset's length was measured (`overlay.asset_length`).",
+        'overlay.sound("cheer", "cheer", 400ms)',
+    ),
+    "overlay.speech": _D(
+        "A scene item that plays a prepared speech (`tts.prepare`) at `start`, in the TTS channel of the mixer. A "
+        + "speech that isn't `ready`, and `none`, play nothing.",
+        'overlay.speech("tts", speech, sound_end - 300ms)',
+    ),
+    "overlay.play": _D(
+        "Plays a `Scene` on the overlay and returns once it has ended: the template's nodes and the audio items as "
+        + "the scene times them; at `outro_start` the element is hidden (the exits of the nodes without an end "
+        + "play), and it's removed once everything is over. The overlay plays it on its own clock, frame-accurately. "
+        + "Items for nodes the template doesn't have, and missing sounds, add a warning. Test previews don't wait.",
+        'overlay.play(Scene { template: "card", texts: [:], items: [], outro_start: 4s, layer: none });',
+    ),
+    "overlay.asset_length": _D(
+        "How long an asset plays: a sound's or a video's length, one loop of a GIF, as measured on upload. `none` if "
+        + "the asset doesn't exist or has no length (images, fonts, still GIFs).",
+        'let cheer_end = 400ms + (overlay.asset_length("cheer") ?? 0s);',
+    ),
     "sound.play": _D(
         "Plays a sound asset (Assets page) on the layer the Overlay sounds use. A missing asset, or one that isn't a "
         + "sound, plays nothing and adds a warning.",
@@ -278,6 +313,10 @@ METHOD_DESCRIPTIONS: Final[Mapping[str, Description]] = {
     # `Duration` and `Timestamp`.
     "Duration.total_ms": _D("The duration in whole milliseconds."),
     "Duration.total_seconds": _D("The duration in seconds."),
+    "Duration.min": _D("The shorter of the two durations.", "let first_end = sound_end.min(speech_end);"),
+    "Duration.max": _D(
+        "The longer of the two durations, e.g. the end of whatever ends last.", "let outro = intro.max(speech_end);"
+    ),
     "Timestamp.format": _D(
         "The time as text in UTC, written with Python's `strftime` codes.", 'time.now().format("%H:%M")'
     ),

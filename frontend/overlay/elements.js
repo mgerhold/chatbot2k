@@ -158,21 +158,42 @@ function fitInto(sprite, width, height, box) {
 }
 
 /**
- * Manual clock: shows the frame of a GIF sprite for the clock's time since it started. Returns a function that stops
- * following the clock.
+ * When a GIF's or video's playback starts (ms after the element shows: its lifetime's start, #683) and how often it
+ * plays (`null`: as its `loop` says; a number: that often, then it keeps its last frame).
  */
-function gifFollowsClock(clock, gif, { speed, loop }) {
-    const start = clock.now();
+function playbackOf(node) {
+    const delay = Math.max(0, Number(node.motion?.start_ms) || 0);
+    const loops = Number.isInteger(node.loops) && node.loops > 0 ? node.loops : null;
+    return { delay, loops };
+}
+
+/** The media time (ms) of a clip of `duration` ms, `elapsed` ms after it started, or null before it starts. */
+function mediaTime(elapsed, duration, { loop, loops }) {
+    if (elapsed < 0) return null;
+    if (loops != null) return elapsed >= duration * loops ? duration : elapsed % duration;
+    if (!loop) return Math.min(elapsed, duration);
+    return elapsed % duration;
+}
+
+/**
+ * Manual clock: shows the frame of a GIF sprite for the clock's time since it started (`delay` ms from now). Returns a
+ * function that stops following the clock.
+ */
+function gifFollowsClock(clock, gif, { speed, loop, loops = null, delay = 0 }) {
+    const start = clock.now() + delay;
     const frames = gif.source.frames;
     const show = (now) => {
         const duration = gif.duration;
         if (!duration || frames.length < 2) return;
-        const elapsed = Math.max(0, now - start) * speed;
-        if (!loop && elapsed >= duration) {
+        const local = mediaTime((now - start) * speed, duration, { loop, loops });
+        if (local == null) {
+            gif.currentFrame = 0;
+            return;
+        }
+        if (local >= duration) {
             gif.currentFrame = frames.length - 1;
             return;
         }
-        const local = elapsed % duration;
         const index = frames.findIndex((frame) => frame.start <= local && frame.end > local);
         gif.currentFrame = index < 0 ? frames.length - 1 : index;
     };
@@ -181,15 +202,17 @@ function gifFollowsClock(clock, gif, { speed, loop }) {
 }
 
 /**
- * Manual clock: keeps a (paused) video at the clock's time since `restart()` was last called (or since now). Seeking is
- * asynchronous: the clock's `settle()` waits for the `seeked` event.
+ * Manual clock: keeps a (paused) video at the clock's time since `restart()` was last called (or since `delay` ms from
+ * now). Seeking is asynchronous: the clock's `settle()` waits for the `seeked` event.
  */
-function videoFollowsClock(clock, video, { loop }) {
-    let start = clock.now();
+function videoFollowsClock(clock, video, { loop, loops = null, delay = 0 }) {
+    let start = clock.now() + delay;
     const show = (now) => {
-        let time = Math.max(0, now - start) / 1000;
         const duration = video.duration;
-        if (Number.isFinite(duration) && duration > 0) time = loop ? time % duration : Math.min(time, duration);
+        let time = Math.max(0, now - start) / 1000;
+        if (Number.isFinite(duration) && duration > 0) {
+            time = (mediaTime((now - start), duration * 1000, { loop, loops }) ?? 0) / 1000;
+        }
         if (video.currentTime === time) return null;
         const seeked = new Promise((resolve) => {
             const done = () => {
@@ -211,6 +234,30 @@ function videoFollowsClock(clock, video, { loop }) {
             start = clock.now();
             return show(start);
         },
+    };
+}
+
+/**
+ * Real clock: starts a video `delay` ms from now and plays it `loops` times (then it keeps its last frame). Returns a
+ * function that cancels it.
+ */
+function playVideoLater(clock, video, start, { delay, loops }) {
+    let played = 0;
+    const onEnded = () => {
+        played += 1;
+        if (played < loops) {
+            video.currentTime = 0;
+            start(video);
+        }
+    };
+    if (loops != null) {
+        video.loop = false;
+        video.addEventListener("ended", onEnded);
+    }
+    const cancel = delay > 0 && clock.after ? clock.after(delay, () => start(video)) : (start(video), () => {});
+    return () => {
+        cancel();
+        video.removeEventListener("ended", onEnded);
     };
 }
 
@@ -370,12 +417,24 @@ async function buildMedia(node, context, cleanups) {
         }
         case "gif": {
             const source = await context.assets.acquire(node.src, "gif");
-            const options = { source, animationSpeed: node.speed || 1, loop: node.loop ?? true, autoPlay: true };
+            const { delay, loops } = playbackOf(node);
+            const loop = loops != null ? loops > 1 : (node.loop ?? true);
+            const options = { source, animationSpeed: node.speed || 1, loop, autoPlay: delay === 0 };
             if (context.clock.isManual) Object.assign(options, { autoPlay: false, autoUpdate: false });
+            let played = 0;
+            if (!context.clock.isManual && loops != null && loops > 1) {
+                // Real clock: stops on its last frame after `loops` plays.
+                options.onLoop = () => {
+                    played += 1;
+                    if (played >= loops - 1) gif.loop = false;
+                };
+            }
             const gif = new GifSprite(options);
             if (context.clock.isManual) {
-                const timing = { speed: options.animationSpeed, loop: options.loop };
+                const timing = { speed: options.animationSpeed, loop: node.loop ?? true, loops, delay };
                 cleanups.push(gifFollowsClock(context.clock, gif, timing));
+            } else if (delay > 0 && context.clock.after) {
+                cleanups.push(context.clock.after(delay, () => gif.play()));
             }
             // Not with the element's tree: destroy(false) keeps the shared source, which the cache releases.
             cleanups.push(() => {
@@ -392,7 +451,10 @@ async function buildMedia(node, context, cleanups) {
             const texture = new Texture({ source: new VideoSource({ resource: video, autoPlay: false }) });
             const sprite = new Sprite(texture);
             const disconnect = context.connectMedia(video, node.volume ?? 1);
-            const follower = context.clock.isManual ? videoFollowsClock(context.clock, video, { loop: video.loop }) : null;
+            const playback = playbackOf(node);
+            const follower = context.clock.isManual
+                ? videoFollowsClock(context.clock, video, { loop: video.loop, ...playback })
+                : null;
             cleanups.push(() => {
                 follower?.stop();
                 video.pause();
@@ -405,7 +467,7 @@ async function buildMedia(node, context, cleanups) {
             });
             applyCommon(sprite, node);
             sizeMedia(sprite, node, video.videoWidth, video.videoHeight);
-            if (!follower) context.startMedia(video);
+            if (!follower) cleanups.push(playVideoLater(context.clock, video, context.startMedia, playback));
             return sprite;
         }
         default:
@@ -421,7 +483,8 @@ async function buildMedia(node, context, cleanups) {
 export class Elements {
     constructor({ layers, tweener, connectMedia, startMedia, loadFont, clock = null, playSound = null, seed = 0 }) {
         this.layers = layers;
-        // Plays a sound cue (`{src, volume, layerId}`) and returns a function that stops it (or null: nothing plays).
+        // Plays a sound cue (`{src, volume, layerId, kind}`) and returns a function that stops it (or null: nothing
+        // plays).
         this.playSound = playSound || (() => null);
         // For elements without a seed of their own (from an older server).
         this.seed = seed;
@@ -499,7 +562,9 @@ export class Elements {
         entry.random = createRandom(Number.isInteger(element.seed) ? element.seed : this.seed);
         // The texts fitted into their boxes (#622), by their path in the tree.
         entry.fitted = context.fitted.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+        entry.start = this.now();
         this.startTimeline(entry, new NodeTimeline(context.timeline));
+        this.scheduleScene(entry);
         this.layers.container(element.layer_id ?? null).addChild(wrapper);
         // (Wrapped: an async function's result would wait for the promise.)
         return { entered: animate(this.tweener, wrapper, element.enter, "enter", anchor) };
@@ -533,7 +598,13 @@ export class Elements {
             const cancel = clock.after(Math.max(0, cue.at_ms || 0), () => {
                 if (!entry.wrapper) return;
                 entry.cues.push({ asset: cue.asset, at: Math.round(now() - entry.start) });
-                const stop = this.playSound({ src: cue.src, volume: cue.volume ?? 1, layerId: element.layer_id ?? null });
+                const stop = this.playSound({
+                    src: cue.src,
+                    volume: cue.volume ?? 1,
+                    layerId: element.layer_id ?? null,
+                    // The mixer channel: the overlay's sounds, or TTS (a scene's prepared speech, #683).
+                    kind: cue.kind || "overlay",
+                });
                 if (stop) playing.add(stop);
             });
             entry.cleanups.push(cancel);
@@ -545,6 +616,17 @@ export class Elements {
         });
     }
 
+    /**
+     * A scene's element (#683): it's hidden at `hide_at_ms` by itself (from the show, on the clock), and removed at
+     * `remove_at_ms` (see `hide`).
+     */
+    scheduleScene(entry) {
+        const { element } = entry;
+        if (element.hide_at_ms == null || !this.clock.after) return;
+        const due = Math.max(0, element.hide_at_ms - (this.now() - entry.start));
+        entry.cleanups.push(this.clock.after(due, () => this.hide(element.id, element.exit)));
+    }
+
     /** `element_hide`: lets the element leave and removes it. */
     async hide(id, exit) {
         const entry = this.byId.get(id);
@@ -554,18 +636,25 @@ export class Elements {
         if (!entry.wrapper) return; // still loading: removed once it's built
         this.leaving.add(entry);
         const outroMs = entry.timeline ? entry.timeline.outroMs : 0;
+        // A scene's element is removed at its `remove_at_ms` (#683): its audio and the nodes with an end of their own
+        // may go on after the outro.
+        const removeAt = entry.element.remove_at_ms;
+        const untilRemoved = removeAt == null ? 0 : Math.max(0, removeAt - (this.now() - entry.start));
         // Without an exit animation of its own, an element whose nodes have exits stays until they're over.
-        const keepsShowing = outroMs > 0 && (entry.hidden.preset === "none" || !entry.hidden.duration_ms);
+        const keepsShowing =
+            (outroMs > 0 || untilRemoved > 0) && (entry.hidden.preset === "none" || !entry.hidden.duration_ms);
         const leaving = keepsShowing
             ? Promise.resolve()
             : animate(this.tweener, entry.wrapper, entry.hidden, "exit", entry.base);
         if (entry.timeline) {
             // The nodes' exits count from now; it's removed once they and its own exit are over.
             entry.hiddenAt = this.now() - entry.start;
-            await Promise.all([leaving, outroMs > 0 ? this.tweener.wait(outroMs) : null]);
-        } else {
-            await leaving;
         }
+        await Promise.all([
+            leaving,
+            outroMs > 0 ? this.tweener.wait(outroMs) : null,
+            untilRemoved > 0 ? this.tweener.wait(untilRemoved) : null,
+        ]);
         this.teardown(entry);
     }
 

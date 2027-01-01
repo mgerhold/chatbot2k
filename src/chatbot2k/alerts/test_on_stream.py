@@ -44,6 +44,7 @@ from chatbot2k.script_runs.effects import TtsSayOutcome
 from chatbot2k.script_runs.effects import check_chat_message_limit
 from chatbot2k.script_runs.preview_effects import ChatMessageEffect
 from chatbot2k.script_runs.preview_effects import DiscordMessageEffect
+from chatbot2k.script_runs.preview_effects import PrepareSpeechEffect
 from chatbot2k.script_runs.preview_effects import RecordedEffect
 from chatbot2k.script_runs.preview_effects import TtsEffect
 from chatbot2k.script_test_runs import TestRunBusyError
@@ -52,6 +53,7 @@ from chatbot2k.scripting.builtins.host import Origin
 from chatbot2k.scripting.runtime.runs import ChatTargets
 from chatbot2k.scripting.runtime.runs import EventStart
 from chatbot2k.scripting.runtime.runs import run_v3_script
+from chatbot2k.stage.scenes import PreparedSpeech
 from chatbot2k.stage.script_effects import OverlayShowEffect
 from chatbot2k.stage.script_effects import RecordingStageEffects
 from chatbot2k.stage.script_effects import SoundEffect
@@ -116,6 +118,16 @@ class StreamTestEffects(Effects):
     async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
         await self._live.skip_say(text, language, outcome, reason)
         self.recorded.append(TtsEffect(text=text, language=language, outcome=outcome, reason=reason))
+
+    @override
+    async def prepare_speech(self, text: str, language: Optional[TtsLanguage]) -> PreparedSpeech:
+        speech: Final = await self._live.prepare_speech(text, language)
+        self.recorded.append(
+            PrepareSpeechEffect(
+                text=text, language=language, ready=speech.ready, length_ms=speech.length_ms, reason=speech.reason
+            )
+        )
+        return speech
 
     @override
     async def request_review(self, text: str) -> ReviewDecision:

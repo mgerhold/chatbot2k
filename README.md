@@ -1056,6 +1056,7 @@ the channel's ID is entered instead (in Discord with developer mode on: right-cl
 | Function | |
 |---|---|
 | `tts.say(text, language)` ~> `TtsResult` (waits) | Reads the text out on the overlay and waits until it has been played. Without `language`, it is detected. A text that contains or may contain a blocked term isn't read out (`Blocked`, `Uncertain`); `Skipped` if a moderator skipped it or TTS is off, `Rejected` if it is empty, too long or too many texts wait. Not in daemon scripts. |
+| `tts.prepare(text, language)` ~> `Speech` (waits) | Synthesizes the text now, without reading it out, and returns it with its length, to be played as part of a scene (`overlay.speech`). The text is moderated like in `tts.say`: a text that contains or may contain a blocked term, an empty or too long one, and any text while TTS is off gives a speech that isn't `ready` and lasts `0s`. Texts are cached for a while, so preparing the same text again is quick. Not in daemon scripts. Example: `let speech = tts.prepare("{user} says: {event.message}");` |
 | `text.check(text)` ~> `CheckResult` | Checks the text against the terms of the Text Moderation page: `Allowed`, `Blocked` or `Uncertain`. |
 | `text.clean(text)` ~> `String` | The text without links and noise (long runs of digits or symbols). |
 | `text.language(text)` ~> `Language` | Guesses the text's language: `Language::En` or `Language::De`, the languages TTS reads. |
@@ -1079,6 +1080,11 @@ run gets a warning. Names of templates, layers, assets and clips are checked whe
 | `overlay.wait(element, duration)` ~> `Bool` (waits) | Waits until the element has entered and shown for its template's duration (or `duration`, at most 60 seconds); `false` at once if it doesn't show. Test previews don't wait. |
 | `overlay.persist(element)` ~> `Bool` | Keeps the element after the run, also when the bot restarts, until a script hides it or it is removed on the Stage page; `false` if it doesn't show. |
 | `overlay.connected()` ~> `Bool` | Whether an overlay is connected (the Stage page's preview doesn't count). |
+| `overlay.node(id, start, end)` ~> `SceneItem` | A scene item that times the template's node with this `id`: it shows from `start` (its entrance and tweens count from there, a GIF or video starts playing there). With `end`, its exit ends exactly at `end` and it's gone afterwards; without, it stays until the scene's outro. Example: `overlay.node("el_confetti", title_end, title_end + 3s)` |
+| `overlay.sound(name, asset, start, volume)` ~> `SceneItem` | A scene item that plays a sound asset at `start` (`volume` 0.0 to 1.0, default 1.0). Its `end` is known if the asset's length was measured (`overlay.asset_length`). Example: `overlay.sound("cheer", "cheer", 400ms)` |
+| `overlay.speech(name, speech, start, volume)` ~> `SceneItem` | A scene item that plays a prepared speech (`tts.prepare`) at `start`, in the TTS channel of the mixer. A speech that isn't `ready`, and `none`, play nothing. Example: `overlay.speech("tts", speech, sound_end - 300ms)` |
+| `overlay.play(scene)` (waits) | Plays a `Scene` on the overlay and returns once it has ended: the template's nodes and the audio items as the scene times them; at `outro_start` the element is hidden (the exits of the nodes without an end play), and it's removed once everything is over. The overlay plays it on its own clock, frame-accurately. Items for nodes the template doesn't have, and missing sounds, add a warning. Test previews don't wait. Example: `overlay.play(Scene { template: "card", texts: [:], items: [], outro_start: 4s, layer: none });` |
+| `overlay.asset_length(asset)` ~> `Duration?` | How long an asset plays: a sound's or a video's length, one loop of a GIF, as measured on upload. `none` if the asset doesn't exist or has no length (images, fonts, still GIFs). Example: `let cheer_end = 400ms + (overlay.asset_length("cheer") ?? 0s);` |
 | `sound.play(asset)` | Plays a sound asset (Assets page) on the layer the Overlay sounds use. A missing asset, or one that isn't a sound, plays nothing and adds a warning. Example: `sound.play("chime");` |
 | `sound.clip(clip)` | Plays a soundboard clip on the Soundboard sounds' layer, also while the soundboard is off and without cooldowns. A missing clip plays nothing and adds a warning. |
 <!-- /catalogue -->
@@ -1206,6 +1212,8 @@ instead).
 |---|---|
 | `total_ms()` ~> `Int` | The duration in whole milliseconds. |
 | `total_seconds()` ~> `Float` | The duration in seconds. |
+| `min(other)` ~> `Duration` | The shorter of the two durations. Example: `let first_end = sound_end.min(speech_end);` |
+| `max(other)` ~> `Duration` | The longer of the two durations, e.g. the end of whatever ends last. Example: `let outro = intro.max(speech_end);` |
 
 | `Timestamp` | |
 |---|---|

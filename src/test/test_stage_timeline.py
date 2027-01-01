@@ -108,7 +108,7 @@ def test_a_template_is_plain_json_and_reads_back() -> None:
     assert data["root"]["motion"]["enter"] == {"preset": "pop", "at_ms": 0, "duration_ms": 450, "easing": None}
     assert data["root"]["children"][1]["slot"] == "title"
     assert data["root"]["children"][1]["motion"]["tweens"][0]["yoyo"] is True
-    assert data["sounds"][0] == {"asset": "fanfare", "src": None, "at_ms": 0, "volume": 0.8}
+    assert data["sounds"][0] == {"asset": "fanfare", "src": None, "at_ms": 0, "volume": 0.8, "kind": "overlay"}
     assert StageTemplate.model_validate(data) == template
 
 

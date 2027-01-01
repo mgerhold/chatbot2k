@@ -44,6 +44,7 @@ from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.effects import TtsSayOutcome
 from chatbot2k.script_runs.preview_effects import ChatMessageEffect
 from chatbot2k.script_runs.preview_effects import DiscordMessageEffect
+from chatbot2k.script_runs.preview_effects import PrepareSpeechEffect
 from chatbot2k.script_runs.preview_effects import RecordedEffect
 from chatbot2k.script_runs.preview_effects import ReviewEffect
 from chatbot2k.script_runs.preview_effects import TtsEffect
@@ -51,6 +52,7 @@ from chatbot2k.script_runs.redemptions import RedemptionDecision
 from chatbot2k.script_runs.redemptions import RedemptionDecisionKind
 from chatbot2k.stage.animations import Animation
 from chatbot2k.stage.animations import AnimationPreset
+from chatbot2k.stage.scenes import PreparedSpeech
 from chatbot2k.stage.script_effects import OverlayHideEffect
 from chatbot2k.stage.script_effects import OverlayPersistEffect
 from chatbot2k.stage.script_effects import OverlayShowEffect
@@ -325,6 +327,14 @@ def effect_entry(effect: RecordedEffect) -> TimelineEntry:
             return discord_entry(effect, on_stream=False)
         case TtsEffect():
             return _tts_entry(effect)
+        case PrepareSpeechEffect(text=text, ready=ready, length_ms=length_ms, reason=reason):
+            return TimelineEntry(
+                EntryKind.TTS,
+                "The script prepares a text to read out in a scene",
+                text=text,
+                detail=f"{length_ms / 1000:.1f} s long." if ready else f"It won't be read out: {reason}",
+                tone=Tone.NEUTRAL if ready else Tone.WARNING,
+            )
         case ReviewEffect(text=text, decision=decision):
             return _review_entry("The script asks a moderator", decision, text=text)
         case OverlayShowEffect():
@@ -510,6 +520,16 @@ class RecordingEffects(Effects):
     async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
         await self._effects.skip_say(text, language, outcome, reason)
         self.recorded.append(TtsEffect(text=text, language=language, outcome=outcome, reason=reason))
+
+    @override
+    async def prepare_speech(self, text: str, language: Optional[TtsLanguage]) -> PreparedSpeech:
+        speech: Final = await self._effects.prepare_speech(text, language)
+        self.recorded.append(
+            PrepareSpeechEffect(
+                text=text, language=language, ready=speech.ready, length_ms=speech.length_ms, reason=speech.reason
+            )
+        )
+        return speech
 
     @override
     async def request_review(self, text: str) -> ReviewDecision:

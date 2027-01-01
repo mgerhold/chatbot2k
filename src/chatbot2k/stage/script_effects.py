@@ -46,10 +46,12 @@ from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import asset_resolver
 from chatbot2k.stage.elements import ElementShow
 from chatbot2k.stage.elements import find_element
+from chatbot2k.stage.elements import forget_element
 from chatbot2k.stage.elements import hide_element
 from chatbot2k.stage.elements import persist_element
 from chatbot2k.stage.elements import resolve_layer
 from chatbot2k.stage.elements import show_element
+from chatbot2k.stage.scenes import SceneTiming
 from chatbot2k.stage.templates import Node
 from chatbot2k.stage.templates import SoundCue
 from chatbot2k.stage.templates import StageTemplate
@@ -90,6 +92,18 @@ class ElementRequest:
     def entered_ms(self) -> int:
         """How long the element takes to enter: its enter animation and its nodes' enter motions (#577)."""
         return max(self.enter.duration_ms, self.template.intro_ms)
+
+
+@final
+@dataclass(frozen=True)
+class SceneRequest:
+    """A scene a script plays (`overlay.play`, #683): its element (the template's tree with the nodes' lifetimes, and
+    the sound cues of the template and the scene), when the overlay hides and removes it, and the timing."""
+
+    element: ElementRequest
+    hide_at_ms: int
+    remove_at_ms: int
+    timing: SceneTiming
 
 
 def slots_text(texts: Iterable[tuple[str, str]]) -> str:
@@ -164,6 +178,11 @@ class StageEffects(ABC):
     @abstractmethod
     async def play_sound(self, asset: Asset) -> None:
         """Plays a sound on the overlay (in the mixer channel of the overlay's sounds). Returns at once."""
+
+    async def play(self, scene: SceneRequest) -> None:
+        """Plays a scene (#683): sends its element, which the overlay hides and removes by itself, and returns once it
+        has ended."""
+        raise ExecutionError(_UNAVAILABLE)
 
     async def play_clip(self, name: str, url: str, volume: float) -> None:
         """Plays a soundboard clip on the overlay (on the soundboard's layer, also while the soundboard is off).
@@ -251,6 +270,29 @@ class LiveStageEffects(StageEffects):
     @override
     async def hide(self, handle: str, exit: Optional[Animation]) -> bool:
         return await hide_element(self._app_state, handle, exit)
+
+    @override
+    async def play(self, scene: SceneRequest) -> None:
+        request: Final = scene.element
+        shown: Final = await show_element(
+            self._app_state,
+            template=request.template,
+            root=request.root,
+            text=request.shown_text,
+            enter=request.enter,
+            exit=request.exit,
+            layer_id=request.layer_id,
+            sounds=request.sounds,
+            hide_at_ms=scene.hide_at_ms,
+            remove_at_ms=scene.remove_at_ms,
+            scene=scene.timing,
+        )
+        handle: Final = shown.element.id
+        # Until it has ended, the run's end (e.g. its lane cleared) hides it.
+        self._handles.append(handle)
+        await self._sleep(scene.remove_at_ms / 1000.0)
+        self._handles.remove(handle)
+        forget_element(self._app_state, handle)
 
     @override
     async def wait(self, handle: str, duration_ms: Optional[int]) -> bool:
@@ -422,6 +464,41 @@ class PreviewStageEffects(StageEffects):
         return found
 
     @override
+    async def play(self, scene: SceneRequest) -> None:
+        """Records the scene's element (with its timing) and advances the virtual clock until the scene has ended."""
+        request: Final = scene.element
+        self._shown_count += 1
+        handle: Final = f"preview-{self._shown_count}"
+        element: Final = ElementShow(
+            id=handle,
+            template=request.template.name,
+            layer_id=request.layer_id,
+            root=request.root,
+            enter=request.enter,
+            exit=request.exit,
+            text=request.shown_text,
+            sounds=list(request.sounds),
+            seed=self._seeds.getrandbits(32),
+            hide_at_ms=scene.hide_at_ms,
+            remove_at_ms=scene.remove_at_ms,
+            scene=scene.timing,
+        )
+        self._record(
+            OverlayShowEffect(
+                handle=handle,
+                template=request.template.name,
+                text=request.text,
+                enter=request.enter,
+                layer_name=request.layer_name,
+                texts=request.texts,
+                element=element,
+                outro_ms=request.template.outro_ms,
+            )
+        )
+        self._record(OverlayWaitEffect(handle=handle, seconds=scene.remove_at_ms / 1000.0))
+        advance(scene.remove_at_ms)
+
+    @override
     async def wait(self, handle: str, duration_ms: Optional[int]) -> bool:
         shown: Final = self._elements.get(handle)
         if shown is None:
@@ -501,6 +578,23 @@ class RecordingStageEffects(StageEffects):
         found: Final = await self._stage.hide(handle, exit)
         self._record(OverlayHideEffect(handle=handle, exit=exit, found=found))
         return found
+
+    @override
+    async def play(self, scene: SceneRequest) -> None:
+        request: Final = scene.element
+        self._record(
+            OverlayShowEffect(
+                handle="scene",
+                template=request.template.name,
+                text=request.text,
+                enter=request.enter,
+                layer_name=request.layer_name,
+                texts=request.texts,
+            )
+        )
+        started: Final = time.monotonic()
+        await self._stage.play(scene)
+        self._record(OverlayWaitEffect(handle="scene", seconds=time.monotonic() - started))
 
     @override
     async def wait(self, handle: str, duration_ms: Optional[int]) -> bool:

@@ -241,9 +241,9 @@ def test_exits_count_from_the_hide_and_sound_cues_follow_the_element(page: Page,
     overlay.seek(2500)
     cues: Final = overlay.evaluate("window.overlayStage.cues()")
     assert cues == [
-        {"volume": 0.5, "layerId": None, "played": False},
-        {"volume": 1.0, "layerId": None, "played": False},
-        {"volume": 1.0, "layerId": None, "played": False},
+        {"volume": 0.5, "layerId": None, "kind": "overlay", "played": False},
+        {"volume": 1.0, "layerId": None, "kind": "overlay", "played": False},
+        {"volume": 1.0, "layerId": None, "kind": "overlay", "played": False},
     ]
     assert overlay.evaluate("document.querySelectorAll('audio, video').length") == 0
 
@@ -294,6 +294,6 @@ def test_the_live_overlay_plays_the_timeline_on_the_real_clock(page: Page, e2e_s
     cues: Final = overlay.evaluate("window.overlayStage.cues()")
     assert isinstance(cues, list)
     assert cues[:2] == [
-        {"volume": 0.5, "layerId": None, "played": True},
-        {"volume": 1.0, "layerId": None, "played": True},
+        {"volume": 0.5, "layerId": None, "kind": "overlay", "played": True},
+        {"volume": 1.0, "layerId": None, "kind": "overlay", "played": True},
     ]

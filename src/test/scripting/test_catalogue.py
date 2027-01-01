@@ -18,6 +18,7 @@ from chatbot2k.scripting.catalogue.methods import method
 from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
 from chatbot2k.scripting.catalogue.records import BUILTIN_RECORDS
 from chatbot2k.scripting.catalogue.records import CATALOGUE_TYPES
+from chatbot2k.scripting.catalogue.records import CONSTRUCTIBLE_RECORDS
 from chatbot2k.scripting.catalogue.records import OUTCOME_ENUM_NAMES
 from chatbot2k.scripting.catalogue.signatures import ParameterMode
 from chatbot2k.scripting.catalogue.signatures import Signature
@@ -243,9 +244,21 @@ _SPEC_FUNCTIONS: Final = {
         "top_chatters",
     },
     "discord": {"send"},
-    "tts": {"say"},
+    "tts": {"say", "prepare"},
     "text": {"check", "clean", "language", "review"},
-    "overlay": {"show", "show_texts", "hide", "wait", "persist", "connected"},
+    "overlay": {
+        "show",
+        "show_texts",
+        "hide",
+        "wait",
+        "persist",
+        "connected",
+        "node",
+        "sound",
+        "speech",
+        "play",
+        "asset_length",
+    },
     "sound": {"play", "clip"},
     "store": {"add", "push", "update", "reset", "top"},
     "signal": {"send", "wait"},
@@ -301,7 +314,7 @@ _SPEC_METHODS: Final = {
     },
     "Int": {"abs", "min", "max", "clamp", "pow"},
     "Float": {"abs", "min", "max", "clamp", "pow", "sqrt", "round", "floor", "ceil", "to_fixed"},
-    "Duration": {"total_ms", "total_seconds"},
+    "Duration": {"total_ms", "total_seconds", "min", "max"},
     "Timestamp": {"format", "unix"},
     "List": {
         "length",
@@ -365,8 +378,10 @@ _WAITS: Final = {
     "chat.wait_regex",
     "chat.collect_regex",
     "tts.say",
+    "tts.prepare",
     "text.review",
     "overlay.wait",
+    "overlay.play",
     "signal.wait",
     "scripts.call",
     "time.wait",
@@ -395,6 +410,7 @@ _EFFECTS: Final = {
     "overlay.show_texts",
     "overlay.hide",
     "overlay.persist",
+    "overlay.play",
     "sound.play",
     "sound.clip",
     "obs.scene",
@@ -464,6 +480,7 @@ _TABLE_6_5: Final[dict[str, frozenset[TriggerClass]]] = {
     "chat.reply": frozenset({_C.COMMAND, _C.CHAT_PATTERN}),
     "text.review": frozenset({_C.REWARD}),
     "tts.say": frozenset({_C.COMMAND, _C.CALLED, _C.REWARD, _C.EVENT, _C.CHAT_PATTERN}),
+    "tts.prepare": frozenset({_C.COMMAND, _C.CALLED, _C.REWARD, _C.EVENT, _C.CHAT_PATTERN}),
     "discord.send": frozenset(TriggerClass),
 }
 
@@ -549,7 +566,8 @@ def test_records_and_enums_match_the_spec_listings() -> None:
 
 def test_built_in_records_are_read_only_and_enums_constructible() -> None:
     assert BUILTIN_RECORDS["User"] is USER
-    assert all(record.builtin for record in BUILTIN_RECORDS.values())
+    assert all(record.builtin == (name not in CONSTRUCTIBLE_RECORDS) for name, record in BUILTIN_RECORDS.items())
+    assert {"Scene"} == CONSTRUCTIBLE_RECORDS
     assert all(enum.builtin and enum.constructible for enum in BUILTIN_ENUMS.values())
     assert OUTCOME_ENUM_NAMES <= set(BUILTIN_ENUMS)
 

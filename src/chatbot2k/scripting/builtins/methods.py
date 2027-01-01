@@ -615,6 +615,8 @@ METHODS: Final[Mapping[tuple[str, str], Native | PerType]] = {
     ("Float", "to_fixed"): _to_fixed,
     ("Duration", "total_ms"): _total_ms,
     ("Duration", "total_seconds"): _total_seconds,
+    ("Duration", "min"): _min,
+    ("Duration", "max"): _max,
     ("Timestamp", "format"): _format,
     ("Timestamp", "unix"): _unix,
     ("List", "length"): _length,

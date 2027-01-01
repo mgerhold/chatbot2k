@@ -501,7 +501,12 @@ class AlertPreview {
                     if (!cue.src) continue;
                     const at = event.t_ms + (cue.at_ms || 0);
                     const layer = event.element_show.layer_id ?? null;
-                    cues.push({ src: cue.src, at, volume: cue.volume ?? 1, layer, kind: "sound" });
+                    if (cue.kind === "tts") {
+                        // A scene's prepared speech (#683): routed like TTS.
+                        cues.push({ src: cue.src, at, volume: cue.volume ?? 1, route: "tts", kind: "tts" });
+                    } else {
+                        cues.push({ src: cue.src, at, volume: cue.volume ?? 1, layer, kind: "sound" });
+                    }
                 }
             } else if (event.sound?.src) {
                 cues.push({ src: event.sound.src, at: event.t_ms, volume: event.sound.volume ?? 1, route: "overlay", kind: "sound" });

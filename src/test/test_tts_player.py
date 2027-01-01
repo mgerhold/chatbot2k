@@ -469,3 +469,31 @@ async def test_removed_texts_free_their_place_in_the_queue() -> None:
     assert await harness.player.skip(requests[0].id)
 
     assert harness.player.enqueue("Fits now.").outcome is None
+
+
+@pytest.mark.asyncio
+async def test_prepared_texts_are_cached_per_text_and_language_for_a_while() -> None:
+    harness = _Harness()
+    clock = [0.0]
+    first: Final = await harness.player.prepare("Hello  there.", now=lambda: clock[0])
+    again: Final = await harness.player.prepare("Hello there.", now=lambda: clock[0])
+    assert again is first
+    assert not first.failed
+    synthesized = [entry for entry in harness.log if entry[0] == "synthesize"]
+    assert len(synthesized) == 1
+
+    # Another language is prepared on its own; an expired entry is synthesized again.
+    await harness.player.prepare("Hello there.", language=TtsLanguage.ENGLISH, now=lambda: clock[0])
+    clock[0] = 21 * 60.0
+    later: Final = await harness.player.prepare("Hello there.", now=lambda: clock[0])
+    assert later is not first
+    synthesized = [entry for entry in harness.log if entry[0] == "synthesize"]
+    assert len(synthesized) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_failed_preparation_is_not_cached() -> None:
+    harness = _Harness(fail_on=frozenset({"Broken."}))
+    assert (await harness.player.prepare("Broken.")).failed
+    assert (await harness.player.prepare("Broken.")).failed
+    assert len([entry for entry in harness.log if entry[0] == "synthesize"]) == 2

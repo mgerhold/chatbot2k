@@ -13,7 +13,10 @@ from chatbot2k.script_runs.effects import DiscordSendOutcome
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.effects import TtsSayOutcome
 from chatbot2k.script_runs.effects import check_chat_message_limit
+from chatbot2k.script_runs.effects import speech_of
+from chatbot2k.script_runs.effects import unready_speech
 from chatbot2k.script_runs.errors import ExecutionError
+from chatbot2k.stage.scenes import PreparedSpeech
 from chatbot2k.stage.script_effects import StageEffects
 from chatbot2k.tts.player import TtsError
 from chatbot2k.tts.player import TtsPlayer
@@ -104,6 +107,16 @@ class LiveEffects(Effects):
     async def skip_say(self, text: str, language: Optional[TtsLanguage], outcome: TtsSayOutcome, reason: str) -> None:
         # Nothing happens on stream; the script gets the outcome.
         pass
+
+    @override
+    async def prepare_speech(self, text: str, language: Optional[TtsLanguage]) -> PreparedSpeech:
+        if not self._tts_player.is_enabled:
+            return unready_speech(text, "TTS is off.")
+        try:
+            preview: Final = await self._tts_player.prepare(text, language=language)
+        except TtsError as error:
+            return unready_speech(text, str(error))
+        return speech_of(text, preview, self._tts_player.pause_between_chunks_ms)
 
     @override
     async def request_review(self, text: str) -> ReviewDecision:

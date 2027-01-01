@@ -49,6 +49,7 @@ from chatbot2k.scripting.runtime.errors import ScriptFailure
 from chatbot2k.scripting.runtime.run import Run
 from chatbot2k.scripting.runtime.signals import Signals
 from chatbot2k.scripting.runtime.values import UserValue
+from chatbot2k.stage.scenes import PreparedSpeech
 from chatbot2k.stage.script_effects import StageEffects
 from chatbot2k.stage.templates import StageTemplate
 from chatbot2k.tts.types import TtsLanguage
@@ -119,6 +120,10 @@ class RunEffects(Effects):
     @override
     async def request_review(self, text: str) -> ReviewDecision:
         return await self._tree.request_review(text)
+
+    @override
+    async def prepare_speech(self, text: str, language: Optional[TtsLanguage]) -> PreparedSpeech:
+        return await self._tree.prepare_speech(text, language)
 
     @override
     async def end_run(self) -> None:

@@ -408,14 +408,16 @@
       // the master), like the sound of its videos. Returns a function that stops it. The preview stays silent. The
       // last cues are kept for the tests (`overlayStage.cues()`).
       const cueLog = [];
-      function playCue({ src, volume, layerId }) {
-        cueLog.push({ volume, layerId, played: !IS_PREVIEW });
+      function playCue({ src, volume, layerId, kind = "overlay" }) {
+        cueLog.push({ volume, layerId, kind, played: !IS_PREVIEW });
         if (cueLog.length > 50) cueLog.shift();
         if (IS_PREVIEW || typeof src !== "string" || !src) return null;
         const el = new Audio(src);
         el.preload = "auto";
         el.crossOrigin = "anonymous";
-        const disconnect = connectToMixer(el, "overlay", volume, layerId);
+        // A scene's prepared speech (#683) plays in the TTS channel, routed like TTS.
+        const disconnect =
+          kind === "tts" ? connectToMixer(el, "tts", volume) : connectToMixer(el, "overlay", volume, layerId);
         let stopped = false;
         const stop = () => {
           if (stopped) return;

@@ -118,7 +118,13 @@ _METHODS: Final = (
         "ceil() ~> Int",
         "to_fixed(digits: Int) ~> String",
     ),
-    *_methods("Duration", "total_ms() ~> Int", "total_seconds() ~> Float"),
+    *_methods(
+        "Duration",
+        "total_ms() ~> Int",
+        "total_seconds() ~> Float",
+        "min(other: Duration) ~> Duration",
+        "max(other: Duration) ~> Duration",
+    ),
     *_methods("Timestamp", "format(pattern: String) ~> String", "unix() ~> Int"),
     *_methods(
         "List<T>",
