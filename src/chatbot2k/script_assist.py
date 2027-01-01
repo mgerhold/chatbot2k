@@ -1,4 +1,4 @@
-"""The code editor's analysis of a script being edited (#634): `chatbot2k.scripting.assist.analyse` with the context
+"""The code editor's analysis of a script being edited (#634): `chatbot2k.scripting.assist.analyze` with the context
 the live check uses (the trigger kinds, the libraries, the callable scripts, "may control OBS"), plus the names that
 exist for each name type (assets, clips, templates, layers) for completing name literals."""
 
@@ -10,7 +10,7 @@ from chatbot2k.script_versions import callable_v3_scripts
 from chatbot2k.script_versions import library_lookup
 from chatbot2k.script_versions import managed_names
 from chatbot2k.scripting.assist import Json
-from chatbot2k.scripting.assist import analyse
+from chatbot2k.scripting.assist import analyze
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.checker.script import check_script
 from chatbot2k.scripting.parser import parse
@@ -37,7 +37,7 @@ def editor_analysis(
         name: interface for name, interface in callable_v3_scripts(app_state).items() if name != script_name
     }
     context: Final = imports.context(kinds, may_control_obs=may_control_obs, managed_names=names, scripts=scripts)
-    result: Final = analyse(parsed.script, check_script(parsed.script, context), context)
+    result: Final = analyze(parsed.script, check_script(parsed.script, context), context)
     exist: Final[dict[str, Json]] = {}
     for name_type, found in names.items():
         texts: list[Json] = [*sorted(found)]

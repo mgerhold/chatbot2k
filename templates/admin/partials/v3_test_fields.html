@@ -52,7 +52,7 @@
                       help="Only used if viewers enter a text.", attrs={"autocomplete": "off"}) }}
     {%- if t.run_button %}
     <p class="text-small text-fg-secondary">The script's decision is listed in the Event Log, but does nothing: there
-        is no real redemption to fulfil or refund.</p>
+        is no real redemption to fulfill or refund.</p>
     {%- endif %}
     {%- elif t.fields is defined %}
     {%- with fields = t.fields, values = t["values"], max_user_length = t.max_user_length,

@@ -358,7 +358,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                         <input type="checkbox" id="{{ id }}-on" name="{{ field.name }}_on"{% if value %} checked{% endif %}>
                         <span>{{ field.label }}</span>
                     </label>
-                    <label class="sr-only" for="{{ id }}">{{ field.label }} colour</label>
+                    <label class="sr-only" for="{{ id }}">{{ field.label }} color</label>
                     <input class="input h-11 p-1" type="color" id="{{ id }}" name="{{ field.name }}" value="{{ value or '#000000' }}">
                 </div>
                 {%- endif %}

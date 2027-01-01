@@ -9,7 +9,7 @@ function canvasTexture(width, height, draw) {
     return Texture.from(canvas);
 }
 
-/** A stand-in for a Twitch emote (112x112, the size of a 4x emote): a coloured face. */
+/** A stand-in for a Twitch emote (112x112, the size of a 4x emote): a colored face. */
 export function emoteTexture(hue, mouth = "smile") {
     return canvasTexture(112, 112, (g, w, h) => {
         g.fillStyle = `hsl(${hue} 80% 55%)`;

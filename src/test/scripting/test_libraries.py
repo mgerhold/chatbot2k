@@ -650,7 +650,7 @@ def test_library_stores_are_live_and_keep_their_values_when_the_library_is_saved
     )
     assert asyncio.run(_send(app_state, "!bump")).sent == [("B 1", True)]
     save_v3_script(app_state, "state", library + "export const X: Int = 1;\n", [], library=True)
-    # The new compiled version recognises the kept enum value and the count goes on.
+    # The new compiled version recognizes the kept enum value and the count goes on.
     assert asyncio.run(_send(app_state, "!bump")).sent == [("B 2", True)]
     live: Final = app_state.live_stores
     assert isinstance(live, LiveStores)

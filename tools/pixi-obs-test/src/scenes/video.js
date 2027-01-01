@@ -78,7 +78,7 @@ export default {
             return t;
         };
 
-        // Half of the area has a coloured backdrop, half is transparent (OBS shows the scene below there).
+        // Half of the area has a colored backdrop, half is transparent (OBS shows the scene below there).
         root.addChild(new Graphics().roundRect(60, 120, 900, 900, 24).fill({ color: 0x3a6df0, alpha: 0.9 }));
         root.addChild(new Graphics().rect(60, 560, 900, 20).fill(0xffffff));
         label("over a solid backdrop", 80, 130);

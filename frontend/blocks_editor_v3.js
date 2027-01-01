@@ -72,7 +72,7 @@ class ShapedRenderer extends Blockly.thrasos.Renderer {
     }
 }
 
-// The colours of the toolbox's categories (§8.3); the namespaces' categories are actions.
+// The colors of the toolbox's categories (§8.3); the namespaces' categories are actions.
 const CATEGORY_STYLES = {
     Declarations: "function",
     Logic: "logic",

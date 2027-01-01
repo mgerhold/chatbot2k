@@ -1,7 +1,7 @@
 // Completion and hover help of the code editor (#634), fed by the live check (frontend/components/script-check.js):
-// with each check, the server analyses the code (src/chatbot2k/scripting/assist.py: its names with their scopes and
+// with each check, the server analyzes the code (src/chatbot2k/scripting/assist.py: its names with their scopes and
 // types, the types of expressions, what each call calls, the records and enums) and the editor keeps the latest
-// analysis, mapped through the edits made since (code that doesn't parse can't be analysed: the last analysis that
+// analysis, mapped through the edits made since (code that doesn't parse can't be analyzed: the last analysis that
 // worked is used then). The built-ins (namespaces, functions, methods with their signatures) come once from the
 // catalogue (`data-catalogue-url`).
 //
@@ -78,7 +78,7 @@ export function analysisEffect(state, data, text) {
     let analysis = fromServer(data, text);
     const current = state.doc.toString();
     if (current !== text) {
-        // The changes from the analysed code to the current one (`state.changes` would take them as changes of the
+        // The changes from the analyzed code to the current one (`state.changes` would take them as changes of the
         // current document).
         analysis = mapAnalysis(analysis, ChangeSet.of(difference(text, current), text.length));
     }

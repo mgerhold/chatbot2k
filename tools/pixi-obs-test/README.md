@@ -54,7 +54,7 @@ Things to try (each needs the source's properties, or an OBS restart):
 - **Scaling:** set the source to **1280×720**, or scale it down in the OBS scene, and compare scene 6 with
   `?fit=resolution` (the default) and `?fit=css`.
 - **Transparency:** in OBS the page background is transparent by default. Put the source over another source, such
-  as a colour source, and check the video's and GIFs' edges.
+  as a color source, and check the video's and GIFs' edges.
 
 A specific test opens directly by URL, e.g. `http://localhost:8767/?scene=stress&n=1000&ui=0`.
 
@@ -62,7 +62,7 @@ A specific test opens directly by URL, e.g. `http://localhost:8767/?scene=stress
 
 | Key | Scene (`?scene=`) | What to look at |
 |---|---|---|
-| 1 | Text (`text`) | The custom font differs from the fallback line. Outline and shadow aren't clipped. Small sizes are readable. The emoji are in colour (Windows: Segoe UI Emoji). The long name wraps and is shortened with "…" at the red line. Emote images line up with the text. HTMLText (CSS shadow and stroke) is there for comparison. |
+| 1 | Text (`text`) | The custom font differs from the fallback line. Outline and shadow aren't clipped. Small sizes are readable. The emoji are in color (Windows: Segoe UI Emoji). The long name wraps and is shortened with "…" at the red line. Emote images line up with the text. HTMLText (CSS shadow and stroke) is there for comparison. |
 | 2 | GIFs (`gif`) | 24 small GIFs share one source at different speeds; a scaled one; a larger GIF twice. They play smoothly. The labels show the decoded size (GIF frames are kept as separate textures). `?gif=<url>` loads a real alert instead (put the file next to `index.html`). |
 | 3 | Video + alpha (`video`) | A WebM VP9 with alpha is a video texture, seven sprites on one texture. Transparent over the blue backdrop and over the OBS scene, with no black or white fringe. Its tone (−18 dBFS) plays through Web Audio at `?gain=` (default −6 dB). **OBS mixer meter: about −24 dB.** The status line shows the page's own meter and the loop count. Gain ±6 dB changes it live. `?video=<url>` plays your own file. |
 | 4 | Stress (`stress`) | N elements that move, rotate, pulse and fade every frame. The presets are 10, 50, 200 and 1000 (`?n=`, any number). The kinds are sprites, GIFs, text or mixed (`?kind=`). |
@@ -110,7 +110,7 @@ Post a comment on #403 with:
    acceleration off).
 3. What you saw:
    - Is text crisp at 1080p and 720p, and which fit looks better?
-   - Are the emoji in colour?
+   - Are the emoji in color?
    - Do the GIFs play smoothly?
    - Is the video transparent with clean edges in OBS?
    - Does the OBS meter show about −24 dB in scene 3?

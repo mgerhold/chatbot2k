@@ -19,7 +19,7 @@ Overlay -> server:
   The Stage page shows it.
 - The level meters (`/overlay/meters?key=...`, #385).
 
-There are no acknowledgements for animations (decided in #345): the server times a script's waits from the durations
+There are no acknowledgments for animations (decided in #345): the server times a script's waits from the durations
 it sends.
 """
 

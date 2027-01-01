@@ -203,7 +203,7 @@ class E2EData:
 
 def assert_accessible(page: Page) -> None:
     """Runs axe-core (WCAG 2 A/AA and best practices) on the page as it is now and fails on any violation."""
-    # Colours are only final once transitions (e.g. a dialog fading in) have finished.
+    # Colors are only final once transitions (e.g. a dialog fading in) have finished.
     # (Infinite animations such as spinners never finish; cancelled ones reject.)
     page.evaluate(_WAIT_FOR_ANIMATIONS)
     if not page.evaluate("typeof window.axe !== 'undefined'"):

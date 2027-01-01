@@ -4,6 +4,6 @@ switch-over (PR 25); the converter keeps working on this copy, which is removed 
 
 The copy is the old code as of the switch-over, with two changes: the imports point here, and everything that runs a
 script is left out (the `evaluate`/`execute` methods, the values, the built-in implementations). The parser checks
-the old types as before, so `get_data_type()` still tells the type of every expression. Don't change the behaviour:
+the old types as before, so `get_data_type()` still tells the type of every expression. Don't change the behavior:
 the converter must see exactly the scripts the old engine saw.
 """

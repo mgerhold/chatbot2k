@@ -116,7 +116,7 @@ def check_rule(source: str, roles: Roles) -> RuleCheck:
     checked: Final = check_script(script, rule_context(roles))
     diagnostics: Final = tuple(diagnostic for diagnostic in checked.diagnostics if not _is_synthesized(diagnostic))
     check: Final = replace(checked, diagnostics=diagnostics)
-    mentions, functions, untrusted = _analyse(script, check, roles)
+    mentions, functions, untrusted = _analyze(script, check, roles)
     return RuleCheck(
         source=source,
         diagnostics=diagnostics,
@@ -171,7 +171,7 @@ def _is_synthesized(diagnostic: Diagnostic) -> bool:
     )
 
 
-def _analyse(
+def _analyze(
     script: ast.Script, check: ScriptCheck, roles: Roles
 ) -> tuple[dict[str, Span], frozenset[str], tuple[str, ...]]:
     """The roles a rule mentions, the attribute functions it calls and why it isn't trusted on its own."""

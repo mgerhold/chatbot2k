@@ -139,7 +139,7 @@ def _frame(page: Page) -> str:
 
 
 def _screen_point(page: Page, element: str) -> tuple[float, float, float]:
-    """The centre of an element on the screen, and the canvas's scale (screen pixels per overlay pixel)."""
+    """The center of an element on the screen, and the canvas's scale (screen pixels per overlay pixel)."""
     page.get_by_test_id("alert-canvas").scroll_into_view_if_needed()
     return tuple(
         page.evaluate(

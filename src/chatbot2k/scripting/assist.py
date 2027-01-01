@@ -1,6 +1,6 @@
 """What the code editor needs to help with a script (#634): completion, hover help and rename.
 
-`analyse()` turns a parsed and checked script into JSON for the browser (frontend/code-editor/assist.js):
+`analyze()` turns a parsed and checked script into JSON for the browser (frontend/code-editor/assist.js):
 
 - `symbols`: every value name the script declares (functions, constants, stores, signals, import aliases, parameters,
   variables), with its kind, type, a one-line description, where it's declared and where it can be used (its scope);
@@ -16,7 +16,7 @@
 `catalogue()` is the part that doesn't depend on the script: the built-in namespaces, functions and methods with their
 signatures, flags and descriptions (`catalogue.descriptions`, #663), and the language's keywords.
 
-Positions are `[line, column]` (from 1, columns in code points) of the source that was analysed.
+Positions are `[line, column]` (from 1, columns in code points) of the source that was analyzed.
 """
 
 from collections.abc import Iterable
@@ -451,7 +451,7 @@ def _libraries_json(script: ast.Script, context: CheckContext) -> dict[str, Json
     return found
 
 
-def analyse(script: ast.Script, check: ScriptCheck, context: CheckContext) -> dict[str, Json]:  # noqa: C901, PLR0912
+def analyze(script: ast.Script, check: ScriptCheck, context: CheckContext) -> dict[str, Json]:  # noqa: C901, PLR0912
     """The symbols, occurrences, expression types, calls and types of a parsed and checked script."""
     declarations: Final = check.declarations
     calls: Final = Calls(script, declarations, check.expressions)

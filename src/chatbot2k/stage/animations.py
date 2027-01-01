@@ -2,7 +2,7 @@
 
 The server decides the durations and sends them with every animation, and the overlay (`frontend/overlay/
 animations.js`) runs the preset for exactly that long. So the server knows when an animation ends without asking the
-overlay (no acknowledgements, #345): a script's waits are timed from these durations.
+overlay (no acknowledgments, #345): a script's waits are timed from these durations.
 """
 
 from enum import StrEnum

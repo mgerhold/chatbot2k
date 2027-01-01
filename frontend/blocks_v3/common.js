@@ -7,20 +7,20 @@ export function token(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-// A colour as [r, g, b], from "#rrggbb", "#rgb" or "rgb(r, g, b)" (the forms custom properties come in).
-function channels(colour) {
-    const hex = /^#([\da-f]{3}|[\da-f]{6})$/iu.exec(colour);
+// A color as [r, g, b], from "#rrggbb", "#rgb" or "rgb(r, g, b)" (the forms custom properties come in).
+function channels(color) {
+    const hex = /^#([\da-f]{3}|[\da-f]{6})$/iu.exec(color);
     if (hex) {
         const digits = hex[1].length === 3 ? [...hex[1]].map((digit) => digit + digit).join("") : hex[1];
         return [0, 2, 4].map((index) => parseInt(digits.slice(index, index + 2), 16));
     }
-    const numbers = colour.match(/[\d.]+/gu)?.slice(0, 3).map(Number);
+    const numbers = color.match(/[\d.]+/gu)?.slice(0, 3).map(Number);
     return numbers?.length === 3 ? numbers : [0, 0, 0];
 }
 
-// `weight` of `colour` and the rest of `base`, as "#rrggbb" (Blockly doesn't read CSS colour functions).
-function mix(colour, base, weight) {
-    const a = channels(colour);
+// `weight` of `color` and the rest of `base`, as "#rrggbb" (Blockly doesn't read CSS color functions).
+function mix(color, base, weight) {
+    const a = channels(color);
     const b = channels(base);
     return `#${a
         .map((value, index) => Math.round(value * weight + b[index] * (1 - weight)))
@@ -29,24 +29,25 @@ function mix(colour, base, weight) {
 }
 
 // The theme with a block style (`<name>_blocks`) and a category style (`<name>_category`) per name of `categories`.
-// The colours are CSS custom properties of the design tokens (`--cb-block-<name>`, in frontend/styles/blocks-editor.css),
-// so they follow the page's theme: a block is the surface colour tinted with its category's colour (`--cb-block-tint`),
-// with an edge in that colour, like the app's cards.
+// The colors are CSS custom properties of the design tokens (`--cb-block-<name>`, in frontend/styles/blocks-editor.css),
+// so they follow the page's theme: a block is the surface color tinted with its category's color (`--cb-block-tint`),
+// with an edge in that color, like the app's cards.
 export function defineTheme(categories) {
     const blockStyles = {};
     const categoryStyles = {};
     const surface = token("--cb-surface");
     const tint = parseFloat(token("--cb-block-tint")) / 100 || 0.2;
     for (const name of categories) {
-        const colour = token(`--cb-block-${name}`);
+        const color = token(`--cb-block-${name}`);
         blockStyles[`${name}_blocks`] = {
-            colourPrimary: mix(colour, surface, tint),
+            colourPrimary: mix(color, surface, tint),
             // The empty values in the inputs of blocks from the toolbox (shadow blocks).
-            colourSecondary: mix(colour, surface, tint / 2),
+            colourSecondary: mix(color, surface, tint / 2),
             // The edge.
-            colourTertiary: colour,
+            colourTertiary: color,
         };
-        categoryStyles[`${name}_category`] = { colour };
+        // (Blockly names the option `colour`.)
+        categoryStyles[`${name}_category`] = { colour: color };
     }
     return Blockly.Theme.defineTheme("chatbot2k", {
         name: "chatbot2k",
@@ -76,10 +77,10 @@ export const BUTTON_SIZE = 16;
 
 // A round button with a plus or a minus as an SVG data URL (Blockly draws images, not text, as clickable fields).
 export function buttonImage(withPlus) {
-    const colour = token("--cb-fg") || "#888888";
+    const color = token("--cb-fg") || "#888888";
     const vertical = withPlus ? '<path d="M8 4.5v7"/>' : "";
     const svg =
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="${colour}" ` +
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="${color}" ` +
         `stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6.75"/><path d="M4.5 8h7"/>${vertical}</svg>`;
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }

@@ -3,7 +3,7 @@
 // - `data-dialog-open="<id>"` on a button opens the dialog with that id as a modal.
 // - `data-dialog-close` inside a dialog closes it; so does Esc (native) and a click on the backdrop.
 // - The server can close all open dialogs by sending the `closeDialogs` trigger (e.g. after a successful save).
-// - Focus returns to the element that opened the dialog (native behaviour of showModal()/close()).
+// - Focus returns to the element that opened the dialog (native behavior of showModal()/close()).
 // - A dialog with unsaved changes in a `form[data-unsaved-warning]` (e.g. a clip's edit sheet, #475) asks before it
 //   closes with its close button, Esc or the backdrop (frontend/components/unsaved-changes.js); `closeDialogs` doesn't.
 import { placeToasts } from "./toast.js";
@@ -128,7 +128,7 @@ export function initDialogs() {
     trackKeyboardInset();
 }
 
-/** Initialises dialog-related elements inside freshly inserted content. */
+/** Initializes dialog-related elements inside freshly inserted content. */
 export function initDialogContent(root) {
     for (const textarea of root.querySelectorAll("textarea[data-char-count]")) {
         updateCharCount(textarea);

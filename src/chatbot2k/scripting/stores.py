@@ -320,7 +320,7 @@ class _Entry:
     def retype(self, type_: Type, initial: object, signals: Mapping[str, SignalValue]) -> None:
         """A newer compiled version of the script has a structurally equal but new type (records and enums are
         nominal: every compilation makes new ones, also when a library it imports changes). The values are converted,
-        so the new version's code recognises them (e.g. in patterns)."""
+        so the new version's code recognizes them (e.g. in patterns)."""
         old: Final = self.type
 
         def convert(value: object) -> object:
