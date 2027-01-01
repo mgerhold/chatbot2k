@@ -156,8 +156,8 @@ def test_a_text_is_switched_to_shrink_to_fit_its_box(page: Page) -> None:
 
 
 def test_test_on_stream_then_convert_to_script(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
-    """Test on stream (A9) plays the draft with the bot's effects but only lists the chat message; the published script
-    has the "Alert" badge and opens read-only; "Convert to script" makes it an ordinary script."""
+    """Test on stream (A9) plays the draft with the bot's effects and sends the chat message (#684); the published
+    script has the "Alert" badge and opens read-only; "Convert to script" makes it an ordinary script."""
     page.goto("/admin/alerts")
     page.get_by_test_id("new-alert").click()
     dialog: Final = page.get_by_role("dialog", name="New alert")
@@ -189,8 +189,8 @@ def test_test_on_stream_then_convert_to_script(page: Page, data: E2EData, e2e_st
     result: Final = page.get_by_test_id("alert-stream-test-result")
     expect(result.get_by_test_id("alert-stream-test-variant")).to_have_text("Cheers / Otherwise")
     expect(result.get_by_test_id("alert-stream-test-chat")).to_contain_text("Thanks, Ada!")
-    expect(page.locator("#toast-region .toast").filter(has_text="The chat message was not sent.")).to_be_visible()
-    assert e2e_state.sent_chat_messages == []
+    expect(page.locator("#toast-region .toast").filter(has_text="Sent the chat message.")).to_be_visible()
+    assert e2e_state.sent_chat_messages == ["Thanks, Ada!"]
     assert data.database.get_recent_twitch_events(limit=10) == []
     assert data.database.get_scripts() == []
     dismiss_toasts(page)

@@ -9,8 +9,8 @@
 - `publish`: publishing, deleting and converting an alert's script and templates.
 - `preview`: running the generated script of a draft as a preview on a virtual clock, with the timed scene as the
   result.
-- `test_on_stream`: playing the generated script of a draft on the real overlay for a fake event (chat messages are
-  only recorded).
+- `test_on_stream`: playing the generated script of a draft for real for a fake event (the overlay, and its chat and
+  Discord messages are sent).
 - `pinning`: test event values that make a chosen variant play (the editor's canvas).
 
 The UI, a later LLM assistant and an MCP endpoint (#551) all go through the same operations.

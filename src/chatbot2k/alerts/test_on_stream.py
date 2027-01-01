@@ -5,8 +5,8 @@ Decided on #349 (decision 24 of 2026-12-27):
 - it plays the draft (the default) or the published version, generated **in memory** like the preview
   (`alerts.preview`), so the published alert keeps playing what it played;
 - the overlay, the sounds and TTS are real (the bot's live effects);
-- chat and Discord messages are **only recorded, never sent** (`StreamTestEffects`), unlike the script editors'
-  on-stream tests;
+- chat and Discord messages are **sent for real**, like a real event would (decided on #684, 2027-01-01, reversing
+  decision 6 for test on stream; the editor's canvas preview still only records them);
 - stored values don't change, and nothing goes into the Event Log (`Origin.TEST_ON_STREAM`, a fake event that isn't
   recorded);
 - there is no confirmation dialog.
@@ -68,8 +68,8 @@ type LiveEffects = Callable[[TtsRequestInfo], Effects]
 
 @final
 class StreamTestEffects(Effects):
-    """The effects of a test on stream: the overlay, sounds and TTS go to `live` (the bot's real effects) and are
-    recorded; chat and Discord messages are only recorded, never sent (with the limit of a real run)."""
+    """The effects of a test on stream: the overlay, sounds, TTS, chat and Discord messages go to `live` (the bot's
+    real effects) and are recorded (chat and Discord messages with the limit of a real run)."""
 
     def __init__(self, live: Effects) -> None:
         self._live: Final = live
@@ -90,17 +90,19 @@ class StreamTestEffects(Effects):
     @override
     async def send_chat_message(self, text: str) -> None:
         check_chat_message_limit(self._messages_sent())
+        await self._live.send_chat_message(text)
         self.recorded.append(ChatMessageEffect(text=text))
 
     @override
     async def send_chat_reply(self, text: str) -> None:
         check_chat_message_limit(self._messages_sent())
+        await self._live.send_chat_reply(text)
         self.recorded.append(ChatMessageEffect(text=text, is_reply=True))
 
     @override
     async def send_discord_message(self, message: DiscordMessage) -> DiscordSendOutcome:
         check_chat_message_limit(self._messages_sent())
-        outcome: Final = message.problem() or DiscordSendOutcome.SENT
+        outcome: Final = await self._live.send_discord_message(message)
         self.recorded.append(DiscordMessageEffect(message=message, outcome=outcome))
         return outcome
 
@@ -126,8 +128,8 @@ class StreamTestEffects(Effects):
 @dataclass(frozen=True, kw_only=True)
 class StreamTestResult:
     """What a test on stream did. `variant`: the ID of the variant whose scene showed (`None`: none showed);
-    `is_overlay_connected`: whether an overlay was connected to show it; `chat`/`discord`: the messages that were only
-    recorded; `error`: the run's error, if it failed."""
+    `is_overlay_connected`: whether an overlay was connected to show it; `chat`/`discord`: the messages that were sent
+    (`discord`: channel, text and `discord.send`'s outcome); `error`: the run's error, if it failed."""
 
     source: str
     revision: Optional[int]
@@ -137,7 +139,7 @@ class StreamTestResult:
     sounds: tuple[str, ...] = ()
     tts: tuple[tuple[str, str], ...] = ()
     chat: tuple[str, ...] = ()
-    discord: tuple[tuple[str, str], ...] = ()
+    discord: tuple[tuple[str, str, str], ...] = ()
     error: Optional[str] = None
     error_line: Optional[int] = None
     log: tuple[str, ...] = ()
@@ -152,7 +154,9 @@ class StreamTestResult:
             "sounds": list(self.sounds),
             "tts": [{"text": text, "outcome": outcome} for text, outcome in self.tts],
             "chat": list(self.chat),
-            "discord": [{"channel": channel, "text": text} for channel, text in self.discord],
+            "discord": [
+                {"channel": channel, "text": text, "outcome": outcome} for channel, text, outcome in self.discord
+            ],
             "error": self.error,
             "error_line": self.error_line,
             "log": list(self.log),
@@ -238,7 +242,7 @@ class AlertStreamTester:
             tts=tuple((effect.text, effect.outcome.value) for effect in recorded if isinstance(effect, TtsEffect)),
             chat=tuple(effect.text for effect in recorded if isinstance(effect, ChatMessageEffect)),
             discord=tuple(
-                (effect.message.channel, effect.message.text)
+                (effect.message.channel, effect.message.text, effect.outcome.value)
                 for effect in recorded
                 if isinstance(effect, DiscordMessageEffect)
             ),

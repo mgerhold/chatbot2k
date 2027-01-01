@@ -15,8 +15,8 @@
   mixer graph (#660, `frontend/mixer/mixer.js`). Their drags post the same operations as the forms (`move_element`,
   `set_motion`, `update_tween`, `update_sound`).
 - "Test on stream" (A9) runs the operation `test_on_stream` for the same test event: the draft (or the published
-  version) plays on the real overlay; chat messages are only recorded. "Convert to script" (A9) runs
-  `convert_to_script` (after publishing the draft, if asked to) and opens the script's editor.
+  version) plays on the real overlay and sends its chat and Discord messages, like a real event (#684). "Convert to
+  script" (A9) runs `convert_to_script` (after publishing the draft, if asked to) and opens the script's editor.
 
 Included in the admin router (broadcaster only); the menu's Live group has the Alerts entry.
 """
@@ -809,12 +809,20 @@ def _stream_test_toast(data: Mapping[str, Any], played: Optional[str]) -> Toast:
         parts.append(f"Played “{played}” on the overlay.")
     else:
         parts.append(f"Played “{played}”, but no overlay is connected, so nothing showed.")
-    held_back: Final = len(data["chat"]) + len(data["discord"])
-    if held_back:
-        parts.append("The chat message was not sent." if held_back == 1 else "The chat messages were not sent.")
+    chat: Final = len(data["chat"])
+    if chat:
+        parts.append("Sent the chat message." if chat == 1 else f"Sent {chat} chat messages.")
+    posted: Final = sum(message["outcome"] == "sent" for message in data["discord"])
+    not_posted: Final = len(data["discord"]) - posted
+    if posted:
+        parts.append("Posted the Discord message." if posted == 1 else f"Posted {posted} Discord messages.")
+    if not_posted:
+        parts.append(
+            "A Discord message wasn't posted." if not_posted == 1 else f"{not_posted} Discord messages weren't posted."
+        )
     if data["error"]:
         parts.append(f"The script stopped with an error: {data['error']}")
-    is_warning: Final = played is None or not data["is_overlay_connected"] or bool(data["error"])
+    is_warning: Final = played is None or not data["is_overlay_connected"] or bool(data["error"]) or not_posted > 0
     return Toast(kind=ToastKind.WARNING if is_warning else ToastKind.SUCCESS, message=" ".join(parts))
 
 
@@ -828,7 +836,7 @@ async def test_alert_on_stream(
     service: Annotated[AlertService, Depends(get_alert_service)],
 ) -> Response:
     """Plays the draft (or, with `source=published`, the published version) on the real overlay for the test event
-    (the operation `test_on_stream`): sounds and TTS are real, chat messages are only recorded. Answers when the alert
+    (the operation `test_on_stream`): sounds, TTS, chat and Discord messages are real (#684). Answers when the alert
     has played, with what happened (`admin/partials/alert_stream_test_result.html`) and a toast."""
     form: Final = _form_values(await request.form())
     row: Final = _row(app_state, alert_id)
