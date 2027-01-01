@@ -111,7 +111,7 @@ export function initReviewQueues() {
     });
 }
 
-/** Initialises queues inside freshly inserted content. */
+/** Initializes queues inside freshly inserted content. */
 export function initReviewQueueContent(root) {
     for (const queue of root.querySelectorAll("[data-review-queue]")) {
         initQueue(queue);

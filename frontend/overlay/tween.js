@@ -5,7 +5,7 @@
 // - Time is absolute (milliseconds, e.g. `performance.now()` or the ticker's `lastTime`), not summed frame deltas. A
 //   tween therefore ends at `start + delay + duration` even if frames are dropped or the ticker caps its delta (PixiJS
 //   caps `deltaMS` at 100 ms by default). This matters because the server times a script's `wait` from the durations
-//   alone (#345: no acknowledgements).
+//   alone (#345: no acknowledgments).
 // - On the frame a tween ends, every property is set to its end value exactly (no `from + (to - from) * 1` rounding).
 // - A new tween on a property that another tween is animating takes the property over: the older tween stops
 //   animating that property (it keeps the others).

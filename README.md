@@ -244,9 +244,9 @@ normal script for good: you can then edit its code, but not with the alert edito
 - **Preview:** the canvas plays the draft's script for a fake event (a test event whose fields you can change), with
   its sounds through the Audio Mixer as on stream; scrubbing the playhead is silent. Selecting a variant fills in test
   values that make it play. Nothing shows on stream or goes to the chat, and the seed of random effects can be rerolled.
-- **Test on stream:** plays the draft (or the published version) for the test event on the real overlay, with its
-  sounds and TTS. Chat messages are only listed, never sent; stored values don't change, and the Event Log doesn't
-  list it.
+- **Test on stream:** plays the draft (or the published version) for the test event for real, like a real event: on
+  the overlay with its sounds and TTS, and it sends its chat message to the chat and its Discord message to Discord.
+  Stored values don't change, and the Event Log doesn't list it.
 
 ### Development Tools
 

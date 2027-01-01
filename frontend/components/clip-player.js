@@ -402,7 +402,7 @@ function setVolume(control, value, { save = true } = {}) {
     }
 }
 
-// --- Initialisation ---------------------------------------------------------------------------------------------
+// --- Initialization ---------------------------------------------------------------------------------------------
 
 export function initClipPlayers() {
     document.addEventListener("click", (event) => {
@@ -468,7 +468,7 @@ export function initClipPlayers() {
     });
 }
 
-/** Initialises players inside freshly inserted content. */
+/** Initializes players inside freshly inserted content. */
 export function initClipPlayerContent(root) {
     for (const player of root.querySelectorAll("[data-clip-player]")) {
         renderPlayer(player);

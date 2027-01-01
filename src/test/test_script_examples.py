@@ -133,7 +133,7 @@ def test_the_readme_shows_every_kind_of_script() -> None:
 
 
 def test_every_readme_marker_belongs_to_an_example() -> None:
-    """No marker comment is misspelt and silently skipped."""
+    """No marker comment is misspelled and silently skipped."""
     _, lines = _section_lines()
     # (The generated tables of built-ins have markers of their own, #663.)
     markers: Final = sum(

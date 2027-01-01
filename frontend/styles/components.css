@@ -1053,7 +1053,7 @@
         display: none;
     }
 
-    /* The Blockly workspace. Blockly draws the blocks; the theme (frontend/blocks_v3/common.js) has the colours. It fills
+    /* The Blockly workspace. Blockly draws the blocks; the theme (frontend/blocks_v3/common.js) has the colors. It fills
        the editor surface of the script editor page. */
     .blocks-workspace {
         height: 100%;
@@ -1326,7 +1326,7 @@
 
     /* ------------------------------------------------------------------ Dialogs and sheets */
 
-    /* A centred dialog from 768 px; a bottom sheet below. */
+    /* A centered dialog from 768 px; a bottom sheet below. */
     .dialog {
         width: min(440px, calc(100vw - 32px));
         max-height: calc(100dvh - 64px);

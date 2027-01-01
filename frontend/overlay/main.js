@@ -19,7 +19,7 @@
 //
 // The clock (#574, clock.js): by default the renderer runs on the real clock, the ticker's frame time, exactly as the
 // live overlay always has. `clock: "manual"` puts it on a manual clock, which only moves when it's told to; it is only
-// honoured together with `preview: true` (the overlay page passes it only for `?preview=1&clock=manual`), so the live
+// honored together with `preview: true` (the overlay page passes it only for `?preview=1&clock=manual`), so the live
 // overlay can't end up on it, and a preview plays no sound anyway. Then `stage.clock` has:
 //
 //   clock.now()                  // ms since the renderer started (0 at first)

@@ -526,7 +526,7 @@ type ElementKind = Literal["group", "text", "rect", "image", "gif", "video"]
 @final
 class AddElementArguments(_VariantArguments):
     """A new element in `parent` (a group; `None`: the top level) at `position` (default: on top). `props`: the
-    node's fields (`text` for a text, `asset` for an image, GIF or video, `width`/`height`, colours, …)."""
+    node's fields (`text` for a text, `asset` for an image, GIF or video, `width`/`height`, colors, …)."""
 
     kind: ElementKind
     name: Optional[DisplayName] = None
@@ -577,7 +577,7 @@ class UngroupElementArguments(_ElementArguments):
 
 @final
 class SetElementPropsArguments(_ElementArguments):
-    """Changes some of the node's fields (size, colours, stroke, shadow, alignment, wrap width, anchor, opacity,
+    """Changes some of the node's fields (size, colors, stroke, shadow, alignment, wrap width, anchor, opacity,
     rotation, scale, …); the others stay."""
 
     props: dict[str, Any] = Field(min_length=1)

@@ -4,7 +4,7 @@ rename, expression types, calls and types for completion and hover help."""
 from typing import Final
 
 from chatbot2k.scripting.assist import Json
-from chatbot2k.scripting.assist import analyse
+from chatbot2k.scripting.assist import analyze
 from chatbot2k.scripting.assist import catalogue
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.script import check_script
@@ -29,13 +29,13 @@ function main(name: String) {
 """
 
 
-def _analyse(source: str) -> dict[str, Json]:
+def _analyze(source: str) -> dict[str, Json]:
     parsed: Final = parse(source)
     assert not parsed.diagnostics
     context: Final = CheckContext.for_triggers([TriggerKind.COMMAND])
     check: Final = check_script(parsed.script, context)
     assert not check.diagnostics, check.diagnostics
-    return analyse(parsed.script, check, context)
+    return analyze(parsed.script, check, context)
 
 
 def _symbols(result: dict[str, Json]) -> list[dict[str, Json]]:
@@ -51,7 +51,7 @@ def _occurrences(result: dict[str, Json], index: int) -> list[list[Json]]:
 
 
 def test_symbols_have_kinds_types_details_and_scopes() -> None:
-    symbols: Final = {(s["name"], s["kind"]): s for s in _symbols(_analyse(_SCRIPT))}
+    symbols: Final = {(s["name"], s["kind"]): s for s in _symbols(_analyze(_SCRIPT))}
     assert symbols["count", "store"]["detail"] == "store count: Int"
     assert symbols["count", "store"]["scope"] is None  # Top-level: the whole script.
     assert symbols["twice", "function"]["detail"] == "function twice(n: Int) ~> Int"
@@ -63,7 +63,7 @@ def test_symbols_have_kinds_types_details_and_scopes() -> None:
 
 
 def test_occurrences_follow_the_name_resolution() -> None:
-    result: Final = _analyse(_SCRIPT)
+    result: Final = _analyze(_SCRIPT)
     symbols: Final = _symbols(result)
     names: Final = [(s["name"], s["kind"]) for s in symbols]
     # The parameter `name` and the variable `name` that shadows it are different symbols.
@@ -78,7 +78,7 @@ def test_occurrences_follow_the_name_resolution() -> None:
 
 
 def test_calls_and_expression_types() -> None:
-    result: Final = _analyse(_SCRIPT)
+    result: Final = _analyze(_SCRIPT)
     calls: Final = result["calls"]
     assert isinstance(calls, list)
     assert [13, 21, 13, 26, "method", "String.upper() ~> String"] in calls
@@ -89,7 +89,7 @@ def test_calls_and_expression_types() -> None:
 
 
 def test_types_include_the_trigger_and_the_built_in_records() -> None:
-    types: Final = _analyse(_SCRIPT)["types"]
+    types: Final = _analyze(_SCRIPT)["types"]
     assert isinstance(types, list)
     by_name: Final = {t["name"]: t for t in types if isinstance(t, dict)}
     assert by_name["Trigger"]["kind"] == "enum"
@@ -137,7 +137,7 @@ def _occurrence_extras(result: dict[str, Json], index: int) -> list[Json]:
 
 
 def test_the_scripts_types_fields_and_variants_are_symbols() -> None:
-    result: Final = _analyse(_TYPES_SCRIPT)
+    result: Final = _analyze(_TYPES_SCRIPT)
     symbols: Final = _symbols(result)
     names: Final = [(s["name"], s["kind"]) for s in symbols]
     entry: Final = names.index(("Entry", "record"))

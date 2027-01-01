@@ -4,7 +4,7 @@ A script shows an element with `'overlay_show'` and gets its handle (the element
 until the script run ends (then it leaves with its exit animation), until the script hides it, or, if the script made
 it persistent (`'overlay_persist'`), until a script or the Stage page removes it.
 
-What the server keeps (decided in #345: persistent state only, no acknowledgements):
+What the server keeps (decided in #345: persistent state only, no acknowledgments):
 
 - the persistent elements, in the database (`StageElement`), sent to every overlay that connects (`stage_elements`),
   without their enter animation;

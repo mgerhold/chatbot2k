@@ -150,7 +150,7 @@ export const editorTheme = EditorView.theme({
     },
 });
 
-// The colours of the tokens: one hue per kind, from the semantic tokens (readable on both themes' backgrounds).
+// The colors of the tokens: one hue per kind, from the semantic tokens (readable on both themes' backgrounds).
 export const highlightStyle = HighlightStyle.define([
     { tag: [tags.controlKeyword, tags.definitionKeyword, tags.keyword, tags.operatorKeyword], color: "var(--cb-accent)" },
     { tag: [tags.string], color: "var(--cb-success)" },

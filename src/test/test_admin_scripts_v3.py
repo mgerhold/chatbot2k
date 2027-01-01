@@ -468,7 +468,7 @@ def test_the_live_check_answers_with_the_code_editors_analysis(client: TestClien
     ]
     assert analysis["calls"][0][4:] == ["built-in function", "chat.reply(text: String)"]
     assert set(analysis["names"]) == {"Asset", "Clip", "Template", "Layer"}
-    # Code with problems is analysed too (as far as it's checked); code that doesn't parse isn't.
+    # Code with problems is analyzed too (as far as it's checked); code that doesn't parse isn't.
     assert _analysis(_check(client, UNKNOWN_NAME, "command")) is not None
     assert _analysis(_check(client, BROKEN, "command")) is None
 

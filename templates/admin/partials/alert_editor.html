@@ -151,9 +151,9 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 {%- endwith %}
                 <div>{{ button("Preview", variant="primary", type="submit", icon="play", attrs={"data-testid": "alert-preview"}) }}</div>
                 <div class="flex flex-col gap-2 border-t border-divider pt-3">
-                    <p class="text-small text-fg-secondary">Test on stream plays the alert for this fake event on the real
-                        overlay, with its sounds and TTS. Chat messages are only listed, never sent; stored values don't
-                        change, and the Event Log doesn't list it.</p>
+                    <p class="text-small text-fg-secondary">Test on stream plays the alert for this fake event for real: on
+                        the overlay, with its sounds and TTS, and it sends its chat and Discord messages. Stored values
+                        don't change, and the Event Log doesn't list it. The preview above only lists the messages.</p>
                     <div class="flex flex-wrap items-end gap-2">
                         {{ select_field("source", "Version", [("draft", "The draft"), ("published", "The published version")],
                                         selected="draft", id="alert-test-source") }}
@@ -358,7 +358,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                         <input type="checkbox" id="{{ id }}-on" name="{{ field.name }}_on"{% if value %} checked{% endif %}>
                         <span>{{ field.label }}</span>
                     </label>
-                    <label class="sr-only" for="{{ id }}">{{ field.label }} colour</label>
+                    <label class="sr-only" for="{{ id }}">{{ field.label }} color</label>
                     <input class="input h-11 p-1" type="color" id="{{ id }}" name="{{ field.name }}" value="{{ value or '#000000' }}">
                 </div>
                 {%- endif %}

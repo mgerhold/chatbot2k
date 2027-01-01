@@ -35,7 +35,7 @@ def _go_to_line(page: Page, content: Locator, line: int) -> None:
 def test_the_editor_replaces_the_code_field(page: Page, data: E2EData) -> None:
     field, content = _open(page)
     expect(field).to_have_class(re.compile("code-editor-source"))
-    # Highlighting: keywords, strings and the interpolation have colours of their own.
+    # Highlighting: keywords, strings and the interpolation have colors of their own.
     keyword: Final = content.locator("span", has_text=re.compile(r"^function$")).first
     string: Final = content.locator("span", has_text=re.compile(r'^"$')).first
     expect(keyword).to_be_visible()

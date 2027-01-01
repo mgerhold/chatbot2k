@@ -84,7 +84,7 @@ PROP_FIELDS: Final = (
         label="Alignment",
         input="select",
         kinds=frozenset({"text"}),
-        choices=(("left", "Left"), ("center", "Centre"), ("right", "Right")),
+        choices=(("left", "Left"), ("center", "Center"), ("right", "Right")),
     ),
     PropField(
         name="max_width",
@@ -147,7 +147,7 @@ PROP_FIELDS: Final = (
         help="Empty: the file's own size.",
     ),
     PropField(name="radius", label="Corner radius", input="number", kinds=frozenset({"rect"}), step="1", minimum=0),
-    PropField(name="fill", label="Colour", input="color", kinds=frozenset({"text", "rect"})),
+    PropField(name="fill", label="Color", input="color", kinds=frozenset({"text", "rect"})),
     PropField(
         name="fill_alpha",
         label="Fill opacity",
@@ -177,7 +177,7 @@ PROP_FIELDS: Final = (
         step="0.05",
         minimum=0,
         maximum=1,
-        help="0: left edge, 0.5: centre, 1: right edge.",
+        help="0: left edge, 0.5: center, 1: right edge.",
     ),
     PropField(
         name="anchor_y",
@@ -187,7 +187,7 @@ PROP_FIELDS: Final = (
         step="0.05",
         minimum=0,
         maximum=1,
-        help="0: top edge, 0.5: centre, 1: bottom edge.",
+        help="0: top edge, 0.5: center, 1: bottom edge.",
     ),
     PropField(name="scale", label="Scale", input="number", kinds=ALL_KINDS, step="0.05", minimum=0.05, maximum=20),
     PropField(

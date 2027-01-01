@@ -35,6 +35,7 @@ from chatbot2k.routes import viewer
 from chatbot2k.routes.admin_alerts import get_alert_service
 from chatbot2k.routes.admin_scripts import event_script_cards
 from chatbot2k.routes.admin_visual_scripts import include_scripting_v3_routes
+from chatbot2k.script_runs.preview_effects import ChatMessageEffect
 from chatbot2k.stage.templates import TextNode
 from chatbot2k.tts.player import TtsPlayer
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
@@ -573,7 +574,7 @@ def _quick_alert(client: TestClient, database: Database) -> "_Editor":
     return editor
 
 
-def test_test_on_stream_plays_the_draft_and_only_lists_the_chat_message(
+def test_test_on_stream_plays_the_draft_and_sends_the_chat_message(
     client: TestClient, database: Database, live: FakeLive
 ) -> None:
     editor: Final = _quick_alert(client, database)
@@ -587,11 +588,12 @@ def test_test_on_stream_plays_the_draft_and_only_lists_the_chat_message(
     assert response.status_code == 200
     text: Final = " ".join(response.text.split())
     assert 'Played <strong data-testid="alert-stream-test-variant">Cheers / Otherwise</strong> on the overlay' in text
-    assert "Chat (not sent)</span> Thanks, Ada!" in text
+    assert "Chat (sent)</span> Thanks, Ada!" in text
     toast: Final = json.loads(_toast(response))["toast"]["message"]
     assert "Played “Cheers / Otherwise” on the overlay." in toast
-    assert "The chat message was not sent." in toast
-    assert len(live.effects) == 1
+    assert "Sent the chat message." in toast
+    [effects] = live.effects
+    assert [effect.text for effect in effects.recorded if isinstance(effect, ChatMessageEffect)] == ["Thanks, Ada!"]
 
 
 def test_test_on_stream_of_an_unpublished_alerts_published_version_is_refused(

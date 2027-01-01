@@ -11,6 +11,7 @@ from typing import Final
 
 from playwright.sync_api import Locator
 from playwright.sync_api import Page
+from playwright.sync_api import Route
 from playwright.sync_api import expect
 
 from chatbot2k.alerts.document import AlertDocument
@@ -138,7 +139,7 @@ def _frame(page: Page) -> str:
 
 
 def _screen_point(page: Page, element: str) -> tuple[float, float, float]:
-    """The centre of an element on the screen, and the canvas's scale (screen pixels per overlay pixel)."""
+    """The center of an element on the screen, and the canvas's scale (screen pixels per overlay pixel)."""
     page.get_by_test_id("alert-canvas").scroll_into_view_if_needed()
     return tuple(
         page.evaluate(
@@ -288,6 +289,94 @@ def test_dragging_an_element_on_the_canvas_moves_it(page: Page, data: E2EData) -
     expect(page.get_by_test_id("alert-status")).to_contain_text("Undid")
     _settle(page, alert)
     assert alert.element(alert.title).node.x == -360
+
+
+def _bounds(page: Page, element: str) -> dict[str, float]:
+    return page.evaluate("(id) => window.alertEditorPreview.bounds(id)", element)
+
+
+def _hold(page: Page, pattern: str) -> list[Route]:
+    """Holds the requests to `pattern` until the test lets them go (`route.continue_()`)."""
+    held: Final[list[Route]] = []
+    page.route(pattern, held.append)
+    return held
+
+
+def _release(page: Page, held: list[Route], pattern: str) -> None:
+    for route in held:
+        route.continue_()
+    held.clear()
+    page.unroute(pattern)
+
+
+def test_a_dragged_element_stays_where_it_was_dropped(page: Page, data: E2EData) -> None:
+    """#681: on release the element stays where it was dropped while the server stores the move and the preview runs
+    again; only if the server refuses the move does it go back."""
+    alert: Final = _Alert(data.database)
+    _open(page, alert)
+    before: Final = _bounds(page, alert.title)
+    operation: Final = f"**/admin/alerts/{alert.id}/operations/move_element"
+    preview: Final = f"**/admin/alerts/{alert.id}/preview"
+    held_operations: Final = _hold(page, operation)
+    held_previews: Final = _hold(page, preview)
+
+    x, y, scale = _screen_point(page, alert.title)
+    _drag(page, (x, y), (x + 100 * scale, y + 40 * scale))
+    # Before the server answers: where it was dropped.
+    page.wait_for_timeout(200)
+    assert held_operations, "the move wasn't sent"
+    moved: Final = _bounds(page, alert.title)
+    assert abs(moved["x"] - (before["x"] + 100)) <= 3
+    assert abs(moved["y"] - (before["y"] + 40)) <= 3
+
+    # The server stored the move; the new preview hasn't come yet: still there.
+    _release(page, held_operations, operation)
+    expect(page.get_by_test_id("alert-status")).to_contain_text("Moved")
+    page.wait_for_timeout(200)
+    assert _bounds(page, alert.title) == moved
+    _release(page, held_previews, preview)
+    _settle(page, alert)
+    after: Final = _bounds(page, alert.title)
+    assert abs(after["x"] - moved["x"]) <= 3
+    assert abs(after["y"] - moved["y"]) <= 3
+
+    # Refused by the server (nothing is swapped): back where it was, and the note says so.
+    page.route(operation, lambda route: route.fulfill(status=422, headers={"HX-Reswap": "none"}, body=""))
+    x, y, scale = _screen_point(page, alert.title)
+    _drag(page, (x, y), (x - 200 * scale, y))
+    expect(page.get_by_test_id("alert-canvas-note")).to_contain_text("wasn't saved")
+    _idle(page)
+    back: Final = _bounds(page, alert.title)
+    assert abs(back["x"] - after["x"]) <= 3
+    assert abs(alert.element(alert.title).node.x - (-360 + 100)) <= 2
+
+
+def test_a_dragged_bar_stays_where_it_was_dropped(page: Page, data: E2EData) -> None:
+    """#681: a bar on the timeline stays where it was dropped until the server has the change."""
+    alert: Final = _Alert(data.database)
+    _open(page, alert)
+    enter: Final = _bar(page, "enter", alert.title)
+    ms_per_pixel: Final = _ms_per_pixel(page, enter)
+    box: Final = enter.bounding_box()
+    assert box is not None
+    operation: Final = f"**/admin/alerts/{alert.id}/operations/set_motion"
+    held: Final = _hold(page, operation)
+    start: Final = (box["x"] + box["width"] / 3, box["y"] + box["height"] / 2)
+    _drag(page, start, (start[0] + 200 / ms_per_pixel, start[1]))
+    page.wait_for_timeout(200)
+    assert held, "the move wasn't sent"
+    dropped: Final = enter.bounding_box()
+    assert dropped is not None
+    assert abs(dropped["x"] - (box["x"] + 200 / ms_per_pixel)) <= 3
+    _release(page, held, operation)
+    expect(page.get_by_test_id("alert-status")).to_contain_text("enter")
+    again: Final = enter.bounding_box()
+    assert again is not None
+    assert abs(again["x"] - dropped["x"]) <= 3
+    _settle(page, alert)
+    motion: Final = alert.element(alert.title).motion
+    assert motion.enter is not None
+    assert motion.enter.at_ms == 350
 
 
 def test_dragging_bars_on_the_timeline_moves_motions_tweens_and_sounds(page: Page, data: E2EData) -> None:

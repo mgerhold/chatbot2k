@@ -5,7 +5,7 @@ The dialog picks one of the script's trigger kinds and fills its payload with th
 (`chatbot2k.script_test_runs.V3Test`, prefilled with defaults). After the confirmation ("This acts on stream"), the run
 goes through the script's lane and run mode like a live trigger, with the real stored values and the bot's real effects;
 `run.caller()` is the broadcaster and `run.origin()` is `RunOrigin::RunButton`. A reward script's decision is listed,
-but does nothing: there is no real redemption to fulfil or refund.
+but does nothing: there is no real redemption to fulfill or refund.
 
 Each run is recorded in the Event Log (`chatbot2k.event_log.RUN_BUTTON_KIND`, not counted in the daily statistics),
 with the script's run: its `log` lines, its error and its warnings, like the runs of a replayed event.

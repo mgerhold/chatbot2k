@@ -59,6 +59,13 @@ Practical notes:
 - Decisions are recorded in the GitHub issues (issue bodies and comments). Read the issue, its parent tracking issue
   and their comments before starting. When a decision is made in a conversation, record it in the issue.
 
+## Language
+
+- **American English in the UI, docs and code** (#682): "center", "color", "behavior", "analyze", "initialize", and
+  so on, in user-visible texts, the README, comments, docstrings and new names. Names that other code gives (e.g.
+  Blockly's `colour` options, the Web Audio `AnalyserNode`) stay as they are. `src/test/test_american_english.py` fails
+  on a few common British spellings.
+
 ## Local-only files
 
 - **`docs/` is local-only** (excluded via `.git/info/exclude`). Never commit anything under it, and never `git add -f`

@@ -1,14 +1,14 @@
 /*
- * Overrides of Blockly's styles in the block editor (#436; the colours are in the theme of frontend/blocks_v3/common.js).
+ * Overrides of Blockly's styles in the block editor (#436; the colors are in the theme of frontend/blocks_v3/common.js).
  *
  * Not in a cascade layer: Blockly injects its styles without one, and those would beat any layered rule.
  */
 
-/* The colours of the block categories (read by the theme in frontend/blocks_v3/common.js), as accents (#474): a block is
-   the surface tinted with its category's colour (`--cb-block-tint` of it), with an edge in that colour, like the app's
+/* The colors of the block categories (read by the theme in frontend/blocks_v3/common.js), as accents (#474): a block is
+   the surface tinted with its category's color (`--cb-block-tint` of it), with an edge in that color, like the app's
    cards (surface and border). The accents are the design tokens where the palette has one (accent, warning, info,
-   success, danger, the text colours), and colours of the same lightness for the others; in the light theme the deep
-   colours of the light palette. The texts on the blocks have the page's text colour, with a contrast of at least 4.5:1
+   success, danger, the text colors), and colors of the same lightness for the others; in the light theme the deep
+   colors of the light palette. The texts on the blocks have the page's text color, with a contrast of at least 4.5:1
    to every block (e2e: test_the_block_texts_are_readable). */
 :root,
 [data-theme="dark"] {
@@ -63,7 +63,7 @@
     stroke: var(--cb-focus);
 }
 
-/* The arrows of the dropdowns: Blockly gives them the block's colour. */
+/* The arrows of the dropdowns: Blockly gives them the block's color. */
 .blocks-workspace .injectionDiv .blocklyDropdownText tspan,
 .blocks-workspace .injectionDiv .blocklyDropdownArrow {
     fill: var(--cb-fg-secondary) !important;
@@ -90,7 +90,7 @@
 }
 
 .blocks-workspace .injectionDiv .blocklyToolboxCategory.blocklyToolboxSelected {
-    /* Blockly sets the category's colour as inline style. */
+    /* Blockly sets the category's color as inline style. */
     background-color: var(--cb-raised) !important;
 }
 
@@ -156,8 +156,8 @@
     display: none;
 }
 
-/* The editors of the fields (#465): Tailwind's base styles make inputs transparent with the page's (light) text colour,
-   which put light text on the pastel blocks. Dark text on the surface colour, in the font of the block texts (Blockly
+/* The editors of the fields (#465): Tailwind's base styles make inputs transparent with the page's (light) text color,
+   which put light text on the pastel blocks. Dark text on the surface color, in the font of the block texts (Blockly
    sets the size). Blockly puts the editor into the widget div, outside the workspace. */
 .blocklyWidgetDiv .blocklyHtmlInput {
     border: 1px solid var(--cb-focus);
@@ -180,7 +180,7 @@
     color: var(--cb-on-accent);
 }
 
-/* Menus (context menus, dropdowns of fields): like the app's menus. Blockly gives the dropdowns the block's colour as
+/* Menus (context menus, dropdowns of fields): like the app's menus. Blockly gives the dropdowns the block's color as
    inline style. */
 .blocklyWidgetDiv .blocklyMenu,
 .blocklyDropDownDiv {
@@ -236,7 +236,7 @@
     white-space: pre-wrap;
 }
 
-/* The grid follows the theme (the colour given to Blockly is the one when the editor opened). */
+/* The grid follows the theme (the color given to Blockly is the one when the editor opened). */
 .blocks-workspace .injectionDiv pattern line {
     stroke: var(--cb-divider);
 }

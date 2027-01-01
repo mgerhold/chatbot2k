@@ -1,7 +1,7 @@
 // The scripting language (v3, spec §2) for CodeMirror: highlighting, indentation, comments and brackets (#634).
 //
 // A small stream tokenizer: it follows the lexer's modes (code, normal strings with nested interpolations, nesting
-// block comments) closely enough to colour every token, and keeps the open brackets for the indentation. Keywords,
+// block comments) closely enough to color every token, and keeps the open brackets for the indentation. Keywords,
 // operators, duration units, escapes and the names of the built-in namespaces come from ./v3-tokens.js, which is
 // generated from the Python lexer (src/chatbot2k/scripting/editor_tokens.py), so the two can't drift apart.
 import { StreamLanguage, LanguageSupport } from "@codemirror/language";
@@ -65,7 +65,7 @@ function punctuationToken(lexeme) {
 // The tokenizer's state. `stack`: the modes, innermost last: `{ mode: "code", interpolation, depth }` (`depth`: the
 // open `{` inside an interpolation) or `{ mode: "string" }`. `comment`: the nesting depth of the block comment the
 // tokenizer is in. `brackets`: the open brackets of the code, as the numbers of the lines they were opened on (for the
-// indentation). `previous`: the last token that matters for the next one's colour.
+// indentation). `previous`: the last token that matters for the next one's color.
 function startState() {
     return {
         stack: [{ mode: "code", interpolation: false, depth: 0 }],

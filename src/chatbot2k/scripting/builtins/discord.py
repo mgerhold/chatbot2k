@@ -1,4 +1,4 @@
-"""`discord.send` (spec §6.3.2): through the run's shared effects, which cut long texts, honour the channel's ping
+"""`discord.send` (spec §6.3.2): through the run's shared effects, which cut long texts, honor the channel's ping
 setting and share the chat message limit. Preview runs record it ("Would post to Discord")."""
 
 from typing import Final

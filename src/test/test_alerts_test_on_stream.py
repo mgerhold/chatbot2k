@@ -1,6 +1,6 @@
 """Tests for "test on stream" of alerts (#349, A9): the operation `test_on_stream` plays the script generated in memory
 from the draft (or the published version) for a fake event with the bot's live effects (here a fake that records
-them), but only records chat and Discord messages. Nothing is written, and nothing reaches the real chat."""
+them), including the chat and Discord messages (#684). Nothing is written, and nothing reaches the real chat."""
 
 import asyncio
 from collections.abc import Iterator
@@ -24,9 +24,13 @@ from chatbot2k.alerts.service import OperationRequest
 from chatbot2k.alerts.service import PermissionDenied
 from chatbot2k.alerts.test_on_stream import NEEDS_THE_BOT
 from chatbot2k.alerts.test_on_stream import AlertStreamTester
+from chatbot2k.alerts.test_on_stream import StreamTestEffects
 from chatbot2k.database.engine import Database
+from chatbot2k.script_runs.effects import DiscordMessage
+from chatbot2k.script_runs.effects import DiscordSendOutcome
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.preview_effects import ChatMessageEffect
+from chatbot2k.script_runs.preview_effects import DiscordMessageEffect
 from chatbot2k.script_runs.preview_effects import PreviewEffects
 from chatbot2k.script_runs.preview_effects import TtsEffect
 from chatbot2k.script_runs.virtual_time import virtual_time
@@ -48,7 +52,7 @@ _BIG_EVENT: Final = {"user": "Ada", "bits": "500", "message": "Hello there"}
 
 
 class FakeLive:
-    """The bot's live effects, recorded instead of executed: what reached the overlay, TTS and the chat."""
+    """The bot's live effects, recorded instead of executed: what reached the overlay, TTS, the chat and Discord."""
 
     def __init__(self, *, is_overlay_connected: bool = True) -> None:
         self.is_overlay_connected: Final = is_overlay_connected
@@ -111,7 +115,7 @@ def test_the_operation_needs_its_own_permission() -> None:
     assert not operation.takes_revision
 
 
-def test_the_draft_plays_on_the_overlay_but_the_chat_message_is_only_recorded(
+def test_the_draft_plays_on_the_overlay_and_sends_the_chat_message(
     service: AlertService, live: FakeLive, database: Database
 ) -> None:
     alert, _, fallback = _cheers(service)
@@ -124,12 +128,12 @@ def test_the_draft_plays_on_the_overlay_but_the_chat_message_is_only_recorded(
     assert data["shown"] == ["alert-cheers-otherwise"]
     assert data["chat"] == ["Thanks, Ada!"]
     assert data["error"] is None
-    # The overlay got the element; the chat got nothing.
+    # The overlay got the element, and the chat (the bot's live effects) got the message.
     [effects] = live.effects
     assert [effect.template for effect in effects.recorded if isinstance(effect, OverlayShowEffect)] == [
         "alert-cheers-otherwise"
     ]
-    assert not [effect for effect in effects.recorded if isinstance(effect, ChatMessageEffect)]
+    assert [effect.text for effect in effects.recorded if isinstance(effect, ChatMessageEffect)] == ["Thanks, Ada!"]
     assert live.infos[0].user_display_name == "Ada"
     assert live.infos[0].reward_title == "Cheers (test)"
     # Nothing was written: no script, no templates.
@@ -192,3 +196,29 @@ def test_it_needs_the_running_bot(database: Database) -> None:
     alert, _, _ = _cheers(service)
     with pytest.raises(OperationError, match=NEEDS_THE_BOT):
         _test(service, alert, event=_EVENT)
+
+
+def test_discord_messages_are_sent_with_the_live_effects() -> None:
+    """A Discord message goes to the bot's live effects, too, with their outcome, and counts toward the limit that chat
+    and Discord messages share."""
+    live: Final = FakeLive()
+    effects: Final = StreamTestEffects(
+        live(TtsRequestInfo(redemption_id="test", user_display_name="Ada", reward_title="Cheers (test)"))
+    )
+    sent: Final = DiscordMessage.of("stream-alerts", 42, "Ada cheered!")
+    unknown: Final = DiscordMessage.of("nowhere", None, "Ada cheered!")
+    assert asyncio.run(effects.send_discord_message(sent)) is DiscordSendOutcome.SENT
+    assert asyncio.run(effects.send_discord_message(unknown)) is DiscordSendOutcome.UNKNOWN_CHANNEL
+    assert [
+        (effect.message.channel, effect.outcome)
+        for effect in live.effects[0].recorded
+        if isinstance(effect, DiscordMessageEffect)
+    ] == [("stream-alerts", DiscordSendOutcome.SENT), ("nowhere", DiscordSendOutcome.UNKNOWN_CHANNEL)]
+    assert [
+        (effect.message.channel, effect.outcome)
+        for effect in effects.recorded
+        if isinstance(effect, DiscordMessageEffect)
+    ] == [
+        ("stream-alerts", DiscordSendOutcome.SENT),
+        ("nowhere", DiscordSendOutcome.UNKNOWN_CHANNEL),
+    ]
