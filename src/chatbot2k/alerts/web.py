@@ -599,6 +599,12 @@ _PARSERS: Final[Mapping[str, _Parser]] = {
         "x": _number(form, "x", "X"),
         "y": _number(form, "y", "Y"),
     },
+    # The canvas's "Group with…" (#699): the selected element and the ones checked.
+    "group_elements": lambda form, document, assets: {
+        "variant": _variant_id(form),
+        "elements": list(dict.fromkeys(value.strip() for value in form.get("elements", []) if value.strip())),
+        "name": _optional(form, "name"),
+    },
     "ungroup_element": lambda form, document, assets: {"variant": _variant_id(form), "element": _element_id(form)},
     "set_anchor": lambda form, document, assets: {
         "variant": _variant_id(form),

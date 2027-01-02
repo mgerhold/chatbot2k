@@ -18,6 +18,7 @@ and `alerts.convert`, in the permission system's registry (`chatbot2k.roles.perm
 broadcaster holds them; the caller puts the permissions the user holds into the `Actor` (`permits`).
 """
 
+import math
 import secrets
 from collections.abc import Callable
 from collections.abc import Iterator
@@ -365,6 +366,78 @@ def _insert(
     return _set_children(elements, parent, siblings)
 
 
+@final
+@dataclass(frozen=True)
+class _Transform:
+    """Where a group's children are drawn: their x/y are scaled by `scale`, turned by `rotation` (degrees,
+    clockwise) and moved by `x`/`y` (like the overlay's renderer does, frontend/overlay/elements.js)."""
+
+    x: float = 0.0
+    y: float = 0.0
+    rotation: float = 0.0
+    scale: float = 1.0
+
+    def then(self, x: float, y: float, rotation: float, scale: float) -> "_Transform":
+        """This transform followed by a child's: where the child's children are drawn."""
+        point: Final = self.apply(x, y)
+        return _Transform(point[0], point[1], self.rotation + rotation, self.scale * scale)
+
+    def apply(self, x: float, y: float) -> tuple[float, float]:
+        angle: Final = math.radians(self.rotation)
+        cos: Final = math.cos(angle)
+        sin: Final = math.sin(angle)
+        return (
+            self.x + self.scale * (x * cos - y * sin),
+            self.y + self.scale * (x * sin + y * cos),
+        )
+
+    def invert(self, x: float, y: float) -> tuple[float, float]:
+        angle: Final = math.radians(-self.rotation)
+        cos: Final = math.cos(angle)
+        sin: Final = math.sin(angle)
+        dx: Final = (x - self.x) / self.scale
+        dy: Final = (y - self.y) / self.scale
+        return (dx * cos - dy * sin, dx * sin + dy * cos)
+
+
+def _transform_of(elements: list[AlertElement], parent: Optional[str]) -> _Transform:
+    """Where the children of `parent` (a group; `None`: the top level) are drawn, relative to the scene's anchor."""
+    if parent is None:
+        return _Transform()
+    found: Final = _find(elements, parent)
+    if found is None:
+        raise AssertionError("the parent exists")
+    node: Final = found.element.node
+    return _transform_of(elements, found.parent).then(node.x, node.y, node.rotation, node.scale)
+
+
+def _normalized_degrees(degrees: float) -> float:
+    """The same angle between -180 (exclusive) and 180."""
+    result: Final = math.fmod(degrees, 360.0)
+    if result > 180.0:
+        return result - 360.0
+    if result <= -180.0:
+        return result + 360.0
+    return result
+
+
+def _kept_in_place(element: AlertElement, old: _Transform, new: _Transform) -> AlertElement:
+    """The element moved from a group drawn with `old` to one drawn with `new`, where it stays on the overlay (#699):
+    its position, rotation and scale are converted."""
+    node: Final = element.node
+    world: Final = old.then(node.x, node.y, node.rotation, node.scale)
+    x, y = new.invert(world.x, world.y)
+    rotation: Final = _normalized_degrees(world.rotation - new.rotation)
+    scale: Final = world.scale / new.scale
+    changed: Final = {
+        "x": round(x, 2),
+        "y": round(y, 2),
+        "rotation": round(rotation, 4),
+        "scale": round(scale, 6),
+    }
+    return element.model_copy(update={"node": node.model_copy(update=changed)})
+
+
 def _with_elements(document: AlertDocument, variant: Variant, elements: list[AlertElement]) -> AlertDocument:
     scene: Final = variant.scene.model_copy(update={"elements": elements})
     return _replace_variant(document, variant.model_copy(update={"scene": scene}))
@@ -614,7 +687,8 @@ class MoveElementArguments(_ElementArguments):
 
 @final
 class ReorderElementArguments(_ElementArguments):
-    """Puts an element at `position` in `parent` (a group; `None`: the top level). Later elements draw on top."""
+    """Puts an element at `position` in `parent` (a group; `None`: the top level). Later elements draw on top. In
+    another group, it stays where it is on the overlay (its position, rotation and scale are converted)."""
 
     parent: Optional[ElementId] = None
     position: int = Field(ge=0)
@@ -1213,8 +1287,19 @@ def _reorder_element(document: AlertDocument, args: ReorderElementArguments, con
     _check_group(variant, args.parent)
     if args.parent is not None and any(inner.id == args.parent for inner in walk_elements([element])):
         raise OperationError(f"'{element.name}' can't be put into itself or into one of its own groups.")
+    found: Final = _element(variant, args.element)
+    # Into another group: it stays where it is on the overlay (#699).
+    moved: Final = (
+        element
+        if found.parent == args.parent
+        else _kept_in_place(
+            element,
+            _transform_of(variant.scene.elements, found.parent),
+            _transform_of(variant.scene.elements, args.parent),
+        )
+    )
     without: Final = _remove(variant.scene.elements, element.id)
-    elements: Final = _insert(without, args.parent, args.position, [element])
+    elements: Final = _insert(without, args.parent, args.position, [moved])
     where: Final = "the top level" if args.parent is None else f"'{_element(variant, args.parent).element.name}'"
     summary: Final = f"Put '{element.name}' at position {args.position + 1} in {where}"
     return _edit(_with_elements(document, variant, elements), summary, (f"{_variant_path(variant)}/scene",))

@@ -4192,6 +4192,13 @@
         border-bottom-color: var(--cb-accent);
     }
 
+    /* Dropped onto a group's row, the element goes inside the group (#699): the whole row lights up. */
+    .alert-tree-row.is-drop-into {
+        background: color-mix(in oklab, var(--cb-accent) 28%, transparent);
+        outline: 2px solid var(--cb-accent);
+        outline-offset: -2px;
+    }
+
     .alert-tree-heading {
         min-height: 24px;
         overflow: hidden;

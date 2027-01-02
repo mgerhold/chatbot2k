@@ -13,8 +13,8 @@
 //   snaps to the overlay's center (Alt: freely), with a guide (#679). The selection's corner handles scale the element
 //   (`set_element_props` with `scale`; Shift: width and height on their own, for boxes, images, GIFs and videos), its
 //   round handle rotates it (Shift: 15° steps). Right-click or long-press opens the quick actions (center, rotation 0°,
-//   original size, bring to front, send to back, duplicate, delete); the element's inspector has the reset buttons
-//   (`data-canvas-action`). Deleting goes through the structure tree's confirmation.
+//   original size, bring to front, send to back, duplicate, group with…, ungroup, delete); the element's inspector
+//   has the reset buttons (`data-canvas-action`). Deleting goes through the structure tree's confirmation.
 // - **Optimistic edits** (#681): a moved element, and a moved or resized bar, stay where they were dropped while the
 //   server stores the change and the preview runs again (`optimistic`). Only if the server refuses the change (nothing
 //   is swapped; its toast says why) do they go back, and the note says so. If the draft changed meanwhile (a revision
@@ -1120,6 +1120,10 @@ class AlertPreview {
                 return row.index < row.siblings - 1;
             case "back":
                 return row.index > 0;
+            case "group-with":
+                return row.siblings > 1;
+            case "ungroup":
+                return row.kind === "group" || Boolean(row.parent);
             default:
                 return true;
         }
@@ -1166,7 +1170,43 @@ class AlertPreview {
             case "duplicate":
                 this.operate("duplicate_element", { element: id });
                 break;
+            case "group-with":
+                this.openGroupDialog(row);
+                break;
+            case "ungroup":
+                // A group is replaced by its elements; an element in a group takes its group apart (#699).
+                this.operate("ungroup_element", { element: row.kind === "group" ? id : row.parent });
+                break;
         }
+    }
+
+    /** "Group with…" (#699): the elements next to `row` (in the same group) to check; they become a group with it. */
+    openGroupDialog(row) {
+        const dialog = document.getElementById("alert-group-dialog");
+        if (!dialog) return;
+        dialog.querySelector("[data-group-element]").value = row.id;
+        dialog.querySelector("[data-group-target]").textContent = row.name;
+        const choices = dialog.querySelector("[data-group-choices]");
+        // Front to back, as in the tree.
+        const siblings = (this.data?.variant?.elements || [])
+            .filter((other) => other.id !== row.id && (other.parent || null) === (row.parent || null))
+            .sort((a, b) => b.index - a.index);
+        choices.replaceChildren(
+            ...siblings.map((other) => {
+                const label = document.createElement("label");
+                label.className = "check";
+                const input = document.createElement("input");
+                input.type = "checkbox";
+                input.name = "elements";
+                input.value = other.id;
+                const text = document.createElement("span");
+                text.textContent = other.name;
+                label.append(input, text);
+                return label;
+            }),
+        );
+        dialog.showModal();
+        choices.querySelector("input")?.focus();
     }
 
     /**

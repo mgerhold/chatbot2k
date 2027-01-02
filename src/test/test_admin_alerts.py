@@ -449,6 +449,31 @@ def test_elements_are_grouped_reordered_and_removed(client: TestClient, database
     assert [element.id for element in editor.document().variants[0].scene.elements] == [text]
 
 
+def test_the_canvas_groups_elements_and_the_tree_marks_groups(client: TestClient, database: Database) -> None:
+    """#699: "Group with…" posts the element and the ones checked; the new group is selected, and its tree row can
+    take dropped rows."""
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "rect"})
+    card: Final = editor.element
+    editor.post("add_element", {"kind": "text"})
+    text: Final = editor.element
+    response: Final = editor.post("group_elements", {"elements": [text, card, card], "name": "Card"})
+    assert response.status_code == 200
+    (group,) = editor.document().variants[0].scene.elements
+    assert (group.name, [child.id for child in group.children]) == ("Card", [card, text])
+    assert editor.element == group.id
+    html: Final = client.get(f"/admin/alerts/{editor.alert}?variant={editor.variant}").text
+    rows: Final = find_all_by_test_id(html, "alert-tree-element")
+    assert [(row["data-tree-row"], "data-group" in row) for row in rows] == [
+        (group.id, True),
+        (text, False),
+        (card, False),
+    ]
+    assert find_by_test_id(html, "alert-group-form")
+    assert find_by_test_id(html, "alert-tree-group-help")
+    assert "Drag a row onto a group" in html
+
+
 def test_the_structure_tree_lists_the_alert_its_variants_and_their_items(
     client: TestClient, database: Database
 ) -> None:

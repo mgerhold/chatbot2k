@@ -333,6 +333,31 @@ def test_nested_groups() -> None:
     assert [element.id for element in walk_elements(editor.elements())] == [card]
 
 
+def test_an_element_put_into_another_group_stays_where_it_is_on_the_overlay() -> None:
+    editor: Final = _Editor()
+    variant: Final = editor.otherwise
+    group: Final = editor(
+        "add_element", variant=variant, kind="group", props={"x": 100, "y": 50, "rotation": 90, "scale": 2}
+    ).created
+    badge: Final = editor(
+        "add_element", variant=variant, kind="rect", props={"x": 100, "y": 250, "rotation": 30, "scale": 4}
+    ).created
+    assert group is not None and badge is not None
+    # Into the group (at 100, 50, turned by 90° clockwise, twice as big): 100, 250 is 200 px below the group, which is
+    # 100 px along the group's own x axis.
+    edit: Final = editor("reorder_element", variant=variant, element=badge, parent=group, position=0)
+    assert edit.summary == "Put 'Rect' at position 1 in 'Group'"
+    node = editor.elements()[0].children[0].node
+    assert (node.x, node.y, node.rotation, node.scale) == (100.0, 0.0, -60.0, 2.0)
+    # And out again: where it was.
+    editor("reorder_element", variant=variant, element=badge, parent=None, position=1)
+    node = editor.elements()[1].node
+    assert (node.x, node.y, node.rotation, node.scale) == (100.0, 250.0, 30.0, 4.0)
+    # In the same group, nothing changes but the order.
+    editor("reorder_element", variant=variant, element=badge, parent=None, position=0)
+    assert editor.elements()[0].node == node
+
+
 def test_duplicating_an_element_copies_it_with_new_ids_in_front_of_it() -> None:
     editor: Final = _Editor()
     variant: Final = editor.otherwise
