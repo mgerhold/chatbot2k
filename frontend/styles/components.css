@@ -4062,8 +4062,81 @@
     }
 
     .alert-canvas-selection[hidden],
-    .alert-canvas-message[hidden] {
+    .alert-canvas-message[hidden],
+    .alert-canvas-guide[hidden] {
         display: none;
+    }
+
+    /* The selection's handles (#679): corners scale, the round one above rotates. */
+    .alert-canvas-handle {
+        display: none;
+        position: absolute;
+        width: 12px;
+        height: 12px;
+        border: 2px solid var(--cb-accent);
+        border-radius: 2px;
+        background: var(--cb-surface);
+        pointer-events: auto;
+        touch-action: none;
+    }
+
+    .alert-canvas-selection[data-handles] .alert-canvas-handle {
+        display: block;
+    }
+
+    .alert-canvas-handle-nw {
+        top: -7px;
+        left: -7px;
+        cursor: nwse-resize;
+    }
+
+    .alert-canvas-handle-ne {
+        top: -7px;
+        right: -7px;
+        cursor: nesw-resize;
+    }
+
+    .alert-canvas-handle-sw {
+        bottom: -7px;
+        left: -7px;
+        cursor: nesw-resize;
+    }
+
+    .alert-canvas-handle-se {
+        right: -7px;
+        bottom: -7px;
+        cursor: nwse-resize;
+    }
+
+    .alert-canvas-rotate {
+        top: -28px;
+        left: calc(50% - 6px);
+        border-radius: 50%;
+        cursor: grab;
+    }
+
+    .alert-canvas-selection[data-rotate-below] .alert-canvas-rotate {
+        top: auto;
+        bottom: -28px;
+    }
+
+    /* The guides shown while an element's center snaps to the overlay's center. */
+    .alert-canvas-guide {
+        position: absolute;
+        background: var(--cb-accent);
+        pointer-events: none;
+    }
+
+    .alert-canvas-guide-v {
+        width: 1px;
+    }
+
+    .alert-canvas-guide-h {
+        height: 1px;
+    }
+
+    .alert-canvas-menu {
+        width: min(240px, calc(100vw - 24px));
     }
 
     .alert-canvas-message {

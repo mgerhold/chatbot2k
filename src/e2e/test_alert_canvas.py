@@ -592,3 +592,110 @@ def test_deleting_an_item_of_another_variant_keeps_the_start_of_what_follows_it(
     _idle(page)
     (title,) = alert.document().variant(copy).scene.elements
     assert title.start == AtStart(at_ms=450)
+
+
+def _handle(page: Page, name: str) -> tuple[float, float]:
+    box: Final = page.get_by_test_id(f"alert-handle-{name}").bounding_box()
+    assert box is not None
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
+def test_the_handles_scale_and_rotate_and_the_toolbar_centers(page: Page, data: E2EData) -> None:
+    """#679: the corner handles scale the selected element, the round one rotates it (Shift: 15° steps), the
+    toolbar's buttons center it and reset its rotation and size; every change is one operation."""
+    alert: Final = _Alert(data.database)
+    _open(page, alert, alert.card)
+    page.get_by_test_id("alert-canvas").scroll_into_view_if_needed()
+    expect(page.get_by_test_id("alert-handle-se")).to_be_visible()
+
+    # Scaling: the bottom right corner away from the box's origin (its top left corner).
+    x, y = _handle(page, "se")
+    _drag(page, (x, y), (x + 60, y + 12))
+    expect(page.get_by_test_id("alert-status")).to_contain_text("scale")
+    _settle(page, alert)
+    scale: Final = alert.element(alert.card).node.scale
+    assert scale > 1.02
+
+    # Rotating with Shift snaps to 15° steps.
+    x, y = _handle(page, "rotate")
+    page.keyboard.down("Shift")
+    _drag(page, (x, y), (x - 120, y))
+    page.keyboard.up("Shift")
+    expect(page.get_by_test_id("alert-status")).to_contain_text("rotation")
+    _settle(page, alert)
+    rotation: Final = alert.element(alert.card).node.rotation
+    assert rotation != 0 and rotation % 15 == 0
+
+    # The toolbar: rotation 0°, original size, centered horizontally.
+    toolbar: Final = page.get_by_test_id("alert-canvas-toolbar")
+    toolbar.get_by_test_id("alert-reset-rotation-0").click()
+    expect(page.get_by_test_id("alert-status")).to_contain_text("rotation")
+    _settle(page, alert)
+    assert alert.element(alert.card).node.rotation == 0
+    toolbar.get_by_test_id("alert-reset-original-size").click()
+    expect(page.get_by_test_id("alert-status")).to_contain_text("scale")
+    _settle(page, alert)
+    assert alert.element(alert.card).node.scale == 1
+    expect(toolbar.get_by_test_id("alert-reset-original-size")).to_be_disabled()
+    # Centered, the 800 px wide box starts 400 px left of the anchor: it's moved away first.
+    alert.run("move_element", element=alert.card, x=-250, y=-80)
+    _open(page, alert, alert.card)
+    toolbar.get_by_test_id("alert-reset-center-h").click()
+    expect(page.get_by_test_id("alert-status")).to_contain_text("Moved")
+    _settle(page, alert)
+    assert abs(alert.element(alert.card).node.x - (-400)) <= 1
+    assert_accessible(page)
+
+
+def test_dragging_snaps_to_the_center_and_the_quick_actions_work(page: Page, data: E2EData) -> None:
+    """#679: a dragged element's center snaps to the overlay's center with a guide; right-click opens the quick
+    actions (send to back, duplicate, delete with the tree's confirmation)."""
+    alert: Final = _Alert(data.database)
+    _open(page, alert, alert.title)
+    bounds: Final = _bounds(page, alert.title)
+    x, y, scale = _screen_point(page, alert.title)
+    # Close to the center horizontally (5 overlay pixels off): it snaps, and the guide shows while dragging.
+    off: Final = 960 - (bounds["x"] + bounds["width"] / 2) + 5
+    page.mouse.move(x, y)
+    page.mouse.down()
+    for step in range(1, 9):
+        page.mouse.move(x + off * scale * step / 8, y)
+    expect(page.get_by_test_id("alert-guide-v")).to_be_visible()
+    page.mouse.up()
+    expect(page.get_by_test_id("alert-guide-v")).to_be_hidden()
+    expect(page.get_by_test_id("alert-status")).to_contain_text("Moved")
+    _settle(page, alert)
+    after: Final = _bounds(page, alert.title)
+    assert abs(after["x"] + after["width"] / 2 - 960) <= 1.5
+
+    # Right-click: send the title to the back.
+    x, y, _ = _screen_point(page, alert.title)
+    page.mouse.click(x, y, button="right")
+    menu: Final = page.get_by_test_id("alert-canvas-menu")
+    expect(menu).to_be_visible()
+    expect(menu).to_contain_text("Text")
+    expect(menu.get_by_test_id("alert-action-front")).to_be_disabled()
+    menu.get_by_test_id("alert-action-back").click()
+    expect(page.get_by_test_id("alert-status")).to_contain_text("position 1")
+    _settle(page, alert)
+    assert [element.id for element in alert.document().otherwise.scene.elements] == [alert.title, alert.card]
+
+    # Duplicate selects the copy; delete asks first.
+    x, y, _ = _screen_point(page, alert.card)
+    page.mouse.click(x, y - 60 * scale, button="right")
+    menu.get_by_test_id("alert-action-duplicate").click()
+    expect(page.get_by_test_id("alert-status")).to_contain_text("Duplicated")
+    _settle(page, alert)
+    elements = alert.document().otherwise.scene.elements
+    assert len(elements) == 3 and elements[2].name == "Rect copy"
+    copy: Final = elements[2].id
+    expect(page).to_have_url(re.compile(rf"element={copy}"))
+    x, y, _ = _screen_point(page, copy)
+    page.mouse.click(x, y, button="right")
+    menu.get_by_test_id("alert-action-delete").click()
+    confirm: Final = page.get_by_role("dialog", name="Delete “Rect copy”?")
+    expect(confirm).to_be_visible()
+    confirm.get_by_test_id("alert-remove-confirm").click()
+    expect(page.get_by_test_id("alert-status")).to_contain_text("Removed")
+    _settle(page, alert)
+    assert len(alert.document().otherwise.scene.elements) == 2

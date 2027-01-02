@@ -565,6 +565,10 @@ _PARSERS: Final[Mapping[str, _Parser]] = {
         "element": _element_id(form),
         "starts": _starts(form),
     },
+    "duplicate_element": lambda form, document, assets: {
+        "variant": _variant_id(form),
+        "element": _element_id(form),
+    },
     "rename_element": lambda form, document, assets: {
         "variant": _variant_id(form),
         "element": _element_id(form),

@@ -587,6 +587,11 @@ MAX_START_MS: Final = 60_000
 
 
 @final
+class DuplicateElementArguments(_ElementArguments):
+    """Copies an element (a group with its children) with new IDs, just in front of it and moved by a few pixels."""
+
+
+@final
 class RemoveElementArguments(_ElementArguments):
     """Removes an element (a group with its children). Items that start after it start at their current time instead
     (`starts`: the items' current start times in ms, as the editor shows them)."""
@@ -1093,6 +1098,56 @@ def _remove_element(document: AlertDocument, args: RemoveElementArguments, conte
         _replace_variant(document, _without_items(variant, removed, args.starts)),
         summary,
         (_element_path(variant, args.element),),
+    )
+
+
+# How far a copy is moved from the original, so both can be seen (and grabbed) on the canvas.
+DUPLICATE_OFFSET: Final = 20.0
+
+
+def _copy_name(name: str) -> str:
+    suffix: Final = " copy"
+    return name[: 60 - len(suffix)] + suffix
+
+
+def _duplicate_element(document: AlertDocument, args: DuplicateElementArguments, context: EditContext) -> Edit:
+    variant: Final = _variant(document, args.variant)
+    found: Final = _element(variant, args.element)
+    taken: Final = document.ids()
+
+    def fresh(prefix: str) -> str:
+        new: Final = context.new_id(prefix, taken)
+        taken.add(new)
+        return new
+
+    copies: Final = {element.id: fresh("el") for element in walk_elements([found.element])}
+
+    def copy(element: AlertElement) -> AlertElement:
+        start = element.start
+        # A start after another copied item follows that item's copy.
+        if isinstance(start, AfterStart) and start.item in copies:
+            start = start.model_copy(update={"item": copies[start.item]})
+        tweens: Final = [tween.model_copy(update={"id": fresh("tw")}) for tween in element.motion.tweens]
+        return element.model_copy(
+            update={
+                "id": copies[element.id],
+                "start": start,
+                "motion": element.motion.model_copy(update={"tweens": tweens}),
+                "children": [copy(child) for child in element.children],
+            }
+        )
+
+    original: Final = found.element
+    node: Final = original.node.model_copy(
+        update={"x": original.node.x + DUPLICATE_OFFSET, "y": original.node.y + DUPLICATE_OFFSET}
+    )
+    duplicate: Final = copy(original).model_copy(update={"name": _copy_name(original.name), "node": node})
+    elements: Final = _insert(variant.scene.elements, found.parent, found.index + 1, [duplicate])
+    return _edit(
+        _with_elements(document, variant, elements),
+        f"Duplicated '{original.name}' in '{variant.label}'",
+        (_element_path(variant, duplicate.id),),
+        created=duplicate.id,
     )
 
 
@@ -1648,6 +1703,12 @@ def _operations() -> Iterator[Operation[Any]]:
         "Removes an element (a group with its children; items that start after it start at their current time).",
         RemoveElementArguments,
         _remove_element,
+    )
+    yield _edit_operation(
+        "duplicate_element",
+        "Copies an element (a group with its children) just in front of it.",
+        DuplicateElementArguments,
+        _duplicate_element,
     )
     yield _edit_operation("rename_element", "Renames an element.", RenameElementArguments, _rename_element)
     yield _edit_operation(

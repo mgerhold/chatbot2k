@@ -460,6 +460,47 @@ def test_tree_drags_reorder_elements_and_audio(client: TestClient, database: Dat
     assert editor.post("reorder_audio", {"sound": second, "position": "5"}).status_code == 422
 
 
+def test_the_canvas_quick_actions_duplicate_reorder_and_transform(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "rect"})
+    card: Final = editor.element
+    editor.post("add_element", {"kind": "text"})
+    text: Final = editor.element
+    # Duplicate selects the copy, which is drawn just in front of the original.
+    editor.element = card
+    response: Final = editor.post("duplicate_element", {})
+    assert response.status_code == 200
+    copy: Final = editor.element
+    assert copy not in (card, text)
+    assert [element.id for element in editor.document().variants[0].scene.elements] == [card, copy, text]
+    # Bring to front and send to back are positions among the siblings.
+    editor.post("reorder_element", {"element": card, "parent": "", "position": "2"})
+    assert [element.id for element in editor.document().variants[0].scene.elements] == [copy, text, card]
+    # Scaling, rotating and the original size send only these fields.
+    editor.post(
+        "set_element_props", {"element": card, "present": ["scale", "rotation"], "scale": "1.5", "rotation": "15"}
+    )
+    node = editor.document().variants[0].scene.elements[2].node
+    assert (node.scale, node.rotation) == (1.5, 15)
+    editor.post("set_element_props", {"element": card, "present": ["width", "height"], "width": "300", "height": "90"})
+    node = editor.document().variants[0].scene.elements[2].node
+    assert (node.width, node.height, node.scale) == (300, 90, 1.5)
+    # The canvas gets each element's transform and its place among its siblings.
+    data: Final = client.post(
+        f"/admin/alerts/{editor.alert}/preview", data={"canvas": "1", "seed": "1", "test_user": "Ada", "test_bits": "5"}
+    ).json()
+    row: Final = next(row for row in data["variant"]["elements"] if row["id"] == card)
+    assert {key: row[key] for key in ("scale", "rotation", "width", "height", "parent", "index", "siblings")} == {
+        "scale": 1.5,
+        "rotation": 15,
+        "width": 300,
+        "height": 90,
+        "parent": None,
+        "index": 2,
+        "siblings": 3,
+    }
+
+
 def test_motions_and_tweens(client: TestClient, database: Database) -> None:
     editor: Final = _Editor(client, database, _create(client))
     editor.post("add_element", {"kind": "text"})

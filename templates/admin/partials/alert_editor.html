@@ -77,6 +77,24 @@
 Placeholders: {% for item in editor.placeholders %}<code class="text-accent" title="{{ item.description }}">{{ "{" ~ item.name ~ "}" }}</code>{% if not loop.last %} {% endif %}{% else %}none for this event{% endfor %}
 {%- endmacro %}
 
+{#- The canvas's quick actions (#679; frontend/components/alert-editor.js runs them on the selected element). -#}
+{%- set canvas_action_labels = {
+    "center-h": "Center horizontally",
+    "center-v": "Center vertically",
+    "rotation-0": "Rotation 0°",
+    "original-size": "Original size",
+    "front": "Bring to front",
+    "back": "Send to back",
+    "duplicate": "Duplicate",
+    "delete": "Delete…",
+} %}
+{%- macro canvas_actions(actions, variant_="secondary") -%}
+{%- for action in actions %}
+{{ button(canvas_action_labels[action], variant=variant_, disabled=True,
+          attrs={"data-canvas-action": action, "data-testid": "alert-reset-" ~ action}) }}
+{%- endfor %}
+{%- endmacro %}
+
 {#- A form in the structure tree that posts `op` for the row's variant `variant_id` with `values`. -#}
 {%- macro row_form(op, variant_id, values={}) -%}
 {%- set url = request.app.url_path_for("alert_operation", alert_id=alert_id, op=op) %}
@@ -170,10 +188,27 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                  } | tojson }}'>
             <h2 class="text-h3" id="alert-preview-heading">Preview</h2>
             <div class="alert-canvas" data-canvas tabindex="0" role="group" aria-roledescription="canvas"
-                 aria-label="The alert on the overlay. Drag an element to move it; arrow keys move the selected element (Shift: 10 px)."
+                 aria-label="The alert on the overlay. Drag an element to move it (it snaps to the center; Alt: freely); arrow keys move the selected element (Shift: 10 px). Drag a corner to scale (Shift: width and height on their own), the round handle to rotate (Shift: 15° steps). Right-click or long-press for quick actions."
                  aria-describedby="alert-canvas-note" data-testid="alert-canvas">
-                <div class="alert-canvas-selection" data-selection hidden></div>
+                <div class="alert-canvas-selection" data-selection hidden>
+                    {%- for corner in ("nw", "ne", "sw", "se") %}
+                    <span class="alert-canvas-handle alert-canvas-handle-{{ corner }}" data-handle="{{ corner }}" data-testid="alert-handle-{{ corner }}"></span>
+                    {%- endfor %}
+                    <span class="alert-canvas-handle alert-canvas-rotate" data-handle="rotate" data-testid="alert-handle-rotate"></span>
+                </div>
+                <div class="alert-canvas-guide alert-canvas-guide-v" data-guide="v" hidden data-testid="alert-guide-v"></div>
+                <div class="alert-canvas-guide alert-canvas-guide-h" data-guide="h" hidden data-testid="alert-guide-h"></div>
                 <p class="alert-canvas-message" data-canvas-message>The preview needs JavaScript.</p>
+            </div>
+            {#- Quick actions for the selected element (#679); right-click or long-press an element for more. -#}
+            <div class="flex flex-wrap items-center gap-1" role="toolbar" aria-label="The selected element" data-canvas-toolbar data-testid="alert-canvas-toolbar">
+                {{ canvas_actions(("center-h", "center-v", "rotation-0", "original-size"), variant_="ghost") }}
+            </div>
+            <div id="alert-canvas-menu" class="menu alert-canvas-menu" popover data-canvas-menu data-testid="alert-canvas-menu">
+                <p class="px-3 py-1 text-small font-semibold text-fg-secondary" data-canvas-menu-title></p>
+                {%- for action, label in canvas_action_labels.items() %}
+                <button type="button" class="menu-item{% if action == 'delete' %} menu-item-danger{% endif %}" data-canvas-action="{{ action }}" data-testid="alert-action-{{ action }}">{{ label }}</button>
+                {%- endfor %}
             </div>
             <div class="flex flex-wrap items-center gap-2">
                 <p class="min-h-5 flex-1 text-small text-fg-secondary" id="alert-canvas-note" aria-live="polite" data-canvas-note data-testid="alert-canvas-note"></p>
@@ -392,6 +427,10 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 {%- endif %}
                 {%- endfor %}
                 {%- endcall %}
+
+                <div class="flex flex-wrap gap-2" data-testid="alert-element-resets">
+                    {{ canvas_actions(("center-h", "center-v", "rotation-0", "original-size")) }}
+                </div>
 
                 {%- if element.groups | length > 1 or element.parent %}
                 {%- call op_form("reorder_element", auto=True, with_element=True) %}
