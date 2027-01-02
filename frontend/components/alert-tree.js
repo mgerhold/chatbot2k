@@ -12,6 +12,8 @@
 //   (#680) with the file, a name made from its file name, what kind of file it is, and the variant it's added to:
 //   the variant of the row it was dropped on, else the selected one.
 
+import { editorRequest } from "./alert-requests.js";
+
 const STORAGE_PREFIX = "alert-tree-collapsed:";
 
 function storageKey(tree) {
@@ -65,11 +67,7 @@ function editorState() {
 function post(op, values) {
     const state = editorState();
     if (!state) return;
-    htmx.ajax("POST", state.operation_url.replace("OPERATION", op), {
-        target: "#alert-editor",
-        swap: "outerHTML",
-        values: { base_revision: String(state.revision), ...values },
-    });
+    editorRequest("POST", state.operation_url.replace("OPERATION", op), { base_revision: String(state.revision), ...values });
 }
 
 /**
@@ -325,7 +323,7 @@ async function selectThenConfirm(variant, item, field) {
     const state = editorState();
     if (!state) return;
     const url = `${state.editor_url}?variant=${encodeURIComponent(variant)}&element=${encodeURIComponent(item)}`;
-    await htmx.ajax("GET", url, { target: "#alert-editor", swap: "outerHTML settle:0ms" });
+    await editorRequest("GET", url, {}, "outerHTML settle:0ms");
     const preview = alertPreview();
     // Until the preview has run for the current draft and selection (its run starts after a short delay; at most
     // 20 s). If the test event can't play the variant, the confirmation opens anyway, without the start times.
@@ -384,7 +382,7 @@ function listen() {
         if (!form) return;
         event.preventDefault();
         // Sent with htmx, so the editor is swapped (and alert-editor.js adds the elements' current starts).
-        htmx.ajax("POST", form.action, { source: form, target: "#alert-editor", swap: "outerHTML" });
+        editorRequest("POST", form.action, Object.fromEntries(new FormData(form)));
     });
 }
 

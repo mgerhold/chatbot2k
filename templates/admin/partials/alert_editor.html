@@ -30,6 +30,7 @@
       {%- if testid %} data-testid="{{ testid }}"{% endif %}>
     <input type="hidden" name="base_revision" value="{{ revision }}">
     <input type="hidden" name="variant" value="{{ variant.id }}">
+    <input type="hidden" name="selected" value="{{ editor.selection or '' }}">
     {%- if with_element and element %}<input type="hidden" name="element" value="{{ element.id }}">{% endif %}
     {{ caller() }}
 </form>
@@ -37,7 +38,8 @@
 
 {#- When an item starts (#683): at a time, or after another item ends or has entered (`view`: `_start_view`). -#}
 {%- macro start_form(item_id, view, prefix) -%}
-{%- call op_form("set_start", auto=True, class="grid items-end gap-3 sm:grid-cols-3", testid="alert-start") %}
+{#- Stacked (#695): the inspector is narrow, and the names of the items to start after are long. -#}
+{%- call op_form("set_start", auto=True, class="flex flex-col gap-3", testid="alert-start") %}
 <input type="hidden" name="item" value="{{ item_id }}">
 {{ select_field("mode", "Starts", [("at", "At a time"), ("after", "After another item")], selected=view.mode, id=prefix ~ "-start-mode") }}
 {%- if view.mode == "after" %}
@@ -60,7 +62,7 @@
 {%- set first = view.choices | rejectattr("disabled") | first %}
 <input type="hidden" name="after" value="{{ first.value if first else '' }}">
 {%- endif %}
-<p class="field-help sm:col-span-3" data-testid="alert-start-text">Starts {{ view.text }}.</p>
+<p class="field-help" data-testid="alert-start-text">Starts {{ view.text }}.</p>
 {%- endcall %}
 {%- endmacro %}
 
@@ -124,6 +126,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
         "variant_label": variant.label,
         "variant_plays": variant.plays,
         "element": element.id if element else none,
+        "selection": editor.selection,
         "operation_url": request.app.url_path_for("alert_operation", alert_id=alert_id, op="OPERATION") | string,
         "editor_url": request.app.url_path_for("alert_editor", alert_id=alert_id) | string,
     } | tojson }}</script>
@@ -557,10 +560,11 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 {%- call op_form("set_conditions", auto=True, class="flex flex-col gap-3", testid="alert-conditions",
                   trigger="change[!target.hasAttribute('data-no-auto')], submit") %}
                 {%- for condition in editor.conditions %}
-                <div class="flex flex-wrap items-end gap-2" data-testid="alert-condition">
+                {#- One row per condition (#695): field, operator, value and remove button. -#}
+                <div class="flex items-center gap-2" data-testid="alert-condition">
                     <input type="hidden" name="field" value="{{ condition.field }}">
-                    <span class="min-w-24 pb-3 font-semibold">{{ condition.label }}</span>
-                    <div class="select-wrapper w-28">
+                    <span class="min-w-0 shrink truncate font-semibold" title="{{ condition.label }}">{{ condition.label }}</span>
+                    <div class="select-wrapper w-20 shrink-0">
                         <label class="sr-only" for="alert-condition-{{ loop.index0 }}-op">Comparison of {{ condition.label }}</label>
                         <select class="input" id="alert-condition-{{ loop.index0 }}-op" name="op">
                             {%- for value, label in condition.operators %}<option value="{{ value }}"{% if value == condition.op %} selected{% endif %}>{{ label }}</option>{% endfor %}
@@ -570,7 +574,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                     {%- if condition.kind == "flag" %}
                     <input type="hidden" name="value" value="true">
                     {%- elif condition.kind == "choice" %}
-                    <div class="select-wrapper min-w-36 flex-1">
+                    <div class="select-wrapper min-w-24 flex-1">
                         <label class="sr-only" for="alert-condition-{{ loop.index0 }}-value">Value of {{ condition.label }}</label>
                         <select class="input" id="alert-condition-{{ loop.index0 }}-value" name="value">
                             {%- for choice in condition.choices %}<option value="{{ choice }}"{% if choice == condition.value %} selected{% endif %}>{{ choice }}</option>{% endfor %}
@@ -579,19 +583,19 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                     </div>
                     {%- else %}
                     <label class="sr-only" for="alert-condition-{{ loop.index0 }}-value">Value of {{ condition.label }}</label>
-                    <input class="input w-32" type="number" step="1" inputmode="numeric" id="alert-condition-{{ loop.index0 }}-value"
+                    <input class="input min-w-20 flex-1" type="number" step="1" inputmode="numeric" id="alert-condition-{{ loop.index0 }}-value"
                            name="value" value="{{ condition.value }}" required>
                     {%- endif %}
-                    {{ button("Remove the condition on " ~ condition.label, variant="ghost", type="submit", icon="x", icon_only=True,
+                    {{ button("Remove the condition on " ~ condition.label, variant="ghost", type="submit", icon="x", icon_only=True, class="shrink-0",
                               attrs={"name": "remove", "value": loop.index0}) }}
                 </div>
                 {%- else %}
                 <p class="text-small text-fg-secondary">No conditions: this variant always plays (the ones below never do).</p>
                 {%- endfor %}
                 {%- if editor.condition_fields %}
-                <div class="flex flex-wrap items-end gap-2">
-                    <div class="field min-w-40 flex-1">
-                        <label class="field-label" for="alert-condition-add-field">New condition on</label>
+                <div class="flex items-end gap-2">
+                    <div class="field min-w-0 flex-1">
+                        <label class="field-label whitespace-nowrap" for="alert-condition-add-field">New condition on</label>
                         <div class="select-wrapper">
                             <select class="input" id="alert-condition-add-field" name="add_field" data-no-auto>
                                 {%- for name, label, description in editor.condition_fields %}<option value="{{ name }}" title="{{ description }}">{{ label }}</option>{% endfor %}
@@ -599,7 +603,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                             {{ icon("chevron", size="sm") }}
                         </div>
                     </div>
-                    {{ button("Add condition", type="submit", icon="plus", attrs={"name": "add", "value": "1", "data-testid": "alert-add-condition"}) }}
+                    {{ button("Add condition", type="submit", icon="plus", class="shrink-0", attrs={"name": "add", "value": "1", "data-testid": "alert-add-condition"}) }}
                 </div>
                 {%- endif %}
                 {%- endcall %}

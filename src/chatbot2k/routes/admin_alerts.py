@@ -762,7 +762,9 @@ async def alert_operation(
         raise HTTPException(status_code=404, detail=f"There is no form for the operation '{op}'.")
     form: Final = _form_values(await request.form())
     variant: Final = _first(form, "variant")
-    element: Final = _first(form, "element")
+    # What stays selected (#695): the element the operation is for, else what was selected when it was sent (an audio
+    # item, the alert, or an element whose form doesn't name it, e.g. its timing).
+    element: Final = _first(form, "element") or _first(form, "selected")
     row: Final = _row(app_state, alert_id)
     try:
         base_revision = int(_first(form, "base_revision"))
@@ -1012,6 +1014,9 @@ def _timeline_elements(
                 "rotation": element.node.rotation,
                 "width": getattr(element.node, "width", None),
                 "height": getattr(element.node, "height", None),
+                # A text's alignment moves its horizontal anchor; the canvas keeps it in place (#695).
+                "align": getattr(element.node, "align", None),
+                "anchor_x": getattr(element.node, "anchor_x", None),
                 "parent": parent,
                 "index": index,
                 "siblings": len(elements),

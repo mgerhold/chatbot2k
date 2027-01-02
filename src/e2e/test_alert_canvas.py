@@ -15,115 +15,26 @@ from playwright.sync_api import Route
 from playwright.sync_api import expect
 
 from chatbot2k.alerts.document import AfterStart
-from chatbot2k.alerts.document import AlertDocument
 from chatbot2k.alerts.document import AtStart
-from chatbot2k.alerts.operations import Actor
-from chatbot2k.alerts.service import AlertService
 from chatbot2k.alerts.service import OperationRequest
 from chatbot2k.alerts.service import load_document
-from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import MixerEffectChain
 from chatbot2k.mixer import EchoSettings
 from chatbot2k.mixer import LimiterSettings
 from chatbot2k.mixer import SoundKind
 from chatbot2k.mixer import effects_to_json
-from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
+from e2e.alert_editor import BROADCASTER as _BROADCASTER
+from e2e.alert_editor import FollowAlert as _Alert
+from e2e.alert_editor import idle as _idle
+from e2e.alert_editor import open_editor as _open
+from e2e.alert_editor import settle as _settle
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.helpers import expect_htmx_settled
 
-_BROADCASTER: Final = Actor(user_id="1", is_broadcaster=True)
 # The card pops in (450 ms), the title fades in from 150 ms (500 ms): the intro is 650 ms. It holds 1 s.
 _INTRO_MS: Final = 650
 _HIDE_MS: Final = 1650
-
-
-class _Alert:
-    """A follow alert with a card (a box) and a title (a text), their motions, a tween and a sound cue."""
-
-    def __init__(self, database: Database) -> None:
-        database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
-        self.database: Final = database
-        self.service: Final = AlertService(database)
-        created: Final = self.service.execute(
-            _BROADCASTER, OperationRequest(op="create_alert", args={"name": "Follows", "event": "follow"})
-        )
-        assert created.alert is not None
-        self.id: Final = created.alert
-        self.variant: Final = self.document().otherwise.id
-        self.card: Final[str] = self.run(
-            "add_element",
-            kind="rect",
-            props={"x": -400, "y": -80, "width": 800, "height": 160, "fill": "#16112b", "stroke": "#8b5cf6"},
-        ).created
-        self.title: Final[str] = self.run(
-            "add_element",
-            kind="text",
-            props={"text": "{user} follows!", "x": -360, "y": -30, "font_size": 48, "fill": "#ffffff"},
-        ).created
-        for element, phase, clip in (
-            (self.card, "enter", {"preset": "pop", "at_ms": 0, "duration_ms": 450}),
-            (self.title, "enter", {"preset": "fade", "at_ms": 150, "duration_ms": 500}),
-            (self.card, "exit", {"preset": "fade", "at_ms": 0, "duration_ms": 400}),
-            (self.title, "exit", {"preset": "fade", "at_ms": 100, "duration_ms": 200}),
-        ):
-            self.run("set_motion", element=element, phase=phase, clip=clip)
-        self.run(
-            "add_tween",
-            element=self.title,
-            tween={"property": "scale", "to": 1.2, "at_ms": 800, "duration_ms": 200, "easing": "linear"},
-        )
-        self.run("add_sound", asset="chime", volume=0.8)
-        self.run("set_hold", hold={"mode": "fixed", "ms": 1000})
-
-    def run(self, op: str, **args: object) -> Any:  # noqa: ANN401
-        revision: Final = self.service.draft(self.id)[1]
-        return self.service.execute(
-            _BROADCASTER,
-            OperationRequest(op=op, alert=self.id, base_revision=revision, args={"variant": self.variant, **args}),
-        )
-
-    def document(self) -> AlertDocument:
-        row: Final = self.database.get_stage_alert(self.id)
-        assert row is not None
-        return load_document(row.draft_json)
-
-    def revision(self) -> int:
-        return self.service.draft(self.id)[1]
-
-    def element(self, element_id: str) -> Any:  # noqa: ANN401
-        return next(element for element in self.document().otherwise.scene.elements if element.id == element_id)
-
-
-def _open(page: Page, alert: _Alert, element: str | None = None) -> None:
-    query: Final = f"?variant={alert.variant}" + (f"&element={element}" if element else "")
-    page.goto(f"/admin/alerts/{alert.id}{query}")
-    _settle(page, alert)
-
-
-def _settle(page: Page, alert: _Alert) -> None:
-    """Waits until the preview shows the draft's current revision."""
-    expect_htmx_settled(page)
-    page.wait_for_function("() => window.alertEditorPreview !== undefined")
-    card: Final = page.get_by_test_id("alert-preview-card")
-    expect(card).to_have_attribute("data-scene-revision", str(alert.revision()))
-    _idle(page)
-    expect(card).to_have_attribute("data-state", "ready")
-
-
-def _idle(page: Page) -> None:
-    """Waits until the preview runs no request and no seek (at most 20 s)."""
-    result: Final = page.evaluate(
-        """() => {
-            const preview = window.alertEditorPreview;
-            const timeout = new Promise((resolve) => setTimeout(() => resolve(JSON.stringify({
-                running: preview.running, timer: preview.refreshTimer, pending: preview.pendingOperation,
-                seeking: Boolean(preview.seeking), stage: Boolean(preview.stage), state: preview.card.dataset.state,
-            })), 20000));
-            return Promise.race([preview.idle().then(() => "idle"), timeout]);
-        }"""
-    )
-    assert result == "idle", result
 
 
 def _seek(page: Page, t: float) -> float:
