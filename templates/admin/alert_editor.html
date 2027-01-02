@@ -8,7 +8,13 @@
 
 {% block title %}{{ bot_name }} — {{ editor.alert.name }} · Alerts{% endblock %}
 
+{#- The whole width of the window: the editor has up to three columns (#698). -#}
+{% block shell_class %}flex w-full flex-1{% endblock %}
+
 {% block head_extra %}
+{#- The layout (#698, frontend/components/alert-layout.js), before the first paint: the one chosen in this browser,
+    otherwise three columns on wide windows. A link to an element opens the inspector's tab. -#}
+<script>(function () { var layout = null; try { layout = localStorage.getItem("chatbot2k.alertLayout"); } catch (error) {} document.documentElement.dataset.alertLayout = layout === "columns" || layout === "tabs" ? layout : (matchMedia("(min-width: 80rem)").matches ? "columns" : "tabs");{% if request.query_params.get("element") %} document.documentElement.dataset.alertTab = "inspector";{% endif %} })();</script>
 <script defer src="{{ asset_url('js/mixer.bundle.js') }}"></script>
 <script defer src="{{ asset_url('js/overlay.bundle.js') }}"></script>
 {% endblock %}

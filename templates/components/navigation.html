@@ -85,9 +85,18 @@
 {#- Sidebar item (desktop navigation). -#}
 {% macro nav_item(href, label, icon_name, active=False, badge=None, badge_attrs={}, badge_html=None) -%}
 <a class="nav-item" href="{{ href }}"{% if active %} aria-current="page"{% endif %}>
-    {{ icon(icon_name) }}<span>{{ label }}</span>
+    {{ icon(icon_name) }}<span class="nav-item-label">{{ label }}</span>
     {%- if badge_html %}{{ badge_html }}{% elif badge %}{{ count_badge(badge, label="%d pending" % badge, attrs=badge_attrs) }}{% endif %}
 </a>
+{%- endmacro %}
+
+{#- The button that collapses the left menu to a strip of icons and expands it again (#698; every page with a left
+    menu; remembered per browser, frontend/components/sidebar.js). -#}
+{% macro sidebar_toggle() -%}
+<button type="button" class="btn btn-icon btn-icon-only sidebar-toggle" data-sidebar-toggle aria-pressed="false"
+        title="Collapse the menu" data-testid="sidebar-toggle">
+    {{ icon("chevron", size="sm", class="sidebar-toggle-icon") }}<span class="sr-only" data-sidebar-toggle-label>Collapse the menu</span>
+</button>
 {%- endmacro %}
 
 {#- Bottom navigation item (mobile). Renders a button instead of a link when `attrs` opens a dialog. -#}

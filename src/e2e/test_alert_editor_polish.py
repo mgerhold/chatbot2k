@@ -16,6 +16,7 @@ from e2e.alert_editor import FollowAlert
 from e2e.alert_editor import idle
 from e2e.alert_editor import open_editor
 from e2e.alert_editor import settle
+from e2e.alert_editor import show_panel
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.helpers import expect_htmx_settled
@@ -175,6 +176,7 @@ def test_placeholders_and_condition_fields_explain_themselves(page: Page, data: 
     ).created
     page.goto(f"/admin/alerts/{cheers}?variant={big}")
     expect_htmx_settled(page)
+    show_panel(page, "inspector")
     help_text: Final = page.get_by_test_id("alert-condition-add-help")
     page.locator("#alert-condition-add-field").select_option("bits")
     expect(help_text).to_have_text(FIELD_DESCRIPTIONS["bits"])

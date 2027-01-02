@@ -1679,6 +1679,87 @@
         margin-bottom: 4px;
     }
 
+    /* The left menu (#698; the admin, moderation and viewer base templates, frontend/components/sidebar.js): expanded,
+       or collapsed to a strip of icons with the names as tooltips (`data-sidebar="collapsed"` on <html>, remembered
+       per browser). Collapsed, the admin groups show all their entries, separated by lines, and the count badges sit
+       on the icons. */
+    .app-sidebar {
+        width: 16rem;
+        transition: width var(--cb-duration-standard) var(--cb-ease-exit);
+    }
+
+    .sidebar-nav {
+        max-height: calc(100dvh - var(--cb-app-bar-height));
+        overflow-y: auto;
+        scrollbar-width: thin;
+    }
+
+    .sidebar-toggle {
+        flex: none;
+        background: transparent;
+    }
+
+    .sidebar-toggle-icon {
+        transform: rotate(90deg);
+        transition: transform var(--cb-duration-standard) var(--cb-ease-exit);
+    }
+
+    :root[data-sidebar="collapsed"] .app-sidebar {
+        width: 4.5rem;
+    }
+
+    :root[data-sidebar="collapsed"] .sidebar-head {
+        justify-content: center;
+    }
+
+    :root[data-sidebar="collapsed"] .sidebar-eyebrow,
+    :root[data-sidebar="collapsed"] .app-sidebar .nav-group-header {
+        display: none;
+    }
+
+    /* (Still read by screen readers.) */
+    :root[data-sidebar="collapsed"] .app-sidebar .nav-item-label {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+
+    :root[data-sidebar="collapsed"] .sidebar-toggle-icon {
+        transform: rotate(-90deg);
+    }
+
+    :root[data-sidebar="collapsed"] .app-sidebar .nav-item {
+        justify-content: center;
+        padding: 8px;
+    }
+
+    :root[data-sidebar="collapsed"] .app-sidebar .nav-item-badge {
+        margin: 0;
+    }
+
+    :root[data-sidebar="collapsed"] .app-sidebar .nav-item .count-badge {
+        position: absolute;
+        top: 2px;
+        right: 2px;
+        min-width: 16px;
+        height: 16px;
+        padding: 0 4px;
+        font-size: 10px;
+    }
+
+    :root[data-sidebar="collapsed"] .app-sidebar .nav-group + .nav-group {
+        border-top: 1px solid var(--cb-divider);
+        padding-top: 4px;
+    }
+
+    :root[data-sidebar="collapsed"] .app-sidebar .nav-group-panel[data-collapsed] {
+        grid-template-rows: 1fr;
+        visibility: visible;
+    }
+
     /* Admin overview: one link per section with its entry count (Figma "Admin overview / Section count"). */
     .section-tile {
         display: flex;
@@ -3947,6 +4028,130 @@
         }
     }
 
+    /* The alert editor's layout (#698; templates/admin/partials/alert_editor.html, frontend/components/alert-layout.js).
+       Tabs: the preview, then the tabs "Structure | Inspector" with the chosen panel (from 1024 px in a column next to
+       the preview that stays in view and scrolls on its own). Columns (`data-alert-layout="columns"` on <html>, from
+       1024 px): the structure, the preview and the inspector side by side, the structure and the inspector in view
+       and scrolling on their own. */
+    .alert-workspace {
+        --alert-panel-top: calc(var(--cb-app-bar-height) + 16px);
+        --alert-panel-height: calc(100dvh - var(--cb-app-bar-height) - 32px);
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-items: start;
+        gap: 24px;
+    }
+
+    .alert-workspace-side {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 0;
+    }
+
+    .alert-workspace-tabs {
+        display: inline-flex;
+        flex: none;
+        align-self: flex-start;
+        padding: 2px;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-sm);
+        background: var(--cb-background);
+    }
+
+    .alert-workspace-tab,
+    .alert-layout-toggle button {
+        display: inline-flex;
+        align-items: center;
+        min-height: 36px;
+        padding: 0 14px;
+        border-radius: calc(var(--radius-sm) - 2px);
+        color: var(--cb-fg-secondary);
+        font-size: var(--text-small);
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .alert-workspace-tab[aria-selected="true"],
+    .alert-layout-toggle button[aria-pressed="true"] {
+        background: var(--cb-raised);
+        color: var(--cb-fg);
+    }
+
+    .alert-workspace-tab:focus-visible,
+    .alert-layout-toggle button:focus-visible {
+        outline: 2px solid var(--cb-focus);
+        outline-offset: 1px;
+    }
+
+    .alert-workspace-panel {
+        min-width: 0;
+    }
+
+    :root:not([data-alert-tab="inspector"]) .alert-workspace-inspector,
+    :root[data-alert-tab="inspector"] .alert-workspace-tree {
+        display: none;
+    }
+
+    @media (width >= 64rem) {
+        .alert-workspace {
+            grid-template-columns: minmax(0, 1fr) minmax(20rem, 26rem);
+        }
+
+        .alert-workspace-side {
+            position: sticky;
+            top: var(--alert-panel-top);
+            max-height: var(--alert-panel-height);
+        }
+
+        .alert-workspace-panel {
+            min-height: 0;
+            overflow-y: auto;
+            scrollbar-width: thin;
+            /* Room for the focus rings at the edges. */
+            padding: 2px;
+            margin: -2px;
+        }
+
+        :root[data-alert-layout="columns"] .alert-workspace {
+            /* The preview gets the most room; the structure and the inspector grow with the window, too. */
+            grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr) minmax(17rem, 1.3fr);
+            grid-template-areas: "tree preview inspector";
+        }
+
+        :root[data-alert-layout="columns"] .alert-workspace-preview {
+            grid-area: preview;
+        }
+
+        :root[data-alert-layout="columns"] .alert-workspace-side {
+            display: contents;
+        }
+
+        :root[data-alert-layout="columns"] .alert-workspace-tabs {
+            display: none;
+        }
+
+        :root[data-alert-layout="columns"] .alert-workspace-tree,
+        :root[data-alert-layout="columns"] .alert-workspace-inspector {
+            display: block;
+            position: sticky;
+            top: var(--alert-panel-top);
+            max-height: var(--alert-panel-height);
+        }
+
+        :root[data-alert-layout="columns"] .alert-workspace-tree {
+            grid-area: tree;
+        }
+
+        :root[data-alert-layout="columns"] .alert-tree-card {
+            padding: 12px;
+        }
+
+        :root[data-alert-layout="columns"] .alert-workspace-inspector {
+            grid-area: inspector;
+        }
+    }
+
     /* The alert editor's structure tree (#678, frontend/components/alert-tree.js): one row per alert, variant,
        element and audio item, indented by `--depth`; the selected row is highlighted, rows being dragged over show
        where the dragged row goes. */
@@ -3959,9 +4164,10 @@
     .alert-tree-row {
         display: flex;
         align-items: center;
-        gap: 6px;
-        min-height: 36px;
-        padding: 2px 4px 2px calc(var(--depth, 0) * 16px + 4px);
+        gap: 4px;
+        /* Compact (#698); with touch, rows and their buttons stay big enough to hit. */
+        min-height: 28px;
+        padding: 0 2px 0 calc(var(--depth, 0) * 14px + 2px);
         border-radius: var(--radius-sm);
         border-block: 2px solid transparent;
     }
@@ -3987,11 +4193,20 @@
     }
 
     .alert-tree-heading {
-        min-height: 28px;
+        min-height: 24px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         color: var(--cb-fg-muted);
         font-size: var(--text-small);
         text-transform: uppercase;
         letter-spacing: 0.04em;
+    }
+
+    .alert-tree-label {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     .alert-tree-heading:hover {
@@ -4041,7 +4256,8 @@
     }
 
     .alert-tree-meta {
-        flex: 1;
+        /* Only the room the name leaves. */
+        flex: 1 1 0%;
         min-width: 0;
         overflow: hidden;
         color: var(--cb-fg-muted);
@@ -4058,9 +4274,31 @@
     }
 
     .alert-tree-button.btn {
-        min-width: 32px;
-        min-height: 32px;
-        padding: 4px;
+        min-width: 24px;
+        min-height: 24px;
+        padding: 2px;
+    }
+
+    .alert-tree-button.btn > .icon {
+        width: 18px;
+        height: 18px;
+    }
+
+    @media (pointer: coarse) {
+        .alert-tree-row {
+            min-height: 36px;
+        }
+
+        .alert-tree-button.btn {
+            min-width: 32px;
+            min-height: 32px;
+            padding: 4px;
+        }
+
+        .alert-tree-button.btn > .icon {
+            width: 24px;
+            height: 24px;
+        }
     }
 
     /* A file dragged over the structure can be dropped to upload it (#680). */

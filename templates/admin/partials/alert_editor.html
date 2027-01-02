@@ -472,6 +472,13 @@ Placeholders: {% for item in editor.placeholders %}{{ term("{" ~ item.name ~ "}"
                 </div>
             </div>
             <div class="flex flex-wrap gap-2">
+                {#- The layout (#698): three columns or tabs; from 1024 px (below, always tabs). -#}
+                <div class="segmented alert-layout-toggle hidden lg:inline-flex" role="group" aria-label="Layout" data-testid="alert-layout-toggle">
+                    <button type="button" aria-pressed="false" data-alert-layout-choice="columns"
+                            title="Structure on the left, inspector on the right" data-testid="alert-layout-columns">Columns</button>
+                    <button type="button" aria-pressed="false" data-alert-layout-choice="tabs"
+                            title="Structure and inspector as tabs next to the preview" data-testid="alert-layout-tabs">Tabs</button>
+                </div>
                 {#- The generated code (#696): in a wide dialog, loaded when it opens. -#}
                 {{ button("Code", icon="code", attrs={"data-dialog-open": "alert-code-dialog", "aria-haspopup": "dialog",
                           "hx-get": request.app.url_path_for("alert_code", alert_id=alert_id), "hx-target": "#alert-code-body",
@@ -507,9 +514,14 @@ Placeholders: {% for item in editor.placeholders %}{{ term("{" ~ item.name ~ "}"
     {% endcall %}
     {%- endif %}
 
-    <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(20rem,1fr)]">
-        {#- The preview (A8): first on phones, on the left (two thirds) on wide screens. Kept across the editor's swaps. -#}
-        <section id="alert-preview-card" hx-preserve="true" class="card flex min-w-0 flex-col gap-4"
+    {#- The layout (#698, frontend/components/alert-layout.js): on wide windows three columns (the structure on the left,
+        the preview in the middle, the inspector on the right), otherwise the preview and the tabs "Structure" and
+        "Inspector" (next to the preview from 1024 px, below it on phones). The tree and the inspector scroll on their
+        own. The layout chosen with the toggle in the header is remembered per browser; until one is chosen, the width
+        of the window decides. `data-alert-layout` and `data-alert-tab` are on <html>, so they outlast the swaps. -#}
+    <div class="alert-workspace" data-testid="alert-workspace">
+        {#- The preview (A8). Kept across the editor's swaps. -#}
+        <section id="alert-preview-card" hx-preserve="true" class="card alert-workspace-preview flex min-w-0 flex-col gap-4"
                  aria-labelledby="alert-preview-heading" data-alert-preview data-testid="alert-preview-card"
                  {# What the mixer graph loads (#660): its worklet and the reverb's impulse responses. #}
                  data-mixer-assets='{{ {
@@ -582,85 +594,97 @@ Placeholders: {% for item in editor.placeholders %}{{ term("{" ~ item.name ~ "}"
             <div id="alert-preview-result" aria-live="polite" data-testid="alert-preview-result"></div>
         </section>
 
-        <div class="flex min-w-0 flex-col gap-6">
-            {#- The structure (#678): the alert, its variants, and per variant its visual elements (front to back) and
-                its audio. Collapsing is remembered in the browser; rows are dragged to reorder them
-                (frontend/components/alert-tree.js). -#}
-            <section class="card alert-tree-card flex flex-col gap-2" aria-labelledby="alert-tree-heading" data-alert-tree="{{ alert_id }}"
-                     data-current-variant="{{ variant.id }}" data-current-variant-label="{{ variant.label }}" data-testid="alert-tree">
-                <h2 class="text-h3" id="alert-tree-heading">Structure</h2>
-                <ul class="alert-tree">
-                    {%- for row in editor.tree %}
-                    {%- set is_heading = row.kind == "heading" %}
-                    <li class="alert-tree-row{% if is_heading %} alert-tree-heading{% endif %}{% if row.is_selected %} is-selected{% endif %}{% if row.is_current %} is-current{% endif %}"
-                        style="--depth: {{ row.depth }}" data-tree-row="{{ row.id }}" data-kind="{{ row.kind }}" data-ancestors="{{ row.ancestors }}"
-                        {%- if row.reorder %} draggable="true" data-reorder="{{ row.reorder }}" data-position="{{ row.position }}" data-variant="{{ row.variant }}"
-                        {%- if row.kind == "element" %} data-parent="{{ row.parent }}"{% endif %}{% endif %}
-                        data-testid="alert-tree-{{ row.kind }}">
-                        {%- if row.has_children %}
-                        <button type="button" class="alert-tree-twisty" data-tree-toggle aria-expanded="true">{{ icon("chevron", size="sm") }}<span class="sr-only">Collapse {{ row.name }}</span></button>
-                        {%- else %}
-                        <span class="alert-tree-twisty" aria-hidden="true"></span>
-                        {%- endif %}
-                        {%- if is_heading %}
-                        <span class="alert-tree-label">{{ row.name }}</span>
-                        {%- else %}
-                        {%- if row.reorder %}<span class="alert-tree-grip" aria-hidden="true" title="Drag to reorder">{{ icon("grip", size="sm") }}</span>{% endif %}
-                        <span class="alert-tree-icon" aria-hidden="true">{{ row.icon }}</span>
-                        {%- set url = selection_url(row.selection[0], row.selection[1]) %}
-                        {#- In the selected variant, selecting swaps only the inspector (frontend/components/alert-tree.js, #696). -#}
-                        <a class="alert-tree-name" href="{{ url }}"
-                           {%- if row.selection[0] == variant.id %} data-select-item="{{ row.selection[1] or '' }}"
-                           {%- else %} hx-get="{{ url }}" hx-target="#alert-editor" hx-swap="outerHTML" hx-push-url="true"{% endif %}
-                           {%- if row.is_selected %} aria-current="true"{% endif %} data-testid="alert-tree-select">{{ row.name }}</a>
-                        {%- if row.meta %}<span class="alert-tree-meta" title="{{ row.meta }}">{{ row.meta }}</span>{% endif %}
-                        <span class="alert-tree-actions">
-                        {%- if row.add %}
-                        {{ button("Add to " ~ row.name, variant="ghost", icon="plus", icon_only=True, class="alert-tree-button",
-                                  attrs={"popovertarget": "alert-add-" ~ row.id, "data-testid": "alert-tree-add"}) }}
-                        <div id="alert-add-{{ row.id }}" class="menu alert-tree-menu" popover data-tree-menu data-testid="alert-add-menu">
-                            {%- if row.add == "variant" %}
-                            {%- call row_form("add_variant", variant.id) %}
-                            <button type="submit" class="menu-item" data-testid="alert-add-variant">{{ icon("plus") }}<span>Variant</span></button>
-                            {%- endcall %}
-                            {%- call row_form("add_variant", variant.id, {"copy_from": variant.id}) %}
-                            <button type="submit" class="menu-item" data-testid="alert-copy-variant">{{ icon("plus") }}<span>Copy of “{{ variant.label }}”</span></button>
-                            {%- endcall %}
+        <div class="alert-workspace-side">
+            <div class="alert-workspace-tabs" role="tablist" aria-label="Side panel" data-alert-tabs data-testid="alert-tabs">
+                <button type="button" class="alert-workspace-tab" role="tab" id="alert-tab-structure" aria-selected="true"
+                        aria-controls="alert-panel-structure" data-alert-tab-choice="structure" data-testid="alert-tab-structure">Structure</button>
+                <button type="button" class="alert-workspace-tab" role="tab" id="alert-tab-inspector" aria-selected="false"
+                        tabindex="-1" aria-controls="alert-panel-inspector" data-alert-tab-choice="inspector" data-testid="alert-tab-inspector">Inspector</button>
+            </div>
+            <div id="alert-panel-structure" class="alert-workspace-panel alert-workspace-tree" role="tabpanel"
+                 aria-labelledby="alert-tab-structure" data-testid="alert-panel-structure">
+                {#- The structure (#678): the alert, its variants, and per variant its visual elements (front to back) and
+                    its audio. Collapsing is remembered in the browser; rows are dragged to reorder them
+                    (frontend/components/alert-tree.js). -#}
+                <section class="card alert-tree-card flex flex-col gap-2" aria-labelledby="alert-tree-heading" data-alert-tree="{{ alert_id }}"
+                         data-current-variant="{{ variant.id }}" data-current-variant-label="{{ variant.label }}" data-testid="alert-tree">
+                    <h2 class="text-h3" id="alert-tree-heading">Structure</h2>
+                    <ul class="alert-tree">
+                        {%- for row in editor.tree %}
+                        {%- set is_heading = row.kind == "heading" %}
+                        <li class="alert-tree-row{% if is_heading %} alert-tree-heading{% endif %}{% if row.is_selected %} is-selected{% endif %}{% if row.is_current %} is-current{% endif %}"
+                            style="--depth: {{ row.depth }}" data-tree-row="{{ row.id }}" data-kind="{{ row.kind }}" data-ancestors="{{ row.ancestors }}"
+                            {%- if row.reorder %} draggable="true" data-reorder="{{ row.reorder }}" data-position="{{ row.position }}" data-variant="{{ row.variant }}"
+                            {%- if row.kind == "element" %} data-parent="{{ row.parent }}"{% endif %}{% endif %}
+                            data-testid="alert-tree-{{ row.kind }}">
+                            {%- if row.has_children %}
+                            <button type="button" class="alert-tree-twisty" data-tree-toggle aria-expanded="true">{{ icon("chevron", size="sm") }}<span class="sr-only">Collapse {{ row.name }}</span></button>
                             {%- else %}
-                            {%- for kind, label in editor.element_kinds %}
-                            {%- set needs_asset = kind in ("image", "gif", "video") and not editor.media_assets[kind] %}
-                            {%- call row_form("add_element", row.variant, {"kind": kind}) %}
-                            <button type="submit" class="menu-item"{% if needs_asset %} disabled title="Upload one on the Assets page first"{% endif %} data-testid="alert-add-{{ kind }}">{{ icon("plus") }}<span>{{ label }}</span></button>
-                            {%- endcall %}
-                            {%- endfor %}
-                            {%- if row.can_add_audio %}
-                            {%- if editor.sound_assets %}
-                            {%- call row_form("add_sound", row.variant, {"asset": editor.sound_assets[0][0], "volume": "100"}) %}
-                            <button type="submit" class="menu-item" data-testid="alert-add-sound">{{ icon("volume") }}<span>Sound</span></button>
-                            {%- endcall %}
+                            <span class="alert-tree-twisty" aria-hidden="true"></span>
                             {%- endif %}
-                            <button type="button" class="menu-item" data-upload-open data-variant="{{ row.variant }}" data-variant-label="{{ row.name }}" data-testid="alert-upload-open">{{ icon("upload") }}<span>Upload a file…</span></button>
-                            {%- call row_form("add_speech", row.variant, {"text": "{message}" if editor.has_message else "Thank you!", "only_with_message": "on" if editor.has_message else "", "name": "Read message" if editor.has_message else "TTS"}) %}
-                            <button type="submit" class="menu-item" data-testid="alert-add-tts">{{ icon("speaking-head") }}<span>TTS</span></button>
-                            {%- endcall %}
+                            {%- if is_heading %}
+                            <span class="alert-tree-label">{{ row.name }}</span>
+                            {%- else %}
+                            {%- if row.reorder %}<span class="alert-tree-grip" aria-hidden="true" title="Drag to reorder">{{ icon("grip", size="sm") }}</span>{% endif %}
+                            <span class="alert-tree-icon" aria-hidden="true">{{ row.icon }}</span>
+                            {%- set url = selection_url(row.selection[0], row.selection[1]) %}
+                            {#- In the selected variant, selecting swaps only the inspector (frontend/components/alert-tree.js, #696). -#}
+                            <a class="alert-tree-name" href="{{ url }}"
+                               {%- if row.selection[0] == variant.id %} data-select-item="{{ row.selection[1] or '' }}"
+                               {%- else %} hx-get="{{ url }}" hx-target="#alert-editor" hx-swap="outerHTML" hx-push-url="true"{% endif %}
+                               {%- if row.is_selected %} aria-current="true"{% endif %} data-testid="alert-tree-select">{{ row.name }}</a>
+                            {%- if row.meta %}<span class="alert-tree-meta" title="{{ row.meta }}">{{ row.meta }}</span>{% endif %}
+                            <span class="alert-tree-actions">
+                            {%- if row.add %}
+                            {{ button("Add to " ~ row.name, variant="ghost", icon="plus", icon_only=True, class="alert-tree-button",
+                                      attrs={"popovertarget": "alert-add-" ~ row.id, "data-testid": "alert-tree-add"}) }}
+                            <div id="alert-add-{{ row.id }}" class="menu alert-tree-menu" popover data-tree-menu data-testid="alert-add-menu">
+                                {%- if row.add == "variant" %}
+                                {%- call row_form("add_variant", variant.id) %}
+                                <button type="submit" class="menu-item" data-testid="alert-add-variant">{{ icon("plus") }}<span>Variant</span></button>
+                                {%- endcall %}
+                                {%- call row_form("add_variant", variant.id, {"copy_from": variant.id}) %}
+                                <button type="submit" class="menu-item" data-testid="alert-copy-variant">{{ icon("plus") }}<span>Copy of “{{ variant.label }}”</span></button>
+                                {%- endcall %}
+                                {%- else %}
+                                {%- for kind, label in editor.element_kinds %}
+                                {%- set needs_asset = kind in ("image", "gif", "video") and not editor.media_assets[kind] %}
+                                {%- call row_form("add_element", row.variant, {"kind": kind}) %}
+                                <button type="submit" class="menu-item"{% if needs_asset %} disabled title="Upload one on the Assets page first"{% endif %} data-testid="alert-add-{{ kind }}">{{ icon("plus") }}<span>{{ label }}</span></button>
+                                {%- endcall %}
+                                {%- endfor %}
+                                {%- if row.can_add_audio %}
+                                {%- if editor.sound_assets %}
+                                {%- call row_form("add_sound", row.variant, {"asset": editor.sound_assets[0][0], "volume": "100"}) %}
+                                <button type="submit" class="menu-item" data-testid="alert-add-sound">{{ icon("volume") }}<span>Sound</span></button>
+                                {%- endcall %}
+                                {%- endif %}
+                                <button type="button" class="menu-item" data-upload-open data-variant="{{ row.variant }}" data-variant-label="{{ row.name }}" data-testid="alert-upload-open">{{ icon("upload") }}<span>Upload a file…</span></button>
+                                {%- call row_form("add_speech", row.variant, {"text": "{message}" if editor.has_message else "Thank you!", "only_with_message": "on" if editor.has_message else "", "name": "Read message" if editor.has_message else "TTS"}) %}
+                                <button type="submit" class="menu-item" data-testid="alert-add-tts">{{ icon("speaking-head") }}<span>TTS</span></button>
+                                {%- endcall %}
+                                {%- endif %}
+                                {%- endif %}
+                            </div>
                             {%- endif %}
+                            {%- if row.remove %}
+                            {{ remove_button(row.remove, "Delete " ~ row.name, icon_only=True, testid="alert-tree-remove") }}
                             {%- endif %}
-                        </div>
-                        {%- endif %}
-                        {%- if row.remove %}
-                        {{ remove_button(row.remove, "Delete " ~ row.name, icon_only=True, testid="alert-tree-remove") }}
-                        {%- endif %}
-                        </span>
-                        {%- endif %}
-                    </li>
-                    {%- endfor %}
-                </ul>
-                <p class="text-small text-fg-secondary">Variants are checked from the top: the first whose conditions all hold
-                    plays. Elements further up are drawn in front. Drop an image, GIF, video or sound here to upload it and add
-                    it to a variant.</p>
-            </section>
+                            </span>
+                            {%- endif %}
+                        </li>
+                        {%- endfor %}
+                    </ul>
+                    <p class="text-small text-fg-secondary">Variants are checked from the top: the first whose conditions all hold
+                        plays. Elements further up are drawn in front. Drop an image, GIF, video or sound here to upload it and add
+                        it to a variant.</p>
+                </section>
+            </div>
 
-            {{ inspector() }}
+            <div id="alert-panel-inspector" class="alert-workspace-panel alert-workspace-inspector" role="tabpanel"
+                 aria-labelledby="alert-tab-inspector" data-testid="alert-panel-inspector">
+                {{ inspector() }}
+            </div>
         </div>
     </div>
 

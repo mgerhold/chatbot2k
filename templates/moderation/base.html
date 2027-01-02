@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "components/icons.html" import icon %}
-{% from "components/navigation.html" import nav_item, bottom_nav_item with context %}
+{% from "components/navigation.html" import nav_item, bottom_nav_item, sidebar_toggle with context %}
 {% from "components/badges.html" import pending_clips_badge, count_badge %}
 
 {#- Moderator area (#320): sidebar from 1024 px, a bottom navigation with the same pages below. Open to the
@@ -15,9 +15,12 @@
 {%- set quotes_waiting = pending_quotes_count | default(0) %}
 {%- set quotes_badge = count_badge(quotes_waiting, label="%d waiting" % quotes_waiting, attrs={"data-testid": "pending-quotes-badge"}) if quotes_waiting else None %}
 <div class="mx-auto flex w-full max-w-[1440px] flex-1">
-    <aside class="hidden w-64 flex-none border-r border-divider lg:block">
-        <nav class="sticky top-[var(--cb-app-bar-height)] flex flex-col gap-1 p-3" aria-label="Moderator sections">
-            <p class="eyebrow px-3 pt-2 pb-3">Moderation</p>
+    <aside class="app-sidebar hidden flex-none border-r border-divider lg:block" data-app-sidebar data-testid="sidebar">
+        <nav class="sidebar-nav sticky top-[var(--cb-app-bar-height)] flex flex-col gap-1 p-3" aria-label="Moderator sections">
+            <div class="sidebar-head flex items-center justify-between gap-2">
+                <p class="eyebrow sidebar-eyebrow px-3 pt-2 pb-3">Moderation</p>
+                {{ sidebar_toggle() }}
+            </div>
             {%- if "moderation.dashboard" in permissions %}
             {{ nav_item(request.app.url_path_for("moderation_dashboard"), "Dashboard", "wave",
                         active=(active_page == "dashboard")) }}

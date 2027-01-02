@@ -8,6 +8,7 @@
 import htmx from "htmx.org";
 
 import { initAlertEditorContent } from "./components/alert-editor.js";
+import { initAlertLayout } from "./components/alert-layout.js";
 import { initAlertRequests } from "./components/alert-requests.js";
 import { initAlertTreeContent } from "./components/alert-tree.js";
 import { initBlocksEditorContent } from "./components/blocks-editor.js";
@@ -38,6 +39,7 @@ import { initRunSettings } from "./components/run-settings.js";
 import { initScriptCheckContent } from "./components/script-check.js";
 import { initSecretToggles } from "./components/secret-field.js";
 import { initSettingsFormContent, initSettingsForms } from "./components/settings-form.js";
+import { initSidebar } from "./components/sidebar.js";
 import { initSoundboardLiveStatusContent, initSoundboardSwitchContent } from "./components/soundboard-status.js";
 import { initStageArrival } from "./components/stage-arrival.js";
 import { showInitialToasts, showToast, showToastAfterRedirect } from "./components/toast.js";
@@ -85,6 +87,8 @@ document.addEventListener("DOMContentLoaded", () => {
     initRunSettings();
     initStageArrival();
     initAlertRequests();
+    initSidebar();
+    initAlertLayout();
 
     document.body.addEventListener("toast", (event) => showToast(event.detail));
     document.body.addEventListener("toastAfterRedirect", (event) => showToastAfterRedirect(event.detail));

@@ -13,6 +13,7 @@ from e2e.alert_editor import BROADCASTER as _BROADCASTER
 from e2e.alert_editor import FollowAlert as _Alert
 from e2e.alert_editor import idle as _idle
 from e2e.alert_editor import settle as _settle
+from e2e.alert_editor import show_panel
 from e2e.helpers import E2EData
 from e2e.helpers import expect_htmx_settled
 
@@ -49,6 +50,7 @@ def test_adding_a_condition_in_a_copied_variant_keeps_the_editor(page: Page, dat
     _idle(page)
     # Renaming the copy and clicking "Add condition" right away: the name's change and the new condition are two
     # requests at the same time.
+    show_panel(page, "inspector")
     page.locator("#alert-variant-label").fill("Big cheers")
     page.get_by_test_id("alert-add-condition").click()
     expect(page.get_by_test_id("alert-condition")).to_have_count(1)
@@ -75,6 +77,7 @@ def test_switching_between_text_elements_of_two_variants_keeps_the_editor(page: 
     # Editing the text and clicking the other variant's text right away: the edit and the selection are two requests
     # at the same time.
     text.fill("{user} is new here!")
+    show_panel(page, "structure")
     page.locator(
         f'[data-testid="alert-tree-element"][data-variant="{copy}"][data-tree-row="{alert.title}"]'
     ).get_by_test_id("alert-tree-select").click()
@@ -111,6 +114,7 @@ def test_an_edit_keeps_the_selection_and_the_focus(page: Page, data: E2EData) ->
     _idle(page)
 
     # An element's timing.
+    show_panel(page, "structure")
     page.locator(
         f'[data-testid="alert-tree-element"][data-variant="{alert.variant}"][data-tree-row="{alert.title}"]'
     ).get_by_test_id("alert-tree-select").click()
@@ -125,6 +129,7 @@ def test_an_edit_keeps_the_selection_and_the_focus(page: Page, data: E2EData) ->
     _idle(page)
 
     # The alert's settings.
+    show_panel(page, "structure")
     page.get_by_test_id("alert-tree-alert").get_by_test_id("alert-tree-select").click()
     expect(page.get_by_test_id("alert-settings-card")).to_be_visible()
     expect_htmx_settled(page)
@@ -194,14 +199,17 @@ def test_the_timing_and_the_conditions_have_room_in_the_inspector(page: Page, da
     assert after_box["width"] >= form_box["width"] * 0.9
 
     # A condition takes one row: its field, operator, value and remove button; adding one, too.
+    show_panel(page, "structure")
     page.get_by_test_id("alert-tree-variant").filter(has_text="Otherwise").get_by_test_id("alert-tree-select").click()
     expect(page.get_by_test_id("alert-variant-card")).to_be_visible()
     expect_htmx_settled(page)
+    show_panel(page, "structure")
     tree: Final = page.get_by_test_id("alert-tree")
     tree.get_by_test_id("alert-tree-alert").get_by_test_id("alert-tree-add").click()
     page.get_by_test_id("alert-add-variant").click()
     expect(page.get_by_test_id("alert-status")).to_contain_text("Added")
     expect_htmx_settled(page)
+    show_panel(page, "inspector")
     page.get_by_test_id("alert-add-condition").click()
     condition: Final = page.get_by_test_id("alert-condition")
     expect(condition).to_have_count(1)

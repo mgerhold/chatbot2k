@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "components/icons.html" import icon %}
-{% from "components/navigation.html" import nav_item, bottom_nav_item with context %}
+{% from "components/navigation.html" import nav_item, bottom_nav_item, sidebar_toggle with context %}
 {% from "components/overlays.html" import dialog %}
 {% from "components/badges.html" import pending_clips_badge, count_badge %}
 
@@ -59,9 +59,12 @@
 
 {#- `shell_class` and `main_class`: pages that use the whole window (the script editor) widen the shell. -#}
 <div class="{% block shell_class %}mx-auto flex w-full max-w-[1440px] flex-1{% endblock %}">
-    <aside class="hidden w-64 flex-none border-r border-divider lg:block">
-        <nav class="sticky top-[var(--cb-app-bar-height)] flex flex-col gap-1 p-3" aria-label="Admin sections">
-            <p class="eyebrow px-3 pt-2 pb-3">Broadcaster workspace</p>
+    <aside class="app-sidebar hidden flex-none border-r border-divider lg:block" data-app-sidebar data-testid="sidebar">
+        <nav class="sidebar-nav sticky top-[var(--cb-app-bar-height)] flex flex-col gap-1 p-3" aria-label="Admin sections">
+            <div class="sidebar-head flex items-center justify-between gap-2">
+                <p class="eyebrow sidebar-eyebrow px-3 pt-2 pb-3">Broadcaster workspace</p>
+                {{ sidebar_toggle() }}
+            </div>
             {{ section_links("sidebar") }}
         </nav>
     </aside>
