@@ -441,6 +441,8 @@ def _tree(document: AlertDocument, selected_variant: str, selected: Optional[str
                         "selection": (variant.id, element.id),
                         "is_selected": variant.id == selected_variant and element.id == selected,
                         "has_children": bool(element.children),
+                        # Rows are dropped onto a group to put them inside it (#699).
+                        "is_group": element.is_group,
                         "reorder": f"elements:{variant.id}:{parent or ''}",
                         "parent": parent or "",
                         "position": position,
@@ -759,7 +761,7 @@ def _selection_after(op: str, result: OperationResult, variant: str, element: st
             return result.created, ""
         case "remove_variant":
             return None, ""
-        case "add_element" | "add_sound" | "add_speech" | "duplicate_element":
+        case "add_element" | "add_sound" | "add_speech" | "duplicate_element" | "group_elements":
             return variant, result.created or ""
         case "remove_element" | "ungroup_element" | "remove_audio":
             return variant, ""

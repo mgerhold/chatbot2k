@@ -93,6 +93,8 @@ Placeholders: {% for item in editor.placeholders %}{{ term("{" ~ item.name ~ "}"
     "front": "Bring to front",
     "back": "Send to back",
     "duplicate": "Duplicate",
+    "group-with": "Group with…",
+    "ungroup": "Ungroup",
     "delete": "Delete…",
 } %}
 {%- macro canvas_actions(actions, variant_="secondary") -%}
@@ -615,7 +617,7 @@ Placeholders: {% for item in editor.placeholders %}{{ term("{" ~ item.name ~ "}"
                         <li class="alert-tree-row{% if is_heading %} alert-tree-heading{% endif %}{% if row.is_selected %} is-selected{% endif %}{% if row.is_current %} is-current{% endif %}"
                             style="--depth: {{ row.depth }}" data-tree-row="{{ row.id }}" data-kind="{{ row.kind }}" data-ancestors="{{ row.ancestors }}"
                             {%- if row.reorder %} draggable="true" data-reorder="{{ row.reorder }}" data-position="{{ row.position }}" data-variant="{{ row.variant }}"
-                            {%- if row.kind == "element" %} data-parent="{{ row.parent }}"{% endif %}{% endif %}
+                            {%- if row.kind == "element" %} data-parent="{{ row.parent }}"{% if row.is_group %} data-group{% endif %}{% endif %}{% endif %}
                             data-testid="alert-tree-{{ row.kind }}">
                             {%- if row.has_children %}
                             <button type="button" class="alert-tree-twisty" data-tree-toggle aria-expanded="true">{{ icon("chevron", size="sm") }}<span class="sr-only">Collapse {{ row.name }}</span></button>
@@ -678,6 +680,10 @@ Placeholders: {% for item in editor.placeholders %}{{ term("{" ~ item.name ~ "}"
                     <p class="text-small text-fg-secondary">Variants are checked from the top: the first whose conditions all hold
                         plays. Elements further up are drawn in front. Drop an image, GIF, video or sound here to upload it and add
                         it to a variant.</p>
+                    {#- Groups (#699, frontend/components/alert-tree.js). -#}
+                    <p class="text-small text-fg-secondary" data-testid="alert-tree-group-help">A group moves, scales, rotates and
+                        animates its elements together. Drag a row onto a group to put it inside (or Alt+→ into the group
+                        above), drag it out again to take it out (Alt+←). Elements stay where they are on the overlay.</p>
                 </section>
             </div>
 
@@ -738,6 +744,28 @@ Placeholders: {% for item in editor.placeholders %}{{ term("{" ~ item.name ~ "}"
     <div id="alert-code-body" class="flex flex-col gap-4" aria-live="polite" data-testid="alert-code-body">
         <p class="text-fg-secondary">Loading the code…</p>
     </div>
+    {% endcall %}
+
+    {#- "Group with…" in the canvas's quick actions (#699): the element and the ones checked here become a group
+        (frontend/components/alert-editor.js lists the elements next to it, in the same group). -#}
+    {% call dialog("alert-group-dialog", "Group with…", reset_on_close=True) %}
+    {%- set group_url = request.app.url_path_for("alert_operation", alert_id=alert_id, op="group_elements") %}
+    <form method="post" action="{{ group_url }}" hx-post="{{ group_url }}" hx-target="#alert-editor" hx-swap="outerHTML"
+          class="flex flex-col gap-4" data-group-form data-testid="alert-group-form">
+        <input type="hidden" name="base_revision" value="{{ revision }}">
+        <input type="hidden" name="variant" value="{{ variant.id }}">
+        <input type="hidden" name="elements" value="" data-group-element>
+        <fieldset class="field">
+            <legend class="field-label">Group “<span data-group-target></span>” with</legend>
+            <div class="flex flex-col gap-1" data-group-choices data-testid="alert-group-choices"></div>
+            <p class="field-help">Only elements in the same group (or all at the top level) can be grouped.</p>
+        </fieldset>
+        {{ text_field("name", "Name of the group", value="Group", id="alert-group-name", required=True, attrs={"maxlength": 60}) }}
+        <div class="dialog-actions">
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {{ button("Group", variant="primary", type="submit", attrs={"data-testid": "alert-group-submit"}) }}
+        </div>
+    </form>
     {% endcall %}
 
     {% call dialog("alert-duplicate-dialog", "Duplicate " ~ editor.alert.name, reset_on_close=True) %}

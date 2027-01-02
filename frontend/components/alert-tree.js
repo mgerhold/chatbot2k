@@ -7,6 +7,10 @@
 // - Rows are dragged to reorder them among the rows of the same `data-reorder` group (variants, the elements of one
 //   group of one variant, the audio of one variant); Alt+↑/↓ on a row's name does the same by keyboard. Elements are
 //   listed front to back, so dropping above an element puts it in front (later in the drawing order).
+// - Groups (#699): an element dropped onto a group's row goes inside the group (the row is highlighted; between rows,
+//   a line shows where it goes), and dropped next to an element of another group (or of the top level) it goes into
+//   that group. Alt+→ puts it into the group just above it, Alt+← takes it out of its group. The server keeps it
+//   where it is on the overlay.
 // - "+" opens a menu next to its button; 🗑 opens the shared confirmation, filled from the button's `data-remove-*`.
 //   For an element or audio item of a variant the preview doesn't show, 🗑 first selects the item (so the canvas
 //   shows its variant) and waits for that preview: the items that start after it keep their current start times.
@@ -73,37 +77,78 @@ function post(op, values) {
     editorRequest("POST", state.operation_url.replace("OPERATION", op), { base_revision: String(state.revision), ...values });
 }
 
+/** The element rows of one variant that are in `parent` (a group's ID; "": the top level). */
+function childRows(tree, variant, parent) {
+    return rows(tree).filter(
+        (row) => row.dataset.kind === "element" && row.dataset.variant === variant && (row.dataset.parent || "") === parent,
+    );
+}
+
+function postElementMove(source, parent, position) {
+    if (parent === (source.dataset.parent || "") && position === Number(source.dataset.position)) return;
+    post("reorder_element", {
+        variant: source.dataset.variant,
+        element: source.dataset.treeRow,
+        parent,
+        position: String(position),
+    });
+}
+
 /**
- * Moves `source` before or after `target` (as shown in the tree). Both have the same `data-reorder` group; the
- * positions sent are in the list after the moved row is taken out (as the operations expect).
+ * Moves `source` before or after `target` (as shown in the tree). Variants and audio items stay in their list;
+ * elements go into the group of `target` (#699). The positions sent are in the list after the moved row is taken out
+ * (as the operations expect).
  */
 function move(source, target, below) {
+    const kind = source.dataset.kind;
+    const parent = target.dataset.parent || "";
     const from = Number(source.dataset.position);
     const to = Number(target.dataset.position);
-    const kind = source.dataset.kind;
     // Elements are shown front to back, the reverse of their drawing order.
     const after = kind === "element" ? !below : below;
     let position = after ? to + 1 : to;
-    if (from < position) position -= 1;
+    const sameList = kind !== "element" || parent === (source.dataset.parent || "");
+    if (sameList && from < position) position -= 1;
+    if (kind === "element") {
+        postElementMove(source, parent, position);
+        return;
+    }
     if (position === from) return;
     if (kind === "variant") {
         post("move_variant", { variant: source.dataset.treeRow, position: String(position) });
     } else if (kind === "audio") {
         post("reorder_audio", { variant: source.dataset.variant, sound: source.dataset.treeRow, position: String(position) });
-    } else if (kind === "element") {
-        post("reorder_element", {
-            variant: source.dataset.variant,
-            element: source.dataset.treeRow,
-            parent: source.dataset.parent || "",
-            position: String(position),
-        });
     }
 }
 
+/** Puts the element of `source` into the group of `group`: in front of its elements, or (`back`) behind them. */
+function moveInto(tree, source, group, back = false) {
+    const others = childRows(tree, source.dataset.variant, group.dataset.treeRow).filter((row) => row !== source);
+    postElementMove(source, group.dataset.treeRow, back ? 0 : others.length);
+}
+
+/** Takes the element of `source` out of its group: just behind the group, in the group's group. */
+function moveOut(tree, source) {
+    const group = rows(tree).find(
+        (row) =>
+            row.dataset.kind === "element" &&
+            row.dataset.variant === source.dataset.variant &&
+            row.dataset.treeRow === source.dataset.parent,
+    );
+    if (!group) return;
+    postElementMove(source, group.dataset.parent || "", Number(group.dataset.position));
+}
+
+const DROP_CLASSES = ["is-drop-above", "is-drop-below", "is-drop-into"];
+
 function clearDropMarks(tree) {
-    for (const row of tree.querySelectorAll(".is-drop-above, .is-drop-below")) {
-        row.classList.remove("is-drop-above", "is-drop-below");
+    for (const row of tree.querySelectorAll(".is-drop-above, .is-drop-below, .is-drop-into")) {
+        row.classList.remove(...DROP_CLASSES);
     }
+}
+
+function isCollapsed(row) {
+    return row.querySelector("[data-tree-toggle]")?.getAttribute("aria-expanded") === "false";
 }
 
 function initDragging(tree) {
@@ -121,40 +166,65 @@ function initDragging(tree) {
         dragged = null;
         clearDropMarks(tree);
     });
-    const targetOf = (event) => {
+    // Where a drop goes: above or below a row of the same list, or (elements, #699) above or below any element of the
+    // variant (into its group), or into a group (the middle of its row).
+    const dropOf = (event) => {
         const row = event.target.closest?.("[data-reorder]");
-        if (!dragged || !row || row === dragged || row.dataset.reorder !== dragged.dataset.reorder) return null;
-        return row;
-    };
-    const isBelow = (event, row) => {
+        if (!dragged || !row || row === dragged) return null;
         const rect = row.getBoundingClientRect();
-        return event.clientY > rect.top + rect.height / 2;
+        const offset = (event.clientY - rect.top) / rect.height;
+        if (dragged.dataset.kind !== "element") {
+            if (row.dataset.reorder !== dragged.dataset.reorder) return null;
+            return { row, where: offset > 0.5 ? "below" : "above" };
+        }
+        if (row.dataset.kind !== "element" || row.dataset.variant !== dragged.dataset.variant) return null;
+        // Not into itself or one of its own groups.
+        if (ancestorsOf(row).includes(dragged.dataset.treeRow)) return null;
+        if (row.hasAttribute("data-group")) {
+            // Below an expanded group's row are its elements: dropping there puts the element inside.
+            const canBeBelow = isCollapsed(row) || !childRows(tree, row.dataset.variant, row.dataset.treeRow).length;
+            if (offset < 0.25) return { row, where: "above" };
+            if (offset > 0.75 && canBeBelow) return { row, where: "below" };
+            return { row, where: "into" };
+        }
+        return { row, where: offset > 0.5 ? "below" : "above" };
     };
     tree.addEventListener("dragover", (event) => {
-        const row = targetOf(event);
+        const drop = dropOf(event);
         clearDropMarks(tree);
-        if (!row) return;
+        if (!drop) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = "move";
-        row.classList.add(isBelow(event, row) ? "is-drop-below" : "is-drop-above");
+        drop.row.classList.add(`is-drop-${drop.where}`);
     });
     tree.addEventListener("drop", (event) => {
-        const row = targetOf(event);
+        const drop = dropOf(event);
         clearDropMarks(tree);
-        if (!row) return;
+        if (!drop) return;
         event.preventDefault();
-        move(dragged, row, isBelow(event, row));
+        if (drop.where === "into") moveInto(tree, dragged, drop.row);
+        else move(dragged, drop.row, drop.where === "below");
     });
-    // The keyboard: Alt+↑/↓ on a row's name moves it past its neighbor in the same group.
+    // The keyboard: Alt+↑/↓ on a row's name moves it past its neighbor in the same list; for elements, Alt+→ puts it
+    // into the group above it and Alt+← takes it out of its group (#699).
     tree.addEventListener("keydown", (event) => {
-        if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+        if (!event.altKey) return;
         const row = event.target.closest?.("[data-reorder]");
         if (!row) return;
         const group = rows(tree).filter((other) => other.dataset.reorder === row.dataset.reorder);
         const index = group.indexOf(row);
-        const neighbor = group[index + (event.key === "ArrowUp" ? -1 : 1)];
-        event.preventDefault();
-        if (neighbor) move(row, neighbor, event.key === "ArrowDown");
+        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+            const neighbor = group[index + (event.key === "ArrowUp" ? -1 : 1)];
+            event.preventDefault();
+            if (neighbor) move(row, neighbor, event.key === "ArrowDown");
+        } else if (row.dataset.kind === "element" && event.key === "ArrowRight") {
+            event.preventDefault();
+            const above = group[index - 1];
+            if (above?.hasAttribute("data-group")) moveInto(tree, row, above, true);
+        } else if (row.dataset.kind === "element" && event.key === "ArrowLeft") {
+            event.preventDefault();
+            if (row.dataset.parent) moveOut(tree, row);
+        }
     });
 }
 
