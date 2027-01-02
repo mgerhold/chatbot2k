@@ -1,10 +1,14 @@
 """Tests for the Stage's assets (#348): names and file formats, the resolver, the Assets page (upload, replace with a
-confirmation, rename with a warning about scripts that use the name, delete) and the migration that seeds the assets
-that came with the bot. Missing assets in runs: see test_stage_elements and test_event_scripts."""
+confirmation, the same file offered instead of stored twice (#700), rename with a warning about scripts that use the
+name, delete) and the migration that seeds the assets that came with the bot. Missing assets in runs: see
+test_stage_elements and test_event_scripts."""
 
+import hashlib
 import re
 import sqlite3
 from collections.abc import Iterator
+from datetime import UTC
+from datetime import datetime
 from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +33,7 @@ from chatbot2k.routes import admin
 from chatbot2k.routes import commands
 from chatbot2k.routes import moderation
 from chatbot2k.routes import viewer
+from chatbot2k.stage.asset_hashes import hash_unhashed_assets
 from chatbot2k.stage.assets import MAX_ASSET_SIZE_BYTES
 from chatbot2k.stage.assets import Asset
 from chatbot2k.stage.assets import AssetKind
@@ -40,6 +45,7 @@ from chatbot2k.stage.assets import seed_bundled_assets
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from test.html_helpers import find_all_by_test_id
+from test.html_helpers import find_by_test_id
 from test.web_access_fakes import grant_all_to_broadcaster
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
@@ -51,6 +57,8 @@ _TTF: Final = b"\x00\x01\x00\x00\x00" + b"\0" * 64
 _WOFF2: Final = b"wOF2\x00\x01\x00\x00" + b"\0" * 64
 _WAV: Final = (_STATIC / "stage" / "chime.wav").read_bytes()
 _GIF: Final = (_STATIC / "stage" / "sparkle.gif").read_bytes()
+# Another file than the bundled sparkle (bytes after a GIF's end don't change it).
+_OTHER_GIF: Final = _GIF + b"other"
 
 
 # --- Names, formats, the resolver -------------------------------------------------------------------------------------
@@ -214,23 +222,79 @@ def test_uploads_that_are_rejected(
 def test_replacing_an_asset_needs_a_confirmation(
     client: TestClient, database: Database, assets_directory: Path
 ) -> None:
-    asked: Final = _upload(client, "chime", _GIF)
+    asked: Final = _upload(client, "chime", _OTHER_GIF)
     assert asked.startswith("422 ")
     assert "'chime' already exists" in asked
     assert 'name="replace" value="chime"' in asked
     assert database.get_stage_asset("chime").kind == "sound"  # type: ignore[union-attr]
 
     # A confirmation for another name doesn't count.
-    assert _upload(client, "chime", _GIF, replace="pop").startswith("422 ")
+    assert _upload(client, "chime", _OTHER_GIF, replace="pop").startswith("422 ")
 
-    assert _upload(client, "chime", _GIF, replace="chime").startswith("200 ")
+    assert _upload(client, "chime", _OTHER_GIF, replace="chime").startswith("200 ")
     row: Final = database.get_stage_asset("chime")
     assert row is not None
     assert row.kind == "gif"
-    # The description stays; the old file is gone.
+    # The description stays; the old file is gone; the hash is the new file's.
     assert row.description == "A bright two-note chime"
     assert not (assets_directory / "chime.wav").exists()
-    assert (assets_directory / row.filename).read_bytes() == _GIF
+    assert (assets_directory / row.filename).read_bytes() == _OTHER_GIF
+    assert row.sha256 == hashlib.sha256(_OTHER_GIF).hexdigest()
+
+
+def test_uploads_are_hashed(client: TestClient, database: Database) -> None:
+    """#700: every asset knows its file's SHA-256, the bundled ones included."""
+    assert _upload(client, "logo", _PNG, "logo.png").startswith("200 ")
+    logo: Final = database.get_stage_asset("logo")
+    assert logo is not None and logo.sha256 == hashlib.sha256(_PNG).hexdigest()
+    sparkle: Final = database.get_stage_asset("sparkle")
+    assert sparkle is not None and sparkle.sha256 == hashlib.sha256(_GIF).hexdigest()
+
+
+@pytest.mark.parametrize("name", ["party", "sparkle"])
+def test_the_same_file_is_offered_instead_of_stored_again(
+    client: TestClient, database: Database, assets_directory: Path, name: str
+) -> None:
+    """#700: uploading a file that's already an asset (under another name or its own) stores nothing and offers the
+    existing asset, before asking whether to replace an asset with the same name."""
+    files_before: Final = sorted(path.name for path in assets_directory.iterdir())
+    result: Final = _upload(client, name, _GIF, replace=name)
+    assert result.startswith("422 ")
+    find_by_test_id(result, "asset-duplicate-question")
+    assert "This file already exists as “sparkle”." in result
+    assert "asset-replace-question" not in result
+    # On the Assets page, "Use it" opens the existing asset.
+    assert 'hx-get="/admin/assets/sparkle/edit"' in result
+    assert "use_existing" not in result
+    assert [row.name for row in database.get_stage_assets()] == ["chime", "pop", "sparkle"]
+    assert sorted(path.name for path in assets_directory.iterdir()) == files_before
+
+    response: Final = client.post(
+        "/admin/assets/upload", data={"name": name}, files={"file": ("a.gif", _GIF, "application/octet-stream")}
+    )
+    assert response.status_code == 409
+    assert "This file already exists as 'sparkle'." in response.text
+
+
+def test_assets_from_before_are_hashed_once(database: Database, assets_directory: Path) -> None:
+    """#700: assets uploaded before hashes were stored get theirs at startup; one without its file stays without."""
+    (assets_directory / "old.png").write_bytes(_PNG)
+    database.put_stage_asset(name="old", kind="image", filename="old.png", size_bytes=1, uploaded_at=datetime.now(UTC))
+    database.put_stage_asset(
+        name="lost", kind="image", filename="lost.png", size_bytes=1, uploaded_at=datetime.now(UTC)
+    )
+    assert [row.name for row in database.get_unhashed_stage_assets()] == ["lost", "old"]
+
+    assert hash_unhashed_assets(database, assets_directory) == 1
+    old: Final = database.get_stage_asset("old")
+    assert old is not None and old.sha256 == hashlib.sha256(_PNG).hexdigest()
+    assert database.find_stage_asset_by_sha256(hashlib.sha256(_PNG).hexdigest()) == old
+    assert [row.name for row in database.get_unhashed_stage_assets()] == ["lost"]
+    assert hash_unhashed_assets(database, assets_directory) == 0
+
+    # A hash for a file the asset no longer has (replaced meanwhile) isn't stored.
+    database.set_stage_asset_sha256(name="old", filename="other.png", sha256="0" * 64)
+    assert database.get_stage_asset("old") == old
 
 
 def _add_script(database: Database, name: str, source_code: str) -> None:

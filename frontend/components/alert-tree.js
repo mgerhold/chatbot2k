@@ -20,6 +20,7 @@
 
 import { selectInEditor } from "./alert-editor.js";
 import { editorRequest } from "./alert-requests.js";
+import { acceptFileDrops, fillAssetName, putFile } from "./file-drop.js";
 
 const STORAGE_PREFIX = "alert-tree-collapsed:";
 
@@ -249,16 +250,6 @@ const KIND_TEXTS = {
     font: "A font: texts can use it (it isn't added to the variant).",
 };
 
-/** An asset name from a file name: lowercase letters, digits, '-' and '_' (the server checks it, too). */
-function assetName(fileName, maxLength) {
-    const stem = fileName.replace(/\.[^.]*$/, "").toLowerCase();
-    return stem
-        .replace(/[^a-z0-9_-]+/g, "_")
-        .replace(/^[^a-z0-9]+/, "")
-        .replace(/_+$/, "")
-        .slice(0, maxLength);
-}
-
 /** Fills the upload dialog for `files` (or none: the file is chosen there) and the variant, and opens it. */
 function openUpload(variant, variantLabel, files = null) {
     const dialog = document.getElementById("alert-upload-dialog");
@@ -269,12 +260,7 @@ function openUpload(variant, variantLabel, files = null) {
     form.querySelector("[data-upload-variant]").value = variant;
     form.querySelector("[data-upload-add-label]").textContent = `Add it to the variant “${variantLabel}”`;
     const input = form.querySelector('input[type="file"]');
-    if (files?.length) {
-        const transfer = new DataTransfer();
-        transfer.items.add(files[0]);
-        input.files = transfer.files;
-    }
-    input.dispatchEvent(new Event("change", { bubbles: true }));
+    putFile(input, files?.[0] ?? null);
     if (!dialog.open) dialog.showModal();
     (files?.length ? form.querySelector('[name="name"]') : input).focus();
 }
@@ -289,33 +275,18 @@ function onUploadFileChosen(form) {
         : "An image, GIF, video, sound or font.";
     const add = form.querySelector("[data-upload-add]");
     add.disabled = kind === "font";
-    const name = form.querySelector('[name="name"]');
-    if (file && (!name.value || name.dataset.auto === name.value)) {
-        name.value = assetName(file.name, Number(name.maxLength) > 0 ? name.maxLength : 40);
-        name.dataset.auto = name.value;
-    }
+    fillAssetName(form.querySelector('[name="name"]'), file);
 }
 
 function initDropping(tree) {
-    const hasFiles = (event) => [...(event.dataTransfer?.types ?? [])].includes("Files");
-    tree.addEventListener("dragover", (event) => {
-        if (!hasFiles(event)) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "copy";
-        tree.classList.add("is-file-over");
-    });
-    tree.addEventListener("dragleave", (event) => {
-        if (!tree.contains(event.relatedTarget)) tree.classList.remove("is-file-over");
-    });
-    tree.addEventListener("drop", (event) => {
-        if (!hasFiles(event)) return;
-        event.preventDefault();
-        tree.classList.remove("is-file-over");
-        const row = event.target.closest?.("[data-variant]");
-        const variant = row?.dataset.variant || tree.dataset.currentVariant;
-        const variantRow = tree.querySelector(`[data-kind="variant"][data-tree-row="${CSS.escape(variant)}"]`);
-        const label = variantRow?.querySelector(".alert-tree-name")?.textContent || tree.dataset.currentVariantLabel;
-        openUpload(variant, label, event.dataTransfer.files);
+    acceptFileDrops(tree, {
+        onDrop: (files, event) => {
+            const row = event.target.closest?.("[data-variant]");
+            const variant = row?.dataset.variant || tree.dataset.currentVariant;
+            const variantRow = tree.querySelector(`[data-kind="variant"][data-tree-row="${CSS.escape(variant)}"]`);
+            const label = variantRow?.querySelector(".alert-tree-name")?.textContent || tree.dataset.currentVariantLabel;
+            openUpload(variant, label, files);
+        },
     });
 }
 

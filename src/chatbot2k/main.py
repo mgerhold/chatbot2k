@@ -29,6 +29,7 @@ from starlette.staticfiles import StaticFiles
 from chatbot2k import constants
 from chatbot2k.constants import STATIC_FILES_DIRECTORY
 from chatbot2k.core import run_main_loop
+from chatbot2k.database.engine import Database
 from chatbot2k.dependencies import NotAuthenticatedException
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_lookup
@@ -48,6 +49,7 @@ from chatbot2k.routes import login
 from chatbot2k.routes import moderation
 from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
+from chatbot2k.stage.asset_hashes import hash_unhashed_assets
 from chatbot2k.stage.asset_lengths import measure_unmeasured_assets
 from chatbot2k.types.template_contexts import ErrorContext
 from chatbot2k.utils.htmx import HX_REDIRECT_HEADER
@@ -67,14 +69,19 @@ logger: Final = logging.getLogger(__name__)
 type _SignalHandler = Callable[[int, Optional[FrameType]], None]
 
 
+def _measure_and_hash_assets(database: Database) -> None:
+    """Measures the lengths (#683) and hashes the files (#700) of the assets uploaded before either was stored."""
+    measure_unmeasured_assets(database, constants.STAGE_ASSETS_DIRECTORY)
+    hash_unhashed_assets(database, constants.STAGE_ASSETS_DIRECTORY)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     app_state: Final = get_app_state()
     main_task: Final = asyncio.create_task(run_main_loop(app_state))
-    # Assets uploaded before their lengths were measured (#683) are measured once, in the background.
-    measuring_task: Final = asyncio.create_task(
-        asyncio.to_thread(measure_unmeasured_assets, app_state.database, constants.STAGE_ASSETS_DIRECTORY)
-    )
+    # Assets uploaded before their lengths were measured (#683) or their files hashed (#700) are measured and hashed
+    # once, in the background.
+    measuring_task: Final = asyncio.create_task(asyncio.to_thread(_measure_and_hash_assets, app_state.database))
 
     original_handlers: Final[dict[int, _SignalHandler]] = {
         signal.SIGINT: cast(_SignalHandler, signal.signal(signal.SIGINT, signal.SIG_DFL)),

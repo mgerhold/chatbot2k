@@ -9,7 +9,8 @@
 
 {% block dashboard_content %}
 {%- set upload_url = request.app.url_path_for("upload_asset") -%}
-<div class="flex flex-col gap-6" data-library data-noun="asset">
+{#- A file dropped anywhere on the page goes into the upload form (#694, frontend/components/asset-upload.js). -#}
+<div class="asset-drop-zone flex flex-col gap-6" data-library data-noun="asset" data-asset-drop data-testid="asset-drop-zone">
     <header class="flex flex-col gap-2">
         <p class="eyebrow">Broadcaster / Live</p>
         <h1 class="text-h1 lg:text-display">Assets</h1>
@@ -19,11 +20,12 @@
 
     <section class="card flex flex-col gap-4" aria-labelledby="asset-upload-heading">
         <h2 class="text-h2" id="asset-upload-heading">Upload</h2>
+        <p class="text-fg-secondary">Choose a file, or drop one anywhere on this page.</p>
         {#- Problems and the question whether to replace an asset come back in #asset-upload-feedback, so the chosen
             file stays in the form. -#}
         <form id="asset-upload-form" method="post" action="{{ upload_url }}" enctype="multipart/form-data"
               hx-post="{{ upload_url }}" hx-encoding="multipart/form-data" hx-target="#asset-upload-feedback"
-              hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]" data-upload-form data-testid="asset-upload-form"
+              hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]" data-upload-form data-asset-upload-form data-testid="asset-upload-form"
               hx-on::after-request="if (event.detail.xhr.status === 200 && event.detail.elt === this) { this.reset(); this.querySelectorAll('input[type=file]').forEach((input) => input.dispatchEvent(new Event('change', {bubbles: true}))); }"
               class="grid gap-4 lg:grid-cols-[1fr_1fr_auto] lg:items-start">
             {{ text_field("name", "Name", id="asset-upload-name", mono=True, required=True, placeholder="e.g. fanfare",
@@ -35,6 +37,7 @@
                 {{ button("Cancel upload", attrs={"data-upload-cancel": ""}, class="upload-cancel") }}
                 {{ button("Upload", variant="primary", type="submit", icon="upload") }}
             </div>
+            <p class="text-small text-fg-secondary lg:col-span-3" data-drop-note data-testid="asset-drop-note" aria-live="polite" hidden></p>
             <div id="asset-upload-feedback" class="lg:col-span-3" aria-live="polite"></div>
         </form>
         <ul class="flex flex-wrap gap-x-4 gap-y-1 text-small text-fg-secondary" data-testid="asset-limits">

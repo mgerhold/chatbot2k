@@ -851,16 +851,23 @@ async def upload_alert_asset(
     replace: Annotated[str, Form()] = "",
     variant: Annotated[str, Form()] = "",
     add: Annotated[str, Form()] = "",
+    use_existing: Annotated[str, Form()] = "",
 ) -> Response:
     """Uploads a file dropped on the structure tree or chosen in its "+" menu (#680) as an asset (measured, like on
     the Assets page), and with `add` adds it to the variant: an image, GIF or video as an element, a sound as a sound.
-    Answers with the editor, the new item selected; what's wrong with the upload goes back into its dialog."""
+    Answers with the editor, the new item selected; what's wrong with the upload goes back into its dialog. A file that
+    an asset already has (#700) isn't stored again: the dialog offers that asset, and `use_existing` (its "Use it")
+    adds that one instead."""
     row: Final = _row(app_state, alert_id)
-    outcome: Final = await store_asset_upload(app_state, name, file, replace)
+    outcome: Final = await store_asset_upload(app_state, name, file, replace, use_existing)
     if outcome.asset is None:
-        return upload_feedback_response(request, templates, outcome)
+        return upload_feedback_response(request, templates, outcome, in_alert_editor=True)
     kind: Final = AssetKind(outcome.asset.kind)
-    message = f"'{outcome.name}' {'replaced' if outcome.replaced else 'uploaded'}."
+    message = (
+        f"Using the existing asset '{outcome.name}'."
+        if outcome.reused
+        else f"'{outcome.name}' {'replaced' if outcome.replaced else 'uploaded'}."
+    )
     toast_kind = ToastKind.SUCCESS
     selection: tuple[Optional[str], str] = (variant or None, "")
     status: Optional[str] = None

@@ -891,6 +891,9 @@ class StageAsset(SQLModel, table=True):
     length_ms: Optional[int] = None
     # Whether `length_ms` was measured (assets uploaded before #683 are measured once at startup).
     length_measured: bool = Field(default=False, sa_column_kwargs={"server_default": text("0")})
+    # The SHA-256 of the file (#700, hex), to find an upload of the same file (`chatbot2k.stage.asset_hashes`).
+    # `None`: uploaded before #700 and not hashed yet (that happens once at startup), or its file is missing.
+    sha256: Optional[str] = Field(default=None, index=True)
 
 
 @final
