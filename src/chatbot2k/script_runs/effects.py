@@ -10,15 +10,19 @@ from typing import Final
 from typing import Optional
 from typing import final
 from typing import override
+from uuid import uuid4
 
 from chatbot2k.moderation.reviews import ReviewDecision
 from chatbot2k.script_runs.errors import ExecutionError
+from chatbot2k.stage.scenes import PreparedSpeech
+from chatbot2k.stage.scenes import SpeechAudio
 from chatbot2k.stage.script_effects import StageEffects
 from chatbot2k.stage.script_effects import UnavailableStageEffects
 from chatbot2k.tts.types import TtsLanguage
 
 if TYPE_CHECKING:
     from chatbot2k.database.engine import Database
+    from chatbot2k.tts.player import TtsPreview
 
 # How many messages one script run may send with 'chat_send' and 'discord_send' (together), so that a loop can't flood
 # the chat or Discord.
@@ -142,6 +146,11 @@ class Effects(ABC):
     async def request_review(self, text: str) -> ReviewDecision:
         """Asks a moderator whether the text may be used, and waits for the decision."""
 
+    async def prepare_speech(self, text: str, language: Optional[TtsLanguage]) -> PreparedSpeech:
+        """Synthesizes a text (already moderated) to be played as part of a scene (`tts.prepare`, #683), and returns
+        it with its length. Not abstract, so that effects without TTS needn't implement it."""
+        raise ExecutionError("Text-to-speech is not available here.")
+
     async def send_discord_message(self, message: DiscordMessage) -> DiscordSendOutcome:
         """Posts the message to Discord ('discord_send'). Counts against the same limit as `send_chat_message`. Not
         abstract, so that effects that don't post to Discord needn't implement it."""
@@ -179,3 +188,28 @@ class UnavailableEffects(Effects):
     @override
     async def request_review(self, text: str) -> ReviewDecision:
         raise ExecutionError("Asking a moderator is not available here.")
+
+
+def new_speech_id() -> str:
+    return f"speech-{uuid4().hex[:16]}"
+
+
+def unready_speech(text: str, reason: str) -> PreparedSpeech:
+    """A speech that won't play (blocked, TTS off, synthesis failed): `reason` says why."""
+    return PreparedSpeech(id=new_speech_id(), text=text, ready=False, reason=reason)
+
+
+def speech_of(text: str, preview: "TtsPreview", pause_ms: int) -> PreparedSpeech:
+    """The speech of a synthesized text (`TtsPlayer.prepare`)."""
+    if preview.failed or not preview.chunks:
+        return unready_speech(text, "The text couldn't be synthesized.")
+    return PreparedSpeech(
+        id=new_speech_id(),
+        text=text,
+        ready=True,
+        pieces=tuple(
+            SpeechAudio(url=chunk.audio_url, duration_ms=round(chunk.duration_seconds * 1000))
+            for chunk in preview.chunks
+        ),
+        pause_ms=pause_ms,
+    )

@@ -422,6 +422,14 @@ record User {
 
 record ChatterCount { user: User, messages: Int }     // chat.top_chatters (#366, planned)
 record StreamSummary {}                                // stream.summary (#363, planned; fields decided there)
+
+record Speech { text: String, length: Duration, ready: Bool, id: String }       // tts.prepare (#683)
+record SceneItem {                                                             // overlay.node/sound/speech (#683)
+    rule: String, start: Duration, end: Duration?, sound: Asset?, speech: Speech?, volume: Float,
+}
+record Scene {                                                                 // overlay.play (#683)
+    template: Template, texts: Map<String, String>, items: List<SceneItem>, outro_start: Duration, layer: Layer?,
+}
 """
 
 BUILT_IN_ENUMS: Final = """\

@@ -2,6 +2,7 @@
 clearing a lane."""
 
 import asyncio
+import inspect
 from collections.abc import Callable
 from collections.abc import Coroutine
 from typing import Any
@@ -19,6 +20,9 @@ from chatbot2k.lanes import RunOrigin
 from chatbot2k.lanes import RunSettings
 from chatbot2k.lanes import validate_lane_limits
 from chatbot2k.lanes import validate_run_settings
+from chatbot2k.lanes import wait_for_lane_turn
+from chatbot2k.scripting import builtins
+from chatbot2k.scripting.builtins import scenes
 
 _QUEUE: Final = RunSettings(mode=RunMode.QUEUE, lane="alerts")
 _DROP: Final = RunSettings(mode=RunMode.DROP_IF_BUSY, lane="alerts")
@@ -333,3 +337,96 @@ def test_lane_limits_are_validated() -> None:
         "max_age_seconds": "Enter a whole number of at least 1.",
     }
     assert "max_age_seconds" in validate_lane_limits("5", "100000")  # type: ignore[operator]
+
+
+def _preparing(log: list[str], name: str, release: asyncio.Event) -> Callable[[], Coroutine[Any, Any, str]]:
+    """A run that prepares (before its turn), then waits for its turn like an effect does and plays."""
+
+    async def run() -> str:
+        log.append(f"prepare {name}")
+        await wait_for_lane_turn()
+        log.append(f"play {name}")
+        await release.wait()
+        log.append(f"end {name}")
+        return name
+
+    return run
+
+
+@pytest.mark.asyncio
+async def test_the_first_waiting_run_prepares_early_and_plays_at_its_turn() -> None:
+    lanes: Final = LaneManager()
+    log: Final[list[str]] = []
+    first: Final = _Gate(log, "a")
+    release_b, release_c = asyncio.Event(), asyncio.Event()
+    running: Final = asyncio.create_task(lanes.run(_QUEUE, _origin("a"), first.work()))
+    await _settle()
+    second: Final = asyncio.create_task(
+        lanes.run(_QUEUE, _origin("b"), _preparing(log, "b", release_b), prepare_early=True)
+    )
+    third: Final = asyncio.create_task(
+        lanes.run(_QUEUE, _origin("c"), _preparing(log, "c", release_c), prepare_early=True)
+    )
+    await _settle()
+
+    # Only the first waiting run prepares; it waits for its turn before its effects.
+    assert log == ["start a", "prepare b"]
+    assert lanes.view("alerts").waiting[0].started_at is None
+    first.release.set()
+    await _settle()
+    await _settle()
+    assert log == ["start a", "prepare b", "end a", "play b", "prepare c"]
+    release_b.set()
+    release_c.set()
+    assert await asyncio.gather(running, second, third) == ["a", "b", "c"]
+    assert log[-3:] == ["end b", "play c", "end c"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_prepares_early_and_is_dropped_never_plays() -> None:
+    lanes: Final = LaneManager()
+    log: Final[list[str]] = []
+    first: Final = _Gate(log, "a")
+    running: Final = asyncio.create_task(lanes.run(_QUEUE, _origin("a"), first.work()))
+    await _settle()
+    waiting: Final = asyncio.create_task(
+        lanes.run(_QUEUE, _origin("b"), _preparing(log, "b", asyncio.Event()), prepare_early=True)
+    )
+    await _settle()
+    assert log == ["start a", "prepare b"]
+
+    assert lanes.clear("alerts") == (1, 1)
+    with pytest.raises(LaneDroppedError) as dropped:
+        await waiting
+    assert dropped.value.reason == DropReason.CLEARED
+    with pytest.raises(LaneDroppedError):
+        await running
+    await _settle()
+    assert "play b" not in log
+    assert lanes.active_lanes() == []
+
+
+@pytest.mark.asyncio
+async def test_runs_that_dont_prepare_early_wait_for_their_turn_before_starting() -> None:
+    lanes: Final = LaneManager()
+    log: Final[list[str]] = []
+    first: Final = _Gate(log, "a")
+    running: Final = asyncio.create_task(lanes.run(_QUEUE, _origin("a"), first.work()))
+    await _settle()
+    release: Final = asyncio.Event()
+    waiting: Final = asyncio.create_task(lanes.run(_QUEUE, _origin("b"), _preparing(log, "b", release)))
+    await _settle()
+    assert log == ["start a"]
+    first.release.set()
+    release.set()
+    assert await asyncio.gather(running, waiting) == ["a", "b"]
+    assert log == ["start a", "end a", "prepare b", "play b", "end b"]
+
+
+@pytest.mark.asyncio
+async def test_effect_built_ins_wait_for_the_turn_but_tts_prepare_does_not() -> None:
+    effects: Final = builtins.EFFECT_FUNCTIONS
+    assert effects["tts.prepare"] is scenes.FUNCTIONS["tts.prepare"]
+    assert effects["overlay.play"] is not scenes.FUNCTIONS["overlay.play"]
+    assert effects["overlay.node"] is scenes.FUNCTIONS["overlay.node"]
+    assert inspect.iscoroutinefunction(effects["chat.send"])

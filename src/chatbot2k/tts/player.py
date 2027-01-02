@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from collections import deque
 from collections.abc import Awaitable
 from collections.abc import Callable
@@ -59,6 +60,10 @@ class TtsPlayerSettings:
     preview_retention_seconds: float = 30 * 60.0
     # How many finished texts `TtsPlayer.queue_state` lists.
     recent_requests: int = 10
+    # Texts prepared for scenes (`TtsPlayer.prepare`, #683): how many are kept, and for how long (less than the audio
+    # is kept, so a cached text's audio can still be fetched).
+    prepared_cache_size: int = 50
+    prepared_cache_seconds: float = 20 * 60.0
 
 
 @final
@@ -217,6 +222,8 @@ class TtsPlayer:
         self._playing: Optional[TtsRequest] = None
         # Waits while a chunk plays; cancelled to skip the rest of it.
         self._waiting_for_chunk: Optional[asyncio.Future[None]] = None
+        # Prepared texts by (text, language), with when they were prepared (`prepare`).
+        self._prepared: Final[dict[tuple[str, TtsLanguage], tuple[float, TtsPreview]]] = {}
 
     @property
     def is_enabled(self) -> bool:
@@ -352,6 +359,34 @@ class TtsPlayer:
             chunk_texts=chunk_texts,
             failed=failed,
         )
+
+    @property
+    def pause_between_chunks_ms(self) -> int:
+        return round(self._settings.pause_between_chunks_seconds * 1000)
+
+    async def prepare(
+        self, text: str, *, language: Optional[TtsLanguage] = None, now: Callable[[], float] = time.monotonic
+    ) -> TtsPreview:
+        """Synthesizes a text ahead of time, to be played as part of a scene (`tts.prepare`, #683), like `preview`.
+        The result is cached per text and language for a while, so the alert editor's previews, which run again after
+        every change, don't synthesize the same text every time. A failed synthesis isn't cached. Raises
+        `TtsInvalidTextError` like `enqueue`."""
+        normalized: Final = self._normalized(text)
+        chosen: Final = language or self._language_detector.detect(normalized)
+        key: Final = (normalized, chosen)
+        current: Final = now()
+        for cached_key, (prepared_at, _) in list(self._prepared.items()):
+            if current - prepared_at > self._settings.prepared_cache_seconds:
+                del self._prepared[cached_key]
+        cached: Final = self._prepared.get(key)
+        if cached is not None:
+            return cached[1]
+        result: Final = await self.preview(normalized, language=chosen)
+        if not result.failed:
+            self._prepared[key] = (current, result)
+            while len(self._prepared) > self._settings.prepared_cache_size:
+                del self._prepared[next(iter(self._prepared))]
+        return result
 
     def _normalized(self, text: str) -> str:
         normalized: Final = normalize_whitespace(text)

@@ -79,6 +79,11 @@ type Coordinate = Annotated[float, Field(ge=-10_000, le=10_000)]
 type Size = Annotated[float, Field(gt=0, le=10_000)]
 # When something starts on an element's timeline, in ms (from the show, or for exits from the hide).
 type TimelineMs = Annotated[int, Field(ge=0, le=MAX_DURATION_MS)]
+# How long a scene (`overlay.play`, #683) may last, and the times in it (ms from the show).
+MAX_SCENE_MS: Final = 300_000
+type SceneMs = Annotated[int, Field(ge=0, le=MAX_SCENE_MS)]
+# How often a GIF or video may repeat (`loops`).
+MAX_LOOPS: Final = 1_000
 type Name = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")]
 # How many tweens a node may have, and how many sound cues a template.
 MAX_TWEENS: Final = 20
@@ -146,11 +151,24 @@ class TweenClip(BaseModel):
 
 @final
 class NodeMotion(BaseModel):
+    """A node's timeline. With a lifetime (#683, set by a scene: `overlay.play`), the node shows from `start_ms` (ms
+    after the element shows; before it, it's hidden): its enter and tweens count from there, and a GIF or video starts
+    playing there. With `end_ms`, its exit ends exactly at `end_ms` (from the show, whenever the element is hidden), and
+    it's hidden from then on; without, its exit counts from the hide as usual."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     enter: Optional[MotionClip] = None
     exit: Optional[MotionClip] = None
     tweens: list[TweenClip] = Field(default_factory=list[TweenClip], max_length=MAX_TWEENS)
+    start_ms: SceneMs = 0
+    end_ms: Optional[SceneMs] = None
+
+    @model_validator(mode="after")
+    def _check_lifetime(self) -> "NodeMotion":
+        if self.end_ms is not None and self.end_ms < self.start_ms:
+            raise ValueError(f"A node can't end ({self.end_ms} ms) before it starts ({self.start_ms} ms).")
+        return self
 
 
 @final
@@ -162,8 +180,10 @@ class SoundCue(BaseModel):
 
     asset: str = Field(min_length=1, max_length=200)
     src: Optional[str] = None
-    at_ms: TimelineMs = 0
+    at_ms: SceneMs = 0
     volume: float = Field(default=1.0, ge=0.0, le=1.0)
+    # The mixer channel it plays in: the overlay's sounds, or TTS (the prepared speech of a scene, #683).
+    kind: Literal["overlay", "tts"] = "overlay"
 
 
 class _NodeBase(BaseModel):
@@ -177,6 +197,8 @@ class _NodeBase(BaseModel):
     scale: float = Field(default=1.0, gt=_MIN_SCALE, le=_MAX_SCALE)
     # Its own timeline (#577); `None`: it shows as it is for as long as the element shows.
     motion: Optional[NodeMotion] = None
+    # The name a scene times it by (`overlay.play`, #683; the alert editor uses the element's ID).
+    id: Optional[Name] = None
 
 
 @final
@@ -256,6 +278,8 @@ class GifNode(_MediaNode):
     # 1.0 plays at the GIF's own speed.
     speed: float = Field(default=1.0, gt=0.0, le=10.0)
     loop: bool = True
+    # Plays this many times, then keeps its last frame (#683); `None`: as `loop` says.
+    loops: Optional[int] = Field(default=None, ge=1, le=MAX_LOOPS)
 
 
 @final
@@ -265,6 +289,8 @@ class VideoNode(_MediaNode):
 
     type: Literal["video"] = "video"
     loop: bool = False
+    # Plays this many times, then keeps its last frame (#683); `None`: as `loop` says.
+    loops: Optional[int] = Field(default=None, ge=1, le=MAX_LOOPS)
     # Linear gain of its sound (before the layer and the mixer).
     volume: float = Field(default=1.0, ge=0.0, le=1.0)
 

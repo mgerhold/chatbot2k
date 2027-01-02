@@ -65,9 +65,11 @@ async def test_every_effect_has_a_preview_and_a_timeline_entry() -> None:
         "skip_say": lambda: effects.skip_say("hi", None, TtsSayOutcome.BLOCKED, "“hi”"),
         "request_review": lambda: effects.request_review("hi"),
         "send_discord_message": lambda: effects.send_discord_message(DiscordMessage.of("news", 1, "hi")),
+        "prepare_speech": lambda: effects.prepare_speech("hi", None),
     }
-    # `send_discord_message` isn't abstract (effects without Discord needn't implement it), but previews record it.
-    assert set(calls) == set(Effects.__abstractmethods__) | {"send_discord_message"}
+    # `send_discord_message` and `prepare_speech` aren't abstract (effects without Discord or scenes needn't implement
+    # them), but previews record them.
+    assert set(calls) == set(Effects.__abstractmethods__) | {"send_discord_message", "prepare_speech"}
     template: Final = require_template("alert")
     request: Final = ElementRequest(
         template=template,

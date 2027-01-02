@@ -19,6 +19,10 @@
 //
 // The presets are the element animations' presets (animations.js), with the same default easings; a node's `easing`
 // overrides the main movement (pop: its scale; its fade-in stays quadOut).
+//
+// A node's lifetime (#683, a scene: `overlay.play`): with `motion.start_ms`, the node is hidden until then, and its
+// enter and tweens count from there; with `motion.end_ms`, its exit ends exactly at `end_ms` (whenever the element is
+// hidden) and it's hidden from then on. Nodes without an end leave with the element's outro, as before.
 
 import { slideOffsetOf } from "./animations.js";
 import { Easing } from "./tween.js";
@@ -48,13 +52,13 @@ function tweenValue(track, from, t) {
 }
 
 /** The tracks of one property, in start order, each with the value it starts from (a later one takes over). */
-function tracksOf(tweens, property, base) {
+function tracksOf(tweens, property, base, offset = 0) {
     const tracks = tweens
         .map((tween, order) => ({ tween, order }))
         .filter(({ tween }) => tween.property === property)
         .sort((a, b) => a.tween.at_ms - b.tween.at_ms || a.order - b.order)
         .map(({ tween }) => ({
-            start: Math.max(0, tween.at_ms || 0),
+            start: offset + Math.max(0, tween.at_ms || 0),
             duration: Math.max(0, tween.duration_ms || 0),
             to: property === "rotation" ? radians(tween.to) : Number(tween.to),
             yoyo: Boolean(tween.yoyo),
@@ -184,6 +188,9 @@ class NodeTrack {
         this.enter = motion.enter || null;
         this.exit = motion.exit || null;
         const tweens = motion.tweens || [];
+        // Its lifetime (#683): from `startMs`, until `endMs` (null: until the element's outro).
+        this.startMs = Math.max(0, Number(motion.start_ms) || 0);
+        this.endMs = motion.end_ms == null ? null : Math.max(this.startMs, Number(motion.end_ms) || 0);
         // Its values as the template has them (the object's scale also holds a media node's fitted size).
         this.rest = { x: object.x, y: object.y, scaleX: object.scale.x, scaleY: object.scale.y };
         this.base = {
@@ -193,16 +200,21 @@ class NodeTrack {
             rotation: object.rotation,
             alpha: object.alpha,
         };
-        this.tracks = Object.fromEntries(PROPERTIES.map((property) => [property, tracksOf(tweens, property, this.base[property])]));
+        this.tracks = Object.fromEntries(
+            PROPERTIES.map((property) => [property, tracksOf(tweens, property, this.base[property], this.startMs)]),
+        );
         this.slides = new Map();
         this.center = { x: 0, y: 0 };
         this.chain = { rotation: 0, scale: 1 };
         // When its intro is over (enter and tweens have ended), from the show.
-        this.restMs = Math.max(
-            this.enter ? (this.enter.at_ms || 0) + (this.enter.duration_ms || 0) : 0,
-            ...tweens.map((tween) => (tween.at_ms || 0) + (tween.duration_ms || 0) * (tween.yoyo ? 2 : 1)),
-        );
-        this.outroMs = this.exit ? (this.exit.at_ms || 0) + (this.exit.duration_ms || 0) : 0;
+        this.restMs =
+            this.startMs +
+            Math.max(
+                this.enter ? (this.enter.at_ms || 0) + (this.enter.duration_ms || 0) : 0,
+                ...tweens.map((tween) => (tween.at_ms || 0) + (tween.duration_ms || 0) * (tween.yoyo ? 2 : 1)),
+            );
+        // A node with an end of its own isn't part of the outro.
+        this.outroMs = this.exit && this.endMs == null ? (this.exit.at_ms || 0) + (this.exit.duration_ms || 0) : 0;
     }
 
     resetToBase() {
@@ -233,10 +245,18 @@ class NodeTrack {
         const alpha = value("alpha");
         const slide = (preset) => this.slides.get(preset) || { x: 0, y: 0 };
         let effect = { alpha: 1, scale: 1, dx: 0, dy: 0 };
-        if (this.enter) effect = combine(effect, presetAt(this.enter, "enter", t - (this.enter.at_ms || 0), slide));
-        if (this.exit && hiddenAt != null) {
+        if (this.enter) {
+            effect = combine(effect, presetAt(this.enter, "enter", t - this.startMs - (this.enter.at_ms || 0), slide));
+        }
+        if (this.exit && this.endMs != null) {
+            // Its own lifetime: the exit ends exactly at its end.
+            const exitStart = Math.max(this.startMs, this.endMs - Math.max(0, this.exit.duration_ms || 0));
+            effect = combine(effect, presetAt(this.exit, "exit", t - exitStart, slide));
+        } else if (this.exit && hiddenAt != null) {
             effect = combine(effect, presetAt(this.exit, "exit", t - hiddenAt - (this.exit.at_ms || 0), slide));
         }
+        // Outside its lifetime, it's hidden.
+        if (t < this.startMs || (this.endMs != null && t >= this.endMs)) effect.alpha = 0;
         // Slides and shakes are in canvas pixels: into its parent's coordinates.
         const turned = rotate(effect.dx, effect.dy, -this.chain.rotation);
         const offset = { x: turned.x / this.chain.scale, y: turned.y / this.chain.scale };
@@ -262,6 +282,8 @@ export class NodeTimeline {
         this.tracks = entries.map(({ object, node, path }) => new NodeTrack(object, node, path));
         this.restMs = Math.max(0, ...this.tracks.map((track) => track.restMs));
         this.outroMs = Math.max(0, ...this.tracks.map((track) => track.outroMs));
+        // When the last node with an end of its own has ended, from the show (#683).
+        this.endMs = Math.max(0, ...this.tracks.map((track) => track.endMs ?? 0));
     }
 
     get isEmpty() {

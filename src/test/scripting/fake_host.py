@@ -53,6 +53,7 @@ from chatbot2k.stage.animations import parse_animation
 from chatbot2k.stage.assets import Asset
 from chatbot2k.stage.assets import StaticAssets
 from chatbot2k.stage.elements import ElementError
+from chatbot2k.stage.scenes import PreparedSpeech
 from chatbot2k.stage.script_effects import ElementRequest
 from chatbot2k.stage.script_effects import StageEffects
 from chatbot2k.stage.templates import StageTemplate
@@ -144,6 +145,10 @@ class FakeEffects(Effects):
     @override
     async def request_review(self, text: str) -> ReviewDecision:
         return await self.preview.request_review(text)
+
+    @override
+    async def prepare_speech(self, text: str, language: Optional[TtsLanguage]) -> PreparedSpeech:
+        return await self.preview.prepare_speech(text, language)
 
 
 class FakeHost:

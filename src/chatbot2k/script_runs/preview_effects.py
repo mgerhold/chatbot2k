@@ -13,8 +13,13 @@ from chatbot2k.script_runs.effects import DiscordSendOutcome
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.effects import TtsSayOutcome
 from chatbot2k.script_runs.effects import check_chat_message_limit
+from chatbot2k.script_runs.effects import new_speech_id
+from chatbot2k.script_runs.effects import speech_of
+from chatbot2k.script_runs.effects import unready_speech
 from chatbot2k.script_runs.virtual_time import advance
 from chatbot2k.script_runs.virtual_time import virtual_now_ms
+from chatbot2k.stage.scenes import PreparedSpeech
+from chatbot2k.stage.scenes import SpeechAudio
 from chatbot2k.stage.script_effects import PreviewStageEffects
 from chatbot2k.stage.script_effects import StageEffect
 from chatbot2k.stage.script_effects import StageEffects
@@ -56,13 +61,30 @@ class TtsEffect:
 
 @final
 @dataclass(frozen=True)
+class PrepareSpeechEffect:
+    """A text prepared for a scene (`tts.prepare`, #683): synthesized, not read out yet."""
+
+    text: str
+    language: Optional[TtsLanguage]
+    ready: bool
+    length_ms: int
+    reason: str = ""
+
+
+@final
+@dataclass(frozen=True)
 class ReviewEffect:
     text: str
     # What `moderator_review()` returned to the script.
     decision: ReviewDecision
 
 
-type RecordedEffect = ChatMessageEffect | DiscordMessageEffect | TtsEffect | ReviewEffect | StageEffect
+type RecordedEffect = (
+    ChatMessageEffect | DiscordMessageEffect | TtsEffect | PrepareSpeechEffect | ReviewEffect | StageEffect
+)
+
+# Without a TTS player (tests), a prepared text lasts this long per character.
+FAKE_SPEECH_MS_PER_CHARACTER: Final = 50
 
 
 @final
@@ -158,3 +180,30 @@ class PreviewEffects(Effects):
     async def request_review(self, text: str) -> ReviewDecision:
         self._record(ReviewEffect(text=text, decision=self._review_decision))
         return self._review_decision
+
+    @override
+    async def prepare_speech(self, text: str, language: Optional[TtsLanguage]) -> PreparedSpeech:
+        """Synthesizes the text (cached per text and language, `TtsPlayer.prepare`), without waiting on the virtual
+        clock: a live run prepares it before the scene starts. Without a TTS player, the speech has a made-up length
+        (`FAKE_SPEECH_MS_PER_CHARACTER`) and no audio, unless `tts_outcome` says it fails."""
+        speech: PreparedSpeech
+        if self._tts_player is None:
+            if self._tts_outcome is TtsSayOutcome.PLAYED:
+                length = len(text) * FAKE_SPEECH_MS_PER_CHARACTER
+                speech = PreparedSpeech(
+                    id=new_speech_id(), text=text, ready=True, pieces=(SpeechAudio(url="", duration_ms=length),)
+                )
+            else:
+                speech = unready_speech(text, f"TTS: {self._tts_outcome.value}")
+        else:
+            try:
+                preview = await self._tts_player.prepare(text, language=language)
+                speech = speech_of(text, preview, self._tts_player.pause_between_chunks_ms)
+            except TtsError as error:
+                speech = unready_speech(text, str(error))
+        self._record(
+            PrepareSpeechEffect(
+                text=text, language=language, ready=speech.ready, length_ms=speech.length_ms, reason=speech.reason
+            )
+        )
+        return speech
