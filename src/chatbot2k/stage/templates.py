@@ -59,6 +59,7 @@ from chatbot2k.stage.animations import AnimationPreset
 from chatbot2k.stage.animations import EasingName
 from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import AssetResolver
+from chatbot2k.stage.assets import asset_fits
 
 if TYPE_CHECKING:
     from chatbot2k.database.engine import Database
@@ -384,7 +385,7 @@ def _fill(
             return filled.model_copy(update={"font_src": font.url})
         case ImageNode() | GifNode() | VideoNode():
             asset = assets.find(node.asset)
-            if asset is None or asset.kind != _ASSET_KINDS[node.type]:
+            if asset is None or not asset_fits(asset, _ASSET_KINDS[node.type]):
                 what = "doesn't exist" if asset is None else f"is a {asset.kind.value}, not a {node.type}"
                 warnings.append(f"The asset '{node.asset}' {what}: the overlay skips it.")
                 # Shows nothing.

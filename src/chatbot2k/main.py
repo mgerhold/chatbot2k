@@ -51,6 +51,7 @@ from chatbot2k.routes import overlay
 from chatbot2k.routes import viewer
 from chatbot2k.stage.asset_hashes import hash_unhashed_assets
 from chatbot2k.stage.asset_lengths import measure_unmeasured_assets
+from chatbot2k.stage.asset_lengths import reclassify_animated_webps
 from chatbot2k.types.template_contexts import ErrorContext
 from chatbot2k.utils.htmx import HX_REDIRECT_HEADER
 from chatbot2k.utils.htmx import htmx_error_response
@@ -70,7 +71,9 @@ type _SignalHandler = Callable[[int, Optional[FrameType]], None]
 
 
 def _measure_and_hash_assets(database: Database) -> None:
-    """Measures the lengths (#683) and hashes the files (#700) of the assets uploaded before either was stored."""
+    """Makes animated WebPs uploaded as images into animated images (#702), and measures the lengths (#683) and hashes
+    the files (#700) of the assets uploaded before either was stored."""
+    reclassify_animated_webps(database, constants.STAGE_ASSETS_DIRECTORY)
     measure_unmeasured_assets(database, constants.STAGE_ASSETS_DIRECTORY)
     hash_unhashed_assets(database, constants.STAGE_ASSETS_DIRECTORY)
 
@@ -79,8 +82,8 @@ def _measure_and_hash_assets(database: Database) -> None:
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     app_state: Final = get_app_state()
     main_task: Final = asyncio.create_task(run_main_loop(app_state))
-    # Assets uploaded before their lengths were measured (#683) or their files hashed (#700) are measured and hashed
-    # once, in the background.
+    # Assets uploaded before their lengths were measured (#683), their files hashed (#700) or animated WebPs were
+    # animated images (#702) are checked once, in the background.
     measuring_task: Final = asyncio.create_task(asyncio.to_thread(_measure_and_hash_assets, app_state.database))
 
     original_handlers: Final[dict[int, _SignalHandler]] = {

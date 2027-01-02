@@ -34,6 +34,7 @@ from pydantic import ConfigDict
 
 from chatbot2k.constants import BUNDLED_STAGE_ASSETS_DIRECTORY
 from chatbot2k.constants import RELATIVE_STAGE_ASSETS_DIRECTORY
+from chatbot2k.stage.webp import is_animated_webp
 
 if TYPE_CHECKING:
     from chatbot2k.database.engine import Database
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
 @final
 class AssetKind(StrEnum):
     IMAGE = "image"
+    # Animated images: GIFs and animated WebPs (#702; the value stays "gif").
     GIF = "gif"
     VIDEO = "video"
     SOUND = "sound"
@@ -82,9 +84,13 @@ _FORMATS: Final[dict[str, AssetKind]] = {
     "woff2": AssetKind.FONT,
 }
 
+# Formats a kind also has, detected from more than the extension: animated WebPs are animated images (#702).
+_EXTRA_FORMATS: Final[dict[AssetKind, str]] = {AssetKind.GIF: "animated WEBP"}
+
 KIND_LABELS: Final[dict[AssetKind, str]] = {
     AssetKind.IMAGE: "Image",
-    AssetKind.GIF: "GIF",
+    # GIFs and animated WebPs (#702).
+    AssetKind.GIF: "Animated image",
     AssetKind.VIDEO: "Video",
     AssetKind.SOUND: "Sound",
     AssetKind.FONT: "Font",
@@ -96,7 +102,10 @@ ASSET_UPLOAD_ACCEPT_ATTRIBUTE: Final = ",".join(f".{extension}" for extension in
 
 def accepted_formats(kind: AssetKind) -> str:
     """E.g. "PNG, JPG, WEBP"."""
-    return ", ".join(extension.upper() for extension, format_kind in _FORMATS.items() if format_kind == kind)
+    formats: Final = [extension.upper() for extension, format_kind in _FORMATS.items() if format_kind == kind]
+    if kind in _EXTRA_FORMATS:
+        formats.append(_EXTRA_FORMATS[kind])
+    return ", ".join(formats)
 
 
 def max_size_megabytes(kind: AssetKind) -> int:
@@ -111,13 +120,16 @@ class DetectedFile(NamedTuple):
 
 
 def detect_asset_file(contents: bytes) -> Optional[DetectedFile]:
-    """The kind and format of an uploaded file, from its contents. `None` if it's no format assets can have."""
+    """The kind and format of an uploaded file, from its contents. `None` if it's no format assets can have. An
+    animated WebP is an animated image, like a GIF (#702)."""
     guessed: Final = filetype.guess(contents)  # type: ignore[reportUnknownMemberType]
     if guessed is None:
         return None
     extension: Final = guessed.extension  # type: ignore[reportUnknownMemberType]
     if not isinstance(extension, str) or extension not in _FORMATS:
         return None
+    if extension == "webp" and is_animated_webp(contents):
+        return DetectedFile(kind=AssetKind.GIF, extension=extension)
     return DetectedFile(kind=_FORMATS[extension], extension=extension)
 
 
@@ -162,6 +174,14 @@ class Asset(BaseModel):
     description: str = ""
     # How long it plays (#683): a sound's or video's length, one loop of a GIF. `None`: no length or unmeasured.
     length_ms: Optional[int] = None
+
+
+def asset_fits(asset: Asset, kind: AssetKind) -> bool:
+    """Whether an element that shows an asset of `kind` can show `asset`. An image element can still show an animated
+    WebP (its first frame, as before #702, when every WebP was an image)."""
+    if asset.kind == kind:
+        return True
+    return kind == AssetKind.IMAGE and asset.kind == AssetKind.GIF and asset.url.lower().endswith(".webp")
 
 
 def asset_of(row: "StageAsset") -> Optional[Asset]:

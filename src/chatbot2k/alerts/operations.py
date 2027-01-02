@@ -74,6 +74,7 @@ from chatbot2k.alerts.placeholders import placeholders
 from chatbot2k.lanes import RunMode
 from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import AssetResolver
+from chatbot2k.stage.assets import asset_fits
 from chatbot2k.stage.templates import BUILTIN_FONTS
 from chatbot2k.stage.templates import MAX_LOOPS
 from chatbot2k.stage.templates import MAX_TEXT_LENGTH
@@ -457,7 +458,7 @@ def _asset_check(context: EditContext, asset: str, kind: AssetKind) -> tuple[str
     found: Final = context.assets.find(asset)
     if found is None:
         return (f"There is no asset '{asset}' (yet): it won't show or play until it exists.",)
-    if found.kind != kind:
+    if not asset_fits(found, kind):
         raise OperationError(f"The asset '{asset}' is a {found.kind.value}, not a {kind.value}.")
     return ()
 
