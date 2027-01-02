@@ -4,6 +4,8 @@
 //   one was typed; the name field gets the focus, and the user checks it and clicks "Upload". Only the first of several
 //   files is used, and a short note says so. While a file is dragged over the page, the page is highlighted.
 // - A file chosen with the file picker gets a name the same way.
+// - `[data-upload-reset]` buttons in the feedback (the "Cancel" and "Use it" of an upload of a file that already exists,
+//   #700) empty the form; "Cancel" also removes the feedback.
 //
 // The drop and naming code is shared with the alert editor (file-drop.js).
 
@@ -36,6 +38,14 @@ function onDrop(files) {
     name.select();
 }
 
+function resetForm(form, { keepFeedback }) {
+    form.reset();
+    for (const input of form.querySelectorAll('input[type="file"]')) {
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    if (!keepFeedback) form.querySelector("#asset-upload-feedback")?.replaceChildren();
+}
+
 let listening = false;
 
 /** Runs for the page and for every piece of content htmx inserts; only the Assets page has `[data-asset-drop]`. */
@@ -54,5 +64,12 @@ export function initAssetUploadContent(root) {
         showNote(form, "");
         if (file) form.querySelector("#asset-upload-feedback")?.replaceChildren();
         fillAssetName(form.querySelector('[name="name"]'), file);
+    });
+    document.addEventListener("click", (event) => {
+        const button = event.target.closest?.("[data-upload-reset]");
+        const form = button?.closest("[data-asset-upload-form]");
+        if (!form) return;
+        // "Use it" opens the existing asset (htmx, from the button in the feedback), so its feedback stays until then.
+        resetForm(form, { keepFeedback: button.hasAttribute("hx-get") });
     });
 }

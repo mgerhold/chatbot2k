@@ -1,6 +1,7 @@
 """End-to-end tests for the Assets page (/admin/assets, #348): upload with previews, replacing an asset only after a
-confirmation, uploading by dropping a file on the page (#694), renaming with a warning about scripts that use the name,
-deleting, and an alert whose asset is gone still showing on the overlay (without it)."""
+confirmation, uploading by dropping a file on the page (#694), the same file offered instead of stored twice (#700),
+renaming with a warning about scripts that use the name, deleting, and an alert whose asset is gone
+still showing on the overlay (without it)."""
 
 import re
 import struct
@@ -188,6 +189,29 @@ def test_a_file_dropped_on_the_page_fills_the_upload_form(page: Page, data: E2ED
     logo_row: Final = data.database.get_stage_asset("logo")
     assert logo_row is not None
     assert (constants.STAGE_ASSETS_DIRECTORY / logo_row.filename).read_bytes() == _png(4, 4)
+
+
+def test_the_same_file_is_offered_instead_of_stored_again(page: Page, data: E2EData) -> None:
+    """#700: uploading a file that's already an asset stores nothing; "Use it" opens the existing asset, "Cancel"
+    empties the form."""
+    page.goto("/admin/assets")
+    sparkle: Final = (REPOSITORY_ROOT / "static" / "stage" / "sparkle.gif").read_bytes()
+    _upload(page, "twinkle", "twinkle.gif", sparkle, "image/gif")
+    question: Final = page.get_by_test_id("asset-duplicate-question")
+    expect(question).to_contain_text("This file already exists as “sparkle”.")
+    assert_accessible(page)
+    assert data.database.get_stage_asset("twinkle") is None
+    expect(page.get_by_test_id("asset")).to_have_count(3)
+
+    question.get_by_role("button", name="Cancel").click()
+    expect(question).to_have_count(0)
+    expect(page.get_by_test_id("asset-upload-form").get_by_label("Name")).to_have_value("")
+
+    _upload(page, "twinkle", "twinkle.gif", sparkle, "image/gif")
+    question.get_by_role("button", name="Use it").click()
+    expect(page.get_by_role("dialog", name="sparkle")).to_be_visible()
+    expect(page.get_by_test_id("asset-upload-form").get_by_label("Name")).to_have_value("")
+    assert data.database.get_stage_asset("twinkle") is None
 
 
 def test_an_alert_without_its_gif_still_shows(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:

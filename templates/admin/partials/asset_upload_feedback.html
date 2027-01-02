@@ -1,9 +1,32 @@
 {% from "components/feedback.html" import alert %}
 {% from "components/buttons.html" import button %}
-{#- The upload form's feedback (#asset-upload-feedback, inside the form): what's wrong with the upload (`errors`), or
-    the question whether to replace the existing asset `replace`. Its "Replace" button sends the form again with
-    `replace` set to the asset's name. -#}
-{%- if replace %}
+{#- The upload form's feedback (#asset-upload-feedback, inside the form): what's wrong with the upload (`errors`), the
+    existing asset `duplicate` with the same file (#700), or the question whether to replace the existing asset
+    `replace`. Its "Replace" button sends the form again with `replace` set to the asset's name.
+
+    For a `duplicate`, "Use it" sends the form again with `use_existing` in the alert editor (`in_alert_editor`: the
+    existing asset is added instead), and opens the existing asset on the Assets page. "Cancel" closes the alert
+    editor's dialog, or empties the Assets page's form (frontend/components/asset-upload.js). -#}
+{%- if duplicate %}
+<div class="flex flex-col gap-3" data-testid="asset-duplicate-question">
+    {% call alert("This file already exists as “%s”." % duplicate.name) %}
+    It's a {{ duplicate.kind_label | lower }} ({{ duplicate.format }}, {{ duplicate.size_label }}){% if duplicate.description %}: {{ duplicate.description }}{% endif %}.
+    The file isn't stored a second time.
+    {% endcall %}
+    <div class="flex flex-wrap gap-2">
+        {%- if in_alert_editor %}
+        {{ button("Use it", variant="primary", type="submit", attrs={"name": "use_existing", "value": duplicate.name, "data-testid": "asset-use-existing"}) }}
+        {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+        {%- else %}
+        {{ button("Use it", variant="primary", attrs={
+            "hx-get": request.app.url_path_for("asset_editor", name=duplicate.name), "hx-target": "#record-editor-panel",
+            "hx-swap": "innerHTML", "hx-disabled-elt": "this", "data-dialog-open": "record-editor", "aria-haspopup": "dialog", "data-upload-reset": "",
+            "data-testid": "asset-use-existing"}) }}
+        {{ button("Cancel", attrs={"data-upload-reset": ""}) }}
+        {%- endif %}
+    </div>
+</div>
+{%- elif replace %}
 <div class="flex flex-col gap-3" data-testid="asset-replace-question">
     {% call alert("'%s' already exists" % replace.name, tone="warning") %}
     It's a {{ replace.kind_label | lower }} ({{ replace.format }}, {{ replace.size_label }}). Replacing it deletes the old

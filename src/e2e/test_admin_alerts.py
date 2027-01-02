@@ -304,7 +304,8 @@ def test_the_structure_tree_collapses_deletes_and_reorders(page: Page, data: E2E
 
 def test_a_file_dropped_on_the_structure_is_uploaded_and_added(page: Page, data: E2EData) -> None:
     """#680: dropping a file on the structure tree opens the upload dialog with its kind and a name; uploading it adds
-    it to the variant. "Upload a file…" in a variant's "+" menu does the same with a chosen file."""
+    it to the variant. "Upload a file…" in a variant's "+" menu does the same with a chosen file. A file that's already
+    an asset (#700) isn't stored again: "Use it" adds the existing asset."""
     page.goto("/admin/alerts")
     page.get_by_test_id("new-alert").click()
     dialog: Final = page.get_by_role("dialog", name="New alert")
@@ -314,7 +315,8 @@ def test_a_file_dropped_on_the_structure_is_uploaded_and_added(page: Page, data:
     expect(page.get_by_test_id("alert-name")).to_have_text("Follows")
     dismiss_toasts(page)
 
-    gif: Final = (_STATIC / "stage" / "sparkle.gif").read_bytes()
+    # Not the bundled sparkle itself (bytes after a GIF's end don't change it), which would only be offered (#700).
+    gif: Final = (_STATIC / "stage" / "sparkle.gif").read_bytes() + b"party"
     page.evaluate(
         """(bytes) => {
             const file = new File([new Uint8Array(bytes)], "Party Time.gif", { type: "image/gif" });
@@ -352,5 +354,12 @@ def test_a_file_dropped_on_the_structure_is_uploaded_and_added(page: Page, data:
     expect(upload.get_by_label("Name")).to_have_value("chime")
     upload.get_by_label("Name").fill("ding")
     upload.get_by_test_id("alert-upload-submit").click()
-    _status(page, "ding")
-    expect(page.get_by_test_id("alert-tree-audio")).to_contain_text("ding")
+    # The bundled chime is that file already (#700): nothing is stored, and "Use it" adds the existing asset.
+    duplicate: Final = upload.get_by_test_id("asset-duplicate-question")
+    expect(duplicate).to_contain_text("This file already exists as “chime”.")
+    assert_accessible(page)
+    assert data.database.get_stage_asset("ding") is None
+    duplicate.get_by_role("button", name="Use it").click()
+    _status(page, "chime")
+    expect(page.get_by_test_id("alert-tree-audio")).to_contain_text("chime")
+    assert data.database.get_stage_asset("ding") is None

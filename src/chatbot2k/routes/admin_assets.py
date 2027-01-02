@@ -2,6 +2,8 @@
 from scripts (e.g. `'sound_play'('chime')`) and templates. Upload, preview, rename, describe and delete.
 
 - Uploading under a name that exists needs a confirmation (the form's "Replace" button); the old file is then gone.
+- Uploading a file that's already stored (the same SHA-256, #700) stores nothing: the upload offers the existing asset
+  ("Use it" opens it here; in the alert editor, it's added like the upload would have been).
 - Renaming or deleting an asset that scripts (or built-in templates) use warns about them first; the overlay skips a
   missing asset, and the script run gets a warning (`chatbot2k.stage.assets`).
 
@@ -40,6 +42,7 @@ from chatbot2k.database.tables import StageAsset
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_common_context
 from chatbot2k.dependencies import get_templates
+from chatbot2k.stage.asset_hashes import sha256_of
 from chatbot2k.stage.asset_lengths import format_length
 from chatbot2k.stage.asset_lengths import measure_asset_length_ms
 from chatbot2k.stage.assets import ASSET_UPLOAD_ACCEPT_ATTRIBUTE
@@ -182,13 +185,23 @@ def _feedback_response(
     *,
     errors: list[str],
     replace: Optional[AssetEntry] = None,
+    duplicate: Optional[AssetEntry] = None,
     name: str = "",
+    in_alert_editor: bool = False,
 ) -> Response:
-    """The upload form's feedback (422): what's wrong, or the question whether to replace an existing asset."""
+    """The upload form's feedback (422): what's wrong, the question whether to replace an existing asset, or the
+    existing asset with the same file (`duplicate`, #700). `in_alert_editor`: "Use it" sends the form again to add the
+    existing asset; on the Assets page it opens the existing asset."""
     return templates.TemplateResponse(
         request=request,
         name="admin/partials/asset_upload_feedback.html",
-        context={"errors": errors, "replace": None if replace is None else replace.model_dump(), "name": name},
+        context={
+            "errors": errors,
+            "replace": None if replace is None else replace.model_dump(),
+            "duplicate": None if duplicate is None else duplicate.model_dump(),
+            "name": name,
+            "in_alert_editor": in_alert_editor,
+        },
         status_code=422,
     )
 
@@ -240,21 +253,27 @@ def _delete_file(filename: str) -> None:
 @dataclass(frozen=True)
 class UploadOutcome:
     """What storing an upload did: `errors` (nothing stored), `existing` (an asset with the name exists and the upload
-    needs the confirmation), or the stored `asset` (`replaced`: it replaced one with the same name)."""
+    needs the confirmation), `duplicate` (an asset has the same file, #700: nothing stored, the upload offers it), or
+    the stored `asset` (`replaced`: it replaced one with the same name; `reused`: nothing was stored, it's the existing
+    asset with the same file, which the upload chose to use)."""
 
     name: str
     errors: list[str] = field(default_factory=list[str])
     existing: Optional[StageAsset] = None
+    duplicate: Optional[StageAsset] = None
     asset: Optional[StageAsset] = None
     replaced: bool = False
+    reused: bool = False
 
 
 async def store_asset_upload(
-    app_state: AppState, name: str, file: Optional[UploadFile], replace: str = ""
+    app_state: AppState, name: str, file: Optional[UploadFile], replace: str = "", use_existing: str = ""
 ) -> UploadOutcome:
-    """Checks and stores an uploaded asset file under `name`, measuring how long it plays (#683). Under a name that
-    exists only with `replace` (the confirmation, naming the asset): the old file is then deleted. Also used by the
-    alert editor's uploads (#680)."""
+    """Checks and stores an uploaded asset file under `name`, measuring how long it plays (#683) and hashing it (#700).
+    Under a name that exists only with `replace` (the confirmation, naming the asset): the old file is then deleted. A
+    file that an asset already has is never stored again: the outcome names that asset (`duplicate`), or, with
+    `use_existing` naming it (the upload's "Use it"), returns it as the `asset`. Also used by the alert editor's
+    uploads (#680)."""
     normalized: Final = normalize_asset_name(name)
     errors: Final[list[str]] = []
     name_error: Final = asset_name_error(normalized)
@@ -284,6 +303,14 @@ async def store_asset_upload(
     if errors or contents is None or detected is None:
         return UploadOutcome(name=normalized, errors=errors)
 
+    # The same file is stored once (#700), whatever its name; this also comes before the question whether to replace.
+    sha256: Final = sha256_of(contents)
+    duplicate: Final = app_state.database.find_stage_asset_by_sha256(sha256)
+    if duplicate is not None:
+        if use_existing == duplicate.name:
+            return UploadOutcome(name=duplicate.name, asset=duplicate, reused=True)
+        return UploadOutcome(name=normalized, duplicate=duplicate)
+
     existing: Final = app_state.database.get_stage_asset(normalized)
     if existing is not None and replace != normalized:
         # The confirmation names the asset, so a confirmation for another name doesn't count.
@@ -305,6 +332,7 @@ async def store_asset_upload(
         size_bytes=len(contents),
         uploaded_at=datetime.now(UTC),
         length_ms=length_ms,
+        sha256=sha256,
     )
     if replaced is not None and replaced.filename != filename:
         _delete_file(replaced.filename)
@@ -313,15 +341,21 @@ async def store_asset_upload(
     return UploadOutcome(name=normalized, asset=stored, replaced=replaced is not None)
 
 
-def upload_feedback_response(request: Request, templates: Jinja2Templates, outcome: UploadOutcome) -> Response:
-    """The feedback for an upload that wasn't stored (422): its errors, or the question whether to replace."""
+def upload_feedback_response(
+    request: Request, templates: Jinja2Templates, outcome: UploadOutcome, *, in_alert_editor: bool = False
+) -> Response:
+    """The feedback for an upload that wasn't stored (422): its errors, the question whether to replace, or the
+    existing asset with the same file."""
     existing: Final = outcome.existing
+    duplicate: Final = outcome.duplicate
     return _feedback_response(
         request,
         templates,
         errors=outcome.errors,
         replace=None if existing is None else _entry(existing),
+        duplicate=None if duplicate is None else _entry(duplicate),
         name=outcome.name,
+        in_alert_editor=in_alert_editor,
     )
 
 
@@ -340,11 +374,15 @@ async def upload_asset(
     if outcome.errors:
         if not htmx:
             raise HTTPException(status_code=400, detail=" ".join(outcome.errors))
-        return _feedback_response(request, templates, errors=outcome.errors, name=outcome.name)
+        return upload_feedback_response(request, templates, outcome)
+    if outcome.duplicate is not None:
+        if not htmx:
+            raise HTTPException(status_code=409, detail=f"This file already exists as '{outcome.duplicate.name}'.")
+        return upload_feedback_response(request, templates, outcome)
     if outcome.existing is not None:
         if not htmx:
             raise HTTPException(status_code=409, detail=f"An asset '{outcome.name}' already exists.")
-        return _feedback_response(request, templates, errors=[], replace=_entry(outcome.existing), name=outcome.name)
+        return upload_feedback_response(request, templates, outcome)
     message: Final = f"'{outcome.name}' replaced." if outcome.replaced else f"'{outcome.name}' uploaded."
     return _list_response(request, app_state, templates, Toast(kind=ToastKind.SUCCESS, message=message), close=False)
 

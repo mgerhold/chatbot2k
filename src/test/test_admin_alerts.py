@@ -594,6 +594,8 @@ def test_a_file_uploaded_in_the_editor_becomes_an_asset_and_an_item(
     editor: Final = _Editor(client, database, _create(client))
     gif: Final = (_STATIC / "stage" / "sparkle.gif").read_bytes()
     wav: Final = (_STATIC / "stage" / "chime.wav").read_bytes()
+    # Other files (bytes after a file's end don't change it): the same file would only be offered again (#700).
+    other_gif: Final = gif + b"other"
 
     def upload(name: str, contents: bytes, **data: str) -> Response:
         return client.post(
@@ -619,20 +621,38 @@ def test_a_file_uploaded_in_the_editor_becomes_an_asset_and_an_item(
     (sound,) = editor.document().variants[0].audio
     assert (sound.kind, sound.asset, sound.name) == ("sound", "ding", "ding")
     # Without "add", it only becomes an asset.
-    upload("ding2", wav)
+    upload("ding2", wav + b"other")
     assert database.get_stage_asset("ding2") is not None
     assert len(editor.document().variants[0].audio) == 1
 
     # A name that exists asks first (in the dialog); what's wrong goes back into the dialog, too.
-    response = upload("chime", gif, add="1")
+    response = upload("chime", other_gif, add="1")
     assert response.status_code == 422
     assert find_by_test_id(response.text, "asset-replace-question")
     response = upload("Bad Name!", gif, add="1")
     assert response.status_code == 422
     assert find_by_test_id(response.text, "asset-upload-errors")
-    response = upload("chime", gif, add="1", replace="chime")
+    response = upload("chime", other_gif, add="1", replace="chime")
     assert response.status_code == 200
     assert "'chime' replaced." in _toast(response)
+
+    # The same file as an asset (#700) isn't stored again: the dialog offers the asset, and "Use it" adds that one.
+    response = upload("party2", gif, add="1")
+    assert response.status_code == 422
+    find_by_test_id(response.text, "asset-duplicate-question")
+    assert "This file already exists as “party”." in response.text
+    assert find_by_test_id(response.text, "asset-use-existing")["value"] == "party"
+    assert database.get_stage_asset("party2") is None
+    response = upload("party2", gif, add="1", use_existing="party")
+    assert response.status_code == 200
+    assert "Using the existing asset 'party'." in _toast(response)
+    assert database.get_stage_asset("party2") is None
+    elements: Final = editor.document().variants[0].scene.elements
+    assert [(element.kind, element.node.asset) for element in elements] == [
+        ("gif", "party"),
+        ("gif", "chime"),
+        ("gif", "party"),
+    ]
 
 
 def test_the_timeline_gets_how_often_media_plays(client: TestClient, database: Database) -> None:

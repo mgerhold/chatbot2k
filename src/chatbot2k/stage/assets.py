@@ -1,8 +1,8 @@
 """Assets the overlay shows and plays (#347, #348): images, GIFs, videos, sounds and fonts, referred to by name.
 
 The broadcaster uploads them on the Assets page (`chatbot2k.routes.admin_assets`). They're stored in the database
-(`StageAsset`: name, kind, file name) and their files in `STAGE_ASSETS_DIRECTORY`, next to the soundboard files.
-Soundboard clips stay separate (viewers' uploads with approval).
+(`StageAsset`: name, kind, file name, the file's hash) and their files in `STAGE_ASSETS_DIRECTORY`, next to the
+soundboard files. Soundboard clips stay separate (viewers' uploads with approval).
 
 Everything that needs an asset asks an `AssetResolver` for it, so the templates, the overlay messages and the script
 functions only ever see a name and get back a URL. An asset that doesn't exist (deleted, renamed, never uploaded)
@@ -254,6 +254,7 @@ def seed_bundled_assets(database: "Database", directory: Path) -> None:
     for bundled in BUNDLED_ASSETS:
         source = BUNDLED_STAGE_ASSETS_DIRECTORY / bundled.filename
         shutil.copyfile(source, directory / bundled.filename)
+        from chatbot2k.stage.asset_hashes import file_sha256  # noqa: PLC0415 (keeps the imports like the one below)
         from chatbot2k.stage.asset_lengths import measure_asset_length_ms  # noqa: PLC0415 (imports this module)
 
         database.put_stage_asset(
@@ -264,4 +265,5 @@ def seed_bundled_assets(database: "Database", directory: Path) -> None:
             uploaded_at=datetime.now(UTC),
             description=bundled.description,
             length_ms=measure_asset_length_ms(directory / bundled.filename, bundled.kind),
+            sha256=file_sha256(source),
         )
