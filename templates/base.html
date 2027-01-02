@@ -10,6 +10,9 @@
 
     <link rel="preload" href="/static/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="{{ asset_url('css/app.css') }}"/>
+    {#- The left menu collapsed to icons (#698, frontend/components/sidebar.js): before the first paint, so it doesn't
+        jump. -#}
+    <script>try { if (localStorage.getItem("chatbot2k.sidebar") === "collapsed") document.documentElement.dataset.sidebar = "collapsed"; } catch (error) {}</script>
     <script type="module" src="{{ asset_url('js/app.bundle.js') }}"></script>
 
     <!-- Favicons -->

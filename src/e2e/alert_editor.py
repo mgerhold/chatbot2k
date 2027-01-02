@@ -90,6 +90,14 @@ def open_editor(page: Page, alert: FollowAlert, element: str | None = None) -> N
     settle(page, alert)
 
 
+def show_panel(page: Page, panel: str) -> None:
+    """Shows the structure or the inspector (`panel`): in the tabs layout (phones, #698), opens its tab."""
+    tab: Final = page.get_by_test_id(f"alert-tab-{panel}")
+    if tab.is_visible():
+        tab.click()
+    expect(page.get_by_test_id(f"alert-panel-{panel}")).to_be_visible()
+
+
 def settle(page: Page, alert: FollowAlert) -> None:
     """Waits until the preview shows the draft's current revision."""
     expect_htmx_settled(page)

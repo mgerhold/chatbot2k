@@ -13,6 +13,7 @@ from playwright.sync_api import expect
 
 from chatbot2k.alerts.service import load_document
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
+from e2e.alert_editor import show_panel
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
 from e2e.helpers import dismiss_toasts
@@ -37,6 +38,7 @@ def _status(page: Page, text: str) -> None:
 
 def _add(page: Page, kind: str) -> None:
     """Adds an element to the selected variant with "+" on its row in the structure tree (#678)."""
+    show_panel(page, "structure")
     row: Final = page.locator('[data-testid="alert-tree-variant"].is-current')
     row.get_by_test_id("alert-tree-add").click()
     row.get_by_test_id(f"alert-add-{kind}").click()
@@ -84,6 +86,7 @@ def test_create_edit_preview_and_publish_an_alert(page: Page, data: E2EData) -> 
     page.reload()
 
     # A "Big" variant for 100 bits and more, as a copy of "Otherwise".
+    show_panel(page, "structure")
     alert_row: Final = page.get_by_test_id("alert-tree-alert")
     alert_row.get_by_test_id("alert-tree-add").click()
     alert_row.get_by_test_id("alert-copy-variant").click()
@@ -188,6 +191,7 @@ def test_test_on_stream_then_convert_to_script(page: Page, data: E2EData, e2e_st
     dismiss_toasts(page)
     _add(page, "text")
     _status(page, "Added the text")
+    show_panel(page, "structure")
     page.get_by_test_id("alert-tree-variant").get_by_test_id("alert-tree-select").click()
     expect(page.get_by_test_id("alert-variant-card")).to_be_visible()
     expect_htmx_settled(page)
@@ -263,6 +267,7 @@ def test_the_structure_tree_collapses_deletes_and_reorders(page: Page, data: E2E
     _status(page, "Added the text")
 
     # Front to back: the text (drawn last) is listed first.
+    show_panel(page, "structure")
     elements: Final = page.get_by_test_id("alert-tree-element")
     expect(elements).to_have_count(2)
     expect(elements.first).to_contain_text("Text")
@@ -331,11 +336,13 @@ def test_a_file_dropped_on_the_structure_is_uploaded_and_added(page: Page, data:
     upload.get_by_test_id("alert-upload-submit").click()
     _status(page, "Added the gif")
     expect(page.get_by_test_id("alert-tree-element")).to_contain_text("party_time")
+    show_panel(page, "inspector")
     expect(page.get_by_test_id("alert-element-card")).to_be_visible()
     asset = data.database.get_stage_asset("party_time")
     assert asset is not None and asset.kind == "gif"
 
     # "Upload a file…": a sound becomes a sound of the variant.
+    show_panel(page, "structure")
     row: Final = page.locator('[data-testid="alert-tree-variant"].is-current')
     row.get_by_test_id("alert-tree-add").click()
     row.get_by_test_id("alert-upload-open").click()

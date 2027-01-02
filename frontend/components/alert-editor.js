@@ -46,6 +46,7 @@
 // For the e2e tests: `window.alertEditorPreview` (`seek(t)`, `idle()`, `frame()`, `position`, `duration`, `scheduled`,
 // `bounds(id)`, `mixer.view`: the mixer graph's read-only view, frontend/mixer/mixer.js), and the card's
 // `data-state` ("loading", "ready", "error") and `data-scene-revision`.
+import { showInspector } from "./alert-layout.js";
 import { editorRequest } from "./alert-requests.js";
 
 const STEP_MS = 50;
@@ -1909,6 +1910,7 @@ class AlertPreview {
     select(id, variant = this.state?.variant) {
         const state = this.state;
         if (!state) return;
+        showInspector();
         const query = `variant=${encodeURIComponent(variant)}${id ? `&element=${encodeURIComponent(id)}` : ""}`;
         if (variant !== state.variant) {
             editorRequest("GET", `${state.editor_url}?${query}`);
