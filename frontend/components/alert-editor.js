@@ -32,10 +32,10 @@
 //   of the layers, groups and master with their input gains, effect chains, sends, solos and mutes, as on stream.
 //   Sounds that started earlier begin mid-clip. The sound switch mutes it.
 //
-// Edits go through the editor's operations exactly like its forms (`htmx.ajax` to the operation's route, with the
-// draft's revision): the answer swaps the editor, keeping this card (`hx-preserve`), and the new state comes in through
-// `#alert-editor-state`. Editing is only possible while the scene shows the selected variant at the draft's current
-// revision; otherwise the note under the canvas says why.
+// Edits go through the editor's operations exactly like its forms (to the operation's route, with the draft's revision
+// and the selection, one request at a time: alert-requests.js): the answer swaps the editor, keeping this card
+// (`hx-preserve`), and the new state comes in through `#alert-editor-state`. Editing is only possible while the scene
+// shows the selected variant at the draft's current revision; otherwise the note under the canvas says why.
 //
 // **Pinning the selected variant** (#661): the runs after a change of the draft or the selection ask the server to fill
 // in test values that make the selected variant play (`pin`, `chatbot2k.alerts.pinning`), keeping the form's values
@@ -46,7 +46,7 @@
 // For the e2e tests: `window.alertEditorPreview` (`seek(t)`, `idle()`, `frame()`, `position`, `duration`, `scheduled`,
 // `bounds(id)`, `mixer.view`: the mixer graph's read-only view, frontend/mixer/mixer.js), and the card's
 // `data-state` ("loading", "ready", "error") and `data-scene-revision`.
-import htmx from "htmx.org";
+import { editorRequest } from "./alert-requests.js";
 
 const STEP_MS = 50;
 const NUDGE_DELAY_MS = 600;
@@ -73,6 +73,8 @@ const MAX_SCALE = 20;
 // How long a touch rests before it opens the quick actions.
 const LONG_PRESS_MS = 550;
 const OVERLAY_CENTER = { x: 960, y: 540 };
+// A text's horizontal anchor for its alignment (`ALIGNMENT_ANCHORS` in chatbot2k/alerts/web.py).
+const ALIGNMENT_ANCHORS = { left: 0, center: 0.5, right: 1 };
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const snap = (ms) => Math.round(ms / STEP_MS) * STEP_MS;
@@ -239,6 +241,7 @@ class AlertPreview {
         this.onConfigRequest = (event) => {
             if (!this.card.isConnected) return;
             const path = event.detail.path || "";
+            if (/\/set_element_props$/.test(path)) this.keepTextInPlace(event.detail.parameters);
             if (!/\/(remove_element|remove_audio)$/.test(path)) return;
             event.detail.parameters.starts = JSON.stringify(this.starts());
         };
@@ -1140,6 +1143,25 @@ class AlertPreview {
         }
     }
 
+    /**
+     * A text's new alignment moves its horizontal anchor (the server sets it, #695): its position moves by as much, so
+     * that the text stays where it is. `parameters`: the properties form's values as they're sent.
+     */
+    keepTextInPlace(parameters) {
+        const row = this.row(parameters.element);
+        const anchor = ALIGNMENT_ANCHORS[parameters.align];
+        if (!row || row.kind !== "text" || anchor == null || parameters.align === row.align) return;
+        if (Number(parameters.anchor_x) !== row.anchor_x || anchor === row.anchor_x) return;
+        if (Number(parameters.x) !== row.x || Number(parameters.y) !== row.y || !this.isEditable()) return;
+        const object = this.objects().get(row.id);
+        if (!object || object.destroyed) return;
+        // Along the text's own x axis, in its group's coordinates: its (unscaled) width times the anchor's change.
+        const shift = (anchor - row.anchor_x) * object.getLocalBounds().width * row.scale;
+        const angle = (row.rotation * Math.PI) / 180;
+        parameters.x = String(Math.round(row.x + shift * Math.cos(angle)));
+        parameters.y = String(Math.round(row.y + shift * Math.sin(angle)));
+    }
+
     /** Moves an element so that its center is on the overlay's center, horizontally or vertically. */
     center(row, horizontal) {
         const object = this.objects().get(row.id);
@@ -1730,12 +1752,13 @@ class AlertPreview {
         const url = state.operation_url.replace("OPERATION", op);
         // (Settled at once: `update` runs with the swap, before the request's promise resolves. With htmx's default
         // settle delay the promise came first, and the check below took the swap for a refusal, #681.)
-        const request = htmx.ajax("POST", url, {
-            target: "#alert-editor",
-            swap: "outerHTML settle:0ms",
-            values: { base_revision: state.revision, variant: state.variant, ...values },
-        });
-        Promise.resolve(request)
+        const request = editorRequest(
+            "POST",
+            url,
+            { base_revision: state.revision, variant: state.variant, selected: state.selection || "", ...values },
+            "outerHTML settle:0ms",
+        );
+        request
             .catch(() => {})
             .then(async () => {
                 // Refused (nothing was swapped; the toast says why): back to the scene as it is.
@@ -1754,7 +1777,7 @@ class AlertPreview {
         const state = this.state;
         if (!state) return;
         const url = `${state.editor_url}?variant=${encodeURIComponent(state.variant)}&element=${encodeURIComponent(id)}`;
-        htmx.ajax("GET", url, { target: "#alert-editor", swap: "outerHTML" });
+        editorRequest("GET", url);
     }
 
     // --- Rendering ---

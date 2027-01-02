@@ -383,7 +383,24 @@ def element_props(form: FormValues, element: AlertElement) -> dict[str, Any]:
             props[field.name] = value
     if props.get("fit") == "shrink":
         _complete_box(props, current)
+    _anchor_to_alignment(props, current)
     return props
+
+
+# The horizontal anchor of a text for its alignment (#695): a centered text grows to both sides as its length changes,
+# so it stays centered on its position.
+ALIGNMENT_ANCHORS: Final = {"left": 0.0, "center": 0.5, "right": 1.0}
+
+
+def _anchor_to_alignment(props: dict[str, Any], current: Mapping[str, Any]) -> None:
+    """A text whose alignment changes gets the matching horizontal anchor, unless the form changes the anchor, too.
+    (The editor's canvas moves its position along, so that it stays where it was, see `alert-editor.js`.)"""
+    align: Final = props.get("align")
+    if align not in ALIGNMENT_ANCHORS or "anchor_x" in props:
+        return
+    anchor: Final = ALIGNMENT_ANCHORS[align]
+    if current.get("anchor_x") != anchor:
+        props["anchor_x"] = anchor
 
 
 # The box a text gets when it's switched to "Shrink to fit" without one (#622), so that the switch alone is valid.

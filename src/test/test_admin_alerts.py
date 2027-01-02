@@ -350,6 +350,59 @@ def test_elements_are_added_selected_and_their_properties_changed(client: TestCl
     assert (node_after.stroke, node_after.shadow) == ("#8b5cf6", True)
 
 
+def test_a_texts_alignment_moves_its_horizontal_anchor(client: TestClient, database: Database) -> None:
+    """#695: a centered text grows to both sides; the canvas sends its position along, so it stays in place."""
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "text"})
+
+    def node() -> TextNode:
+        found = editor.document().variants[0].scene.elements[0].node
+        assert isinstance(found, TextNode)
+        return found
+
+    def form(**values: str) -> dict[str, Any]:
+        current = node()
+        return {
+            "present": ["align", "anchor_x", "x"],
+            "align": current.align,
+            "anchor_x": f"{current.anchor_x:g}",
+            "x": f"{current.x:g}",
+            **values,
+        }
+
+    editor.post("set_element_props", form(align="left"))
+    assert (node().align, node().anchor_x) == ("left", 0)
+    editor.post("set_element_props", form(align="center", x="-40"))
+    assert (node().align, node().anchor_x, node().x) == ("center", 0.5, -40)
+    editor.post("set_element_props", form(align="right"))
+    assert (node().align, node().anchor_x) == ("right", 1)
+    # An anchor changed in the same form wins.
+    editor.post("set_element_props", form(align="left", anchor_x="0.25"))
+    assert (node().align, node().anchor_x) == ("left", 0.25)
+
+
+def test_an_edit_keeps_what_was_selected(client: TestClient, database: Database) -> None:
+    """#695: the forms send the selection along, so an audio item or the alert stays selected after an edit."""
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_sound", {"asset": "chime", "volume": "100"})
+    sound: Final = editor.document().variants[0].audio[0]
+    assert editor.element == sound.id
+    editor.element = ""
+    response = editor.post(
+        "update_sound", {"sound": sound.id, "asset": "chime", "name": "Chime", "volume": "80", "selected": sound.id}
+    )
+    assert editor.element == sound.id
+    assert find_by_test_id(response.text, "alert-audio-item")
+    response = editor.post(
+        "set_start", {"item": sound.id, "mode": "at", "at": "0.5", "after": "", "selected": sound.id}
+    )
+    assert editor.element == sound.id
+    editor.element = ""
+    response = editor.post("rename_alert", {"name": "Bits", "selected": "alert"})
+    assert editor.element == "alert"
+    assert find_by_test_id(response.text, "alert-settings-card")
+
+
 def test_a_text_with_an_unknown_placeholder_is_refused(client: TestClient, database: Database) -> None:
     editor: Final = _Editor(client, database, _create(client, "Follows", "follow"))
     editor.post("add_element", {"kind": "text"})
@@ -882,6 +935,7 @@ def test_the_editor_names_its_state_for_the_canvas(client: TestClient, database:
         "variant_label": "Otherwise",
         "variant_plays": True,
         "element": editor.element,
+        "selection": editor.element,
         "operation_url": f"/admin/alerts/{editor.alert}/operations/OPERATION",
         "editor_url": f"/admin/alerts/{editor.alert}",
     }

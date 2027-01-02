@@ -8,6 +8,7 @@
 import htmx from "htmx.org";
 
 import { initAlertEditorContent } from "./components/alert-editor.js";
+import { initAlertRequests } from "./components/alert-requests.js";
 import { initAlertTreeContent } from "./components/alert-tree.js";
 import { initBlocksEditorContent } from "./components/blocks-editor.js";
 import { initBroadcastPreviewContent } from "./components/broadcast-preview.js";
@@ -83,6 +84,7 @@ document.addEventListener("DOMContentLoaded", () => {
     initKeepSelection();
     initRunSettings();
     initStageArrival();
+    initAlertRequests();
 
     document.body.addEventListener("toast", (event) => showToast(event.detail));
     document.body.addEventListener("toastAfterRedirect", (event) => showToastAfterRedirect(event.detail));
