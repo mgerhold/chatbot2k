@@ -4,6 +4,7 @@ a preview: nothing reaches the overlay or the chat), publishing it and reading t
 and converting it into a script (A9)."""
 
 import re
+from pathlib import Path
 from typing import Final
 
 import pytest
@@ -24,6 +25,9 @@ def script_timeout(data: E2EData) -> None:
     """The script timeout is set, as the migrations do in a real database: the editor runs a preview after every change
     (A8)."""
     data.database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
+
+
+_STATIC: Final = Path(__file__).resolve().parents[2] / "static"
 
 
 def _status(page: Page, text: str) -> None:
@@ -291,3 +295,55 @@ def test_the_structure_tree_collapses_deletes_and_reorders(page: Page, data: E2E
     confirm.get_by_test_id("alert-remove-confirm").click()
     _status(page, "Removed")
     expect(page.get_by_test_id("alert-tree-element")).to_have_count(1)
+
+
+def test_a_file_dropped_on_the_structure_is_uploaded_and_added(page: Page, data: E2EData) -> None:
+    """#680: dropping a file on the structure tree opens the upload dialog with its kind and a name; uploading it adds
+    it to the variant. "Upload a file…" in a variant's "+" menu does the same with a chosen file."""
+    page.goto("/admin/alerts")
+    page.get_by_test_id("new-alert").click()
+    dialog: Final = page.get_by_role("dialog", name="New alert")
+    dialog.get_by_label("Name").fill("Follows")
+    dialog.get_by_label("Event").select_option("follow")
+    dialog.get_by_role("button", name="Create").click()
+    expect(page.get_by_test_id("alert-name")).to_have_text("Follows")
+    dismiss_toasts(page)
+
+    gif: Final = (_STATIC / "stage" / "sparkle.gif").read_bytes()
+    page.evaluate(
+        """(bytes) => {
+            const file = new File([new Uint8Array(bytes)], "Party Time.gif", { type: "image/gif" });
+            const transfer = new DataTransfer();
+            transfer.items.add(file);
+            const row = document.querySelector('[data-testid="alert-tree-variant"]');
+            for (const type of ["dragover", "drop"]) {
+                row.dispatchEvent(new DragEvent(type, { dataTransfer: transfer, bubbles: true, cancelable: true }));
+            }
+        }""",
+        list(gif),
+    )
+    upload: Final = page.get_by_role("dialog", name="Upload a file")
+    expect(upload).to_be_visible()
+    expect(upload.get_by_test_id("alert-upload-kind")).to_contain_text("A GIF")
+    expect(upload.get_by_label("Name")).to_have_value("party_time")
+    expect(upload.get_by_label("Add it to the variant “Otherwise”")).to_be_checked()
+    assert_accessible(page)
+    upload.get_by_test_id("alert-upload-submit").click()
+    _status(page, "Added the gif")
+    expect(page.get_by_test_id("alert-tree-element")).to_contain_text("party_time")
+    expect(page.get_by_test_id("alert-element-card")).to_be_visible()
+    asset = data.database.get_stage_asset("party_time")
+    assert asset is not None and asset.kind == "gif"
+
+    # "Upload a file…": a sound becomes a sound of the variant.
+    row: Final = page.locator('[data-testid="alert-tree-variant"].is-current')
+    row.get_by_test_id("alert-tree-add").click()
+    row.get_by_test_id("alert-upload-open").click()
+    expect(upload).to_be_visible()
+    upload.locator('input[type="file"]').set_input_files(str(_STATIC / "stage" / "chime.wav"))
+    expect(upload.get_by_test_id("alert-upload-kind")).to_contain_text("A sound")
+    expect(upload.get_by_label("Name")).to_have_value("chime")
+    upload.get_by_label("Name").fill("ding")
+    upload.get_by_test_id("alert-upload-submit").click()
+    _status(page, "ding")
+    expect(page.get_by_test_id("alert-tree-audio")).to_contain_text("ding")

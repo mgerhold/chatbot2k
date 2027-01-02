@@ -4018,6 +4018,12 @@
         padding: 4px;
     }
 
+    /* A file dragged over the structure can be dropped to upload it (#680). */
+    .alert-tree-card.is-file-over {
+        outline: 2px dashed var(--cb-accent);
+        outline-offset: 2px;
+    }
+
     .alert-tree-menu {
         width: min(220px, calc(100vw - 24px));
     }

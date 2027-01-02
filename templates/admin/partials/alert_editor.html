@@ -1,6 +1,6 @@
 {% from "components/icons.html" import icon %}
 {% from "components/buttons.html" import button %}
-{% from "components/forms.html" import text_field, textarea_field, select_field, checkbox, radio_group %}
+{% from "components/forms.html" import text_field, textarea_field, select_field, checkbox, radio_group, file_upload %}
 {% from "components/feedback.html" import alert %}
 {% from "components/overlays.html" import dialog, confirm_dialog %}
 
@@ -256,7 +256,8 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
             {#- The structure (#678): the alert, its variants, and per variant its visual elements (front to back) and
                 its audio. Collapsing is remembered in the browser; rows are dragged to reorder them
                 (frontend/components/alert-tree.js). -#}
-            <section class="card flex flex-col gap-2" aria-labelledby="alert-tree-heading" data-alert-tree="{{ alert_id }}" data-testid="alert-tree">
+            <section class="card alert-tree-card flex flex-col gap-2" aria-labelledby="alert-tree-heading" data-alert-tree="{{ alert_id }}"
+                     data-current-variant="{{ variant.id }}" data-current-variant-label="{{ variant.label }}" data-testid="alert-tree">
                 <h2 class="text-h3" id="alert-tree-heading">Structure</h2>
                 <ul class="alert-tree">
                     {%- for row in editor.tree %}
@@ -305,6 +306,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                             <button type="submit" class="menu-item" data-testid="alert-add-sound">{{ icon("volume") }}<span>Sound</span></button>
                             {%- endcall %}
                             {%- endif %}
+                            <button type="button" class="menu-item" data-upload-open data-variant="{{ row.variant }}" data-variant-label="{{ row.name }}" data-testid="alert-upload-open">{{ icon("upload") }}<span>Upload a file…</span></button>
                             {%- call row_form("add_speech", row.variant, {"text": "{message}" if editor.has_message else "Thank you!", "only_with_message": "on" if editor.has_message else "", "name": "Read message" if editor.has_message else "TTS"}) %}
                             <button type="submit" class="menu-item" data-testid="alert-add-tts">{{ icon("speaking-head") }}<span>TTS</span></button>
                             {%- endcall %}
@@ -321,7 +323,8 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                     {%- endfor %}
                 </ul>
                 <p class="text-small text-fg-secondary">Variants are checked from the top: the first whose conditions all hold
-                    plays. Elements further up are drawn in front.</p>
+                    plays. Elements further up are drawn in front. Drop an image, GIF, video or sound here to upload it and add
+                    it to a variant.</p>
             </section>
 
             {#- The inspector: what is selected in the structure. -#}
@@ -632,10 +635,8 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 <p class="field-help col-span-2">The point on the 1920 × 1080 overlay that the elements' positions are relative to (pop and shake work around it).</p>
                 {%- endcall %}
 
-                {%- if not (editor.sound_assets and editor.media_assets.image and editor.media_assets.gif and editor.media_assets.video) %}
                 <p class="text-small text-fg-secondary">Images, GIFs, videos and sounds come from the
-                    <a class="link" href="{{ request.app.url_path_for('admin_assets') }}">Assets</a> page.</p>
-                {%- endif %}
+                    <a class="link" href="{{ request.app.url_path_for('admin_assets') }}">Assets</a> page, or drop a file on the structure.</p>
 
                 {%- if editor.selected_row.remove %}
                 <div>{{ remove_button(editor.selected_row.remove, "Delete this variant…", testid="alert-remove-variant") }}</div>
@@ -644,6 +645,32 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
             {%- endif %}
         </div>
     </div>
+
+    {#- Uploading a file dropped on the structure tree or chosen in a variant's "+" menu (#680): it becomes an asset
+        (like on the Assets page) and, if checked, an element or a sound of the variant (frontend/components/alert-tree.js
+        fills in the variant, the file, a name and what kind of file it is). -#}
+    {% call dialog("alert-upload-dialog", "Upload a file", reset_on_close=True) %}
+    {%- set upload_url = request.app.url_path_for("upload_alert_asset", alert_id=alert_id) %}
+    <form method="post" action="{{ upload_url }}" enctype="multipart/form-data" hx-post="{{ upload_url }}" hx-encoding="multipart/form-data"
+          hx-target="#alert-upload-feedback" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]"
+          class="flex flex-col gap-4" data-upload-form data-alert-upload-form data-testid="alert-upload-form">
+        <input type="hidden" name="variant" value="{{ variant.id }}" data-upload-variant>
+        {{ file_upload("file", "File", accept=editor.upload_accept, max_bytes=editor.max_upload_bytes, id="alert-upload-file", required=True) }}
+        <p class="text-small text-fg-secondary" data-upload-kind data-testid="alert-upload-kind">An image, GIF, video, sound or font.</p>
+        {{ text_field("name", "Name", id="alert-upload-name", mono=True, required=True, placeholder="e.g. fanfare",
+                      help="Lowercase letters, digits, '-' and '_'. An asset with this name is replaced (you'll be asked first).",
+                      attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false", "maxlength": editor.max_asset_name_length}) }}
+        <label class="check" for="alert-upload-add">
+            <input type="checkbox" id="alert-upload-add" name="add" value="1" checked data-upload-add>
+            <span data-upload-add-label>Add it to the variant “{{ variant.label }}”</span>
+        </label>
+        <div id="alert-upload-feedback" aria-live="polite"></div>
+        <div class="dialog-actions">
+            {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+            {{ button("Upload", variant="primary", type="submit", icon="upload", attrs={"data-testid": "alert-upload-submit"}) }}
+        </div>
+    </form>
+    {% endcall %}
 
     {#- The confirmation for deleting a variant, element or audio item (filled by frontend/components/alert-tree.js from
         the button that opened it). -#}
