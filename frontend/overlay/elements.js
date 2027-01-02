@@ -1,10 +1,10 @@
 // Elements on the overlay (#347): built from the tree the server sends (src/chatbot2k/stage/templates.py), put on
 // their layer, animated in and out (animations.js).
 //
-// Assets are shared through `AssetCache`: textures and GIF sources are loaded once and released when no element uses
-// them any more (after a grace period, so a repeated alert doesn't decode its GIF again). A GIF sprite is always
-// destroyed with `destroy(false)`: `destroy(true)` would destroy the shared source and break every other sprite of it
-// (and each GIF frame is a texture of its own, so sources are worth sharing).
+// Assets are shared through `AssetCache`: textures and GIF sources (animated WebPs too, #702, webp.js) are loaded once
+// and released when no element uses them any more (after a grace period, so a repeated alert doesn't decode its GIF
+// again). A GIF sprite is always destroyed with `destroy(false)`: `destroy(true)` would destroy the shared source and
+// break every other sprite of it (and each GIF frame is a texture of its own, so sources are worth sharing).
 //
 // On the manual clock (#574, clock.js; previews only), GIFs and videos don't play on their own: they show the frame of
 // the clock's time since they started (videos are paused and sought), and a clip is removed when the clock passes its
@@ -33,6 +33,7 @@ import { animate } from "./animations.js";
 import { createRandom } from "./random.js";
 import { NodeTimeline } from "./timeline.js";
 import { STAGE_HEIGHT, STAGE_WIDTH } from "./stage.js";
+import { isWebp, loadAnimatedWebp } from "./webp.js";
 
 const RELEASE_DELAY_MS = 60_000;
 // How long a video may take to load before the element shows without it.
@@ -70,8 +71,10 @@ export class AssetCache {
         const key = `${kind}:${src}`;
         let entry = this.entries.get(key);
         if (!entry) {
+            // Animated WebPs (#702) are decoded here, not by PixiJS's loader.
+            const own = kind === "gif" && isWebp(src);
             const asset = kind === "gif" ? { alias: key, src, parser: "gif" } : { alias: key, src };
-            entry = { promise: Assets.load(asset), refs: 0, timer: null };
+            entry = { promise: own ? loadAnimatedWebp(src) : Assets.load(asset), own, refs: 0, timer: null };
             this.entries.set(key, entry);
             entry.promise.catch(() => this.entries.delete(key));
         }
@@ -88,7 +91,8 @@ export class AssetCache {
         entry.timer = setTimeout(() => {
             if (entry.refs > 0) return;
             this.entries.delete(key);
-            Assets.unload(key).catch(() => {});
+            if (entry.own) entry.promise.then((source) => source.destroy()).catch(() => {});
+            else Assets.unload(key).catch(() => {});
         }, RELEASE_DELAY_MS);
     }
 

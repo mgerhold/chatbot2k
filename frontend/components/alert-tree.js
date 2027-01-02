@@ -235,6 +235,8 @@ const FONT_EXTENSIONS = new Set(["ttf", "otf", "woff", "woff2"]);
 function fileKind(file) {
     const extension = (file.name.split(".").pop() || "").toLowerCase();
     if (file.type === "image/gif" || extension === "gif") return "gif";
+    // Only the server can tell whether a WebP is animated (#702).
+    if (file.type === "image/webp" || extension === "webp") return "webp";
     if (file.type.startsWith("image/")) return "image";
     if (file.type.startsWith("video/")) return "video";
     if (file.type.startsWith("audio/")) return "sound";
@@ -244,7 +246,8 @@ function fileKind(file) {
 
 const KIND_TEXTS = {
     image: "An image: it becomes an image element.",
-    gif: "A GIF: it becomes a GIF element.",
+    gif: "A GIF: it becomes an animated image element.",
+    webp: "A WebP: it becomes an image element, or an animated image element if it's animated.",
     video: "A video: it becomes a video element.",
     sound: "A sound: it becomes a sound of the variant.",
     font: "A font: texts can use it (it isn't added to the variant).",

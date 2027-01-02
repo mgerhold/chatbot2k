@@ -41,7 +41,7 @@ ELEMENT_KINDS: Final = (
     ("text", "Text"),
     ("rect", "Box"),
     ("image", "Image"),
-    ("gif", "GIF"),
+    ("gif", "Animated image"),
     ("video", "Video"),
     ("group", "Group"),
 )

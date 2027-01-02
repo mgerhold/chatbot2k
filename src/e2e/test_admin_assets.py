@@ -1,7 +1,7 @@
 """End-to-end tests for the Assets page (/admin/assets, #348): upload with previews, replacing an asset only after a
 confirmation, uploading by dropping a file on the page (#694), the same file offered instead of stored twice (#700),
-renaming with a warning about scripts that use the name, deleting, and an alert whose asset is gone
-still showing on the overlay (without it)."""
+an animated WebP as an animated image (#702), renaming with a warning about scripts that use the name, deleting, and an
+alert whose asset is gone still showing on the overlay (without it)."""
 
 import re
 import struct
@@ -22,6 +22,7 @@ from e2e.overlay import OverlayPage
 from e2e.server import E2EAppState
 
 _VIDEO: Final = Path(__file__).resolve().parent / "assets" / "test-video.webm"
+_ANIMATED_WEBP: Final = Path(__file__).resolve().parent / "assets" / "animated.webp"
 _FONT: Final = REPOSITORY_ROOT / "static" / "fonts" / "ibm-plex-mono-latin-400-normal.woff2"
 
 
@@ -212,6 +213,18 @@ def test_the_same_file_is_offered_instead_of_stored_again(page: Page, data: E2ED
     expect(page.get_by_role("dialog", name="sparkle")).to_be_visible()
     expect(page.get_by_test_id("asset-upload-form").get_by_label("Name")).to_have_value("")
     assert data.database.get_stage_asset("twinkle") is None
+
+
+def test_an_animated_webp_is_an_animated_image(page: Page, data: E2EData) -> None:
+    """#702: an uploaded animated WebP is an animated image (like a GIF), with the length of its frames."""
+    page.goto("/admin/assets")
+    _upload(page, "knight", "knight.webp", _ANIMATED_WEBP.read_bytes(), "image/webp")
+    expect(page.get_by_role("status").filter(has_text="'knight' uploaded.")).to_be_visible()
+    card: Final = page.get_by_test_id("asset").filter(has_text="knight")
+    expect(card).to_contain_text("Animated image · WEBP")
+    expect(card.get_by_test_id("asset-length")).to_have_text("0.3 s")
+    knight: Final = data.database.get_stage_asset("knight")
+    assert knight is not None and (knight.kind, knight.length_ms) == ("gif", 300)
 
 
 def test_an_alert_without_its_gif_still_shows(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:

@@ -6,6 +6,7 @@ run time (e.g. to start text to speech after a sound ends, or to end a GIF after
   is asked as well.
 - GIFs: the frame delays are read from the file (a small parser below). Like browsers do, a delay of 0 or 10 ms counts
   as 100 ms. A GIF with a single frame has no length.
+- Animated WebPs (#702): the sum of the frame durations of their `ANMF` chunks (`chatbot2k.stage.webp`), the same way.
 - Videos: `ffprobe` (from ffmpeg, installed in the Docker image). Without it, videos have no length.
 
 Images and fonts have no length. `None` means "no length known": scripts then treat the asset as unmeasured.
@@ -22,6 +23,8 @@ from typing import Final
 from typing import Optional
 
 from chatbot2k.stage.assets import AssetKind
+from chatbot2k.stage.webp import is_animated_webp
+from chatbot2k.stage.webp import webp_length_ms
 
 if TYPE_CHECKING:
     from chatbot2k.database.engine import Database
@@ -197,7 +200,8 @@ def measure_asset_length_ms(path: Path, kind: AssetKind, run: FfprobeRunner = _r
             case AssetKind.VIDEO:
                 return ffprobe_length_ms(path, run)
             case AssetKind.GIF:
-                return gif_length_ms(path.read_bytes())
+                contents = path.read_bytes()
+                return webp_length_ms(contents) if is_animated_webp(contents) else gif_length_ms(contents)
             case AssetKind.IMAGE | AssetKind.FONT:
                 return None
     except OSError:
@@ -219,6 +223,29 @@ def format_length(length_ms: Optional[int]) -> str:
         return f"{seconds:.1f} s"
     minutes: Final = int(seconds // 60)
     return f"{minutes}:{seconds - minutes * 60:04.1f}"
+
+
+def reclassify_animated_webps(database: "Database", directory: Path) -> int:
+    """Makes the WebPs uploaded as images that are animated into animated images, measured (#702; at startup: before
+    #702 every WebP was an image). Returns how many."""
+    count = 0
+    for row in database.get_stage_assets():
+        if row.kind != AssetKind.IMAGE.value or not row.filename.lower().endswith(".webp"):
+            continue
+        try:
+            contents = (directory / row.filename).read_bytes()
+        except OSError:
+            logger.warning(f"The file of the asset '{row.name}' couldn't be read.")
+            continue
+        if not is_animated_webp(contents):
+            continue
+        database.set_stage_asset_kind(
+            name=row.name, filename=row.filename, kind=AssetKind.GIF.value, length_ms=webp_length_ms(contents)
+        )
+        count += 1
+    if count:
+        logger.info(f"{count} WebP asset(s) are animated: they're animated images now.")
+    return count
 
 
 def measure_unmeasured_assets(database: "Database", directory: Path) -> int:

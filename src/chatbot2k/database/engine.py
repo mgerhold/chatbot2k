@@ -3062,6 +3062,19 @@ class Database:
             s.add(asset)
             s.commit()
 
+    def set_stage_asset_kind(self, *, name: str, filename: str, kind: str, length_ms: Optional[int]) -> None:
+        """Changes an asset's kind and length (an animated WebP that was an image, #702), unless the asset was deleted
+        or replaced (another file) in the meantime."""
+        with self._session() as s:
+            asset: Final = s.get(StageAsset, name)
+            if asset is None or asset.filename != filename:
+                return
+            asset.kind = kind
+            asset.length_ms = length_ms
+            asset.length_measured = True
+            s.add(asset)
+            s.commit()
+
     def update_stage_asset(self, *, old_name: str, name: str, description: str) -> None:
         """Renames an asset and changes its description. Raises `KeyError` if it doesn't exist, `ValueError` if the new
         name is taken."""
