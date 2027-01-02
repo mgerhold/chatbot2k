@@ -554,6 +554,18 @@ def test_a_file_uploaded_in_the_editor_becomes_an_asset_and_an_item(
     assert "'chime' replaced." in _toast(response)
 
 
+def test_the_timeline_gets_how_often_media_plays(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "gif"})
+    gif: Final = editor.element
+    editor.post("set_repeat", {"plays": "count", "repeat": "3", "lifetime": "own"})
+    data: Final = client.post(
+        f"/admin/alerts/{editor.alert}/preview", data={"canvas": "1", "seed": "1", "test_user": "Ada", "test_bits": "5"}
+    ).json()
+    row: Final = next(row for row in data["variant"]["elements"] if row["id"] == gif)
+    assert (row["repeat"], row["keep_last_frame"], row["has_end"]) == (3, False, True)
+
+
 def test_motions_and_tweens(client: TestClient, database: Database) -> None:
     editor: Final = _Editor(client, database, _create(client))
     editor.post("add_element", {"kind": "text"})

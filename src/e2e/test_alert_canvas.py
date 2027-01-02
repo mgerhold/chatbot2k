@@ -14,6 +14,7 @@ from playwright.sync_api import Page
 from playwright.sync_api import Route
 from playwright.sync_api import expect
 
+from chatbot2k.alerts.document import AfterStart
 from chatbot2k.alerts.document import AlertDocument
 from chatbot2k.alerts.document import AtStart
 from chatbot2k.alerts.operations import Actor
@@ -201,9 +202,9 @@ def test_the_canvas_plays_the_test_event_and_scrubs_to_the_same_frames(page: Pag
         assert _frame(page) == forwards[t], t
     assert len({forwards[t] for t in (100, 300, _INTRO_MS, 900, 1800)}) == 5
 
-    # The timeline: the phases, a row per element and the sound cue.
+    # The timeline: the phases (the hold says what decides it), a row per element and the sound cue.
     timeline: Final = page.get_by_test_id("alert-timeline")
-    expect(timeline.locator(".alert-timeline-phase")).to_have_text(["intro", "hold", "outro"])
+    expect(timeline.locator(".alert-timeline-phase")).to_have_text(["intro", "hold 1.00 s", "outro"])
     expect(_bar(page, "enter", alert.card)).to_have_text("pop")
     expect(_bar(page, "tween", alert.title)).to_have_text("scale → 1.2")
     expect(_bar(page, "exit", alert.title)).to_have_text("fade")
@@ -699,3 +700,35 @@ def test_dragging_snaps_to_the_center_and_the_quick_actions_work(page: Page, dat
     expect(page.get_by_test_id("alert-status")).to_contain_text("Removed")
     _settle(page, alert)
     assert len(alert.document().otherwise.scene.elements) == 2
+
+
+def test_the_timeline_shows_lifetimes_links_and_what_decides_the_hold(page: Page, data: E2EData) -> None:
+    """#683: each element has a bar for the whole time it shows (striped per play for a GIF that plays a number of
+    times), an arrow links an item to the one that starts after it, the hold says what decides it, and dragging an
+    element's bar changes its start rule (the offset after the item it follows)."""
+    alert: Final = _Alert(data.database)
+    alert.run("set_start", item=alert.title, start={"mode": "after", "item": alert.card, "edge": "entered"})
+    gif: Final[str] = alert.run("add_element", kind="gif", props={"asset": "sparkle", "x": 300, "y": -200}).created
+    alert.run("set_repeat", element=gif, repeat=3, keep_last_frame=False)
+    _open(page, alert, alert.title)
+
+    life: Final = _bar(page, "life", alert.title)
+    expect(life).to_have_count(1)
+    expect(life).to_have_attribute("title", re.compile(r"starts after “Rect” has entered"))
+    expect(_bar(page, "life", gif)).to_have_attribute("data-loops", "3")
+    timeline: Final = page.get_by_test_id("alert-timeline")
+    expect(timeline.locator(f'[data-link="{alert.card}>{alert.title}"]')).to_have_count(1)
+    expect(timeline.locator('[data-phase="hold"]')).to_have_text("hold 1.00 s")
+
+    # Dragging the title's bar 0.5 s to the right: it starts 0.5 s after the card has entered.
+    ms_per_pixel: Final = _ms_per_pixel(page, life)
+    box: Final = life.bounding_box()
+    assert box is not None
+    # (Above the motions drawn on it.)
+    start: Final = (box["x"] + 10, box["y"] + 2)
+    _drag(page, start, (start[0] + 500 / ms_per_pixel, start[1]))
+    expect(page.get_by_test_id("alert-status")).to_contain_text("start")
+    _settle(page, alert)
+    rule: Final = alert.element(alert.title).start
+    assert isinstance(rule, AfterStart) and (rule.item, rule.edge) == (alert.card, "entered")
+    assert abs(rule.offset_ms - 500) <= 100

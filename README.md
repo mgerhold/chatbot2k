@@ -234,7 +234,10 @@ delete with 🗑 (after asking, and saying what depends on it). Below the struct
   number of times: then they have their own lifetime (their entrance and exit play inside it), or keep their last
   frame until the outro.
 - **Motion:** an enter and an exit motion per element or group (preset, start, duration, easing), and tweens of
-  position, scale, rotation and opacity (with yoyo). Drag the bars on the timeline to move them in time.
+  position, scale, rotation and opacity (with yoyo). Drag the bars on the timeline to move them in time. The timeline
+  shows the whole time each element shows (striped per play for a GIF or video that plays a number of times), links
+  each item to the one it starts after, and says what decides the hold; dragging an element's, a sound's or a TTS's
+  bar changes its start rule (its time, or its offset after the item it follows).
 - **Sound and TTS:** sounds with a volume on the variant's layer, and TTS of a text with placeholders (e.g. the
   viewer's message, only if there is one).
 - **Duration:** a fixed hold, or "until the last timed item ends, but at least N seconds", between the intro and the

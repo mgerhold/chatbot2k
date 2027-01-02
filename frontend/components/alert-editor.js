@@ -19,8 +19,10 @@
 //   server stores the change and the preview runs again (`optimistic`). Only if the server refuses the change (nothing
 //   is swapped; its toast says why) do they go back, and the note says so. If the draft changed meanwhile (a revision
 //   conflict), the editor comes back with the current draft and its warning, and the preview shows that.
-// - **The timeline:** a row per element with its enter and exit motions and its tweens, the sound cues, TTS, and the
-//   phases (intro, hold, outro). Dragging a bar moves it in time, dragging its right edge changes its duration, in steps
+// - **The timeline:** a row per element with the whole time it shows (striped per play for a GIF or video that plays a
+//   number of times), its enter and exit motions and its tweens, the sounds, TTS, and the phases (intro, hold, outro;
+//   the hold says what decides it). Arrows link an item that starts after another one to it (#683). Dragging an
+//   element's bar, a sound or a TTS changes its start rule: its time, or its offset after the item it follows. Dragging a bar moves it in time, dragging its right edge changes its duration, in steps
 //   of 50 ms (the forms' step); on release, `set_motion`, `update_tween` or `update_sound` goes to the server. With the
 //   keyboard, a bar's arrow keys move it by 50 ms and Shift with the arrow keys changes its duration. A click on a bar or
 //   a row's name selects the element. The playhead is a slider: drag it (or anywhere on the ruler) to scrub, or use the
@@ -53,6 +55,8 @@ const REFRESH_DELAY_MS = 250;
 const DRAG_THRESHOLD = 3;
 // The longest a clip may start after the show or hide, and the longest motion (`stage/templates.py`).
 const MAX_AT_MS = 60_000;
+// The largest offset of a start "after another item" either way (`alerts/document.py`).
+const MAX_OFFSET_MS = 60_000;
 const MAX_DURATION_MS = 10_000;
 // A sound whose length isn't known yet (not decoded) is drawn this long.
 const UNKNOWN_SOUND_MS = 1000;
@@ -274,6 +278,13 @@ class AlertPreview {
             if (id) this.action(button.dataset.canvasAction, id);
         });
 
+        // The links between the bars are placed in pixels: drawn again when the timeline's width changes.
+        let timelineWidth = 0;
+        new ResizeObserver(() => {
+            if (this.timeline.clientWidth === timelineWidth) return;
+            timelineWidth = this.timeline.clientWidth;
+            if (!this.drag) this.renderTimeline();
+        }).observe(this.timeline);
         this.timeline.addEventListener("pointerdown", (event) => this.timelineDown(event));
         this.timeline.addEventListener("pointermove", (event) => this.timelineMove(event));
         this.timeline.addEventListener("pointerup", (event) => this.timelineUp(event));
@@ -1159,6 +1170,26 @@ class AlertPreview {
         for (const row of variant.elements) {
             const rowStart = timing.start + timing.itemStart(row.id);
             const rowEnd = row.has_end ? timing.items.get(row.id)?.end_ms : null;
+            // The whole time it shows (#683): from its start to its own end, else to the end of its exit in the
+            // outro. Dragging it changes its start rule: the time, or the offset after the item it follows.
+            const lifeEnd =
+                rowEnd != null
+                    ? timing.start + rowEnd
+                    : timing.hide + (row.exit ? row.exit.at_ms + row.exit.duration_ms : timing.outro);
+            bars.push({
+                key: `life:${row.id}`,
+                kind: "life",
+                row,
+                ...this.ruleBar(row.start, rowStart, timing),
+                length: Math.max(0, lifeEnd - rowStart),
+                fixedLength: true,
+                // A GIF or video that plays a number of times: one stripe per play.
+                loops: rowEnd != null && row.repeat ? row.repeat : null,
+                text: row.name,
+                clip: row,
+                id: row.id,
+                rule: row.start,
+            });
             if (row.enter) {
                 bars.push({
                     key: `enter:${row.id}`,
@@ -1214,18 +1245,17 @@ class AlertPreview {
         for (const audio of variant.audio || []) {
             const item = timing.items.get(audio.id);
             if (!item) continue;
-            const fixed = audio.start.mode === "at";
             const length = item.end_ms != null ? item.end_ms - item.start_ms : audio.kind === "sound" ? UNKNOWN_SOUND_MS : 0;
             bars.push({
                 key: `audio:${audio.id}`,
                 kind: audio.kind === "sound" ? "sound" : "tts",
-                base: fixed ? timing.start : timing.start + item.start_ms,
-                at: fixed ? audio.start.at_ms : 0,
+                ...this.ruleBar(audio.start, timing.start + item.start_ms, timing),
                 length,
                 fixedLength: true,
-                locked: !fixed,
                 text: audio.name,
                 clip: audio,
+                id: audio.id,
+                rule: audio.start,
             });
         }
         // A bar's change that is being sent shows where it was dropped.
@@ -1235,6 +1265,47 @@ class AlertPreview {
         return bars;
     }
 
+    /**
+     * Where a bar with a start rule sits and what dragging it changes (#683): at a time, the time after the show; after
+     * another item, the offset (either way) from where that item ends or has entered. `start`: where the scene played it.
+     */
+    ruleBar(rule, start, timing) {
+        if (rule.mode === "after") {
+            return { base: start - rule.offset_ms, at: rule.offset_ms, minAt: -MAX_OFFSET_MS, maxAt: MAX_OFFSET_MS };
+        }
+        return { base: timing.start, at: rule.at_ms };
+    }
+
+    /** The name of an element or audio item of the variant, by ID. */
+    itemName(id) {
+        const variant = this.data?.variant;
+        const found = (variant?.elements || []).find((row) => row.id === id) || (variant?.audio || []).find((item) => item.id === id);
+        return found ? found.name : id;
+    }
+
+    /** The start rule as a sentence, e.g. "after “Cheer” ends, −0.3 s". */
+    ruleText(rule) {
+        if (rule.mode !== "after") return `at ${label(rule.at_ms)}`;
+        const edge = rule.edge === "entered" ? "has entered" : "ends";
+        const offset = rule.offset_ms ? `, ${rule.offset_ms > 0 ? "+" : "−"}${label(Math.abs(rule.offset_ms))}` : "";
+        return `after “${this.itemName(rule.item)}” ${edge}${offset}`;
+    }
+
+    /** What decides the hold (#683): a fixed time, or the timed item that ends last, or the minimum. */
+    holdText(timing) {
+        const hold = this.data?.variant?.hold;
+        if (!hold) return "hold";
+        if (hold.mode === "fixed") return `hold ${label(hold.ms)}`;
+        let last = null;
+        for (const [rule, item] of timing.items) {
+            if (item.end_ms != null && (!last || item.end_ms > last.end_ms)) last = { rule, end_ms: item.end_ms };
+        }
+        if (last && Math.abs(timing.start + last.end_ms - timing.hide) <= 1) {
+            return `hold until “${this.itemName(last.rule)}” ends`;
+        }
+        return `hold: at least ${label(hold.min_ms)}`;
+    }
+
     /** The length the timeline shows (ms), a little longer than the scene and its bars. */
     span(bars) {
         const ends = bars.map((bar) => bar.base + bar.at + bar.length);
@@ -1242,6 +1313,12 @@ class AlertPreview {
     }
 
     barTitle(bar) {
+        if (bar.rule) {
+            const what = bar.kind === "life" ? `“${bar.text}”` : `${bar.kind === "tts" ? "TTS" : "Sound"} “${bar.text}”`;
+            const rule = { ...bar.rule, ...(bar.rule.mode === "after" ? { offset_ms: bar.at } : { at_ms: bar.at }) };
+            const loops = bar.loops ? `, plays ${bar.loops} times` : "";
+            return `${what}: starts ${this.ruleText(rule)}${loops}, ${label(bar.length)} long. Drag it or use the arrow keys to change when it starts.`;
+        }
         const what = { enter: "Enter", exit: "Exit", tween: "Tween", sound: "Sound", tts: "TTS" }[bar.kind];
         const of = bar.row ? ` of “${bar.row.name}”` : "";
         const from = bar.kind === "exit" ? "after the hide" : "after the show";
@@ -1313,10 +1390,12 @@ class AlertPreview {
             ["outro", timing.hide, outroEnd],
         ]) {
             if (to <= from) continue;
-            const phase = element("span", "alert-timeline-phase", name);
+            const text = name === "hold" ? this.holdText(timing) : name;
+            const phase = element("span", "alert-timeline-phase", text);
+            phase.dataset.phase = name;
             phase.style.left = pct(from);
             phase.style.width = `calc(${pct(to)} - ${pct(from)})`;
-            phase.title = `${name}: ${label(from)} to ${label(to)}`;
+            phase.title = `${text}: ${label(from)} to ${label(to)}`;
             phases.append(phase);
         }
 
@@ -1331,6 +1410,10 @@ class AlertPreview {
             node.setAttribute("aria-label", this.barTitle(bar));
             node.title = this.barTitle(bar);
             if (!editable || bar.locked) node.setAttribute("aria-disabled", "true");
+            if (bar.loops) {
+                node.dataset.loops = String(bar.loops);
+                node.style.setProperty("--loops", String(bar.loops));
+            }
             if (!bar.fixedLength && !bar.locked) {
                 const handle = element("span", "alert-timeline-handle");
                 handle.dataset.handle = "";
@@ -1355,6 +1438,8 @@ class AlertPreview {
             for (const bar of tts) makeBar(track, bar);
         }
 
+        this.renderLinks(bars, timing, span);
+
         // The playhead over every track.
         const overlay = element("div", "alert-timeline-playhead-area");
         overlay.style.cssText = "position:absolute;top:0;bottom:0;left:var(--label-width);right:0;pointer-events:none";
@@ -1370,6 +1455,64 @@ class AlertPreview {
                     : this.timeline.querySelector(`[data-bar="${CSS.escape(focusKey)}"]`);
             again?.focus({ preventScroll: true });
         }
+    }
+
+    /** Arrows from where an item ends (or has entered) to the start of each item that starts after it (#683). */
+    renderLinks(bars, timing, span) {
+        const box = this.timeline.getBoundingClientRect();
+        const track = this.timeline.querySelector(".alert-timeline-track");
+        if (!track || box.width === 0) return;
+        const trackBox = track.getBoundingClientRect();
+        const x = (ms) => trackBox.left - box.left + (clamp(ms, 0, span) / span) * trackBox.width;
+        const nodeOf = (id) =>
+            this.timeline.querySelector(`[data-bar="life:${CSS.escape(id)}"], [data-bar="audio:${CSS.escape(id)}"]`);
+        const y = (node) => {
+            const rect = node.getBoundingClientRect();
+            return rect.top - box.top + rect.height / 2;
+        };
+        const svgNs = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(svgNs, "svg");
+        svg.classList.add("alert-timeline-links");
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("width", String(box.width));
+        svg.setAttribute("height", String(this.timeline.scrollHeight));
+        const marker = document.createElementNS(svgNs, "marker");
+        marker.id = "alert-timeline-arrow";
+        for (const [name, value] of Object.entries({ viewBox: "0 0 6 6", refX: "6", refY: "3", markerWidth: "6", markerHeight: "6", orient: "auto" })) {
+            marker.setAttribute(name, value);
+        }
+        const tip = document.createElementNS(svgNs, "path");
+        tip.setAttribute("d", "M0,0 L6,3 L0,6 z");
+        marker.append(tip);
+        const defs = document.createElementNS(svgNs, "defs");
+        defs.append(marker);
+        svg.append(defs);
+        let count = 0;
+        for (const bar of bars) {
+            if (bar.rule?.mode !== "after") continue;
+            const from = nodeOf(bar.rule.item);
+            const to = this.timeline.querySelector(`[data-bar="${CSS.escape(bar.key)}"]`);
+            const ref = timing.items.get(bar.rule.item);
+            const item = timing.items.get(bar.id);
+            if (!from || !to || !ref || !item) continue;
+            const refRow = (this.data.variant.elements || []).find((row) => row.id === bar.rule.item);
+            const edge =
+                bar.rule.edge === "entered"
+                    ? ref.start_ms + (refRow?.enter ? refRow.enter.at_ms + refRow.enter.duration_ms : 0)
+                    : (ref.end_ms ?? ref.start_ms);
+            const x1 = x(timing.start + edge);
+            const y1 = y(from);
+            const x2 = x(timing.start + item.start_ms);
+            const y2 = y(to);
+            const path = document.createElementNS(svgNs, "path");
+            const bend = Math.max(12, Math.abs(y2 - y1) / 2);
+            path.setAttribute("d", `M${x1},${y1} C${x1},${y1 + Math.sign(y2 - y1) * bend} ${x2},${y2 - Math.sign(y2 - y1) * bend} ${x2},${y2}`);
+            path.setAttribute("marker-end", "url(#alert-timeline-arrow)");
+            path.dataset.link = `${bar.rule.item}>${bar.id}`;
+            svg.append(path);
+            count += 1;
+        }
+        if (count) this.timeline.append(svg);
     }
 
     barData(key) {
@@ -1430,7 +1573,7 @@ class AlertPreview {
         drag.node.dataset.dragging = "";
         const dt = ((event.clientX - drag.clientX) / drag.width) * this.timelineScale;
         if (drag.mode === "move") {
-            drag.at = clamp(snap(drag.bar.at + dt), 0, MAX_AT_MS);
+            drag.at = clamp(snap(drag.bar.at + dt), drag.bar.minAt ?? 0, drag.bar.maxAt ?? MAX_AT_MS);
         } else {
             const factor = drag.bar.factor || 1;
             drag.length = clamp(snap((drag.bar.length + dt) / factor), 0, MAX_DURATION_MS) * factor;
@@ -1458,7 +1601,8 @@ class AlertPreview {
         if (!drag.moved) {
             // A click: the element (if it isn't selected) and the playhead to the bar's start.
             this.seek(drag.bar.base + drag.bar.at);
-            if (drag.bar.row && drag.bar.row.id !== this.state.element) this.select(drag.bar.row.id);
+            const id = drag.bar.row ? drag.bar.row.id : drag.bar.id;
+            if (id && id !== this.state.element) this.select(id);
             return;
         }
         this.commitBar(drag.bar, drag.at, drag.length);
@@ -1497,10 +1641,18 @@ class AlertPreview {
                     ...(clip.yoyo ? { yoyo: "on" } : {}),
                 }, optimistic);
                 break;
+            case "life":
             case "sound":
-            case "tts":
-                this.operate("set_start", { item: clip.id, mode: "at", at: seconds(at) }, optimistic);
+            case "tts": {
+                // The start rule (#683): its time, or its offset after the item it follows.
+                const rule = bar.rule;
+                const values =
+                    rule.mode === "after"
+                        ? { item: bar.id, mode: "after", after: `${rule.item}:${rule.edge}`, offset: seconds(at), at: "0" }
+                        : { item: bar.id, mode: "at", at: seconds(at) };
+                this.operate("set_start", values, optimistic);
                 break;
+            }
             default:
                 break;
         }
@@ -1556,7 +1708,7 @@ class AlertPreview {
             const factor = bar.factor || 1;
             nudge.length = clamp(nudge.length / factor + direction * STEP_MS, 0, MAX_DURATION_MS) * factor;
         } else {
-            nudge.at = clamp(nudge.at + direction * STEP_MS, 0, MAX_AT_MS);
+            nudge.at = clamp(nudge.at + direction * STEP_MS, bar.minAt ?? 0, bar.maxAt ?? MAX_AT_MS);
         }
         this.placeBar(barNode, bar, nudge.at, nudge.length);
         this.setNote(this.barTitle({ ...bar, at: nudge.at, length: nudge.length }).split(". ")[0] + ".");
