@@ -103,6 +103,7 @@ def test_an_edit_keeps_the_selection_and_the_focus(page: Page, data: E2EData) ->
     expect(volume).to_have_value("50")
     start_mode: Final = page.locator(f"#alert-audio-{sound.id}-start-mode")
     expect(start_mode).to_be_focused()
+    expect_htmx_settled(page)
     start_mode.select_option("after")
     expect(page.locator(f"#alert-audio-{sound.id}-start-after")).to_be_visible()
     expect(page.get_by_test_id("alert-audio-item")).to_be_visible()
@@ -114,6 +115,7 @@ def test_an_edit_keeps_the_selection_and_the_focus(page: Page, data: E2EData) ->
         f'[data-testid="alert-tree-element"][data-variant="{alert.variant}"][data-tree-row="{alert.title}"]'
     ).get_by_test_id("alert-tree-select").click()
     expect(page.get_by_test_id("alert-element-card")).to_be_visible()
+    expect_htmx_settled(page)
     element_mode: Final = page.locator("#alert-element-start-mode")
     element_mode.focus()
     element_mode.select_option("after")
@@ -124,6 +126,8 @@ def test_an_edit_keeps_the_selection_and_the_focus(page: Page, data: E2EData) ->
 
     # The alert's settings.
     page.get_by_test_id("alert-tree-alert").get_by_test_id("alert-tree-select").click()
+    expect(page.get_by_test_id("alert-settings-card")).to_be_visible()
+    expect_htmx_settled(page)
     name: Final = page.locator("#alert-settings-name")
     name.fill("New follows")
     name.press("Tab")
@@ -191,10 +195,13 @@ def test_the_timing_and_the_conditions_have_room_in_the_inspector(page: Page, da
 
     # A condition takes one row: its field, operator, value and remove button; adding one, too.
     page.get_by_test_id("alert-tree-variant").filter(has_text="Otherwise").get_by_test_id("alert-tree-select").click()
+    expect(page.get_by_test_id("alert-variant-card")).to_be_visible()
+    expect_htmx_settled(page)
     tree: Final = page.get_by_test_id("alert-tree")
     tree.get_by_test_id("alert-tree-alert").get_by_test_id("alert-tree-add").click()
     page.get_by_test_id("alert-add-variant").click()
     expect(page.get_by_test_id("alert-status")).to_contain_text("Added")
+    expect_htmx_settled(page)
     page.get_by_test_id("alert-add-condition").click()
     condition: Final = page.get_by_test_id("alert-condition")
     expect(condition).to_have_count(1)
