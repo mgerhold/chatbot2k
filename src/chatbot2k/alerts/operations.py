@@ -831,16 +831,30 @@ class StreamTestArguments(Arguments):
 # --- New documents and copies to other events ---
 
 
+# A new Sub alert's first variant (#696): each gifted sub also comes as a Sub event for its recipient, so without it a
+# gift of N subs plays the Sub alert N times. It plays nothing; the "Gift subs" event thanks the gifter once.
+GIFTED_LABEL: Final = "Gifted"
+
+
 def new_document(alert_id: str, name: str, event: TwitchEventKind, context: EditContext) -> AlertDocument:
     """A new alert: one empty "Otherwise" variant, lane `alerts` in queue mode, a hold until the last timed item
-    ends (at least 4 s)."""
+    ends (at least 4 s). A Sub alert starts with a variant "Gifted" (`is_gift == true`) above it that plays nothing."""
     variant_id: Final = context.new_id("va", {alert_id})
+    variants: Final = [Variant(id=variant_id, label=OTHERWISE_LABEL)]
+    if event is TwitchEventKind.SUBSCRIBE:
+        gifted = Variant(
+            id=context.new_id("va", {alert_id, variant_id}),
+            label=GIFTED_LABEL,
+            when=[Condition(field="is_gift", op="==", value=True)],
+            plays=False,
+        )
+        variants.insert(0, gifted)
     return validated(
         AlertDocument(
             id=alert_id,
             name=name,
             trigger=EventTrigger(event=event),
-            variants=[Variant(id=variant_id, label=OTHERWISE_LABEL)],
+            variants=variants,
         )
     )
 
@@ -1050,7 +1064,8 @@ _NODE_TYPES: Final[Mapping[str, type[Node]]] = {
     "video": VideoNode,
 }
 _DEFAULT_PROPS: Final[Mapping[str, Mapping[str, object]]] = {
-    "text": {"text": "Text"},
+    # Centered (#696), on its horizontal center, so it stays centered as its length changes (#695).
+    "text": {"text": "Text", "align": "center", "anchor_x": 0.5},
     "rect": {"width": 200, "height": 100},
 }
 _LOCKED_PROPS: Final = frozenset({"type", "children", "motion", "src", "font_src", "slot"})

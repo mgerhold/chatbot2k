@@ -120,13 +120,13 @@ def test_create_edit_preview_and_publish_an_alert(page: Page, data: E2EData) -> 
     script: Final = data.database.get_script("alert_cheers")
     assert script is not None
     dismiss_toasts(page)
-    alert_row.get_by_test_id("alert-tree-select").click()
-    expect(page.get_by_test_id("alert-settings-card")).to_be_visible()
-    expect_htmx_settled(page)
-    page.get_by_test_id("alert-code").locator("summary").click()
-    code: Final = page.get_by_label("The generated code")
+    page.get_by_test_id("alert-code-open").click()
+    code_dialog: Final = page.get_by_role("dialog", name="Generated code")
+    code: Final = code_dialog.get_by_label("The generated code")
     expect(code).to_contain_text("let Trigger::Cheer(event) = trigger;")
     expect(code).to_contain_text("event.bits >= 100")
+    code_dialog.get_by_role("button", name="Close").last.click()
+    expect(code_dialog).to_be_hidden()
 
     # Undoing the last change (the condition's value) leaves the published version as it is.
     page.get_by_test_id("alert-undo").click()

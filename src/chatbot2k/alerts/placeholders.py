@@ -99,30 +99,39 @@ class ConditionField:
 # What each record field means, for the editor's lists and the assistant's tools. A field without a description fails
 # a unit test, so a new payload field gets one.
 FIELD_DESCRIPTIONS: Final[Mapping[str, str]] = {
-    "user": "The user's display name.",
-    "tier": "The subscription tier (1, 2 or 3).",
-    "is_gift": "Whether the subscription is a gift.",
-    "message": "The user's message (links and noise removed; may be empty).",
-    "months": "How many months the user has subscribed in total.",
-    "streak_months": "The current streak in months (only if the user shares it).",
-    "duration_months": "How many months the user paid for at once.",
-    "gift_count": "How many subscriptions were gifted.",
-    "cumulative_gift_count": "How many subscriptions the user has gifted in total (only if shared).",
-    "bits": "How many bits were cheered.",
-    "viewers": "How many viewers came with the raid.",
-    "level": "The hype train's level.",
-    "points": "The hype train's points in total.",
-    "progress": "The points in the current level.",
-    "goal": "The points the current level needs.",
-    "all_time_high_level": "The highest level a hype train of the channel has reached.",
-    "all_time_high_points": "The most points a hype train of the channel has reached.",
-    "train_type": "The kind of hype train.",
+    "user": (
+        "The display name of the viewer the event is about: the subscriber (for a gifted sub: its recipient), the "
+        + "gifter, the cheerer, the raiding broadcaster or the follower."
+    ),
+    "tier": "The sub's tier: 1, 2 or 3.",
+    "is_gift": (
+        "Whether the sub was gifted. Each gifted sub comes as a Sub event for its recipient; the gifter gets one "
+        + "Gift subs event for the whole gift."
+    ),
+    "message": "The message the viewer wrote with it (links and noise removed; may be empty).",
+    "months": "How many months the viewer has been subscribed in total (not necessarily in a row).",
+    "streak_months": "How many months in a row the viewer has been subscribed (only if they share it).",
+    "duration_months": "How many months the viewer paid for at once (e.g. 3 for a 3-month sub).",
+    "gift_count": "How many subs were gifted this time, in this gift.",
+    "cumulative_gift_count": (
+        "How many subs the gifter has gifted in this channel in total, this gift included. Twitch only sends it when "
+        + "the gift isn't anonymous."
+    ),
+    "bits": "How many bits were cheered this time.",
+    "viewers": "How many viewers came along with the raid.",
+    "level": "The hype train's current level.",
+    "points": "The hype train's points so far, in total.",
+    "progress": "The points in the current level so far.",
+    "goal": "The points the current level needs to be completed.",
+    "all_time_high_level": "The highest level a hype train of the channel has ever reached.",
+    "all_time_high_points": "The most points a hype train of the channel has ever reached.",
+    "train_type": "The kind of hype train (e.g. a regular or a golden Kappa train).",
     "is_shared_train": "Whether the hype train is shared with other channels.",
-    "stream_type": "The kind of stream.",
+    "stream_type": "The kind of stream (e.g. live).",
 }
 
-_ANONYMOUS_DESCRIPTION: Final = "Whether the user is anonymous."
-_HAS_MESSAGE_DESCRIPTION: Final = "Whether the user wrote a message."
+_ANONYMOUS_DESCRIPTION: Final = "Whether the viewer is anonymous (e.g. an anonymous gift or cheer)."
+_HAS_MESSAGE_DESCRIPTION: Final = "Whether the viewer wrote a message with it."
 # Fields that are neither placeholders nor conditions (the raw message may contain links).
 _SKIPPED_FIELDS: Final = frozenset({"message_raw"})
 

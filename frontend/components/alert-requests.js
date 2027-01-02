@@ -8,12 +8,14 @@
 // A waiting operation is sent with the draft's revision of the editor that is on the page when it goes out (the
 // answer before it moved the revision on), so it applies on top of the change before it instead of conflicting.
 //
-// - `editorRequest(verb, url, values)`: queues a request from the editor's scripts; resolves once its answer is
+// - `editorRequest(verb, url, values, swap, target)`: queues a request from the editor's scripts; resolves once its answer is
 //   swapped in (or refused).
 // - The editor's own forms and links (htmx attributes) are queued the same way.
 import htmx from "htmx.org";
 
 const EDITOR_ID = "alert-editor";
+// Selecting another item of the same variant swaps only the inspector (#696).
+const TARGET_IDS = new Set([EDITOR_ID, "alert-inspector"]);
 
 const queue = [];
 let running = false;
@@ -21,7 +23,7 @@ let running = false;
 let releasing = false;
 
 function isEditor(target) {
-    return target?.id === EDITOR_ID;
+    return TARGET_IDS.has(target?.id);
 }
 
 function currentRevision() {
@@ -48,7 +50,7 @@ function release() {
     releasing = true;
     let request;
     try {
-        request = htmx.ajax(next.verb, next.url, { target: `#${EDITOR_ID}`, swap: next.swap, values });
+        request = htmx.ajax(next.verb, next.url, { target: next.target, swap: next.swap, values });
     } finally {
         releasing = false;
     }
@@ -61,10 +63,13 @@ function release() {
         });
 }
 
-/** Queues a request that swaps the editor; resolves once it is answered. */
-export function editorRequest(verb, url, values = {}, swap = "outerHTML") {
+/**
+ * Queues a request that swaps the editor (`target`: a selector, resolved when it goes out); resolves once it is
+ * answered.
+ */
+export function editorRequest(verb, url, values = {}, swap = "outerHTML", target = `#${EDITOR_ID}`) {
     return new Promise((resolve) => {
-        queue.push({ verb, url, values, swap, resolve });
+        queue.push({ verb, url, values, swap, target, resolve });
         release();
     });
 }
@@ -79,7 +84,14 @@ export function initAlertRequests() {
         if (releasing || !isEditor(detail.target) || (!running && !queue.length)) return;
         event.preventDefault();
         const swap = detail.elt?.closest?.("[hx-swap]")?.getAttribute("hx-swap") || "outerHTML";
-        queue.push({ verb: detail.verb, url: detail.path, values: valuesOf(detail.formData), swap, resolve: () => {} });
+        queue.push({
+            verb: detail.verb,
+            url: detail.path,
+            values: valuesOf(detail.formData),
+            swap,
+            target: `#${detail.target.id}`,
+            resolve: () => {},
+        });
     });
     document.addEventListener("htmx:beforeSend", (event) => {
         if (!isEditor(event.detail.target)) return;

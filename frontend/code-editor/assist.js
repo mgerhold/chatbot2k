@@ -506,4 +506,9 @@ export function assist(getCatalogue) {
     ];
 }
 
+// The hover help alone (#697), for read-only code views: types and documentation, without completion.
+export function hoverHelp(getCatalogue) {
+    return [analysisField, hoverSource(getCatalogue)];
+}
+
 export { startCompletion, typeHead };

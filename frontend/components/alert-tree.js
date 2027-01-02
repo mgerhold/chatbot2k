@@ -1,5 +1,7 @@
 // The structure tree of the alert editor (#678, markup: templates/admin/partials/alert_editor.html):
 //
+// - Selecting a row of the selected variant shows it at once and loads only the inspector (#696); another variant's
+//   rows load the editor.
 // - Rows with children collapse and expand; which ones are collapsed is remembered per alert in localStorage. The
 //   branch of the selected row is always expanded.
 // - Rows are dragged to reorder them among the rows of the same `data-reorder` group (variants, the elements of one
@@ -12,6 +14,7 @@
 //   (#680) with the file, a name made from its file name, what kind of file it is, and the variant it's added to:
 //   the variant of the row it was dropped on, else the selected one.
 
+import { selectInEditor } from "./alert-editor.js";
 import { editorRequest } from "./alert-requests.js";
 
 const STORAGE_PREFIX = "alert-tree-collapsed:";
@@ -367,11 +370,24 @@ function listen() {
         },
         true,
     );
+    // A row of the selected variant: selected at once, and only the inspector is loaded (#696).
+    document.addEventListener("click", (event) => {
+        const link = event.target.closest?.("[data-alert-tree] [data-select-item]");
+        if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const tree = link.closest("[data-alert-tree]");
+        if (selectInEditor(tree.dataset.currentVariant, link.dataset.selectItem)) event.preventDefault();
+    });
     document.addEventListener("click", (event) => {
         const opener = event.target.closest?.("[data-upload-open]");
         if (!opener) return;
         opener.closest("[popover]")?.hidePopover();
         openUpload(opener.dataset.variant, opener.dataset.variantLabel);
+    });
+    // A select whose options explain themselves (#697): the chosen option's meaning in its help text.
+    document.addEventListener("change", (event) => {
+        const select = event.target.closest?.("select[data-option-help]");
+        const help = select && document.getElementById(select.dataset.optionHelp);
+        if (help) help.textContent = select.selectedOptions[0]?.dataset.description ?? "";
     });
     document.addEventListener("change", (event) => {
         const form = event.target.closest?.("[data-alert-upload-form]");

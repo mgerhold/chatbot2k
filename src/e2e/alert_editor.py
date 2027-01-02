@@ -40,7 +40,15 @@ class FollowAlert:
         self.title: Final[str] = self.run(
             "add_element",
             kind="text",
-            props={"text": "{user} follows!", "x": -360, "y": -30, "font_size": 48, "fill": "#ffffff"},
+            props={
+                "text": "{user} follows!",
+                "x": -360,
+                "y": -30,
+                "font_size": 48,
+                "fill": "#ffffff",
+                "align": "left",
+                "anchor_x": 0,
+            },
         ).created
         for element, phase, clip in (
             (self.card, "enter", {"preset": "pop", "at_ms": 0, "duration_ms": 450}),

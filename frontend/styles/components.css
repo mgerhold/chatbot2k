@@ -1324,6 +1324,44 @@
         transform: rotate(-90deg);
     }
 
+    /* ------------------------------------------------------------------ Tooltips */
+
+    /* A term with its meaning (#697, the `term` macro of the alert editor): the tooltip shows on hover and while the
+       term has the keyboard focus. */
+    .tooltip-host {
+        position: relative;
+        display: inline-block;
+        max-width: 100%;
+    }
+
+    .tooltip-host > .tooltip {
+        position: absolute;
+        z-index: 30;
+        bottom: calc(100% + 6px);
+        left: 0;
+        width: max-content;
+        max-width: min(18rem, 80vw);
+        padding: 6px 8px;
+        border: 1px solid var(--cb-divider);
+        border-radius: var(--radius-md);
+        background: var(--cb-surface);
+        box-shadow: var(--shadow-overlay);
+        color: var(--cb-fg);
+        font-family: var(--font-sans, inherit);
+        font-size: var(--text-small);
+        font-weight: 400;
+        line-height: 1.4;
+        white-space: normal;
+        /* (Not just invisible: a hidden tooltip near the right edge would widen the page.) */
+        display: none;
+        pointer-events: none;
+    }
+
+    .tooltip-host:hover > .tooltip,
+    .tooltip-host:focus-within > .tooltip {
+        display: block;
+    }
+
     /* ------------------------------------------------------------------ Dialogs and sheets */
 
     /* A centered dialog from 768 px; a bottom sheet below. */
@@ -1356,6 +1394,13 @@
     @media (min-width: 64rem) {
         .dialog:has(.placement-editor) {
             width: min(1200px, calc(100vw - 64px));
+        }
+    }
+
+    /* The alert editor's generated code (#696): almost as wide as the window. */
+    @media (min-width: 48rem) {
+        .dialog.alert-code-dialog {
+            width: calc(100vw - 64px);
         }
     }
 
@@ -4195,6 +4240,19 @@
 
     button.alert-timeline-label:hover {
         color: var(--cb-fg);
+    }
+
+    /* Dragging a lane by its name (#696). */
+    .alert-timeline-row.is-dragging {
+        opacity: 0.5;
+    }
+
+    .alert-timeline-row.is-drop-above {
+        box-shadow: inset 0 2px 0 var(--cb-accent);
+    }
+
+    .alert-timeline-row.is-drop-below {
+        box-shadow: inset 0 -2px 0 var(--cb-accent);
     }
 
     .alert-timeline-label[data-selected] {
