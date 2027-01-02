@@ -77,6 +77,27 @@
 Placeholders: {% for item in editor.placeholders %}<code class="text-accent" title="{{ item.description }}">{{ "{" ~ item.name ~ "}" }}</code>{% if not loop.last %} {% endif %}{% else %}none for this event{% endfor %}
 {%- endmacro %}
 
+{#- A form in the structure tree that posts `op` for the row's variant `variant_id` with `values`. -#}
+{%- macro row_form(op, variant_id, values={}) -%}
+{%- set url = request.app.url_path_for("alert_operation", alert_id=alert_id, op=op) %}
+<form method="post" action="{{ url }}" hx-post="{{ url }}" hx-target="#alert-editor" hx-swap="outerHTML" class="contents">
+    <input type="hidden" name="base_revision" value="{{ revision }}">
+    <input type="hidden" name="variant" value="{{ variant_id }}">
+    {%- for name, value in values.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    {{ caller() }}
+</form>
+{%- endmacro %}
+
+{#- A button that asks before deleting (`remove`: the tree row's `remove`, see `_tree`). -#}
+{%- macro remove_button(remove, label, icon_only=False, testid=None) -%}
+{%- set attrs = {"data-dialog-open": "alert-remove-dialog", "aria-haspopup": "dialog", "data-remove-op": remove.op,
+                 "data-remove-title": remove.title, "data-remove-body": remove.body} %}
+{%- for name, value in remove["values"].items() %}{% set _ = attrs.update({"data-remove-" ~ name: value}) %}{% endfor %}
+{%- if testid %}{% set _ = attrs.update({"data-testid": testid}) %}{% endif %}
+{{ button(label, variant="ghost" if icon_only else "danger", icon="trash", icon_only=icon_only,
+          class="alert-tree-button" if icon_only else "", attrs=attrs) }}
+{%- endmacro %}
+
 <div id="alert-editor" class="flex flex-col gap-6" data-testid="alert-editor" data-revision="{{ revision }}">
     <script type="application/json" id="alert-editor-state">{{ {
         "alert": alert_id,
@@ -134,9 +155,9 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
     {% endcall %}
     {%- endif %}
 
-    <div class="grid items-start gap-6 lg:grid-cols-2 lg:grid-rows-[auto_1fr]">
-        {#- The preview (A8): first on phones, top right on wide screens. Kept across the editor's swaps. -#}
-        <section id="alert-preview-card" hx-preserve="true" class="card flex min-w-0 flex-col gap-4 lg:col-start-2 lg:row-start-1"
+    <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(20rem,1fr)]">
+        {#- The preview (A8): first on phones, on the left (two thirds) on wide screens. Kept across the editor's swaps. -#}
+        <section id="alert-preview-card" hx-preserve="true" class="card flex min-w-0 flex-col gap-4"
                  aria-labelledby="alert-preview-heading" data-alert-preview data-testid="alert-preview-card"
                  {# What the mixer graph loads (#660): its worklet and the reverb's impulse responses. #}
                  data-mixer-assets='{{ {
@@ -196,158 +217,136 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
             <div id="alert-preview-result" aria-live="polite" data-testid="alert-preview-result"></div>
         </section>
 
-        <div class="flex min-w-0 flex-col gap-6 lg:col-start-1 lg:row-span-2 lg:row-start-1">
-            {#- Variants -#}
-            <section class="card flex flex-col gap-3" aria-labelledby="alert-variants-heading">
-                <h2 class="text-h3" id="alert-variants-heading">Variants</h2>
-                <p class="text-small text-fg-secondary">Checked from the top: the first whose conditions all hold plays.</p>
-                <ol class="flex flex-col gap-1" data-testid="alert-variants">
-                    {%- for item in editor.document.variants %}
-                    {%- set is_selected = item.id == variant.id %}
-                    <li class="flex items-center gap-2 rounded-md px-2 py-1{% if is_selected %} bg-raised{% endif %}" data-testid="alert-variant">
-                        <a class="link min-w-0 flex-1 truncate{% if is_selected %} font-semibold{% endif %}" href="{{ selection_url(item.id) }}"
-                           hx-get="{{ selection_url(item.id) }}" hx-target="#alert-editor" hx-swap="outerHTML" hx-push-url="true"
-                           {%- if is_selected %} aria-current="true"{% endif %}>{{ loop.index }}. {{ item.label }}{% if not item.plays %} (no alert){% endif %}</a>
-                        {%- if not loop.last %}
-                        {{ op_button("move_variant", "Move " ~ item.label ~ " up", values={"position": loop.index0 - 1, "variant": item.id},
-                                     variant_="ghost", icon_name="arrow-up", icon_only=True, disabled=loop.first) }}
-                        {{ op_button("move_variant", "Move " ~ item.label ~ " down", values={"position": loop.index0 + 1, "variant": item.id},
-                                     variant_="ghost", icon_name="arrow-down", icon_only=True, disabled=loop.revindex0 == 1) }}
+        <div class="flex min-w-0 flex-col gap-6">
+            {#- The structure (#678): the alert, its variants, and per variant its visual elements (front to back) and
+                its audio. Collapsing is remembered in the browser; rows are dragged to reorder them
+                (frontend/components/alert-tree.js). -#}
+            <section class="card flex flex-col gap-2" aria-labelledby="alert-tree-heading" data-alert-tree="{{ alert_id }}" data-testid="alert-tree">
+                <h2 class="text-h3" id="alert-tree-heading">Structure</h2>
+                <ul class="alert-tree">
+                    {%- for row in editor.tree %}
+                    {%- set is_heading = row.kind == "heading" %}
+                    <li class="alert-tree-row{% if is_heading %} alert-tree-heading{% endif %}{% if row.is_selected %} is-selected{% endif %}{% if row.is_current %} is-current{% endif %}"
+                        style="--depth: {{ row.depth }}" data-tree-row="{{ row.id }}" data-kind="{{ row.kind }}" data-ancestors="{{ row.ancestors }}"
+                        {%- if row.reorder %} draggable="true" data-reorder="{{ row.reorder }}" data-position="{{ row.position }}" data-variant="{{ row.variant }}"
+                        {%- if row.kind == "element" %} data-parent="{{ row.parent }}"{% endif %}{% endif %}
+                        data-testid="alert-tree-{{ row.kind }}">
+                        {%- if row.has_children %}
+                        <button type="button" class="alert-tree-twisty" data-tree-toggle aria-expanded="true">{{ icon("chevron", size="sm") }}<span class="sr-only">Collapse {{ row.name }}</span></button>
+                        {%- else %}
+                        <span class="alert-tree-twisty" aria-hidden="true"></span>
+                        {%- endif %}
+                        {%- if is_heading %}
+                        <span class="alert-tree-label">{{ row.name }}</span>
+                        {%- else %}
+                        {%- if row.reorder %}<span class="alert-tree-grip" aria-hidden="true" title="Drag to reorder">{{ icon("grip", size="sm") }}</span>{% endif %}
+                        <span class="alert-tree-icon" aria-hidden="true">{{ row.icon }}</span>
+                        {%- set url = selection_url(row.selection[0], row.selection[1]) %}
+                        <a class="alert-tree-name" href="{{ url }}" hx-get="{{ url }}" hx-target="#alert-editor" hx-swap="outerHTML" hx-push-url="true"
+                           {%- if row.is_selected %} aria-current="true"{% endif %} data-testid="alert-tree-select">{{ row.name }}</a>
+                        {%- if row.meta %}<span class="alert-tree-meta" title="{{ row.meta }}">{{ row.meta }}</span>{% endif %}
+                        <span class="alert-tree-actions">
+                        {%- if row.add %}
+                        {{ button("Add to " ~ row.name, variant="ghost", icon="plus", icon_only=True, class="alert-tree-button",
+                                  attrs={"popovertarget": "alert-add-" ~ row.id, "data-testid": "alert-tree-add"}) }}
+                        <div id="alert-add-{{ row.id }}" class="menu alert-tree-menu" popover data-tree-menu data-testid="alert-add-menu">
+                            {%- if row.add == "variant" %}
+                            {%- call row_form("add_variant", variant.id) %}
+                            <button type="submit" class="menu-item" data-testid="alert-add-variant">{{ icon("plus") }}<span>Variant</span></button>
+                            {%- endcall %}
+                            {%- call row_form("add_variant", variant.id, {"copy_from": variant.id}) %}
+                            <button type="submit" class="menu-item" data-testid="alert-copy-variant">{{ icon("plus") }}<span>Copy of “{{ variant.label }}”</span></button>
+                            {%- endcall %}
+                            {%- else %}
+                            {%- for kind, label in editor.element_kinds %}
+                            {%- set needs_asset = kind in ("image", "gif", "video") and not editor.media_assets[kind] %}
+                            {%- call row_form("add_element", row.variant, {"kind": kind}) %}
+                            <button type="submit" class="menu-item"{% if needs_asset %} disabled title="Upload one on the Assets page first"{% endif %} data-testid="alert-add-{{ kind }}">{{ icon("plus") }}<span>{{ label }}</span></button>
+                            {%- endcall %}
+                            {%- endfor %}
+                            {%- if row.can_add_audio %}
+                            {%- if editor.sound_assets %}
+                            {%- call row_form("add_sound", row.variant, {"asset": editor.sound_assets[0][0], "volume": "100"}) %}
+                            <button type="submit" class="menu-item" data-testid="alert-add-sound">{{ icon("volume") }}<span>Sound</span></button>
+                            {%- endcall %}
+                            {%- endif %}
+                            {%- call row_form("add_speech", row.variant, {"text": "{message}" if editor.has_message else "Thank you!", "only_with_message": "on" if editor.has_message else "", "name": "Read message" if editor.has_message else "TTS"}) %}
+                            <button type="submit" class="menu-item" data-testid="alert-add-tts">{{ icon("speaking-head") }}<span>TTS</span></button>
+                            {%- endcall %}
+                            {%- endif %}
+                            {%- endif %}
+                        </div>
+                        {%- endif %}
+                        {%- if row.remove %}
+                        {{ remove_button(row.remove, "Delete " ~ row.name, icon_only=True, testid="alert-tree-remove") }}
+                        {%- endif %}
+                        </span>
                         {%- endif %}
                     </li>
                     {%- endfor %}
-                </ol>
-                <div class="flex flex-wrap gap-2">
-                    {{ op_button("add_variant", "Add variant", icon_name="plus", testid="alert-add-variant") }}
-                    {{ op_button("add_variant", "Copy this variant", values={"copy_from": variant.id}, testid="alert-copy-variant") }}
-                </div>
-            </section>
-
-            {#- The selected variant -#}
-            <section class="card flex flex-col gap-4" aria-labelledby="alert-variant-heading" data-testid="alert-variant-card">
-                <h2 class="text-h3" id="alert-variant-heading">Variant “{{ variant.label }}”</h2>
-                {%- call op_form("rename_variant", auto=True) %}
-                {{ text_field("label", "Name", value=variant.label, id="alert-variant-label", required=True, attrs={"maxlength": 60}) }}
-                {%- endcall %}
-                {%- call op_form("set_plays", auto=True) %}
-                {{ checkbox("plays", "Plays an alert", checked=variant.plays, id="alert-variant-plays",
-                            help="Off: nothing shows, plays or is sent when this variant matches.") }}
-                {%- endcall %}
-
-                <h3 class="text-h4 font-semibold">When</h3>
-                {%- if editor.is_otherwise %}
-                <p class="text-small text-fg-secondary" data-testid="alert-otherwise">The last variant plays when none above matches (“Otherwise”), so it has no conditions.</p>
-                {%- elif not editor.has_condition_fields %}
-                <p class="text-small text-fg-secondary">This event has no fields to compare.</p>
-                {%- else %}
-                {%- call op_form("set_conditions", auto=True, class="flex flex-col gap-3", testid="alert-conditions",
-                  trigger="change[!target.hasAttribute('data-no-auto')], submit") %}
-                {%- for condition in editor.conditions %}
-                <div class="flex flex-wrap items-end gap-2" data-testid="alert-condition">
-                    <input type="hidden" name="field" value="{{ condition.field }}">
-                    <span class="min-w-24 pb-3 font-semibold">{{ condition.label }}</span>
-                    <div class="select-wrapper w-28">
-                        <label class="sr-only" for="alert-condition-{{ loop.index0 }}-op">Comparison of {{ condition.label }}</label>
-                        <select class="input" id="alert-condition-{{ loop.index0 }}-op" name="op">
-                            {%- for value, label in condition.operators %}<option value="{{ value }}"{% if value == condition.op %} selected{% endif %}>{{ label }}</option>{% endfor %}
-                        </select>
-                        {{ icon("chevron", size="sm") }}
-                    </div>
-                    {%- if condition.kind == "flag" %}
-                    <input type="hidden" name="value" value="true">
-                    {%- elif condition.kind == "choice" %}
-                    <div class="select-wrapper min-w-36 flex-1">
-                        <label class="sr-only" for="alert-condition-{{ loop.index0 }}-value">Value of {{ condition.label }}</label>
-                        <select class="input" id="alert-condition-{{ loop.index0 }}-value" name="value">
-                            {%- for choice in condition.choices %}<option value="{{ choice }}"{% if choice == condition.value %} selected{% endif %}>{{ choice }}</option>{% endfor %}
-                        </select>
-                        {{ icon("chevron", size="sm") }}
-                    </div>
-                    {%- else %}
-                    <label class="sr-only" for="alert-condition-{{ loop.index0 }}-value">Value of {{ condition.label }}</label>
-                    <input class="input w-32" type="number" step="1" inputmode="numeric" id="alert-condition-{{ loop.index0 }}-value"
-                           name="value" value="{{ condition.value }}" required>
-                    {%- endif %}
-                    {{ button("Remove the condition on " ~ condition.label, variant="ghost", type="submit", icon="x", icon_only=True,
-                              attrs={"name": "remove", "value": loop.index0}) }}
-                </div>
-                {%- else %}
-                <p class="text-small text-fg-secondary">No conditions: this variant always plays (the ones below never do).</p>
-                {%- endfor %}
-                {%- if editor.condition_fields %}
-                <div class="flex flex-wrap items-end gap-2">
-                    <div class="field min-w-40 flex-1">
-                        <label class="field-label" for="alert-condition-add-field">New condition on</label>
-                        <div class="select-wrapper">
-                            <select class="input" id="alert-condition-add-field" name="add_field" data-no-auto>
-                                {%- for name, label, description in editor.condition_fields %}<option value="{{ name }}" title="{{ description }}">{{ label }}</option>{% endfor %}
-                            </select>
-                            {{ icon("chevron", size="sm") }}
-                        </div>
-                    </div>
-                    {{ button("Add condition", type="submit", icon="plus", attrs={"name": "add", "value": "1", "data-testid": "alert-add-condition"}) }}
-                </div>
-                {%- endif %}
-                {%- endcall %}
-                {%- endif %}
-
-                <h3 class="text-h4 font-semibold">Anchor</h3>
-                {%- call op_form("set_anchor", auto=True, class="grid grid-cols-2 gap-3") %}
-                {{ text_field("x", "X", value=number(variant.scene.anchor.x), type="number", id="alert-anchor-x", attrs={"step": "1"}) }}
-                {{ text_field("y", "Y", value=number(variant.scene.anchor.y), type="number", id="alert-anchor-y", attrs={"step": "1"}) }}
-                <p class="field-help col-span-2">The point on the 1920 × 1080 overlay that the elements' positions are relative to (pop and shake work around it).</p>
-                {%- endcall %}
-
-                {%- if not editor.is_otherwise %}
-                <div>{{ op_button("remove_variant", "Remove this variant", variant_="danger", testid="alert-remove-variant") }}</div>
-                {%- endif %}
-            </section>
-
-            {#- Elements -#}
-            <section class="card flex flex-col gap-3" aria-labelledby="alert-elements-heading">
-                <h2 class="text-h3" id="alert-elements-heading">Elements</h2>
-                {%- if editor.elements %}
-                <ul class="flex flex-col gap-1" data-testid="alert-elements">
-                    {%- for row in editor.elements %}
-                    <li class="flex items-center gap-2 rounded-md py-1 pr-2{% if row.is_selected %} bg-raised{% endif %}" style="padding-left: calc({{ row.depth }} * 1.25rem + 0.5rem)" data-testid="alert-element">
-                        <span class="w-12 flex-none text-small text-fg-muted">{{ row.kind_label }}</span>
-                        <a class="link min-w-0 flex-1 truncate{% if row.is_selected %} font-semibold{% endif %}" href="{{ selection_url(variant.id, row.id) }}"
-                           hx-get="{{ selection_url(variant.id, row.id) }}" hx-target="#alert-editor" hx-swap="outerHTML" hx-push-url="true"
-                           {%- if row.is_selected %} aria-current="true"{% endif %}>{{ row.name }}</a>
-                        {%- call op_form("reorder_element", class="contents") %}
-                        <input type="hidden" name="element" value="{{ row.id }}">
-                        <input type="hidden" name="direction" value="up">
-                        {{ button("Move " ~ row.name ~ " up (further back)", variant="ghost", type="submit", icon="arrow-up", icon_only=True, disabled=row.is_first) }}
-                        {%- endcall %}
-                        {%- call op_form("reorder_element", class="contents") %}
-                        <input type="hidden" name="element" value="{{ row.id }}">
-                        <input type="hidden" name="direction" value="down">
-                        {{ button("Move " ~ row.name ~ " down (further in front)", variant="ghost", type="submit", icon="arrow-down", icon_only=True, disabled=row.is_last) }}
-                        {%- endcall %}
-                    </li>
-                    {%- endfor %}
                 </ul>
-                <p class="text-small text-fg-secondary">Later elements are drawn on top of earlier ones.</p>
-                {%- else %}
-                <p class="text-fg-secondary">No elements yet: add a text, a box, an image, a GIF or a video.</p>
-                {%- endif %}
-                <div class="flex flex-wrap gap-2" data-testid="alert-add-element">
-                    {%- for kind, label in editor.element_kinds %}
-                    {%- set needs_asset = kind in ("image", "gif", "video") and not editor.media_assets[kind] %}
-                    {{ op_button("add_element", label, values={"kind": kind}, icon_name="plus", disabled=needs_asset,
-                                 testid="alert-add-" ~ kind) }}
-                    {%- endfor %}
-                </div>
-                {%- if not (editor.media_assets.image and editor.media_assets.gif and editor.media_assets.video) %}
-                <p class="text-small text-fg-secondary">Images, GIFs and videos come from the
-                    <a class="link" href="{{ request.app.url_path_for('admin_assets') }}">Assets</a> page.</p>
-                {%- endif %}
+                <p class="text-small text-fg-secondary">Variants are checked from the top: the first whose conditions all hold
+                    plays. Elements further up are drawn in front.</p>
             </section>
 
-            {#- The selected element -#}
-            {%- if element %}
+            {#- The inspector: what is selected in the structure. -#}
+            {%- if editor.selected_kind == "alert" %}
+            <section class="card flex flex-col gap-4" aria-labelledby="alert-settings-heading" data-testid="alert-settings-card">
+                <h2 class="text-h3" id="alert-settings-heading">Alert “{{ editor.alert.name }}”</h2>
+                {%- call op_form("rename_alert", auto=True) %}
+                {{ text_field("name", "Name", value=editor.alert.name, id="alert-settings-name", required=True, attrs={"maxlength": 60}) }}
+                {%- endcall %}
+                {%- call op_form("set_lane", auto=True, class="grid gap-3 sm:grid-cols-2") %}
+                {{ text_field("lane", "Lane", value=editor.document.lane.name, id="alert-settings-lane", mono=True, required=True,
+                              help="Alerts in the same lane wait for each other.") }}
+                {{ select_field("run_mode", "Run mode", editor.run_modes, selected=editor.document.lane.run_mode, id="alert-settings-run-mode") }}
+                {%- endcall %}
+                {%- call op_form("set_layer", auto=True) %}
+                {{ select_field("layer", "Layer", editor.layers if not editor.document.layer or editor.document.layer in editor.layers | map("first") | list
+                                else editor.layers + [(editor.document.layer, editor.document.layer ~ " (missing)")],
+                                selected=editor.document.layer or "", id="alert-settings-layer") }}
+                {%- endcall %}
+                {%- if editor.has_anonymous %}
+                {%- call op_form("set_anonymous_name", auto=True) %}
+                {{ text_field("text", "Name for anonymous viewers", value=editor.document.anonymous_name, id="alert-settings-anonymous",
+                              required=True, help="What {user} says for anonymous gifts and cheers.", attrs={"maxlength": 60}) }}
+                {%- endcall %}
+                {%- endif %}
+
+                <h3 class="text-h4 font-semibold">Variants</h3>
+                <ol class="list-decimal pl-5 text-fg-secondary" data-testid="alert-variants">
+                    {%- for item in editor.document.variants %}
+                    <li data-testid="alert-variant">{{ item.label }}{% if not item.plays %} (no alert){% endif %}</li>
+                    {%- endfor %}
+                </ol>
+                <p class="text-small text-fg-secondary">Add variants with “+” on the alert in the structure; drag them there to change the order.</p>
+
+                <details data-testid="alert-code">
+                    <summary class="cursor-pointer"><h3 class="inline text-h4 font-semibold" id="alert-code-heading">Generated code</h3>
+                        <span class="text-small text-fg-secondary">(read-only, from the draft)</span></summary>
+                    <div class="mt-3 flex flex-col gap-2">
+                        {%- if editor.code_error %}
+                        {{ alert("The code can't be generated", editor.code_error, tone="danger") }}
+                        {%- else %}
+                        <p class="text-small text-fg-secondary">Publishing saves this script{% if editor.alert.script %} as <code class="text-accent">{{ editor.alert.script }}</code>{% endif %}. It runs for every {{ editor.event_label | lower }} event.</p>
+                        <div class="code-viewer" data-code-viewer data-code-editor="{{ asset_url('js/code_editor.bundle.js') }}">
+                            <pre class="code-viewer-fallback" tabindex="0" aria-label="The generated code"><code>{{ editor.code }}</code></pre>
+                        </div>
+                        {%- endif %}
+                    </div>
+                </details>
+
+                <div class="flex flex-wrap gap-2">
+                    {{ button("Duplicate…", icon="plus", attrs={"data-dialog-open": "alert-duplicate-dialog", "aria-haspopup": "dialog"}) }}
+                    {{ button("Convert to script…", icon="code", attrs={"data-dialog-open": "alert-convert-dialog", "aria-haspopup": "dialog"}) }}
+                    {{ button("Delete…", variant="danger", icon="trash", attrs={"data-dialog-open": "alert-delete-dialog", "aria-haspopup": "dialog", "data-testid": "alert-delete"}) }}
+                </div>
+            </section>
+
+            {%- elif editor.selected_kind == "element" %}
             <section class="card flex flex-col gap-4" aria-labelledby="alert-element-heading" data-testid="alert-element-card">
                 <h2 class="text-h3" id="alert-element-heading">{{ element.kind_label }} “{{ element.name }}”</h2>
+                <p class="-mt-3 text-small text-fg-secondary">In the variant “{{ variant.label }}”.</p>
                 {%- call op_form("rename_element", auto=True, with_element=True) %}
                 {{ text_field("name", "Name", value=element.name, id="alert-element-name", required=True, attrs={"maxlength": 60}) }}
                 {%- endcall %}
@@ -418,16 +417,16 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 <h3 class="text-h4 font-semibold">Motion</h3>
                 {%- for phase, phase_label, help in (("enter", "Enter", "From the element's start."), ("exit", "Exit", "Ending at its end (its own lifetime), else in the outro.")) %}
                 {%- set clip = element.motion[phase] %}
-                {%- call op_form("set_motion", auto=True, with_element=True, class="grid gap-3 sm:grid-cols-4", testid="alert-motion-" ~ phase) %}
+                {%- call op_form("set_motion", auto=True, with_element=True, class="grid gap-3 sm:grid-cols-2", testid="alert-motion-" ~ phase) %}
                 <input type="hidden" name="phase" value="{{ phase }}">
                 {{ select_field("preset", phase_label, [("", "None")] + editor.presets, selected=clip.preset if clip else "",
                                 id="alert-motion-" ~ phase ~ "-preset", help=help) }}
+                {{ select_field("easing", "Easing", [("", "Default")] + editor.easings,
+                                selected=(clip.easing or "") if clip else "", id="alert-motion-" ~ phase ~ "-easing") }}
                 {{ text_field("at", "Start (s)", value=seconds(clip.at_ms) if clip else "0", type="number",
                               id="alert-motion-" ~ phase ~ "-at", attrs={"step": "0.05", "min": 0}) }}
                 {{ text_field("duration", "Duration (s)", value=seconds(clip.duration_ms) if clip else "0.4", type="number",
                               id="alert-motion-" ~ phase ~ "-duration", attrs={"step": "0.05", "min": 0}) }}
-                {{ select_field("easing", "Easing", [("", "Default")] + editor.easings,
-                                selected=(clip.easing or "") if clip else "", id="alert-motion-" ~ phase ~ "-easing") }}
                 {%- endcall %}
                 {%- endfor %}
 
@@ -435,7 +434,7 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 <p class="text-small text-fg-secondary">Change a value over time, from the element's start; “back and forth” returns to the start.</p>
                 {%- for tween in element.motion.tweens %}
                 {%- set clip = tween.tween %}
-                {%- call op_form("update_tween", auto=True, with_element=True, class="grid items-end gap-3 sm:grid-cols-6", testid="alert-tween") %}
+                {%- call op_form("update_tween", auto=True, with_element=True, class="grid items-end gap-3 sm:grid-cols-2", testid="alert-tween") %}
                 <input type="hidden" name="tween" value="{{ tween.id }}">
                 {{ select_field("property", "Value", editor.tween_properties, selected=clip.property, id="alert-tween-" ~ tween.id ~ "-property") }}
                 {{ text_field("to", "To", value=number(clip.to), type="number", id="alert-tween-" ~ tween.id ~ "-to", attrs={"step": "any"}) }}
@@ -458,25 +457,19 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                     {%- if element.is_group %}
                     {{ op_button("ungroup_element", "Ungroup", with_element=True) }}
                     {%- endif %}
-                    {{ op_button("remove_element", "Remove " ~ element.name, variant_="danger", with_element=True, testid="alert-remove-element") }}
-                    {%- if element.dependents %}
-                    <p class="field-help w-full">{{ element.dependents | join(", ") }} start{{ "s" if element.dependents | length == 1 else "" }} after it: removing it makes {{ "it" if element.dependents | length == 1 else "them" }} start at {{ "its" if element.dependents | length == 1 else "their" }} current time.</p>
-                    {%- endif %}
+                    {{ remove_button(editor.selected_row.remove, "Delete " ~ element.name ~ "…", testid="alert-remove-element") }}
                 </div>
             </section>
-            {%- endif %}
-        </div>
 
-        <div class="flex min-w-0 flex-col gap-6 lg:col-start-2">
-            {#- Sounds and TTS (#683: each with its own start) -#}
-            <section class="card flex flex-col gap-4" aria-labelledby="alert-sound-heading">
-                <h2 class="text-h3" id="alert-sound-heading">Sound &amp; TTS</h2>
-                {%- for item in editor.audio %}
-                <div class="flex flex-col gap-3 border-b border-border pb-4" data-testid="alert-audio-item">
+            {%- elif editor.selected_kind == "audio" %}
+            {%- set item = editor.audio_item %}
+            <section class="card flex flex-col gap-4" aria-labelledby="alert-audio-heading" data-testid="alert-audio-item">
+                <h2 class="text-h3" id="alert-audio-heading">{{ "Sound" if item.kind == "sound" else "TTS" }} “{{ item.name }}”</h2>
+                <p class="-mt-3 text-small text-fg-secondary">In the variant “{{ variant.label }}”.</p>
                 {%- if item.kind == "sound" %}
-                {%- call op_form("update_sound", auto=True, class="grid items-end gap-3 sm:grid-cols-[1fr_1fr_7rem]", testid="alert-sound") %}
+                {%- call op_form("update_sound", auto=True, class="grid items-end gap-3 sm:grid-cols-[1fr_7rem]", testid="alert-sound") %}
                 <input type="hidden" name="sound" value="{{ item.id }}">
-                {{ text_field("name", "Name", value=item.name, id="alert-sound-" ~ item.id ~ "-name", required=True, attrs={"maxlength": 60}) }}
+                {{ text_field("name", "Name", value=item.name, id="alert-sound-" ~ item.id ~ "-name", required=True, class="sm:col-span-2", attrs={"maxlength": 60}) }}
                 {{ select_field("asset", "Sound", editor.sound_assets if item.asset in editor.sound_assets | map("first") | list
                                 else [(item.asset, item.asset ~ " (missing)")] + editor.sound_assets,
                                 selected=item.asset, id="alert-sound-" ~ item.id ~ "-asset") }}
@@ -495,36 +488,82 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 {{ select_field("language", "Language", [("", "Default"), ("en", "English"), ("de", "German")],
                                 selected=item.language or "", id="alert-tts-" ~ item.id ~ "-language") }}
                 {%- endcall %}
+                <p class="text-small text-fg-secondary">TTS is prepared before the alert starts, so its length is known.</p>
                 {%- endif %}
+                <h3 class="text-h4 font-semibold">Timing</h3>
                 {{ start_form(item.id, item.start_view, "alert-audio-" ~ item.id) }}
-                <div>{{ op_button("remove_audio", "Remove " ~ item.name, values={"sound": item.id}, variant_="danger", testid="alert-remove-audio") }}</div>
-                {%- if item.dependents %}
-                <p class="field-help">{{ item.dependents | join(", ") }} start{{ "s" if item.dependents | length == 1 else "" }} after it: removing it makes {{ "it" if item.dependents | length == 1 else "them" }} start at {{ "its" if item.dependents | length == 1 else "their" }} current time.</p>
-                {%- endif %}
-                </div>
-                {%- endfor %}
-                {%- if editor.audio | length < 8 %}
-                <div class="flex flex-wrap items-end gap-2">
-                {%- if editor.sound_assets %}
-                {%- call op_form("add_sound", class="flex flex-wrap items-end gap-2", testid="alert-add-sound") %}
-                <input type="hidden" name="volume" value="100">
-                {{ select_field("asset", "Add a sound", editor.sound_assets, id="alert-sound-new-asset", class="min-w-40 flex-1") }}
-                {{ button("Add sound", type="submit", icon="plus") }}
-                {%- endcall %}
-                {%- endif %}
-                {{ op_button("add_speech", "Add TTS", values={"text": "{message}" if editor.has_message else "Thank you!", "only_with_message": "on" if editor.has_message else "", "name": "Read message" if editor.has_message else "TTS"},
-                             icon_name="plus", testid="alert-add-tts") }}
-                </div>
-                {%- endif %}
-                {%- if not editor.sound_assets %}
-                <p class="text-small text-fg-secondary">Upload sounds on the <a class="link" href="{{ request.app.url_path_for('admin_assets') }}">Assets</a> page to use them here.</p>
-                {%- endif %}
-                <p class="text-small text-fg-secondary">New sounds and TTS start after the last one ends. TTS is prepared before the alert starts, so its length is known.</p>
+                <div>{{ remove_button(editor.selected_row.remove, "Delete " ~ item.name ~ "…", testid="alert-remove-audio") }}</div>
             </section>
 
-            {#- The hold -#}
-            <section class="card flex flex-col gap-3" aria-labelledby="alert-hold-heading">
-                <h2 class="text-h3" id="alert-hold-heading">Duration</h2>
+            {%- else %}
+            <section class="card flex flex-col gap-4" aria-labelledby="alert-variant-heading" data-testid="alert-variant-card">
+                <h2 class="text-h3" id="alert-variant-heading">Variant “{{ variant.label }}”</h2>
+                {%- call op_form("rename_variant", auto=True) %}
+                {{ text_field("label", "Name", value=variant.label, id="alert-variant-label", required=True, attrs={"maxlength": 60}) }}
+                {%- endcall %}
+                {%- call op_form("set_plays", auto=True) %}
+                {{ checkbox("plays", "Plays an alert", checked=variant.plays, id="alert-variant-plays",
+                            help="Off: nothing shows, plays or is sent when this variant matches.") }}
+                {%- endcall %}
+
+                <h3 class="text-h4 font-semibold">When</h3>
+                {%- if editor.is_otherwise %}
+                <p class="text-small text-fg-secondary" data-testid="alert-otherwise">The last variant plays when none above matches (“Otherwise”), so it has no conditions.</p>
+                {%- elif not editor.has_condition_fields %}
+                <p class="text-small text-fg-secondary">This event has no fields to compare.</p>
+                {%- else %}
+                {%- call op_form("set_conditions", auto=True, class="flex flex-col gap-3", testid="alert-conditions",
+                  trigger="change[!target.hasAttribute('data-no-auto')], submit") %}
+                {%- for condition in editor.conditions %}
+                <div class="flex flex-wrap items-end gap-2" data-testid="alert-condition">
+                    <input type="hidden" name="field" value="{{ condition.field }}">
+                    <span class="min-w-24 pb-3 font-semibold">{{ condition.label }}</span>
+                    <div class="select-wrapper w-28">
+                        <label class="sr-only" for="alert-condition-{{ loop.index0 }}-op">Comparison of {{ condition.label }}</label>
+                        <select class="input" id="alert-condition-{{ loop.index0 }}-op" name="op">
+                            {%- for value, label in condition.operators %}<option value="{{ value }}"{% if value == condition.op %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                        </select>
+                        {{ icon("chevron", size="sm") }}
+                    </div>
+                    {%- if condition.kind == "flag" %}
+                    <input type="hidden" name="value" value="true">
+                    {%- elif condition.kind == "choice" %}
+                    <div class="select-wrapper min-w-36 flex-1">
+                        <label class="sr-only" for="alert-condition-{{ loop.index0 }}-value">Value of {{ condition.label }}</label>
+                        <select class="input" id="alert-condition-{{ loop.index0 }}-value" name="value">
+                            {%- for choice in condition.choices %}<option value="{{ choice }}"{% if choice == condition.value %} selected{% endif %}>{{ choice }}</option>{% endfor %}
+                        </select>
+                        {{ icon("chevron", size="sm") }}
+                    </div>
+                    {%- else %}
+                    <label class="sr-only" for="alert-condition-{{ loop.index0 }}-value">Value of {{ condition.label }}</label>
+                    <input class="input w-32" type="number" step="1" inputmode="numeric" id="alert-condition-{{ loop.index0 }}-value"
+                           name="value" value="{{ condition.value }}" required>
+                    {%- endif %}
+                    {{ button("Remove the condition on " ~ condition.label, variant="ghost", type="submit", icon="x", icon_only=True,
+                              attrs={"name": "remove", "value": loop.index0}) }}
+                </div>
+                {%- else %}
+                <p class="text-small text-fg-secondary">No conditions: this variant always plays (the ones below never do).</p>
+                {%- endfor %}
+                {%- if editor.condition_fields %}
+                <div class="flex flex-wrap items-end gap-2">
+                    <div class="field min-w-40 flex-1">
+                        <label class="field-label" for="alert-condition-add-field">New condition on</label>
+                        <div class="select-wrapper">
+                            <select class="input" id="alert-condition-add-field" name="add_field" data-no-auto>
+                                {%- for name, label, description in editor.condition_fields %}<option value="{{ name }}" title="{{ description }}">{{ label }}</option>{% endfor %}
+                            </select>
+                            {{ icon("chevron", size="sm") }}
+                        </div>
+                    </div>
+                    {{ button("Add condition", type="submit", icon="plus", attrs={"name": "add", "value": "1", "data-testid": "alert-add-condition"}) }}
+                </div>
+                {%- endif %}
+                {%- endcall %}
+                {%- endif %}
+
+                <h3 class="text-h4 font-semibold" id="alert-hold-heading">Duration</h3>
                 <p class="text-small text-fg-secondary">How long the alert stays after the intro (the last entrance of the elements that stay until the outro), before the exits play.</p>
                 {%- call op_form("set_hold", auto=True, class="flex flex-col gap-3", testid="alert-hold") %}
                 {{ radio_group("mode", "Hold", [("until_last", "Until the last timed item ends, but at least"), ("fixed", "A fixed time")], selected=variant.hold.mode) }}
@@ -536,61 +575,56 @@ Placeholders: {% for item in editor.placeholders %}<code class="text-accent" tit
                 <input type="hidden" name="seconds" value="{{ editor.hold_seconds }}">
                 {%- endif %}
                 {%- endcall %}
-            </section>
 
-            {#- Chat -#}
-            <section class="card flex flex-col gap-3" aria-labelledby="alert-chat-heading">
-                <h2 class="text-h3" id="alert-chat-heading">Chat message</h2>
+                <h3 class="text-h4 font-semibold">Chat message</h3>
                 {%- call op_form("set_chat_message", auto=True, testid="alert-chat") %}
                 {{ textarea_field("text", "Message", value=variant.chat or "", id="alert-chat-text", rows=2, optional=True,
                                   help="Sent to the chat when this variant plays. Empty: none.", attrs={"maxlength": 500}) }}
                 <p class="field-help">{{ placeholder_help() }}</p>
                 {%- endcall %}
-            </section>
 
-            {#- The alert's settings -#}
-            <section class="card flex flex-col gap-4" aria-labelledby="alert-settings-heading">
-                <h2 class="text-h3" id="alert-settings-heading">Settings</h2>
-                {%- call op_form("rename_alert", auto=True) %}
-                {{ text_field("name", "Name", value=editor.alert.name, id="alert-settings-name", required=True, attrs={"maxlength": 60}) }}
+                <h3 class="text-h4 font-semibold">Test event</h3>
+                <p class="text-small text-fg-secondary">The test event's values are below the preview. Selecting a variant changes them so that it plays.</p>
+
+                <h3 class="text-h4 font-semibold">Anchor</h3>
+                {%- call op_form("set_anchor", auto=True, class="grid grid-cols-2 gap-3") %}
+                {{ text_field("x", "X", value=number(variant.scene.anchor.x), type="number", id="alert-anchor-x", attrs={"step": "1"}) }}
+                {{ text_field("y", "Y", value=number(variant.scene.anchor.y), type="number", id="alert-anchor-y", attrs={"step": "1"}) }}
+                <p class="field-help col-span-2">The point on the 1920 × 1080 overlay that the elements' positions are relative to (pop and shake work around it).</p>
                 {%- endcall %}
-                {%- call op_form("set_lane", auto=True, class="grid gap-3 sm:grid-cols-2") %}
-                {{ text_field("lane", "Lane", value=editor.document.lane.name, id="alert-settings-lane", mono=True, required=True,
-                              help="Alerts in the same lane wait for each other.") }}
-                {{ select_field("run_mode", "Run mode", editor.run_modes, selected=editor.document.lane.run_mode, id="alert-settings-run-mode") }}
-                {%- endcall %}
-                {%- call op_form("set_layer", auto=True) %}
-                {{ select_field("layer", "Layer", editor.layers if not editor.document.layer or editor.document.layer in editor.layers | map("first") | list
-                                else editor.layers + [(editor.document.layer, editor.document.layer ~ " (missing)")],
-                                selected=editor.document.layer or "", id="alert-settings-layer") }}
-                {%- endcall %}
-                {%- if editor.has_anonymous %}
-                {%- call op_form("set_anonymous_name", auto=True) %}
-                {{ text_field("text", "Name for anonymous viewers", value=editor.document.anonymous_name, id="alert-settings-anonymous",
-                              required=True, help="What {user} says for anonymous gifts and cheers.", attrs={"maxlength": 60}) }}
-                {%- endcall %}
+
+                {%- if not (editor.sound_assets and editor.media_assets.image and editor.media_assets.gif and editor.media_assets.video) %}
+                <p class="text-small text-fg-secondary">Images, GIFs, videos and sounds come from the
+                    <a class="link" href="{{ request.app.url_path_for('admin_assets') }}">Assets</a> page.</p>
+                {%- endif %}
+
+                {%- if editor.selected_row.remove %}
+                <div>{{ remove_button(editor.selected_row.remove, "Delete this variant…", testid="alert-remove-variant") }}</div>
                 {%- endif %}
             </section>
+            {%- endif %}
         </div>
     </div>
 
-    {#- The generated code -#}
-    <section class="card flex flex-col gap-3" aria-labelledby="alert-code-heading">
-        <details data-testid="alert-code">
-            <summary class="cursor-pointer"><h2 class="inline text-h3" id="alert-code-heading">Generated code</h2>
-                <span class="text-small text-fg-secondary">(read-only, from the draft)</span></summary>
-            <div class="mt-3 flex flex-col gap-2">
-                {%- if editor.code_error %}
-                {{ alert("The code can't be generated", editor.code_error, tone="danger") }}
-                {%- else %}
-                <p class="text-small text-fg-secondary">Publishing saves this script{% if editor.alert.script %} as <code class="text-accent">{{ editor.alert.script }}</code>{% endif %}. It runs for every {{ editor.event_label | lower }} event.</p>
-                <div class="code-viewer" data-code-viewer data-code-editor="{{ asset_url('js/code_editor.bundle.js') }}">
-                    <pre class="code-viewer-fallback" tabindex="0" aria-label="The generated code"><code>{{ editor.code }}</code></pre>
-                </div>
-                {%- endif %}
+    {#- The confirmation for deleting a variant, element or audio item (filled by frontend/components/alert-tree.js from
+        the button that opened it). -#}
+    {% call dialog("alert-remove-dialog", "Delete?") %}
+    {%- set remove_url = request.app.url_path_for("alert_operation", alert_id=alert_id, op="OPERATION") %}
+    <form method="post" action="{{ remove_url }}" data-remove-form data-url="{{ remove_url }}" data-testid="alert-remove-form">
+        <div class="flex flex-col gap-4">
+            <input type="hidden" name="base_revision" value="{{ revision }}">
+            <input type="hidden" name="variant" value="" data-remove-field="variant">
+            <input type="hidden" name="element" value="" data-remove-field="element">
+            <input type="hidden" name="sound" value="" data-remove-field="sound">
+            <p class="text-fg-secondary" data-remove-body data-testid="alert-remove-body"></p>
+            <div class="dialog-actions">
+                {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
+                {{ button("Delete", variant="danger", type="submit", attrs={"data-testid": "alert-remove-confirm"}) }}
             </div>
-        </details>
-    </section>
+        </div>
+    </form>
+    {% endcall %}
+
 
     {% call dialog("alert-duplicate-dialog", "Duplicate " ~ editor.alert.name, reset_on_close=True) %}
     {%- set duplicate_url = request.app.url_path_for("duplicate_alert", alert_id=alert_id) %}

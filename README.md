@@ -221,10 +221,14 @@ that matches plays; the last one, "Otherwise", has no conditions. A variant can 
 for the same kind of event all play, one after the other (the list warns about it). **Duplicate** copies an alert,
 also to another kind of event.
 
-The editor shows the selected variant's scene on a 1920×1080 canvas with a timeline:
+The editor shows the selected variant's scene on a 1920×1080 canvas with a timeline, and next to it the alert's
+**structure**: the alert, its variants, and per variant its elements (front to back, groups with their children) and
+its sounds and TTS. Rows collapse (the browser remembers which), are dragged to reorder them, add with **+** and
+delete with 🗑 (after asking, and saying what depends on it). Below the structure, the selected row's settings:
 
 - **Elements:** texts with placeholders such as `{user}` and `{bits}` (fonts from the Assets page, a text can shrink to
   fit its box), boxes, images, GIFs and videos, nested in groups. Drag them on the canvas, or use the arrow keys.
+- **Variants:** the name, the conditions, the duration, the chat message and the anchor.
 - **Timing:** every element, sound and TTS starts at a time or after another item ends (or, for an element, has
   entered), with an offset, e.g. "the TTS starts 0.3 s before the sound ends". GIFs and videos play forever or a
   number of times: then they have their own lifetime (their entrance and exit play inside it), or keep their last
@@ -235,8 +239,8 @@ The editor shows the selected variant's scene on a 1920×1080 canvas with a time
   viewer's message, only if there is one).
 - **Duration:** a fixed hold, or "until the last timed item ends, but at least N seconds", between the intro and the
   outro.
-- **Settings:** the lane and run mode (alerts queue in the lane `alerts` by default), the layer, and the name
-  anonymous viewers get.
+- **Settings** (select the alert): the lane and run mode (alerts queue in the lane `alerts` by default), the layer,
+  the name anonymous viewers get, and the generated code.
 
 Every change is saved as a draft with its history (**Undo**, **Redo**, **Discard changes**); the live alert keeps
 playing the published version until you **Publish**. Publishing generates an ordinary event script and a template per

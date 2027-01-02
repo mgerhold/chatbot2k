@@ -415,12 +415,21 @@ def _default_props(kind: str, form: FormValues, assets: Mapping[AssetKind, list[
 
 
 def _reorder(form: FormValues, document: AlertDocument) -> dict[str, Any]:
-    """Up and down in the element's group (`direction`), or into another group (`parent`; empty: the top level)."""
+    """Up and down in the element's group (`direction`), to a `position` in `parent` (dragged in the tree), or into
+    another group (`parent`; empty: the top level)."""
     variant: Final = selected_variant(document, _variant_id(form))
     element_id: Final = _element_id(form)
     place: Final = _places(variant.scene.elements).get(element_id)
     if place is None:
         raise OperationError(f"Variant '{variant.label}' has no element '{element_id}'.")
+    if _value(form, "position"):
+        # Dragged in the structure tree (#678): to a position among its group's elements (in drawing order).
+        return {
+            "variant": variant.id,
+            "element": element_id,
+            "parent": _optional(form, "parent"),
+            "position": _integer(form, "position", "Position"),
+        }
     direction: Final = _value(form, "direction")
     if direction:
         position = place.index + (-1 if direction == "up" else 1)
@@ -602,6 +611,11 @@ _PARSERS: Final[Mapping[str, _Parser]] = {
         "starts": _starts(form),
     },
     "set_start": lambda form, document, assets: _start(form),
+    "reorder_audio": lambda form, document, assets: {
+        "variant": _variant_id(form),
+        "sound": _value(form, "sound"),
+        "position": _integer(form, "position", "Position"),
+    },
     "set_repeat": lambda form, document, assets: _repeat(form),
     "set_chat_message": lambda form, document, assets: {
         "variant": _variant_id(form),
