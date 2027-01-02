@@ -874,10 +874,14 @@ class DiscordScriptChannel(SQLModel, table=True):
 @final
 class StageAsset(SQLModel, table=True):
     """A file the overlay shows or plays (#348): an image, GIF, video, sound or font that the broadcaster uploaded,
-    referred to by its name from scripts and templates. See `chatbot2k.stage.assets`."""
+    referred to by its ID from alerts, templates and scripts (#704). See `chatbot2k.stage.assets`."""
 
-    # Lowercase letters, digits, '-' and '_' (see `chatbot2k.stage.assets.asset_name_error`).
-    name: str = Field(primary_key=True)
+    # The fixed ID (#704): `as_` and lowercase letters and digits (`chatbot2k.stage.assets.new_asset_id`; the bundled
+    # assets have known ones, `BUNDLED_ASSETS`). It never changes.
+    id: str = Field(primary_key=True)
+    # The label people see, unique and editable: lowercase letters, digits, '-' and '_' (see
+    # `chatbot2k.stage.assets.asset_name_error`).
+    name: str = Field(unique=True)
     # An `AssetKind` value, e.g. "sound".
     kind: str
     # The file's name in `STAGE_ASSETS_DIRECTORY`. A new one for every upload, so that browsers (OBS) never use a

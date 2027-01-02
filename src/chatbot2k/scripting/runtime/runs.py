@@ -666,7 +666,7 @@ async def run_v3_script(  # noqa: PLR0912, PLR0913, PLR0915
             prepared.words,
             script.signature,
             find_user=_user_lookup(app_state, prepared, users, twitch_lookup),
-            name_exists=host.name_exists,
+            resolve_name=host.resolve_name,
         )
         if isinstance(parsed, ArgumentError):
             message = f"{parsed.message} {usage_line(command or script.name, script.signature)}"

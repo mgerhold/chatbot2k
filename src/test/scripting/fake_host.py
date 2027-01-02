@@ -183,7 +183,7 @@ class FakeHost:
         self.may_control_obs = False
         self.approved: Final[list[str]] = []
         self.discord_channels: Final[dict[str, tuple[int, bool]]] = {}  # By name: channel ID, pings allowed.
-        self.assets: Final[dict[str, Asset]] = {}
+        self.assets: Final[dict[str, Asset]] = {}  # By name; found by their IDs (#704).
         self.clips: Final[dict[str, tuple[str, float]]] = {}
         self.layers: Final[dict[str, int]] = {}
         # Templates besides the built-in ones (stored templates), by name.
@@ -221,8 +221,12 @@ class FakeHost:
     def detect_language(self, text: str) -> TtsLanguage:
         return self.languages.get(text, TtsLanguage.ENGLISH)
 
-    def name_exists(self, kind: str, name: str) -> bool:
-        return name in self.names.get(kind, set())
+    def resolve_name(self, kind: str, name: str) -> Optional[str]:
+        if kind == "Asset":
+            found = self.find_asset(name) or self.assets.get(name)
+            if found is not None:
+                return found.id
+        return name if name in self.names.get(kind, set()) else None
 
     async def wait(self, ms: int) -> None:
         self.waited.append(ms)
@@ -266,8 +270,8 @@ class FakeHost:
         )
         return request, list(filled.warnings)
 
-    def find_asset(self, name: str) -> Optional[Asset]:
-        return self.assets.get(name)
+    def find_asset(self, asset_id: str) -> Optional[Asset]:
+        return next((asset for asset in self.assets.values() if asset.id == asset_id), None)
 
     def find_clip(self, name: str) -> Optional[tuple[str, float]]:
         return self.clips.get(name)

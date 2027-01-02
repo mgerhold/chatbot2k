@@ -33,6 +33,7 @@ from chatbot2k.scripting.catalogue.methods import receiver_name
 from chatbot2k.scripting.catalogue.signatures import ParameterMode
 from chatbot2k.scripting.catalogue.signatures import Signature
 from chatbot2k.scripting.checker.scopes import SymbolKind
+from chatbot2k.scripting.checker.types import ASSET
 from chatbot2k.scripting.checker.types import STRING
 from chatbot2k.scripting.checker.types import EnumType
 from chatbot2k.scripting.checker.types import ListType
@@ -143,6 +144,15 @@ def as_dict(*items: Value) -> dict[Value, Value]:
 
 def join_texts(*texts: str) -> str:
     return "".join(texts)
+
+
+def asset_text(run: Run, asset_id: Value) -> str:  # noqa: ANN401
+    """An asset value as text (#704): the value is the asset's ID, its text the asset's current name (the ID if it
+    doesn't exist, or without a host)."""
+    find: Final = getattr(run.context, "find_asset", None)
+    found: Final = None if find is None else find(asset_id)
+    name: Final = getattr(found, "name", None)
+    return name if isinstance(name, str) else str(asset_id)
 
 
 def constructor(class_: Callable[[tuple[Value, ...]], Value]) -> Callable[..., Value]:
@@ -335,6 +345,9 @@ class FunctionCompiler:
             type_ = self.type(part.expression)
             code = self.expression(part.expression)
             plain_string = type_ == STRING and not part.debug
+            if type_ == ASSET and not part.debug:
+                codes.append(then(code, lambda frame, value: asset_text(frame[0], value)))
+                continue
             codes.append(code if plain_string else apply(formatter(type_, debug=part.debug), [code]))
         return apply(join_texts, codes)
 
@@ -442,6 +455,8 @@ class FunctionCompiler:
         argument: Final = self.expression(cast.argument)
         target: Final = self.type(cast)
         if cast.kind is ast.CastKind.AS:
+            if self.type(cast.argument) == ASSET and target == STRING:
+                return then(argument, lambda frame, value: asset_text(frame[0], value))
             return apply(operators.cast(self.type(cast.argument), target, cast.span), [argument])
         parse: Final = self.shared.natives.functions.get("parse")
         if parse is None:

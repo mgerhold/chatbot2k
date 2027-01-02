@@ -1,6 +1,8 @@
 """The code editor's analysis of a script being edited (#634): `chatbot2k.scripting.assist.analyze` with the context
 the live check uses (the trigger kinds, the libraries, the callable scripts, "may control OBS"), plus the names that
-exist for each name type (assets, clips, templates, layers) for completing name literals."""
+exist for each name type (assets, clips, templates, layers) for completing name literals. Assets are referred to by
+their IDs (#704): `assets` lists each one's ID, name and kind, so that completion offers names and inserts IDs, and
+the hover help tells the name of an ID."""
 
 from typing import Final
 from typing import Optional
@@ -14,6 +16,8 @@ from chatbot2k.scripting.assist import analyze
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
 from chatbot2k.scripting.checker.script import check_script
 from chatbot2k.scripting.parser import parse
+from chatbot2k.stage.assets import KIND_LABELS
+from chatbot2k.stage.assets import asset_resolver
 
 
 def editor_analysis(
@@ -43,4 +47,13 @@ def editor_analysis(
         texts: list[Json] = [*sorted(found)]
         exist[name_type] = texts
     result["names"] = exist
+    result["assets"] = asset_options(app_state)
     return result
+
+
+def asset_options(app_state: AppState) -> list[Json]:
+    """Each asset's ID, name and kind (its label, e.g. "Sound"), by name."""
+    return [
+        {"id": asset.id, "name": asset.name, "kind": KIND_LABELS[asset.kind]}
+        for asset in asset_resolver(app_state.database).all()
+    ]

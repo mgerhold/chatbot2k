@@ -340,7 +340,7 @@ def test_a_file_dropped_on_the_structure_is_uploaded_and_added(page: Page, data:
     expect(page.get_by_test_id("alert-tree-element")).to_contain_text("party_time")
     show_panel(page, "inspector")
     expect(page.get_by_test_id("alert-element-card")).to_be_visible()
-    asset = data.database.get_stage_asset("party_time")
+    asset = data.database.get_stage_asset_by_name("party_time")
     assert asset is not None and asset.kind == "gif"
 
     # "Upload a file…": a sound becomes a sound of the variant.
@@ -358,8 +358,8 @@ def test_a_file_dropped_on_the_structure_is_uploaded_and_added(page: Page, data:
     duplicate: Final = upload.get_by_test_id("asset-duplicate-question")
     expect(duplicate).to_contain_text("This file already exists as “chime”.")
     assert_accessible(page)
-    assert data.database.get_stage_asset("ding") is None
+    assert data.database.get_stage_asset_by_name("ding") is None
     duplicate.get_by_role("button", name="Use it").click()
     _status(page, "chime")
     expect(page.get_by_test_id("alert-tree-audio")).to_contain_text("chime")
-    assert data.database.get_stage_asset("ding") is None
+    assert data.database.get_stage_asset_by_name("ding") is None

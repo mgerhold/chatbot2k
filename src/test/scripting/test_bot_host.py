@@ -124,11 +124,11 @@ def test_lookups_in_the_database() -> None:
     assert bot_host.discord_message("other", "hi").channel_id is None
     assert bot_host.find_clip("AirHorn") == ("/static/soundboard/airhorn.mp3", 1.0)
     assert bot_host.find_clip("nope") is None
-    assert bot_host.name_exists("Clip", "airhorn")
-    assert bot_host.name_exists("Template", "toast")
-    assert not bot_host.name_exists("Template", "nope")
-    assert not bot_host.name_exists("Asset", "nope")
-    assert not bot_host.name_exists("Layer", "nope")
+    assert bot_host.resolve_name("Clip", "airhorn") == "airhorn"
+    assert bot_host.resolve_name("Template", "toast") == "toast"
+    assert bot_host.resolve_name("Template", "nope") is None
+    assert bot_host.resolve_name("Asset", "nope") is None
+    assert bot_host.resolve_name("Layer", "nope") is None
     assert not bot_host.stream_live()
     assert not bot_host.lane_busy("alerts")
     request, warnings = bot_host.element_request("toast", "hi", None, None)

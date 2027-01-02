@@ -121,9 +121,9 @@ FUNCTION_DESCRIPTIONS: Final[Mapping[str, Description]] = {
         'overlay.node("el_confetti", title_end, title_end + 3s)',
     ),
     "overlay.sound": _D(
-        "A scene item that plays a sound asset at `start` (`volume` 0.0 to 1.0, default 1.0). Its `end` is known if "
-        + "the asset's length was measured (`overlay.asset_length`).",
-        'overlay.sound("cheer", "cheer", 400ms)',
+        "A scene item that plays a sound asset (by its ID) at `start` (`volume` 0.0 to 1.0, default 1.0). Its `end` is "
+        + "known if the asset's length was measured (`overlay.asset_length`).",
+        'overlay.sound("cheer", "as_chime", 400ms)',
     ),
     "overlay.speech": _D(
         "A scene item that plays a prepared speech (`tts.prepare`) at `start`, in the TTS channel of the mixer. A "
@@ -139,13 +139,13 @@ FUNCTION_DESCRIPTIONS: Final[Mapping[str, Description]] = {
     ),
     "overlay.asset_length": _D(
         "How long an asset plays: a sound's or a video's length, one loop of a GIF, as measured on upload. `none` if "
-        + "the asset doesn't exist or has no length (images, fonts, still GIFs).",
-        'let cheer_end = 400ms + (overlay.asset_length("cheer") ?? 0s);',
+        + "the asset doesn't exist or has no length (images, fonts, still GIFs). Assets are referred to by their IDs.",
+        'let cheer_end = 400ms + (overlay.asset_length("as_chime") ?? 0s);',
     ),
     "sound.play": _D(
-        "Plays a sound asset (Assets page) on the layer the Overlay sounds use. A missing asset, or one that isn't a "
-        + "sound, plays nothing and adds a warning.",
-        'sound.play("chime");',
+        "Plays a sound asset (Assets page; by its ID, which completion inserts for its name) on the layer the Overlay "
+        + "sounds use. A missing asset, or one that isn't a sound, plays nothing and adds a warning.",
+        'sound.play("as_chime");',
     ),
     "sound.clip": _D(
         "Plays a soundboard clip on the Soundboard sounds' layer, also while the soundboard is off and without "

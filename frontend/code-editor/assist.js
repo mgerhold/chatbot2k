@@ -10,7 +10,7 @@
 // - `value.` / `value?.`: the fields of its record type and the methods of its type;
 // - `Enum::`: the enum's variants;
 // - in a string literal that is an argument of a name type (`Asset`, `Clip`, `Template`, `Layer`): the names that
-//   exist (e.g. the assets for `overlay.show_image("…")`);
+//   exist; assets by their names, inserting their IDs (#704: scripts refer to assets by ID, e.g. `sound.play("…")`);
 // - elsewhere: the names in scope at the cursor, the namespaces, free built-ins, types and keywords.
 // Built-ins come with their descriptions (src/chatbot2k/scripting/catalogue/descriptions.py, #663): beside the
 // completion list, and in the hover help with their flags, where they may be called and an example.
@@ -42,6 +42,8 @@ function fromServer(data, text) {
         libraries: data.libraries ?? {},
         scripts: data.scripts ?? [],
         names: data.names ?? {},
+        // `{ id, name, kind }` of each asset (#704).
+        assets: data.assets ?? [],
         fresh: true,
     };
 }
@@ -218,7 +220,26 @@ function nameLiteralOptions(catalogue, analysis, textBefore) {
     if (!type || !(catalogue?.nameTypes ?? []).includes(type)) {
         return null;
     }
+    if (type === "Asset") {
+        // Offered by name, inserted as the ID (#704).
+        return (analysis?.assets ?? []).map((asset) => ({
+            label: asset.name,
+            type: "text",
+            detail: `${asset.kind} · ${asset.id}`,
+            apply: asset.id,
+        }));
+    }
     return (analysis?.names[type] ?? []).map((name) => ({ label: name, type: "text", detail: type }));
+}
+
+// An asset ID in a string literal at `offset` of `text` (a line): `[from, to, id]` (offsets of the literal), or null.
+function assetIdAt(text, offset) {
+    for (const match of text.matchAll(/(["'])(as_[a-z0-9]{1,16})\1/g)) {
+        if (offset >= match.index && offset < match.index + match[0].length) {
+            return [match.index, match.index + match[0].length, match[2]];
+        }
+    }
+    return null;
 }
 
 function isInString(state, pos) {
@@ -431,6 +452,16 @@ function hoverSource(getCatalogue) {
             above: true,
             create: () => ({ dom: hoverContent(title, lines) }),
         });
+        // An asset ID (#704): the asset's name and kind.
+        const idLine = view.state.doc.lineAt(pos);
+        const found = analysis ? assetIdAt(idLine.text, pos - idLine.from) : null;
+        if (found) {
+            const asset = analysis.assets.find((item) => item.id === found[2]);
+            const [from, to] = [idLine.from + found[0], idLine.from + found[1]];
+            return asset
+                ? make(from, to, asset.name, [`${asset.kind} asset`, `ID ${asset.id}`])
+                : make(from, to, found[2], ["No asset has this ID (any more)."]);
+        }
         if (analysis) {
             const call = smallest(analysis.calls, pos);
             if (call) {

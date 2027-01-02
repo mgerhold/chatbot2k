@@ -45,8 +45,9 @@ from chatbot2k.scripting.runtime.values import UserValue
 
 # Looks up a `User` argument (the word as written, `@` included) on the trigger's platform; `None`: not found.
 type UserLookup = Callable[[str], Awaitable[Optional[UserValue]]]
-# Whether a name of a name type exists (`"Clip"`, `"Asset"`, `"Template"`, `"Layer"`; the name in lowercase).
-type NameExists = Callable[[str, str], bool]
+# The value of a name of a name type (`"Clip"`, `"Asset"`, `"Template"`, `"Layer"`; the name in lowercase) if it
+# exists, else `None`: the name itself, or an asset's ID for its name (#704: viewers type names, scripts get IDs).
+type NameResolver = Callable[[str, str], Optional[str]]
 
 # How the other argument types read in the usage line.
 _PRIMITIVE_TEXTS: Final = {"Int": "whole number", "Float": "number", "Bool": "yes/no", "String": "word"}
@@ -182,7 +183,7 @@ async def parse_arguments(
     signature: CommandSignature,
     *,
     find_user: UserLookup,
-    name_exists: NameExists,
+    resolve_name: NameResolver,
 ) -> list[object] | ArgumentError:
     """The values of the command arguments for `main` (without the trigger), or why the words don't fit."""
     values: Final[list[object]] = []
@@ -191,7 +192,7 @@ async def parse_arguments(
         if parameter.rest:
             items: list[object] = []
             for word in words[position:]:
-                value = await _parse_word(word, parameter, find_user, name_exists)
+                value = await _parse_word(word, parameter, find_user, resolve_name)
                 if isinstance(value, ArgumentError):
                     return value
                 items.append(value)
@@ -203,7 +204,7 @@ async def parse_arguments(
                 return ArgumentError(f"The argument {parameter.name} is missing.")
             values.append(NONE)
             continue
-        value = await _parse_word(words[position], parameter, find_user, name_exists)
+        value = await _parse_word(words[position], parameter, find_user, resolve_name)
         if isinstance(value, ArgumentError):
             return value
         values.append(value)
@@ -215,7 +216,7 @@ async def parse_arguments(
 
 
 async def _parse_word(  # noqa: PLR0911
-    word: str, parameter: ArgumentParameter, find_user: UserLookup, name_exists: NameExists
+    word: str, parameter: ArgumentParameter, find_user: UserLookup, resolve_name: NameResolver
 ) -> object:
     type_: Final = parameter.type
     name: Final = parameter.name
@@ -252,7 +253,8 @@ async def _parse_word(  # noqa: PLR0911
         return variant
     if isinstance(type_, PrimitiveType) and type_.name_type:
         lowered: Final = word.strip().lower()
-        if not lowered or not name_exists(type_.name, lowered):
+        resolved: Final = resolve_name(type_.name, lowered) if lowered else None
+        if resolved is None:
             return error(f"is not a {_NAME_TYPES[type_.name]}")
-        return lowered
+        return resolved
     raise AssertionError(f"`{type_}` can't be a command argument (the checker refuses it)")

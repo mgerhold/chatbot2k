@@ -1,11 +1,13 @@
-"""The Assets page (#348): the broadcaster's images, GIFs, videos, sounds and fonts for the overlay, referred to by name
-from scripts (e.g. `'sound_play'('chime')`) and templates. Upload, preview, rename, describe and delete.
+"""The Assets page (#348): the broadcaster's images, GIFs, videos, sounds and fonts for the overlay, referred to by
+their IDs (#704) from alerts, templates and scripts (e.g. `sound.play("as_chime")`). Upload, preview, rename, describe
+and delete.
 
 - Uploading under a name that exists needs a confirmation (the form's "Replace" button); the old file is then gone.
 - Uploading a file that's already stored (the same SHA-256, #700) stores nothing: the upload offers the existing asset
   ("Use it" opens it here; in the alert editor, it's added like the upload would have been).
-- Renaming or deleting an asset that scripts (or built-in templates) use warns about them first; the overlay skips a
-  missing asset, and the script run gets a warning (`chatbot2k.stage.assets`).
+- Renaming needs no confirmation: everything refers to the asset by its ID, which never changes (#704).
+- Deleting an asset that scripts or templates use warns about them first; the overlay skips a missing asset, and the
+  script run gets a warning (`chatbot2k.stage.assets`).
 
 The files are stored in `STAGE_ASSETS_DIRECTORY` (next to the soundboard files) under a new name for every upload, so
 that browsers (OBS) never keep a replaced file from their cache. Included in the admin router, so only the broadcaster
@@ -97,6 +99,7 @@ def _entry(row: StageAsset) -> AssetEntry:
     except ValueError:
         kind = None
     return AssetEntry(
+        id=row.id,
         name=row.name,
         kind=row.kind,
         kind_label=KIND_LABELS[kind] if kind is not None else row.kind,
@@ -112,34 +115,35 @@ def _entries(app_state: AppState) -> list[AssetEntry]:
     return [_entry(row) for row in app_state.database.get_stage_assets()]
 
 
-def _find(app_state: AppState, name: str) -> StageAsset:
-    row: Final = app_state.database.get_stage_asset(name)
+def _find(app_state: AppState, asset_id: str) -> StageAsset:
+    row: Final = app_state.database.get_stage_asset(asset_id)
     if row is None:
-        raise HTTPException(status_code=404, detail=f"The asset '{name}' doesn't exist anymore.")
+        raise HTTPException(status_code=404, detail="The asset doesn't exist anymore.")
     return row
 
 
-def _node_uses(node: Node, name: str) -> bool:
+def _node_uses(node: Node, asset_id: str) -> bool:
     match node:
         case GroupNode():
-            return any(_node_uses(child, name) for child in node.children)
+            return any(_node_uses(child, asset_id) for child in node.children)
         case ImageNode() | GifNode() | VideoNode():
-            return node.asset == name
+            return node.asset == asset_id
         case TextNode():
-            return node.font == name
+            return node.font == asset_id
         case _:
             return False
 
 
-def _template_uses(template: StageTemplate, name: str) -> bool:
-    return _node_uses(template.root, name) or any(cue.asset == name for cue in template.sounds)
+def _template_uses(template: StageTemplate, asset_id: str) -> bool:
+    return _node_uses(template.root, asset_id) or any(cue.asset == asset_id for cue in template.sounds)
 
 
-def asset_users(app_state: AppState, name: str) -> list[str]:
-    """What refers to the asset by name: scripts that contain it as a text literal ('chime' or "chime"; a guess, since
-    the name could also be put together at run time) and the templates (built-in and stored, #578) that show or play
-    it."""
-    pattern: Final = re.compile(rf"(['\"]){re.escape(name)}\1", re.IGNORECASE)
+def asset_users(app_state: AppState, asset: StageAsset) -> list[str]:
+    """What refers to the asset: scripts that contain its ID or its name as a text literal ("as_3f9k2a"; the name, e.g.
+    for `parse<Asset>`: a guess, since it could also be put together at run time) and the templates (built-in and
+    stored, #578) that show or play it."""
+    alternatives: Final = "|".join(re.escape(text) for text in (asset.id, asset.name))
+    pattern: Final = re.compile(rf"(['\"])(?:{alternatives})\1", re.IGNORECASE)
     scripts: Final = [
         f"the script '{script.name}'"
         for script in app_state.database.get_scripts()
@@ -148,7 +152,7 @@ def asset_users(app_state: AppState, name: str) -> list[str]:
     templates: Final = [
         f"the template '{template.name}'"
         for template in [*BUILTIN_TEMPLATES, *stored_templates(app_state.database)]
-        if _template_uses(template, name)
+        if _template_uses(template, asset.id)
     ]
     return scripts + templates
 
@@ -311,7 +315,7 @@ async def store_asset_upload(
             return UploadOutcome(name=duplicate.name, asset=duplicate, reused=True)
         return UploadOutcome(name=normalized, duplicate=duplicate)
 
-    existing: Final = app_state.database.get_stage_asset(normalized)
+    existing: Final = app_state.database.get_stage_asset_by_name(normalized)
     if existing is not None and replace != normalized:
         # The confirmation names the asset, so a confirmation for another name doesn't count.
         return UploadOutcome(name=normalized, existing=existing)
@@ -337,7 +341,7 @@ async def store_asset_upload(
     if replaced is not None and replaced.filename != filename:
         _delete_file(replaced.filename)
     logger.info(f"{'Replaced' if replaced else 'Uploaded'} the asset '{normalized}' ({detected.kind.value}).")
-    stored: Final = app_state.database.get_stage_asset(normalized)
+    stored: Final = app_state.database.get_stage_asset_by_name(normalized)
     return UploadOutcome(name=normalized, asset=stored, replaced=replaced is not None)
 
 
@@ -395,10 +399,9 @@ def _editor_response(
     asset: StageAsset,
     values: Optional[dict[str, str]] = None,
     errors: Optional[dict[str, str]] = None,
-    rename_users: Optional[list[str]] = None,
 ) -> Response:
-    """The asset's sheet: preview, name and description, delete. `rename_users`: renaming needs a confirmation."""
-    users: Final = asset_users(app_state, asset.name)
+    """The asset's sheet: preview, name and description, delete."""
+    users: Final = asset_users(app_state, asset)
     return templates.TemplateResponse(
         request=request,
         name="admin/partials/asset_editor.html",
@@ -407,44 +410,43 @@ def _editor_response(
             "values": values or {"name": asset.name, "description": asset.description},
             "errors": errors or {},
             "users": users,
-            "rename_users": rename_users,
             "max_name_length": MAX_ASSET_NAME_LENGTH,
             "max_description_length": MAX_ASSET_DESCRIPTION_LENGTH,
         },
-        status_code=422 if errors or rename_users else 200,
+        status_code=422 if errors else 200,
     )
 
 
-@router.get("/{name}/edit", name="asset_editor")
+@router.get("/{asset_id}/edit", name="asset_editor")
 async def asset_editor(
     request: Request,
-    name: str,
+    asset_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
     """The content of the asset's sheet (loaded with htmx)."""
-    return _editor_response(request, app_state, templates, asset=_find(app_state, name))
+    return _editor_response(request, app_state, templates, asset=_find(app_state, asset_id))
 
 
-@router.post("/{old_name}/update", name="update_asset")
+@router.post("/{asset_id}/update", name="update_asset")
 async def update_asset(
     request: Request,
-    old_name: str,
+    asset_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
     name: Annotated[str, Form()] = "",
     description: Annotated[str, Form()] = "",
-    confirm_rename: Annotated[str, Form()] = "",
 ) -> Response:
-    """Rename an asset and change its description. Renaming one that scripts use needs `confirm_rename`."""
-    asset: Final = _find(app_state, old_name)
+    """Rename an asset and change its description. Renaming needs no confirmation: everything refers to the asset by
+    its ID (#704)."""
+    asset: Final = _find(app_state, asset_id)
     normalized: Final = normalize_asset_name(name)
     description_text: Final = description.strip()
     errors: Final[dict[str, str]] = {}
     name_error: Final = asset_name_error(normalized)
     if name_error is not None:
         errors["name"] = name_error
-    elif normalized != asset.name and app_state.database.get_stage_asset(normalized) is not None:
+    elif normalized != asset.name and app_state.database.get_stage_asset_by_name(normalized) is not None:
         errors["name"] = f"'{normalized}' already exists. Choose another name."
     if len(description_text) > MAX_ASSET_DESCRIPTION_LENGTH:
         errors["description"] = f"Use at most {MAX_ASSET_DESCRIPTION_LENGTH} characters."
@@ -453,13 +455,8 @@ async def update_asset(
         if not is_htmx_request(request):
             raise HTTPException(status_code=400, detail=" ".join(errors.values()))
         return _editor_response(request, app_state, templates, asset=asset, values=values, errors=errors)
-    users: Final = asset_users(app_state, asset.name) if normalized != asset.name else []
-    if users and confirm_rename != normalized:
-        if not is_htmx_request(request):
-            raise HTTPException(status_code=409, detail=f"'{asset.name}' is used by {', '.join(users)}.")
-        return _editor_response(request, app_state, templates, asset=asset, values=values, rename_users=users)
     try:
-        app_state.database.update_stage_asset(old_name=asset.name, name=normalized, description=description_text)
+        app_state.database.update_stage_asset(asset_id=asset.id, name=normalized, description=description_text)
     except KeyError as e:
         raise HTTPException(status_code=404, detail=f"The asset '{asset.name}' doesn't exist anymore.") from e
     except ValueError as e:
@@ -470,20 +467,20 @@ async def update_asset(
     return _list_response(request, app_state, templates, Toast(kind=ToastKind.SUCCESS, message=message), close=True)
 
 
-@router.post("/{name}/delete", name="delete_asset")
+@router.post("/{asset_id}/delete", name="delete_asset")
 async def delete_asset(
     request: Request,
-    name: str,
+    asset_id: str,
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
     """Delete an asset and its file. The overlay skips it from now on (the confirmation names its users)."""
     try:
-        removed: Final = app_state.database.remove_stage_asset(name)
+        removed: Final = app_state.database.remove_stage_asset(asset_id)
     except KeyError as e:
-        raise HTTPException(status_code=404, detail=f"The asset '{name}' doesn't exist anymore.") from e
+        raise HTTPException(status_code=404, detail="The asset doesn't exist anymore.") from e
     _delete_file(removed.filename)
-    logger.info(f"Deleted the asset '{name}'.")
+    logger.info(f"Deleted the asset '{removed.name}' ({removed.id}).")
     return _list_response(
-        request, app_state, templates, Toast(kind=ToastKind.SUCCESS, message=f"'{name}' deleted."), close=True
+        request, app_state, templates, Toast(kind=ToastKind.SUCCESS, message=f"'{removed.name}' deleted."), close=True
     )

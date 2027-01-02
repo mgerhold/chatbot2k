@@ -68,10 +68,14 @@ def parsed(source: str, words: Sequence[str], *, users: Optional[dict[str, UserV
     async def find_user(word: str) -> Optional[UserValue]:
         return (users or {}).get(word.removeprefix("@").lower())
 
-    def name_exists(kind: str, name: str) -> bool:
-        return (kind, name) in {("Clip", "airhorn"), ("Asset", "logo"), ("Template", "alert"), ("Layer", "top")}
+    def resolve_name(kind: str, name: str) -> Optional[str]:
+        if (kind, name) in {("Asset", "logo"), ("Asset", "as_logo")}:
+            return "as_logo"  # Viewers type the name, scripts get the ID (#704).
+        return name if (kind, name) in {("Clip", "airhorn"), ("Template", "alert"), ("Layer", "top")} else None
 
-    result: Final = asyncio.run(parse_arguments(words, script.signature, find_user=find_user, name_exists=name_exists))
+    result: Final = asyncio.run(
+        parse_arguments(words, script.signature, find_user=find_user, resolve_name=resolve_name)
+    )
     return result.message if isinstance(result, ArgumentError) else result
 
 
@@ -150,8 +154,8 @@ def test_users_are_looked_up() -> None:
 def test_name_types_must_exist() -> None:
     assert parsed("function main(c: Clip) {}", ["AirHorn"]) == ["airhorn"]  # Names are kept lowercase.
     assert parsed("function main(c: Clip) {}", ["moo"]) == "'moo' is not a soundboard clip (c)."
-    assert parsed("function main(a: Asset, t: Template, l: Layer) {}", ["logo", "alert", "top"]) == [
-        "logo",
+    assert parsed("function main(a: Asset, t: Template, l: Layer) {}", ["Logo", "alert", "top"]) == [
+        "as_logo",  # Viewers type an asset's name; the script gets its ID (#704).
         "alert",
         "top",
     ]

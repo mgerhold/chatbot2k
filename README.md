@@ -162,13 +162,16 @@ preview, and a form to try the templates.
 
 The **Assets** page (broadcaster only) keeps the files the overlay shows and plays: images (PNG, JPG, WebP, up to
 10 MB), GIFs (10 MB), videos (WebM, also with transparency, 100 MB), sounds (MP3, WAV, OGG, FLAC, AAC, M4A, 25 MB)
-and fonts (TTF, OTF, WOFF2, 5 MB, for the texts of templates). Scripts and templates use them by name, e.g.
-`sound.play("chime")`. Upload, preview, rename, describe and delete them there; uploading under an existing name
-replaces that asset after a confirmation (the old file is gone for good), and renaming or deleting one that scripts
-use warns first. When an asset is missing, the overlay skips it (an alert shows without its GIF, `sound.play` plays
+and fonts (TTF, OTF, WOFF2, 5 MB, for the texts of templates). Each asset has a fixed ID (e.g. `as_3f9a2c`, shown in
+its sheet): alerts, templates and scripts refer to it by that ID, e.g. `sound.play("as_chime")`, so renaming an
+asset breaks nothing. The code editor offers assets by name and inserts their IDs, shows the name when you point at an
+ID, and offers to replace a name by its ID; the block editor shows a dropdown of the assets' names. Viewers still type
+names (a command's `Asset` argument, `parse<Asset>`). Upload, preview, rename, describe and delete them there;
+uploading under an existing name replaces that asset's file after a confirmation (the old file is gone for good; the
+ID stays), and deleting one that scripts use warns first. When an asset is missing, the overlay skips it (an alert shows without its GIF, `sound.play` plays
 nothing), and the script run gets a warning (in test runs and in the Event Log). The bot used to come with three
-assets (`sparkle`, `chime` and `pop`); an update copies them into the Assets page once, where they are ordinary assets
-from then on. The files are stored next to the soundboard clips (`static/soundboard/stage-assets/`). Soundboard clips
+assets (`sparkle`, `chime` and `pop`, with the IDs `as_sparkle`, `as_chime` and `as_pop`); an update copies them into
+the Assets page once, where they are ordinary assets from then on. The files are stored next to the soundboard clips (`static/soundboard/stage-assets/`). Soundboard clips
 are separate.
 
 The overlay mixes the sound itself, so add it to OBS once and mix in the admin area. The **Audio Mixer** page
@@ -401,7 +404,7 @@ function main(trigger: Trigger) {
 
 function alert(message: String) {
     let card = overlay.show("alert", message, Animation::Pop);
-    sound.play("chime");
+    sound.play("as_chime");
     overlay.wait(card);   // the template's duration; the card leaves when the run ends
 }
 ```
@@ -466,7 +469,7 @@ function main(trigger: Trigger) {
 
 function fireworks_when_landed() {
     if signal.wait(banner_landed, 5s) {
-        sound.play("fireworks");
+        sound.play("as_4b7e1d" /* fireworks */);
     }
 }
 ```
@@ -570,7 +573,7 @@ replies with the problem and the usage line, e.g. `'abc' is not a whole number (
 | `Bool` | `true`/`false`, `yes`/`no`, `on`/`off` |
 | `Duration` | `500ms`, `30s`, `5m`, `1h`, combinations like `1m30s`, or a number of seconds; more than 0 |
 | `User` | a login or display name, with or without `@`; on Discord also a mention |
-| `Clip`, `Asset`, `Template`, `Layer` | the name of a soundboard clip (approved), a Stage asset, an overlay template or a layer that exists |
+| `Clip`, `Asset`, `Template`, `Layer` | the name of a soundboard clip (approved), a Stage asset (the script gets its ID), an overlay template or a layer that exists |
 | an enum without data (e.g. `Language`, or one of the script's) | a variant's name, in any case (`de`, `De`) |
 | `T?` (only at the end) | the word, or nothing (`none`) |
 | `List<T>` (only last) | all remaining words, also none: `function main(words: List<String>)`, then `words.join(" ")` |
@@ -613,7 +616,7 @@ function main(trigger: Trigger) ~> Decision {
 
 function celebrate(user: User) {
     let card = overlay.show("big-text", "{user} redeemed the confetti!");
-    sound.play("confetti");
+    sound.play("as_9c2f5a" /* confetti */);
     overlay.wait(card, 10s);
 }
 ```
@@ -925,7 +928,7 @@ meant."). Saving the script removes the note.
 | `T?` (`Option<T>`) | a value or `none` |
 | `Range` | `0..<10`, `1..=5`; a range whose end is below its start is empty: count down with `(1..=5).rev()` |
 | `User` | a person on Twitch or Discord |
-| `Asset`, `Clip`, `Template`, `Layer` | names of Stage assets, soundboard clips, overlay templates and layers: a text literal (`"chime"`), checked when saving |
+| `Asset`, `Clip`, `Template`, `Layer` | Stage assets by their IDs (`"as_chime"`; as text, an asset gives its name), and names of soundboard clips, overlay templates and layers: a text literal, checked when saving |
 | `Element`, `Signal` | an overlay element from `overlay.show`; a declared signal |
 
 Lists, maps and records are values: changing a copy never changes the original. Equality (`==`) works on every type; a
@@ -1081,9 +1084,9 @@ the channel's ID is entered instead (in Discord with developer mode on: right-cl
 
 Scripts show **elements** on the overlay, made from **templates**, and play sounds. Without a connected overlay, these
 functions work, but nothing shows or plays. The built-in templates are `alert` (a card at the top with the `sparkle`
-asset), `banner` (along the bottom edge), `toast` (top right) and `big-text` (in the middle); the Stage page shows them
+asset, `as_sparkle`), `banner` (along the bottom edge), `toast` (top right) and `big-text` (in the middle); the Stage page shows them
 with their durations and lets you try them. An asset a template uses that doesn't exist (any more) is left out, and the
-run gets a warning. Names of templates, layers, assets and clips are checked when the script is saved.
+run gets a warning. Names of templates, layers and clips and the IDs of assets are checked when the script is saved.
 
 <!-- catalogue: overlay sound -->
 | Function | |
@@ -1095,11 +1098,11 @@ run gets a warning. Names of templates, layers, assets and clips are checked whe
 | `overlay.persist(element)` ~> `Bool` | Keeps the element after the run, also when the bot restarts, until a script hides it or it is removed on the Stage page; `false` if it doesn't show. |
 | `overlay.connected()` ~> `Bool` | Whether an overlay is connected (the Stage page's preview doesn't count). |
 | `overlay.node(id, start, end)` ~> `SceneItem` | A scene item that times the template's node with this `id`: it shows from `start` (its entrance and tweens count from there, a GIF or video starts playing there). With `end`, its exit ends exactly at `end` and it's gone afterwards; without, it stays until the scene's outro. Example: `overlay.node("el_confetti", title_end, title_end + 3s)` |
-| `overlay.sound(name, asset, start, volume)` ~> `SceneItem` | A scene item that plays a sound asset at `start` (`volume` 0.0 to 1.0, default 1.0). Its `end` is known if the asset's length was measured (`overlay.asset_length`). Example: `overlay.sound("cheer", "cheer", 400ms)` |
+| `overlay.sound(name, asset, start, volume)` ~> `SceneItem` | A scene item that plays a sound asset (by its ID) at `start` (`volume` 0.0 to 1.0, default 1.0). Its `end` is known if the asset's length was measured (`overlay.asset_length`). Example: `overlay.sound("cheer", "as_chime", 400ms)` |
 | `overlay.speech(name, speech, start, volume)` ~> `SceneItem` | A scene item that plays a prepared speech (`tts.prepare`) at `start`, in the TTS channel of the mixer. A speech that isn't `ready`, and `none`, play nothing. Example: `overlay.speech("tts", speech, sound_end - 300ms)` |
 | `overlay.play(scene)` (waits) | Plays a `Scene` on the overlay and returns once it has ended: the template's nodes and the audio items as the scene times them; at `outro_start` the element is hidden (the exits of the nodes without an end play), and it's removed once everything is over. The overlay plays it on its own clock, frame-accurately. Items for nodes the template doesn't have, and missing sounds, add a warning. Test previews don't wait. Example: `overlay.play(Scene { template: "card", texts: [:], items: [], outro_start: 4s, layer: none });` |
-| `overlay.asset_length(asset)` ~> `Duration?` | How long an asset plays: a sound's or a video's length, one loop of a GIF, as measured on upload. `none` if the asset doesn't exist or has no length (images, fonts, still GIFs). Example: `let cheer_end = 400ms + (overlay.asset_length("cheer") ?? 0s);` |
-| `sound.play(asset)` | Plays a sound asset (Assets page) on the layer the Overlay sounds use. A missing asset, or one that isn't a sound, plays nothing and adds a warning. Example: `sound.play("chime");` |
+| `overlay.asset_length(asset)` ~> `Duration?` | How long an asset plays: a sound's or a video's length, one loop of a GIF, as measured on upload. `none` if the asset doesn't exist or has no length (images, fonts, still GIFs). Assets are referred to by their IDs. Example: `let cheer_end = 400ms + (overlay.asset_length("as_chime") ?? 0s);` |
+| `sound.play(asset)` | Plays a sound asset (Assets page; by its ID, which completion inserts for its name) on the layer the Overlay sounds use. A missing asset, or one that isn't a sound, plays nothing and adds a warning. Example: `sound.play("as_chime");` |
 | `sound.clip(clip)` | Plays a soundboard clip on the Soundboard sounds' layer, also while the soundboard is off and without cooldowns. A missing clip plays nothing and adds a warning. |
 <!-- /catalogue -->
 

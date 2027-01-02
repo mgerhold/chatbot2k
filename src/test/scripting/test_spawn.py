@@ -352,7 +352,7 @@ REWARD: Final = spec_examples.REWARD_WITH_SPAWN.replace('"celebration"', '"toast
 def test_the_reward_decides_and_its_spawned_follow_up_keeps_running() -> None:
     host: Final = FakeHost()
     host.live = True
-    host.assets["confetti"] = Asset(name="confetti", kind=AssetKind.SOUND, url="/a/confetti.mp3")
+    host.assets["confetti"] = Asset(id="as_confetti", name="confetti", kind=AssetKind.SOUND, url="/a/confetti.mp3")
     decision: Final = execute(REWARD, host=host, kinds=[TriggerKind.REWARD], trigger=("Reward", (_redemption(),)))
     assert decision_of(decision) == RedemptionDecision(RedemptionDecisionKind.FULFILL)
     assert host.spawned_calls == ["celebrate"]

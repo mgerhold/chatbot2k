@@ -273,7 +273,7 @@ def test_saving_shows_every_diagnostic_with_its_position(client: TestClient, app
     assert response.status_code == 422
     assert _diagnostics(response.text) == [
         "Line 2, column 9: unused variable `x`: use it, or name it `_x` (or `_`) if it's unused on purpose",
-        "Line 3, column 16: there is no asset named `nope`",
+        "Line 3, column 16: there is no asset with the ID `nope`",
     ]
     assert re.search(r'data-diagnostic-line="3"\s+data-diagnostic-column="16"', response.text)
     assert re.search(r'id="command-script-source"[^>]*aria-invalid="true"', response.text)
@@ -430,16 +430,24 @@ def test_name_literals_are_checked_against_the_names_that_exist(
     create_stored_template(app_state.database, _template("sub-alert"))
     source: Final = """\
 function main() {
-    sound.play("chime");
+    sound.play("as_chime");
     let _ = overlay.show("sub-alert", "hi");
     let _ = overlay.show("toast");
     let _ = overlay.show_texts("sub-alert", ["title": "Hi"]);
 }
 """
     assert "No problems found." in _check(client, source, "command")
-    assert _diagnostics(_check(client, source.replace('"chime"', '"chimes"'), "command")) == [
-        "Line 2, column 16: there is no asset named `chimes`: did you mean `chime`?"
+    assert _diagnostics(_check(client, source.replace('"as_chime"', '"chimes"'), "command")) == [
+        "Line 2, column 16: there is no asset with the ID `chimes`: did you mean `as_chime` (chime)?"
     ]
+    # Assets are referred to by their IDs (#704): a name gets its ID as the suggestion (the editor's quick fix).
+    checked: Final = _check(client, source.replace('"as_chime"', '"chime"'), "command")
+    assert _diagnostics(checked) == [
+        'Line 2, column 16: `chime` is an asset\'s name, but assets are referred to by their ID: write `"as_chime"`'
+    ]
+    assert 'data-diagnostic-suggestion="&#34;as_chime&#34;"' in checked
+    # The analysis lists the assets for completion (by name, inserting the ID) and hover help.
+    assert '{"id": "as_chime", "kind": "Sound", "name": "chime"}' in checked
     assert _diagnostics(_check(client, 'function main() { sound.clip("nope"); }', "command")) == [
         "Line 1, column 30: there is no clip named `nope`"
     ]
@@ -449,7 +457,7 @@ function main() {
     ]
     names: Final = managed_names(app_state)
     assert set(names) == {"Asset", "Clip", "Template", "Layer"}
-    assert {"chime", "pop", "sparkle"} <= names["Asset"]
+    assert {"as_chime", "as_pop", "as_sparkle"} <= names["Asset"]
     assert {"sub-alert", "toast"} <= names["Template"]
 
 

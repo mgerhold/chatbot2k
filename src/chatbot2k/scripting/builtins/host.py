@@ -68,7 +68,9 @@ class Host(Protocol):
 
     def detect_language(self, text: str) -> TtsLanguage: ...  # `text.language`.
 
-    def name_exists(self, kind: str, name: str) -> bool: ...  # `parse<Asset>` …: `kind` is the name type's name.
+    # `parse<Asset>` …: the value of an existing name (`None`: none); `kind` is the name type's name. An asset by its
+    # name or its ID gives its ID (#704).
+    def resolve_name(self, kind: str, name: str) -> Optional[str]: ...
 
     async def wait(self, ms: int) -> None: ...  # `time.wait`; a preview run doesn't really wait (§7.7).
 
@@ -109,7 +111,7 @@ class Host(Protocol):
         texts: Optional[Mapping[str, str]] = None,
     ) -> tuple[ElementRequest, list[str]]: ...
 
-    def find_asset(self, name: str) -> Optional[Asset]: ...  # A Stage asset by name.
+    def find_asset(self, asset_id: str) -> Optional[Asset]: ...  # A Stage asset by its ID (#704).
 
     def find_clip(self, name: str) -> Optional[tuple[str, float]]: ...  # A soundboard clip: its URL and volume.
 

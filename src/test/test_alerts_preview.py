@@ -266,15 +266,27 @@ def test_the_generated_script_computes_every_start_and_end(service: AlertService
     """The case of #683: a text fades in, a GIF that plays three times starts after the text has entered, a sound
     plays, the TTS starts 300 ms before the sound ends, and the outro starts when the last of them ends."""
     database.put_stage_asset(
-        name="party", kind="gif", filename="party.gif", size_bytes=1, uploaded_at=_NOW, length_ms=1_000
+        asset_id="as_party",
+        name="party",
+        kind="gif",
+        filename="party.gif",
+        size_bytes=1,
+        uploaded_at=_NOW,
+        length_ms=1_000,
     )
     database.put_stage_asset(
-        name="cheer", kind="sound", filename="cheer.wav", size_bytes=1, uploaded_at=_NOW, length_ms=2_100
+        asset_id="as_cheer",
+        name="cheer",
+        kind="sound",
+        filename="cheer.wav",
+        size_bytes=1,
+        uploaded_at=_NOW,
+        length_ms=2_100,
     )
     alert: Final = create(service)
     variant: Final = otherwise(service, alert)
     text: Final = edit(service, alert, "add_element", variant=variant, kind="text", props={"text": "{user}!"}).created
-    gif: Final = edit(service, alert, "add_element", variant=variant, kind="gif", props={"asset": "party"}).created
+    gif: Final = edit(service, alert, "add_element", variant=variant, kind="gif", props={"asset": "as_party"}).created
     assert text is not None and gif is not None
     fade: Final = {"preset": "fade", "at_ms": 0, "duration_ms": 500}
     for element in (text, gif):
@@ -284,7 +296,7 @@ def test_the_generated_script_computes_every_start_and_end(service: AlertService
     after_text: Final = {"mode": "after", "item": text, "edge": "entered", "offset_ms": 200}
     edit(service, alert, "set_start", variant=variant, item=gif, start=after_text)
     sound: Final = edit(
-        service, alert, "add_sound", variant=variant, asset="cheer", start={"mode": "at", "at_ms": 400}
+        service, alert, "add_sound", variant=variant, asset="as_cheer", start={"mode": "at", "at_ms": 400}
     ).created
     assert sound is not None
     speech: Final = edit(service, alert, "add_speech", variant=variant, text="{user} says: {message}").created

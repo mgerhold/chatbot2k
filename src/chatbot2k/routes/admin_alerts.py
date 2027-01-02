@@ -289,11 +289,16 @@ def _row(app_state: AppState, alert_id: str) -> StageAlert:
     return row
 
 
-def _assets(app_state: AppState) -> dict[AssetKind, list[str]]:
-    found: Final[dict[AssetKind, list[str]]] = {kind: [] for kind in AssetKind}
+def _assets(app_state: AppState) -> dict[AssetKind, list[tuple[str, str]]]:
+    """The assets of each kind as the selects' choices: their IDs (what the documents store, #704) and names."""
+    found: Final[dict[AssetKind, list[tuple[str, str]]]] = {kind: [] for kind in AssetKind}
     for asset in asset_resolver(app_state.database).all():
-        found[asset.kind].append(asset.name)
+        found[asset.kind].append((asset.id, asset.name))
     return found
+
+
+def _asset_ids(app_state: AppState) -> dict[AssetKind, list[str]]:
+    return {kind: [asset_id for asset_id, _ in choices] for kind, choices in _assets(app_state).items()}
 
 
 def _seconds(ms: int) -> str:
@@ -622,7 +627,7 @@ def _editor_view(
             "kind_label": _KIND_LABELS.get(element.kind, element.kind),
             "is_group": element.is_group,
             "fields": [field.__dict__ | {"kinds": sorted(field.kinds)} for field in prop_fields(element.kind)],
-            "assets": [] if kind is None else [(name, name) for name in assets[kind]],
+            "assets": [] if kind is None else assets[kind],
             "parent": _parent_of(document, variant.id, element.id),
             "groups": _group_choices(document, variant.id, element.id),
         }
@@ -649,7 +654,7 @@ def _editor_view(
         "placeholders": [{"name": item.name, "description": item.description} for item in placeholders(event)],
         "has_anonymous": any(item.kind is PlaceholderKind.OPTIONAL_USER for item in placeholders(event)),
         "has_message": has_message(event),
-        "sound_assets": [(name, name) for name in assets[AssetKind.SOUND]],
+        "sound_assets": assets[AssetKind.SOUND],
         # The upload dialog (#680).
         "upload_accept": ASSET_UPLOAD_ACCEPT_ATTRIBUTE,
         "max_upload_bytes": MAX_ASSET_UPLOAD_BYTES,
@@ -662,9 +667,9 @@ def _editor_view(
         "selected_row": next((row for row in tree if row.get("is_selected")), None),
         "fonts": [
             *((font, font.capitalize()) for font in BUILTIN_FONTS),
-            *((name, name) for name in assets[AssetKind.FONT]),
+            *assets[AssetKind.FONT],
         ],
-        "media_assets": {kind.value: names for kind, names in assets.items()},
+        "media_assets": {kind.value: choices for kind, choices in assets.items()},
         "layers": [("", "Default (where the overlay's sounds go)")]
         + [(layer.name, layer.name) for layer in database.get_stage_layers()],
         "run_modes": RUN_MODE_CHOICES,
@@ -807,7 +812,7 @@ async def alert_operation(
     toast: Optional[Toast] = None
     try:
         document = load_document(row.draft_json)
-        args = operation_args(op, form, document, _assets(app_state))
+        args = operation_args(op, form, document, _asset_ids(app_state))
         if args is None or _changes_nothing(op, args, document, base_revision, row):
             result = None
             status = "Nothing changed"
@@ -877,10 +882,10 @@ async def upload_alert_asset(
                 "variant": variant,
                 "kind": _UPLOAD_ELEMENT_KINDS[kind],
                 "name": outcome.name,
-                "props": {"asset": outcome.name},
+                "props": {"asset": outcome.asset.id},
             }
             if kind in _UPLOAD_ELEMENT_KINDS
-            else {"variant": variant, "asset": outcome.name, "name": outcome.name, "volume": 1.0}
+            else {"variant": variant, "asset": outcome.asset.id, "name": outcome.name, "volume": 1.0}
         )
         op: Final = "add_sound" if kind is AssetKind.SOUND else "add_element"
         try:

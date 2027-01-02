@@ -25,6 +25,7 @@ import {
     methodsFor,
     records,
     declaredType,
+    expectedType,
     stackOf,
     staticType,
 } from "./types.js";
@@ -871,16 +872,61 @@ define("v3_none", {
     },
 });
 
+// The assets' dropdown options (#704): their names, storing their IDs; `value` stays an option even if no asset has it.
+function assetOptions(value) {
+    const options = (currentPalette().assets ?? []).map((asset) => [asset.name, asset.id]);
+    if (!options.some(([, id]) => id === value)) {
+        options.unshift([value ? `${value} (missing)` : "(choose an asset)", value]);
+    }
+    return options;
+}
+
 define("v3_text", {
     style: "text",
     tooltip: "A text. Raw texts keep backslashes and braces as they are.",
     init() {
-        this.appendDummyInput()
+        this.appendDummyInput("MAIN")
             .appendField("“")
             .appendField(text(""), "TEXT")
             .appendField("”")
             .appendField(flag(false), "RAW")
             .appendField("raw");
+    },
+    methods: {
+        /** In an input that expects an `Asset`, the text is a dropdown of the assets (#704): it shows their names and
+         * stores their IDs, as the code does. Elsewhere it's a text field again. */
+        refresh_() {
+            const target = this.outputConnection?.targetConnection;
+            const parent = target?.getSourceBlock();
+            const input = target?.getParentInput();
+            const expected = parent && input ? expectedType(parent, input.name) : null;
+            const wantsAsset = expected?.replace(/\?$/u, "") === "Asset";
+            const field = this.getField("TEXT");
+            const isDropdown = field instanceof Blockly.FieldDropdown;
+            if (wantsAsset === isDropdown || !field) {
+                return;
+            }
+            const value = field.getValue() ?? "";
+            const main = this.getInput("MAIN");
+            const index = main.fieldRow.indexOf(field);
+            main.removeField("TEXT");
+            if (wantsAsset) {
+                const first = currentPalette().assets?.[0]?.id;
+                const fresh = new Blockly.FieldDropdown(() => assetOptions(this.getFieldValue("TEXT") ?? value));
+                main.insertFieldAt(index, fresh, "TEXT");
+                fresh.setValue(value);
+                if (!value && first) {
+                    this.setFieldValue(first, "TEXT");
+                }
+            } else {
+                main.insertFieldAt(index, text(value), "TEXT");
+            }
+            this.getField("RAW")?.setVisible(!wantsAsset);
+            main.fieldRow.find((item) => item.getText?.() === "raw")?.setVisible(!wantsAsset);
+            if (this.rendered) {
+                this.queueRender();
+            }
+        },
     },
 });
 

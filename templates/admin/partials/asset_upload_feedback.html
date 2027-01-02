@@ -19,7 +19,7 @@
         {{ button("Cancel", attrs={"data-dialog-close": ""}) }}
         {%- else %}
         {{ button("Use it", variant="primary", attrs={
-            "hx-get": request.app.url_path_for("asset_editor", name=duplicate.name), "hx-target": "#record-editor-panel",
+            "hx-get": request.app.url_path_for("asset_editor", asset_id=duplicate.id), "hx-target": "#record-editor-panel",
             "hx-swap": "innerHTML", "hx-disabled-elt": "this", "data-dialog-open": "record-editor", "aria-haspopup": "dialog", "data-upload-reset": "",
             "data-testid": "asset-use-existing"}) }}
         {{ button("Cancel", attrs={"data-upload-reset": ""}) }}

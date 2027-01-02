@@ -120,7 +120,7 @@ def test_webps_from_before_are_rechecked_at_startup(database: Database, tmp_path
         )
 
     assert reclassify_animated_webps(database, directory) == 1
-    knight: Final = database.get_stage_asset("knight")
+    knight: Final = database.get_stage_asset_by_name("knight")
     assert knight is not None and (knight.kind, knight.length_ms, knight.length_measured) == ("gif", 300, True)
     assert [row.kind for row in database.get_stage_assets() if row.name != "knight"] == ["image"] * 3
     assert reclassify_animated_webps(database, directory) == 0
@@ -128,8 +128,8 @@ def test_webps_from_before_are_rechecked_at_startup(database: Database, tmp_path
 
 def test_an_image_element_still_shows_an_animated_webp() -> None:
     """Before #702, an animated WebP was an image: image elements that use one keep showing it (its first frame)."""
-    knight: Final = Asset(name="knight", kind=AssetKind.GIF, url="/files/knight.webp")
-    sparkle: Final = Asset(name="sparkle", kind=AssetKind.GIF, url="/files/sparkle.gif")
+    knight: Final = Asset(id="as_knight", name="knight", kind=AssetKind.GIF, url="/files/knight.webp")
+    sparkle: Final = Asset(id="as_sparkle", name="sparkle", kind=AssetKind.GIF, url="/files/sparkle.gif")
     assert asset_fits(knight, AssetKind.GIF)
     assert asset_fits(knight, AssetKind.IMAGE)
     assert not asset_fits(sparkle, AssetKind.IMAGE)
@@ -137,7 +137,7 @@ def test_an_image_element_still_shows_an_animated_webp() -> None:
     template: Final = StageTemplate(
         name="test",
         root=GroupNode(
-            children=[ImageNode(asset="knight"), GifNode(asset="knight"), ImageNode(asset="sparkle")],
+            children=[ImageNode(asset="as_knight"), GifNode(asset="as_knight"), ImageNode(asset="as_sparkle")],
         ),
     )
     filled: Final = fill_template(template, "", assets)

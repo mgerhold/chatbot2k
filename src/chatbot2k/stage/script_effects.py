@@ -143,12 +143,12 @@ def element_request(  # noqa: PLR0913
     return request, list(filled.warnings)
 
 
-def sound_asset_problem(name: str, asset: Optional[Asset]) -> Optional[str]:
-    """Why the asset a script names can't play as a sound (`None`: it can)."""
+def sound_asset_problem(asset_id: str, asset: Optional[Asset]) -> Optional[str]:
+    """Why the asset a script refers to (by its ID, #704) can't play as a sound (`None`: it can)."""
     if asset is None:
-        return f"the asset '{name}' doesn't exist, so no sound plays."
+        return f"the asset '{asset_id}' doesn't exist, so no sound plays."
     if asset.kind != AssetKind.SOUND:
-        return f"the asset '{name}' is a {asset.kind.value}, not a sound, so no sound plays."
+        return f"the asset '{asset.name}' is a {asset.kind.value}, not a sound, so no sound plays."
     return None
 
 
@@ -388,6 +388,7 @@ class OverlayPersistEffect:
 @final
 @dataclass(frozen=True)
 class SoundEffect:
+    # The asset's name (or the clip's), for timelines.
     asset: str
     url: str
     volume: float = 1.0

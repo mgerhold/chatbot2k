@@ -58,10 +58,17 @@ def _context(assets: Optional[AssetResolver] = None, layers: Optional[AbstractSe
 
 class _Assets(AssetResolver):
     def __init__(self, **kinds: AssetKind) -> None:
-        self._assets: Final = {name: Asset(name=name, kind=kind, url=f"/assets/{name}") for name, kind in kinds.items()}
+        # Their IDs are their names (the operations only pass the references through).
+        self._assets: Final = {
+            name: Asset(id=name, name=name, kind=kind, url=f"/assets/{name}") for name, kind in kinds.items()
+        }
 
     @override
-    def find(self, name: str) -> Optional[Asset]:
+    def find(self, asset_id: str) -> Optional[Asset]:
+        return self._assets.get(asset_id)
+
+    @override
+    def find_by_name(self, name: str) -> Optional[Asset]:
         return self._assets.get(name)
 
     @override

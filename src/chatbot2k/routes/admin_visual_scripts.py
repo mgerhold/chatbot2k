@@ -23,6 +23,7 @@ from starlette.responses import Response
 from chatbot2k.app_state import AppState
 from chatbot2k.dependencies import get_app_state
 from chatbot2k.dependencies import get_broadcaster_user
+from chatbot2k.script_assist import asset_options
 from chatbot2k.script_versions import library_lookup
 from chatbot2k.scripting.blocks.arms import missing_arm_blocks
 from chatbot2k.scripting.blocks.arms import regenerate_when_triggered
@@ -120,13 +121,16 @@ async def v3_blocks_palette(request: Request, app_state: Annotated[AppState, Dep
     if body is None or context is None:
         return _bad_request("The request couldn't be read.")
     parsed: Final = parse_v3(_source(body))
+    # The assets for the dropdown of asset arguments (#704: it shows their names and stores their IDs).
+    # (Without an app state, in tests of the blocks alone: none.)
+    assets: Final = {"assets": [] if cast(object, app_state) is None else asset_options(app_state)}
     if parsed.diagnostics:
-        return JSONResponse(palette(None, context))
+        return JSONResponse({**palette(None, context), **assets})
     if not imported_names(parsed.script):
-        return JSONResponse(palette(parsed.script, context))
+        return JSONResponse({**palette(parsed.script, context), **assets})
     imports: Final = app_state.v3_scripts.session(library_lookup(app_state)).imports(parsed.script)
     with_libraries: Final = imports.context(trigger_kinds(context), may_control_obs=context.may_control_obs)
-    return JSONResponse(palette(parsed.script, with_libraries))
+    return JSONResponse({**palette(parsed.script, with_libraries), **assets})
 
 
 def _diagnostic_json(diagnostic: Diagnostic) -> dict[str, object]:

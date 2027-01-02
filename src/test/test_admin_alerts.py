@@ -71,7 +71,9 @@ def database(tmp_path: Path) -> Iterator[Database]:
     SQLModel.metadata.create_all(database._engine)  # type: ignore[reportPrivateUsage]
     database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
     for name, kind in (("chime", "sound"), ("fanfare", "sound"), ("sparkle", "gif")):
-        database.put_stage_asset(name=name, kind=kind, filename=f"{name}.bin", size_bytes=10, uploaded_at=_NOW)
+        database.put_stage_asset(
+            asset_id=f"as_{name}", name=name, kind=kind, filename=f"{name}.bin", size_bytes=10, uploaded_at=_NOW
+        )
     yield database
 
 
@@ -385,12 +387,12 @@ def test_a_texts_alignment_moves_its_horizontal_anchor(client: TestClient, datab
 def test_an_edit_keeps_what_was_selected(client: TestClient, database: Database) -> None:
     """#695: the forms send the selection along, so an audio item or the alert stays selected after an edit."""
     editor: Final = _Editor(client, database, _create(client))
-    editor.post("add_sound", {"asset": "chime", "volume": "100"})
+    editor.post("add_sound", {"asset": "as_chime", "volume": "100"})
     sound: Final = editor.document().variants[0].audio[0]
     assert editor.element == sound.id
     editor.element = ""
     response = editor.post(
-        "update_sound", {"sound": sound.id, "asset": "chime", "name": "Chime", "volume": "80", "selected": sound.id}
+        "update_sound", {"sound": sound.id, "asset": "as_chime", "name": "Chime", "volume": "80", "selected": sound.id}
     )
     assert editor.element == sound.id
     assert find_by_test_id(response.text, "alert-audio-item")
@@ -417,7 +419,7 @@ def test_a_text_with_an_unknown_placeholder_is_refused(client: TestClient, datab
 def test_media_elements_take_the_first_asset_of_their_kind(client: TestClient, database: Database) -> None:
     editor: Final = _Editor(client, database, _create(client))
     editor.post("add_element", {"kind": "gif"})
-    assert editor.document().variants[0].scene.elements[0].node.model_dump()["asset"] == "sparkle"
+    assert editor.document().variants[0].scene.elements[0].node.model_dump()["asset"] == "as_sparkle"
     response: Final = editor.post("add_element", {"kind": "image"})
     assert response.status_code == 422
     assert "There is no image asset yet" in _toast(response)
@@ -484,7 +486,7 @@ def test_the_structure_tree_lists_the_alert_its_variants_and_their_items(
     editor.post("add_element", {"kind": "text"})
     text: Final = editor.element
     editor.post("set_start", {"item": text, "mode": "after", "after": f"{card}:entered", "offset": "0"})
-    editor.post("add_sound", {"asset": "chime", "volume": "100"})
+    editor.post("add_sound", {"asset": "as_chime", "volume": "100"})
     sound: Final = editor.element
     editor.post("add_variant", {})
     html: Final = client.get(f"/admin/alerts/{editor.alert}?variant={otherwise}&element={card}").text
@@ -532,7 +534,7 @@ def test_tree_drags_reorder_elements_and_audio(client: TestClient, database: Dat
     text: Final = editor.element
     editor.post("reorder_element", {"element": text, "parent": "", "position": "0"})
     assert [element.id for element in editor.document().variants[0].scene.elements] == [text, card]
-    editor.post("add_sound", {"asset": "chime", "volume": "100"})
+    editor.post("add_sound", {"asset": "as_chime", "volume": "100"})
     first: Final = editor.element
     editor.post("add_speech", {"text": "Thanks!", "name": "TTS"})
     second: Final = editor.element
@@ -609,20 +611,21 @@ def test_a_file_uploaded_in_the_editor_becomes_an_asset_and_an_item(
     assert response.status_code == 200
     assert (response.headers["HX-Retarget"], response.headers["HX-Reswap"]) == ("#alert-editor", "outerHTML")
     assert "'party' uploaded." in _toast(response)
-    asset: Final = database.get_stage_asset("party")
+    asset: Final = database.get_stage_asset_by_name("party")
     assert asset is not None and asset.kind == "gif" and asset.length_ms is not None
     (element,) = editor.document().variants[0].scene.elements
-    assert (element.kind, element.name, element.node.asset) == ("gif", "party", "party")
+    assert (element.kind, element.name, element.node.asset) == ("gif", "party", asset.id)
     # The new element is selected, and the pickers list the new asset.
     assert f"element={element.id}" in response.headers["HX-Replace-Url"]
-    assert 'value="party"' in response.text
+    assert f'value="{asset.id}"' in response.text
 
     response = upload("ding", wav, add="1")
     (sound,) = editor.document().variants[0].audio
-    assert (sound.kind, sound.asset, sound.name) == ("sound", "ding", "ding")
+    ding: Final = database.get_stage_asset_by_name("ding")
+    assert ding is not None and (sound.kind, sound.asset, sound.name) == ("sound", ding.id, "ding")
     # Without "add", it only becomes an asset.
     upload("ding2", wav + b"other")
-    assert database.get_stage_asset("ding2") is not None
+    assert database.get_stage_asset_by_name("ding2") is not None
     assert len(editor.document().variants[0].audio) == 1
 
     # A name that exists asks first (in the dialog); what's wrong goes back into the dialog, too.
@@ -642,16 +645,17 @@ def test_a_file_uploaded_in_the_editor_becomes_an_asset_and_an_item(
     find_by_test_id(response.text, "asset-duplicate-question")
     assert "This file already exists as “party”." in response.text
     assert find_by_test_id(response.text, "asset-use-existing")["value"] == "party"
-    assert database.get_stage_asset("party2") is None
+    assert database.get_stage_asset_by_name("party2") is None
     response = upload("party2", gif, add="1", use_existing="party")
     assert response.status_code == 200
     assert "Using the existing asset 'party'." in _toast(response)
-    assert database.get_stage_asset("party2") is None
+    assert database.get_stage_asset_by_name("party2") is None
     elements: Final = editor.document().variants[0].scene.elements
+    # A replaced asset keeps its ID (#704).
     assert [(element.kind, element.node.asset) for element in elements] == [
-        ("gif", "party"),
-        ("gif", "chime"),
-        ("gif", "party"),
+        ("gif", asset.id),
+        ("gif", "as_chime"),
+        ("gif", asset.id),
     ]
 
 
@@ -693,12 +697,12 @@ def test_motions_and_tweens(client: TestClient, database: Database) -> None:
 
 def test_sounds_tts_hold_and_chat(client: TestClient, database: Database) -> None:
     editor: Final = _Editor(client, database, _create(client))
-    editor.post("add_sound", {"asset": "chime", "volume": "100"})
+    editor.post("add_sound", {"asset": "as_chime", "volume": "100"})
     sound = editor.document().variants[0].audio[0]
-    editor.post("update_sound", {"sound": sound.id, "asset": "fanfare", "name": "Fanfare", "volume": "80"})
+    editor.post("update_sound", {"sound": sound.id, "asset": "as_fanfare", "name": "Fanfare", "volume": "80"})
     sound = editor.document().variants[0].audio[0]
     assert isinstance(sound, AlertSound)
-    assert (sound.asset, sound.name, sound.volume) == ("fanfare", "Fanfare", 0.8)
+    assert (sound.asset, sound.name, sound.volume) == ("as_fanfare", "Fanfare", 0.8)
     editor.post("set_start", {"item": sound.id, "mode": "at", "at": "0.5", "after": ""})
     assert editor.document().variants[0].audio[0].start == AtStart(at_ms=500)
 
@@ -1001,7 +1005,7 @@ def test_the_canvas_gets_the_scene_and_the_timeline_as_json(client: TestClient, 
         {"property": "scale", "to": "1.2", "at": "1", "duration": "0.25", "easing": "backOut", "yoyo": "on"},
     )
     element: Final = editor.element
-    editor.post("add_sound", {"asset": "chime", "volume": "80"})
+    editor.post("add_sound", {"asset": "as_chime", "volume": "80"})
     layer: Final = database.add_stage_layer(name="Alerts")
 
     response: Final = client.post(
@@ -1025,7 +1029,7 @@ def test_the_canvas_gets_the_scene_and_the_timeline_as_json(client: TestClient, 
     assert (tween["property"], tween["at_ms"], tween["yoyo"]) == ("scale", 1000, True)
     assert row["start"] == {"mode": "at", "at_ms": 0} and row["has_end"] is False
     (sound,) = variant["audio"]
-    assert (sound["asset"], sound["start"], sound["volume"]) == ("chime", {"mode": "at", "at_ms": 0}, 0.8)
+    assert (sound["asset"], sound["start"], sound["volume"]) == ("as_chime", {"mode": "at", "at_ms": 0}, 0.8)
     # The scene's timing, by the rules' IDs (#683).
     show: Final = next(event for event in data["preview"]["events"] if "element_show" in event)
     assert {item["rule"] for item in show["element_show"]["scene"]["items"]} == {element, sound["id"]}

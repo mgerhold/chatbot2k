@@ -452,15 +452,21 @@ def _check_group(variant: Variant, parent: Optional[str]) -> None:
 
 
 def _asset_check(context: EditContext, asset: str, kind: AssetKind) -> tuple[str, ...]:
-    """Refuses an asset of another kind; a missing one is only a warning (it may be uploaded later, #348)."""
+    """Refuses an asset (its ID, #704) of another kind; a missing one is only a warning (#348)."""
     if context.assets is None:
         return ()
     found: Final = context.assets.find(asset)
     if found is None:
-        return (f"There is no asset '{asset}' (yet): it won't show or play until it exists.",)
+        return (f"There is no asset '{asset}': it won't show or play.",)
     if not asset_fits(found, kind):
-        raise OperationError(f"The asset '{asset}' is a {found.kind.value}, not a {kind.value}.")
+        raise OperationError(f"The asset '{found.name}' is a {found.kind.value}, not a {kind.value}.")
     return ()
+
+
+def _asset_label(context: EditContext, asset: str) -> str:
+    """An asset's name for summaries (its ID if it isn't known)."""
+    found: Final = None if context.assets is None else context.assets.find(asset)
+    return asset if found is None else found.name
 
 
 _MEDIA_KINDS: Final[Mapping[str, AssetKind]] = {
@@ -724,7 +730,7 @@ class SetTextArguments(_ElementArguments):
 
 @final
 class SetFontArguments(_ElementArguments):
-    """`font`: "sans", "mono" or a font asset's name."""
+    """`font`: "sans", "mono" or a font asset's ID (#704)."""
 
     font: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")
     size: Optional[float] = Field(default=None, ge=4.0, le=500.0)
@@ -733,6 +739,7 @@ class SetFontArguments(_ElementArguments):
 
 @final
 class SetAssetArguments(_ElementArguments):
+    # The asset's ID (#704).
     asset: str = Field(min_length=1, max_length=200)
 
 
@@ -768,7 +775,7 @@ class RemoveTweenArguments(_ElementArguments):
 
 @final
 class AddSoundArguments(_VariantArguments):
-    """A new sound; `start` `None`: after the last audio item ends (at the show without one)."""
+    """A new sound (`asset`: its ID, #704); `start` `None`: after the last audio item ends (at the show without one)."""
 
     asset: str = Field(min_length=1, max_length=200)
     name: Optional[DisplayName] = None
@@ -1395,9 +1402,10 @@ def _set_font(document: AlertDocument, args: SetFontArguments, context: EditCont
         props["font_size"] = args.size
     if args.weight is not None:
         props["font_weight"] = args.weight
+    font: Final = args.font if args.font in BUILTIN_FONTS else _asset_label(context, args.font)
     return _edit(
         _change_node(document, variant, element, props),
-        f"Set the font of '{element.name}' to '{args.font}'",
+        f"Set the font of '{element.name}' to '{font}'",
         (_element_path(variant, element.id),),
         warnings,
     )
@@ -1412,7 +1420,7 @@ def _set_asset(document: AlertDocument, args: SetAssetArguments, context: EditCo
     warnings: Final = _asset_check(context, args.asset, kind)
     return _edit(
         _change_node(document, variant, element, {"asset": args.asset}),
-        f"Set the asset of '{element.name}' to '{args.asset}'",
+        f"Set the asset of '{element.name}' to '{_asset_label(context, args.asset)}'",
         (_element_path(variant, element.id),),
         warnings,
     )
@@ -1537,14 +1545,14 @@ def _add_sound(document: AlertDocument, args: AddSoundArguments, context: EditCo
     sound_id: Final = context.new_id("sn", document.ids())
     sound: Final = AlertSound(
         id=sound_id,
-        name=args.name or args.asset,
+        name=args.name or _asset_label(context, args.asset),
         asset=args.asset,
         start=_new_audio_start(variant, args.start),
         volume=args.volume,
     )
     return _edit(
         _with_audio(document, variant, [*variant.audio, sound]),
-        f"Added the sound '{args.asset}' to '{variant.label}'",
+        f"Added the sound '{_asset_label(context, args.asset)}' to '{variant.label}'",
         (f"{_variant_path(variant)}/audio",),
         warnings,
         created=sound_id,

@@ -96,6 +96,7 @@ class DiagnosticCode(StrEnum):
     NOT_ITERABLE = "check.not-iterable"
     PATTERN_TYPE = "check.pattern-type"
     UNKNOWN_MANAGED_NAME = "check.unknown-managed-name"
+    ASSET_NAME_NOT_ID = "check.asset-name-not-id"
 
     # Checker: statements, calls and `main`.
     NOT_ASSIGNABLE = "check.not-assignable"

@@ -185,9 +185,9 @@ def test_an_upload_is_measured_and_the_page_shows_the_length(client: TestClient,
         headers={"HX-Request": "true"},
     )
     assert response.status_code == 200
-    row: Final = database.get_stage_asset("beep")
+    row: Final = database.get_stage_asset_by_name("beep")
     assert row is not None and (row.length_ms, row.length_measured) == (2100, True)
-    found: Final = DatabaseAssets(database).find("beep")
+    found: Final = DatabaseAssets(database).find(row.id)
     assert found is not None and found.length_ms == 2100
     html: Final = client.get("/admin/assets").text
     assert len(find_all_by_test_id(html, "asset-length")) == 1
@@ -203,7 +203,7 @@ def test_assets_from_before_are_measured_once(database: Database, tmp_path: Path
         database.put_stage_asset(name=name, kind=kind, filename=filename, size_bytes=1, uploaded_at=datetime.now(UTC))
     # As if uploaded before lengths were measured.
     for row in database.get_stage_assets():
-        database.set_stage_asset_length(name=row.name, filename=row.filename, length_ms=None)
+        database.set_stage_asset_length(asset_id=row.id, filename=row.filename, length_ms=None)
     with database._session() as session:  # type: ignore[reportPrivateUsage]
         for row in database.get_stage_assets():
             row.length_measured = False
@@ -211,8 +211,8 @@ def test_assets_from_before_are_measured_once(database: Database, tmp_path: Path
         session.commit()
 
     assert measure_unmeasured_assets(database, directory) == 2
-    anim: Final = database.get_stage_asset("anim")
-    logo: Final = database.get_stage_asset("logo")
+    anim: Final = database.get_stage_asset_by_name("anim")
+    logo: Final = database.get_stage_asset_by_name("logo")
     assert anim is not None and (anim.length_ms, anim.length_measured) == (300, True)
     assert logo is not None and (logo.length_ms, logo.length_measured) == (None, True)
     assert measure_unmeasured_assets(database, directory) == 0
@@ -222,6 +222,8 @@ def test_a_replaced_asset_keeps_its_new_length(database: Database) -> None:
     database.put_stage_asset(
         name="beep", kind="sound", filename="new.wav", size_bytes=1, uploaded_at=datetime.now(UTC), length_ms=900
     )
-    database.set_stage_asset_length(name="beep", filename="old.wav", length_ms=100)
-    row: Final = database.get_stage_asset("beep")
+    beep: Final = database.get_stage_asset_by_name("beep")
+    assert beep is not None
+    database.set_stage_asset_length(asset_id=beep.id, filename="old.wav", length_ms=100)
+    row: Final = database.get_stage_asset_by_name("beep")
     assert row is not None and row.length_ms == 900

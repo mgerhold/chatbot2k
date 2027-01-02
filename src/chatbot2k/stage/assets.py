@@ -1,12 +1,16 @@
-"""Assets the overlay shows and plays (#347, #348): images, GIFs, videos, sounds and fonts, referred to by name.
+"""Assets the overlay shows and plays (#347, #348): images, GIFs, videos, sounds and fonts, referred to by their IDs.
 
 The broadcaster uploads them on the Assets page (`chatbot2k.routes.admin_assets`). They're stored in the database
-(`StageAsset`: name, kind, file name, the file's hash) and their files in `STAGE_ASSETS_DIRECTORY`, next to the
+(`StageAsset`: ID, name, kind, file name, the file's hash) and their files in `STAGE_ASSETS_DIRECTORY`, next to the
 soundboard files. Soundboard clips stay separate (viewers' uploads with approval).
 
+Each asset has a fixed ID (#704, `as_…`, like the alerts' IDs): alert documents, templates, scripts and everything
+else that stores a reference to an asset store its ID, so renaming an asset breaks nothing. The name is the unique,
+editable label people see (and what viewers type for a command's `Asset` argument).
+
 Everything that needs an asset asks an `AssetResolver` for it, so the templates, the overlay messages and the script
-functions only ever see a name and get back a URL. An asset that doesn't exist (deleted, renamed, never uploaded)
-isn't an error: the overlay skips the element that shows it (or plays no sound), and the script run gets a warning.
+functions only ever see an ID and get back a URL. An asset that doesn't exist (deleted, never uploaded) isn't an
+error: the overlay skips the element that shows it (or plays no sound), and the script run gets a warning.
 
 There are no built-in assets any more: the three that came with the bot (sparkle, chime and pop, from `static/stage/`;
 drawn and synthesized by code, so they carry no third-party license) were copied into the asset storage once by a
@@ -14,9 +18,11 @@ migration, as if someone had uploaded them. After that, they're ordinary assets.
 """
 
 import re
+import secrets
 import shutil
 from abc import ABC
 from abc import abstractmethod
+from collections.abc import Callable
 from datetime import UTC
 from datetime import datetime
 from enum import StrEnum
@@ -158,6 +164,22 @@ def asset_name_error(name: str) -> Optional[str]:
     return None
 
 
+# An asset's ID (#704): `as_` and lowercase letters and digits, like the alerts' IDs.
+ASSET_ID_PATTERN: Final = re.compile(r"^as_[a-z0-9]{1,16}$")
+
+
+def is_asset_id(text: str) -> bool:
+    return ASSET_ID_PATTERN.match(text) is not None
+
+
+def new_asset_id(taken: Callable[[str], bool]) -> str:
+    """A new random ID (`as_` and six hex digits) that isn't `taken`."""
+    while True:
+        candidate = f"as_{secrets.token_hex(3)}"
+        if not taken(candidate):
+            return candidate
+
+
 def asset_url(filename: str) -> str:
     """Where the overlay (and the Assets page) loads an asset's file from."""
     return f"/{RELATIVE_STAGE_ASSETS_DIRECTORY.as_posix()}/{filename}"
@@ -167,6 +189,8 @@ def asset_url(filename: str) -> str:
 class Asset(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    # The fixed ID (`as_…`) that everything refers to it by.
+    id: str
     name: str
     kind: AssetKind
     # Where the overlay loads it from (a path on this server).
@@ -191,6 +215,7 @@ def asset_of(row: "StageAsset") -> Optional[Asset]:
     except ValueError:
         return None
     return Asset(
+        id=row.id,
         name=row.name,
         kind=kind,
         url=asset_url(row.filename),
@@ -200,10 +225,13 @@ def asset_of(row: "StageAsset") -> Optional[Asset]:
 
 
 class AssetResolver(ABC):
-    """Finds assets by name."""
+    """Finds assets by ID (and by name, for what people type)."""
 
     @abstractmethod
-    def find(self, name: str) -> Optional[Asset]: ...
+    def find(self, asset_id: str) -> Optional[Asset]: ...
+
+    @abstractmethod
+    def find_by_name(self, name: str) -> Optional[Asset]: ...
 
     @abstractmethod
     def all(self) -> list[Asset]: ...
@@ -220,8 +248,13 @@ class DatabaseAssets(AssetResolver):
         self._database: Final = database
 
     @override
-    def find(self, name: str) -> Optional[Asset]:
-        row: Final = self._database.get_stage_asset(normalize_asset_name(name))
+    def find(self, asset_id: str) -> Optional[Asset]:
+        row: Final = self._database.get_stage_asset(asset_id)
+        return None if row is None else asset_of(row)
+
+    @override
+    def find_by_name(self, name: str) -> Optional[Asset]:
+        row: Final = self._database.get_stage_asset_by_name(normalize_asset_name(name))
         return None if row is None else asset_of(row)
 
     @override
@@ -235,9 +268,14 @@ class StaticAssets(AssetResolver):
 
     def __init__(self, assets: tuple[Asset, ...]) -> None:
         self._assets: Final = {asset.name: asset for asset in assets}
+        self._by_id: Final = {asset.id: asset for asset in assets}
 
     @override
-    def find(self, name: str) -> Optional[Asset]:
+    def find(self, asset_id: str) -> Optional[Asset]:
+        return self._by_id.get(asset_id)
+
+    @override
+    def find_by_name(self, name: str) -> Optional[Asset]:
         return self._assets.get(normalize_asset_name(name))
 
     @override
@@ -252,6 +290,8 @@ def asset_resolver(database: "Database") -> AssetResolver:
 
 @final
 class BundledAsset(NamedTuple):
+    # A fixed, known ID (#704), so that code (the built-in templates) can refer to it.
+    id: str
     name: str
     kind: AssetKind
     # In `BUNDLED_STAGE_ASSETS_DIRECTORY`.
@@ -261,10 +301,14 @@ class BundledAsset(NamedTuple):
 
 # The assets that came with the bot before #348 (the migration that seeded them has its own copy of this list).
 BUNDLED_ASSETS: Final[tuple[BundledAsset, ...]] = (
-    BundledAsset("sparkle", AssetKind.GIF, "sparkle.gif", "A small animated sparkle"),
-    BundledAsset("chime", AssetKind.SOUND, "chime.wav", "A bright two-note chime"),
-    BundledAsset("pop", AssetKind.SOUND, "pop.wav", "A short pop"),
+    BundledAsset("as_sparkle", "sparkle", AssetKind.GIF, "sparkle.gif", "A small animated sparkle"),
+    BundledAsset("as_chime", "chime", AssetKind.SOUND, "chime.wav", "A bright two-note chime"),
+    BundledAsset("as_pop", "pop", AssetKind.SOUND, "pop.wav", "A short pop"),
 )
+# The IDs of the bundled assets (#704; the migration that added the IDs gave them to the assets with these names).
+SPARKLE_ASSET_ID: Final = BUNDLED_ASSETS[0].id
+CHIME_ASSET_ID: Final = BUNDLED_ASSETS[1].id
+POP_ASSET_ID: Final = BUNDLED_ASSETS[2].id
 
 
 def seed_bundled_assets(database: "Database", directory: Path) -> None:
@@ -278,6 +322,7 @@ def seed_bundled_assets(database: "Database", directory: Path) -> None:
         from chatbot2k.stage.asset_lengths import measure_asset_length_ms  # noqa: PLC0415 (imports this module)
 
         database.put_stage_asset(
+            asset_id=bundled.id,
             name=bundled.name,
             kind=bundled.kind.value,
             filename=bundled.filename,

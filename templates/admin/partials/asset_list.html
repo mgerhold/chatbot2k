@@ -4,7 +4,7 @@
     change). Fonts get a @font-face each (their names are lowercase letters, digits, '-' and '_'). -#}
 <div id="asset-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
     {%- for asset in assets %}
-    {% call record(request.app.url_path_for("asset_editor", name=asset.name), "Edit the asset " ~ asset.name,
+    {% call record(request.app.url_path_for("asset_editor", asset_id=asset.id), "Edit the asset " ~ asset.name,
                    search=asset.name ~ " " ~ asset.kind ~ " " ~ asset.description, testid="asset") %}
     <div class="flex items-center gap-3">
         <div class="flex size-14 flex-none items-center justify-center overflow-hidden rounded-md bg-raised" aria-hidden="true">

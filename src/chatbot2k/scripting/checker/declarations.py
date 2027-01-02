@@ -132,6 +132,19 @@ ROLE_NOT_AN_ARGUMENT: Final = (
 
 
 @final
+class AssetIds(frozenset[str]):
+    """The IDs of the assets that exist (`CheckContext.managed_names["Asset"]`, #704), with the ID of each asset's name
+    (`ids_by_name`): a literal that is an asset's name gets a quick fix that replaces it by its ID."""
+
+    ids_by_name: Mapping[str, str]
+
+    def __new__(cls, ids_by_name: Mapping[str, str]) -> "AssetIds":
+        instance: Final = super().__new__(cls, ids_by_name.values())
+        instance.ids_by_name = dict(ids_by_name)
+        return instance
+
+
+@final
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CheckContext:
     """What the checker needs besides the source."""
@@ -148,7 +161,8 @@ class CheckContext:
     # Free built-in functions (§6.1; `as` and `parse` are syntax).
     builtin_functions: frozenset[str] = frozenset(FREE_FUNCTIONS)
     # The names that exist for each name type (`"Asset"`, `"Clip"`, `"Template"`, `"Layer"`), to check name literals
-    # when saving (§4.2); `None`: not checked (e.g. in tests that don't care).
+    # when saving (§4.2); `None`: not checked (e.g. in tests that don't care). Assets are referred to by their IDs
+    # (#704): `"Asset"` holds their IDs, as `AssetIds` (with their names, for the quick fix of a name).
     managed_names: Optional[Mapping[str, frozenset[str]]] = None
     # The script setting "may control OBS" (§5.1): needed to call `obs.*` (§6.5).
     may_control_obs: bool = False

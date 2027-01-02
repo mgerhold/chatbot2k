@@ -2972,9 +2972,15 @@ class Database:
         with self._session() as s:
             return list(s.exec(select(StageAsset).order_by(col(StageAsset.name))).all())
 
-    def get_stage_asset(self, name: str) -> Optional[StageAsset]:
+    def get_stage_asset(self, asset_id: str) -> Optional[StageAsset]:
+        """An asset by its ID (#704)."""
         with self._session() as s:
-            return s.get(StageAsset, name)
+            return s.get(StageAsset, asset_id)
+
+    def get_stage_asset_by_name(self, name: str) -> Optional[StageAsset]:
+        """An asset by its name (normalized)."""
+        with self._session() as s:
+            return s.exec(select(StageAsset).where(col(StageAsset.name) == name)).first()
 
     def put_stage_asset(
         self,
@@ -2987,16 +2993,21 @@ class Database:
         description: str = "",
         length_ms: Optional[int] = None,
         sha256: Optional[str] = None,
+        asset_id: Optional[str] = None,
     ) -> Optional[StageAsset]:
-        """Adds an asset, or replaces the one with this name (its description stays unless a new one is given). Returns
-        the replaced asset (`None` if there was none), so that its file can be deleted. `length_ms`: as measured
-        (`chatbot2k.stage.asset_lengths`); `sha256`: the file's hash (`chatbot2k.stage.asset_hashes`)."""
+        """Adds an asset (with a new ID, or `asset_id`), or replaces the file of the one with this name (its ID stays,
+        and so does its description unless a new one is given). Returns the replaced asset (`None` if there was none),
+        so that its file can be deleted. `length_ms`: as measured (`chatbot2k.stage.asset_lengths`); `sha256`: the
+        file's hash (`chatbot2k.stage.asset_hashes`)."""
+        from chatbot2k.stage.assets import new_asset_id  # noqa: PLC0415 (the stage package imports this module)
+
         with self._session() as s:
-            existing: Final = s.get(StageAsset, name)
+            existing: Final = s.exec(select(StageAsset).where(col(StageAsset.name) == name)).first()
             replaced: Final = None if existing is None else StageAsset.model_validate(existing.model_dump())
             if existing is None:
                 s.add(
                     StageAsset(
+                        id=asset_id or new_asset_id(lambda candidate: s.get(StageAsset, candidate) is not None),
                         name=name,
                         kind=kind,
                         filename=filename,
@@ -3027,10 +3038,10 @@ class Database:
         with self._session() as s:
             return list(s.exec(select(StageAsset).where(col(StageAsset.length_measured).is_(False))).all())
 
-    def set_stage_asset_length(self, *, name: str, filename: str, length_ms: Optional[int]) -> None:
+    def set_stage_asset_length(self, *, asset_id: str, filename: str, length_ms: Optional[int]) -> None:
         """Stores a measured length, unless the asset was deleted or replaced (another file) in the meantime."""
         with self._session() as s:
-            asset: Final = s.get(StageAsset, name)
+            asset: Final = s.get(StageAsset, asset_id)
             if asset is None or asset.filename != filename:
                 return
             asset.length_ms = length_ms
@@ -3052,21 +3063,21 @@ class Database:
                 s.exec(select(StageAsset).where(col(StageAsset.sha256).is_(None)).order_by(col(StageAsset.name))).all()
             )
 
-    def set_stage_asset_sha256(self, *, name: str, filename: str, sha256: str) -> None:
+    def set_stage_asset_sha256(self, *, asset_id: str, filename: str, sha256: str) -> None:
         """Stores a file's hash, unless the asset was deleted or replaced (another file) in the meantime."""
         with self._session() as s:
-            asset: Final = s.get(StageAsset, name)
+            asset: Final = s.get(StageAsset, asset_id)
             if asset is None or asset.filename != filename:
                 return
             asset.sha256 = sha256
             s.add(asset)
             s.commit()
 
-    def set_stage_asset_kind(self, *, name: str, filename: str, kind: str, length_ms: Optional[int]) -> None:
+    def set_stage_asset_kind(self, *, asset_id: str, filename: str, kind: str, length_ms: Optional[int]) -> None:
         """Changes an asset's kind and length (an animated WebP that was an image, #702), unless the asset was deleted
         or replaced (another file) in the meantime."""
         with self._session() as s:
-            asset: Final = s.get(StageAsset, name)
+            asset: Final = s.get(StageAsset, asset_id)
             if asset is None or asset.filename != filename:
                 return
             asset.kind = kind
@@ -3075,30 +3086,28 @@ class Database:
             s.add(asset)
             s.commit()
 
-    def update_stage_asset(self, *, old_name: str, name: str, description: str) -> None:
-        """Renames an asset and changes its description. Raises `KeyError` if it doesn't exist, `ValueError` if the new
-        name is taken."""
+    def update_stage_asset(self, *, asset_id: str, name: str, description: str) -> None:
+        """Renames an asset and changes its description (its ID stays, #704). Raises `KeyError` if it doesn't exist,
+        `ValueError` if the new name is taken."""
         with self._session() as s:
-            asset = s.get(StageAsset, old_name)
+            asset: Final = s.get(StageAsset, asset_id)
             if asset is None:
-                raise KeyError(f"Asset '{old_name}' not found")
-            if name != old_name:
-                if s.get(StageAsset, name) is not None:
+                raise KeyError(f"Asset '{asset_id}' not found")
+            if name != asset.name:
+                taken = s.exec(select(StageAsset).where(col(StageAsset.name) == name)).first()
+                if taken is not None:
                     raise ValueError(f"Asset '{name}' already exists")
-                renamed: Final = StageAsset.model_validate({**asset.model_dump(), "name": name})
-                s.delete(asset)
-                s.flush()
-                asset = renamed
+                asset.name = name
             asset.description = description
             s.add(asset)
             s.commit()
 
-    def remove_stage_asset(self, name: str) -> StageAsset:
+    def remove_stage_asset(self, asset_id: str) -> StageAsset:
         """Deletes an asset and returns it (to delete its file). Raises `KeyError` if it doesn't exist."""
         with self._session() as s:
-            asset: Final = s.get(StageAsset, name)
+            asset: Final = s.get(StageAsset, asset_id)
             if asset is None:
-                raise KeyError(f"Asset '{name}' not found")
+                raise KeyError(f"Asset '{asset_id}' not found")
             removed: Final = StageAsset.model_validate(asset.model_dump())
             s.delete(asset)
             s.commit()

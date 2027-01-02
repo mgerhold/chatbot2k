@@ -363,6 +363,8 @@ class AssetEntry(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    # The fixed ID (#704).
+    id: str
     name: str
     # An `AssetKind` value.
     kind: str

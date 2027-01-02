@@ -47,6 +47,7 @@ from chatbot2k.roles.settings import constant_roles
 from chatbot2k.script_triggers import TriggerKind
 from chatbot2k.scripting import LANGUAGE_VERSION
 from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
+from chatbot2k.scripting.checker.declarations import AssetIds
 from chatbot2k.scripting.diagnostics import Diagnostic
 from chatbot2k.scripting.lexer import RESERVED_KEYWORDS
 
@@ -227,7 +228,8 @@ def managed_names(app_state: AppState) -> dict[str, frozenset[str]]:
 
     database: Final = app_state.database
     return {
-        "Asset": frozenset(asset.name for asset in database.get_stage_assets()),
+        # Their IDs (#704), with their names for the checker's quick fix.
+        "Asset": AssetIds({asset.name: asset.id for asset in database.get_stage_assets()}),
         "Clip": frozenset(command.name for command in database.get_soundboard_commands()),
         "Template": frozenset(template_names(database)),
         "Layer": frozenset(layer.name for layer in load_stage_layers(database).layers),
