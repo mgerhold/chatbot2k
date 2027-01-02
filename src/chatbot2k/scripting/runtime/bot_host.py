@@ -206,20 +206,23 @@ class BotHost:
     def detect_language(self, text: str) -> TtsLanguage:
         return self._app_state.tts_player.detect_language(text)
 
-    def name_exists(self, kind: str, name: str) -> bool:
+    def resolve_name(self, kind: str, name: str) -> Optional[str]:
         match kind:
             case "Asset":
-                return self.find_asset(name) is not None
+                assets = asset_resolver(self._app_state.database)
+                found = assets.find(name) or assets.find_by_name(name)
+                return None if found is None else found.id
             case "Clip":
-                return self.find_clip(name) is not None
+                return name if self.find_clip(name) is not None else None
             case "Template":
-                return name in self._tree.templates or find_template(name, self._app_state.database) is not None
+                exists = name in self._tree.templates or find_template(name, self._app_state.database) is not None
+                return name if exists else None
             case "Layer":
                 try:
                     resolve_layer(self._app_state, name)
                 except ElementError:
-                    return False
-                return True
+                    return None
+                return name
             case _:
                 raise ValueError(f"`{kind}` isn't a name type")
 
@@ -331,8 +334,8 @@ class BotHost:
     ) -> tuple[ElementRequest, list[str]]:
         return element_request(self._app_state, template, text, enter, layer, texts, templates=self._tree.templates)
 
-    def find_asset(self, name: str) -> Optional[Asset]:
-        return asset_resolver(self._app_state.database).find(name)
+    def find_asset(self, asset_id: str) -> Optional[Asset]:
+        return asset_resolver(self._app_state.database).find(asset_id)
 
     def find_clip(self, name: str) -> Optional[tuple[str, float]]:
         wanted: Final = name.strip().lower()

@@ -334,3 +334,25 @@ def test_a_let_that_shadows_a_name_is_marked(page: Page, viewport: Viewport) -> 
         page, "function main(count: Int) {\n    let count = count * 2;\n    let other = count;\n}\n", "command"
     )
     expect(canvas.get_by_text("(shadows an earlier name)", exact=True)).to_have_count(1)
+
+
+def test_asset_arguments_are_a_dropdown_of_the_assets_names(page: Page, viewport: Viewport) -> None:
+    """Scripts refer to assets by ID (#704): the block editor shows a dropdown of the assets' names that stores IDs."""
+    _desktop_only(viewport)
+    _open(page, 'function main() {\n    sound.play("as_chime");\n    chat.send("as_chime");\n}\n', "command")
+    texts: Final = _run(
+        page,
+        """return workspace.getAllBlocks(true).filter((block) => block.type === "v3_text").map((block) => [
+            block.getField("TEXT") instanceof Blockly.FieldDropdown,
+            block.getField("TEXT").getText(),
+            block.getFieldValue("TEXT"),
+        ]);""",
+    )
+    # Only the asset argument is a dropdown; a text stays a text.
+    assert texts == [[True, "chime", "as_chime"], [False, "as_chime", "as_chime"]]
+    _run(
+        page,
+        """const block = workspace.getAllBlocks(true).find((block) => block.type === "v3_text");
+        block.setFieldValue("as_pop", "TEXT");""",
+    )
+    expect(page.get_by_label("Script", exact=True)).to_have_value(re.compile(r'sound\.play\("as_pop"\);'))

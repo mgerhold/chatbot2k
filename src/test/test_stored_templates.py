@@ -191,8 +191,8 @@ def test_the_v3_bot_host_and_script_elements_find_stored_templates() -> None:
     app_state: Final = _MockAppState()
     create_stored_template(app_state.database, _template())
     bot_host: Final = BotHost(app_state, PreviewEffects(), origin=Origin.LIVE)  # type: ignore[arg-type]
-    assert bot_host.name_exists("Template", "sub-alert")
-    assert not bot_host.name_exists("Template", "nope")
+    assert bot_host.resolve_name("Template", "sub-alert") == "sub-alert"
+    assert bot_host.resolve_name("Template", "nope") is None
     request, warnings = bot_host.element_request("sub-alert", "Ann", None, None)
     assert request.template == _template()
     assert request.entered_ms == 400  # The template's own timeline (pop: 300 ms; the element's fade: 400 ms).
@@ -229,10 +229,14 @@ def test_the_stage_pages_test_form_offers_stored_templates(database: Database) -
 def test_the_assets_page_counts_assets_that_stored_templates_use(database: Database) -> None:
     create_stored_template(database, _template())
     app_state: Final = SimpleNamespace(database=database)
-    for asset in ("confetti", "comic", "fanfare"):  # A GIF, a font and a sound cue.
+    # The template refers to them by these IDs (#704).
+    for asset_id in ("confetti", "comic", "fanfare"):  # A GIF, a font and a sound cue.
+        asset = SimpleNamespace(id=asset_id, name=f"{asset_id}-name")
         assert asset_users(app_state, asset) == ["the template 'sub-alert'"]  # type: ignore[arg-type]
-    assert asset_users(app_state, "sparkle") == ["the template 'alert'"]  # type: ignore[arg-type]
-    assert asset_users(app_state, "unused") == []  # type: ignore[arg-type]
+    sparkle: Final = SimpleNamespace(id="as_sparkle", name="sparkle")
+    assert asset_users(app_state, sparkle) == ["the template 'alert'"]  # type: ignore[arg-type]
+    unused: Final = SimpleNamespace(id="as_unused", name="unused")
+    assert asset_users(app_state, unused) == []  # type: ignore[arg-type]
 
 
 # --- The migration ----------------------------------------------------------------------------------------------------

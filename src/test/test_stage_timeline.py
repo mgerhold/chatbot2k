@@ -42,8 +42,8 @@ from test.mock_app_state import _app_state  # type: ignore[reportPrivateUsage]
 
 _ASSETS: Final = StaticAssets(
     (
-        Asset(name="fanfare", kind=AssetKind.SOUND, url="/static/soundboard/stage-assets/fanfare.wav"),
-        Asset(name="sparkle", kind=AssetKind.GIF, url="/static/soundboard/stage-assets/sparkle.gif"),
+        Asset(id="as_fanfare", name="fanfare", kind=AssetKind.SOUND, url="/static/soundboard/stage-assets/fanfare.wav"),
+        Asset(id="as_sparkle", name="sparkle", kind=AssetKind.GIF, url="/static/soundboard/stage-assets/sparkle.gif"),
     )
 )
 
@@ -82,7 +82,7 @@ def _card() -> StageTemplate:
                 ),
             ],
         ),
-        sounds=[SoundCue(asset="fanfare", at_ms=0, volume=0.8), SoundCue(asset="sparkle", at_ms=100)],
+        sounds=[SoundCue(asset="as_fanfare", at_ms=0, volume=0.8), SoundCue(asset="as_sparkle", at_ms=100)],
     )
 
 
@@ -108,7 +108,7 @@ def test_a_template_is_plain_json_and_reads_back() -> None:
     assert data["root"]["motion"]["enter"] == {"preset": "pop", "at_ms": 0, "duration_ms": 450, "easing": None}
     assert data["root"]["children"][1]["slot"] == "title"
     assert data["root"]["children"][1]["motion"]["tweens"][0]["yoyo"] is True
-    assert data["sounds"][0] == {"asset": "fanfare", "src": None, "at_ms": 0, "volume": 0.8, "kind": "overlay"}
+    assert data["sounds"][0] == {"asset": "as_fanfare", "src": None, "at_ms": 0, "volume": 0.8, "kind": "overlay"}
     assert StageTemplate.model_validate(data) == template
 
 
@@ -167,7 +167,7 @@ def test_groups_nest_with_their_own_motions() -> None:
 def test_filling_a_template_fills_in_the_sounds_and_skips_missing_ones() -> None:
     filled: Final = fill_template(_card(), "Hello", _ASSETS)
     assert filled.sounds == (
-        SoundCue(asset="fanfare", src="/static/soundboard/stage-assets/fanfare.wav", at_ms=0, volume=0.8),
+        SoundCue(asset="as_fanfare", src="/static/soundboard/stage-assets/fanfare.wav", at_ms=0, volume=0.8),
     )
     assert filled.warnings == ("The asset 'sparkle' is a gif, not a sound, so no sound plays.",)
     assert isinstance(filled.root, GroupNode)
@@ -273,7 +273,7 @@ async def test_the_overlay_gets_the_sounds_and_a_new_seed_for_every_element() ->
     await stage.show(_request(_card()))
     shown: Final = [event.element_show for event in _drain(queue) if isinstance(event, ElementShowEvent)]
     assert len(shown) == 2
-    assert [cue.asset for cue in shown[0].sounds] == ["fanfare"]
+    assert [cue.asset for cue in shown[0].sounds] == ["as_fanfare"]
     assert shown[0].sounds[0].src == "/static/soundboard/stage-assets/fanfare.wav"
     assert shown[0].seed is not None and shown[1].seed is not None
     assert 0 <= shown[0].seed < 2**32
@@ -327,5 +327,5 @@ async def test_a_persistent_element_is_replayed_at_rest() -> None:
     assert persistent[0].at_rest
     assert persistent[0].enter == NO_ANIMATION
     # It keeps its sounds and seed (the overlay doesn't play them at rest).
-    assert [cue.asset for cue in persistent[0].sounds] == ["fanfare"]
+    assert [cue.asset for cue in persistent[0].sounds] == ["as_fanfare"]
     assert persistent[0].seed is not None

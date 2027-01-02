@@ -44,7 +44,7 @@ def hash_unhashed_assets(database: "Database", directory: Path) -> int:
         except OSError:
             logger.warning(f"The file of the asset '{row.name}' couldn't be read, so it has no hash.")
             continue
-        database.set_stage_asset_sha256(name=row.name, filename=row.filename, sha256=sha256)
+        database.set_stage_asset_sha256(asset_id=row.id, filename=row.filename, sha256=sha256)
         count += 1
     if count:
         logger.info(f"Hashed the files of {count} asset(s).")

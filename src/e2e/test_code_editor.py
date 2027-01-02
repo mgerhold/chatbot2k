@@ -190,6 +190,31 @@ def test_completion_offers_the_names_of_name_types(page: Page, data: E2EData) ->
     expect(field).to_have_value(re.compile(r'sound\.clip\("airhorn'))
 
 
+def test_assets_are_completed_by_name_and_inserted_by_id(page: Page, data: E2EData) -> None:
+    """Scripts refer to assets by ID (#704): completion offers their names and inserts their IDs, pointing at an ID
+    shows the asset's name and kind, and a name gets a quick fix with the ID."""
+    field, content = _open(page, "function main() {\n    log(1);\n}\n")
+    _wait_for_the_check(page, field)
+    completion: Final = _complete(page, content, 2, '\n    sound.play("chi')
+    option: Final = completion.get_by_role("option", name=re.compile("^chime"))
+    expect(option).to_contain_text("Sound · as_chime")
+    option.click()
+    expect(field).to_have_value(re.compile(r'sound\.play\("as_chime'))
+
+    field.fill('function main() {\n    sound.play("as_chime");\n    sound.play("pop");\n}\n')
+    _wait_for_the_check(page, field)
+    content.locator(".cm-line").nth(1).locator("span", has_text="as_chime").hover()
+    hover: Final = page.locator(".cm-hover-help")
+    expect(hover).to_contain_text("chime")
+    expect(hover).to_contain_text("Sound asset")
+    underline: Final = content.locator(".cm-lintRange-error")
+    expect(underline).to_have_count(1)
+    underline.hover()
+    page.locator(".cm-tooltip-lint").get_by_role("button", name='Replace with "as_pop"').click()
+    expect(field).to_have_value('function main() {\n    sound.play("as_chime");\n    sound.play("as_pop");\n}\n')
+    expect(page.get_by_test_id("script-diagnostics")).to_contain_text("No problems found.")
+
+
 def test_hover_shows_signatures_and_types(page: Page, data: E2EData) -> None:
     field, content = _open(page, 'function main() {\n    let word = "hi";\n    chat.reply(word);\n}\n')
     _wait_for_the_check(page, field)

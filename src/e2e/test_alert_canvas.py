@@ -620,7 +620,7 @@ def test_the_timeline_shows_lifetimes_links_and_what_decides_the_hold(page: Page
     element's bar changes its start rule (the offset after the item it follows)."""
     alert: Final = _Alert(data.database)
     alert.run("set_start", item=alert.title, start={"mode": "after", "item": alert.card, "edge": "entered"})
-    gif: Final[str] = alert.run("add_element", kind="gif", props={"asset": "sparkle", "x": 300, "y": -200}).created
+    gif: Final[str] = alert.run("add_element", kind="gif", props={"asset": "as_sparkle", "x": 300, "y": -200}).created
     alert.run("set_repeat", element=gif, repeat=3, keep_last_frame=False)
     _open(page, alert, alert.title)
 

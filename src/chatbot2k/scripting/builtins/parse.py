@@ -115,9 +115,11 @@ _PARSERS: Final[dict[Type, Callable[[str], object]]] = {
 
 def _parse(run: Run, type_: Type, text: str) -> object:
     if isinstance(type_, PrimitiveType) and type_.name_type:
-        # An existing name, looked up now; names are kept lowercase (§4.8.1).
+        # An existing name, looked up now; names are kept lowercase (§4.8.1). An asset by its name or its ID (#704):
+        # the value is its ID.
         name: Final = text.strip().lower()
-        return name if name and host_of(run).name_exists(type_.name, name) else NONE
+        resolved: Final = host_of(run).resolve_name(type_.name, name) if name else None
+        return NONE if resolved is None else resolved
     if isinstance(type_, EnumType):
         return _parse_variant(type_, text)
     value: Final = _PARSERS[type_](text)

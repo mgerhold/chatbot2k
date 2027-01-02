@@ -65,7 +65,7 @@ def test_upload_preview_rename_and_delete(page: Page, data: E2EData) -> None:
     _upload(page, "logo", "logo.png", _png(), "image/png")
     expect(page.get_by_role("status").filter(has_text="'logo' uploaded.")).to_be_visible()
     expect(page.get_by_test_id("asset")).to_have_count(4)
-    logo: Final = data.database.get_stage_asset("logo")
+    logo: Final = data.database.get_stage_asset_by_name("logo")
     assert logo is not None and logo.kind == "image"
     # The form is empty again.
     expect(page.get_by_test_id("asset-upload-form").get_by_label("Name")).to_have_value("")
@@ -93,23 +93,22 @@ def test_upload_preview_rename_and_delete(page: Page, data: E2EData) -> None:
     # A file of no supported format.
     _upload(page, "notes", "notes.txt", b"just some text", "text/plain")
     expect(page.get_by_test_id("asset-upload-errors")).to_contain_text("This file format isn't supported.")
-    assert data.database.get_stage_asset("notes") is None
+    assert data.database.get_stage_asset_by_name("notes") is None
 
-    # Renaming one that a script uses asks first.
-    data.database.add_script(command="ding", source_code="sound_play('pop');", stores=[])
+    # Renaming needs no confirmation (#704): the script refers to the asset by its ID, which the sheet shows.
+    data.database.add_script(command="ding", source_code='sound.play("as_pop");', stores=[])
     page.reload()
     page.get_by_role("button", name="Edit the asset pop").click()
     sheet = page.get_by_role("dialog", name="pop")
     expect(sheet.get_by_test_id("asset-users")).to_contain_text("Used by the script 'ding'")
+    expect(sheet.get_by_test_id("asset-id")).to_have_text("as_pop")
     sheet.get_by_label("Name").fill("boop")
     sheet.get_by_role("button", name="Save asset").click()
-    expect(sheet.get_by_test_id("asset-rename-warning")).to_contain_text("they don't find it under 'pop' any more")
-    assert data.database.get_stage_asset("pop") is not None
-    sheet.get_by_role("button", name="Rename anyway").click()
     expect(page.get_by_role("status").filter(has_text="Renamed to 'boop'.")).to_be_visible()
     expect(page.get_by_role("dialog")).to_have_count(0)
-    assert data.database.get_stage_asset("pop") is None
-    assert data.database.get_stage_asset("boop") is not None
+    assert data.database.get_stage_asset_by_name("pop") is None
+    boop: Final = data.database.get_stage_asset_by_name("boop")
+    assert boop is not None and boop.id == "as_pop"
 
     # Deleting: the confirmation says what uses it.
     page.get_by_role("button", name="Edit the asset logo").click()
@@ -119,7 +118,7 @@ def test_upload_preview_rename_and_delete(page: Page, data: E2EData) -> None:
     confirm.get_by_role("button", name="Delete").click()
     expect(page.get_by_role("status").filter(has_text="'logo' deleted.")).to_be_visible()
     expect(page.get_by_test_id("asset")).to_have_count(5)
-    assert data.database.get_stage_asset("logo") is None
+    assert data.database.get_stage_asset_by_name("logo") is None
     assert not (constants.STAGE_ASSETS_DIRECTORY / logo.filename).exists()
 
 
@@ -129,7 +128,7 @@ def test_replacing_an_asset_needs_a_confirmation(page: Page, data: E2EData) -> N
     question: Final = page.get_by_test_id("asset-replace-question")
     expect(question).to_contain_text("'chime' already exists")
     expect(question).to_contain_text("deletes the old file for good")
-    chime = data.database.get_stage_asset("chime")
+    chime = data.database.get_stage_asset_by_name("chime")
     assert chime is not None and chime.kind == "sound"
     assert_accessible(page)
 
@@ -137,7 +136,7 @@ def test_replacing_an_asset_needs_a_confirmation(page: Page, data: E2EData) -> N
     question.get_by_role("button", name="Replace 'chime'").click()
     expect(page.get_by_role("status").filter(has_text="'chime' replaced.")).to_be_visible()
     expect(question).to_have_count(0)
-    chime = data.database.get_stage_asset("chime")
+    chime = data.database.get_stage_asset_by_name("chime")
     assert chime is not None and chime.kind == "image"
     assert not (constants.STAGE_ASSETS_DIRECTORY / "chime.wav").exists()
     expect(page.get_by_test_id("asset")).to_have_count(3)
@@ -187,7 +186,7 @@ def test_a_file_dropped_on_the_page_fills_the_upload_form(page: Page, data: E2ED
     expect(form.get_by_test_id("asset-drop-note")).to_be_hidden()
     form.get_by_role("button", name="Upload", exact=True).click()
     expect(page.get_by_role("status").filter(has_text="'logo' uploaded.")).to_be_visible()
-    logo_row: Final = data.database.get_stage_asset("logo")
+    logo_row: Final = data.database.get_stage_asset_by_name("logo")
     assert logo_row is not None
     assert (constants.STAGE_ASSETS_DIRECTORY / logo_row.filename).read_bytes() == _png(4, 4)
 
@@ -201,7 +200,7 @@ def test_the_same_file_is_offered_instead_of_stored_again(page: Page, data: E2ED
     question: Final = page.get_by_test_id("asset-duplicate-question")
     expect(question).to_contain_text("This file already exists as “sparkle”.")
     assert_accessible(page)
-    assert data.database.get_stage_asset("twinkle") is None
+    assert data.database.get_stage_asset_by_name("twinkle") is None
     expect(page.get_by_test_id("asset")).to_have_count(3)
 
     question.get_by_role("button", name="Cancel").click()
@@ -212,7 +211,7 @@ def test_the_same_file_is_offered_instead_of_stored_again(page: Page, data: E2ED
     question.get_by_role("button", name="Use it").click()
     expect(page.get_by_role("dialog", name="sparkle")).to_be_visible()
     expect(page.get_by_test_id("asset-upload-form").get_by_label("Name")).to_have_value("")
-    assert data.database.get_stage_asset("twinkle") is None
+    assert data.database.get_stage_asset_by_name("twinkle") is None
 
 
 def test_an_animated_webp_is_an_animated_image(page: Page, data: E2EData) -> None:
@@ -223,13 +222,13 @@ def test_an_animated_webp_is_an_animated_image(page: Page, data: E2EData) -> Non
     card: Final = page.get_by_test_id("asset").filter(has_text="knight")
     expect(card).to_contain_text("Animated image · WEBP")
     expect(card.get_by_test_id("asset-length")).to_have_text("0.3 s")
-    knight: Final = data.database.get_stage_asset("knight")
+    knight: Final = data.database.get_stage_asset_by_name("knight")
     assert knight is not None and (knight.kind, knight.length_ms) == ("gif", 300)
 
 
 def test_an_alert_without_its_gif_still_shows(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:
     """The overlay skips a missing asset; the rest of the alert shows (#348)."""
-    data.database.remove_stage_asset("sparkle")
+    data.database.remove_stage_asset("as_sparkle")
     overlay: Final = OverlayPage(page.context.new_page())
     before: Final = set(e2e_state.overlay_event_queues)
     overlay.goto(e2e_state)
@@ -240,7 +239,7 @@ def test_an_alert_without_its_gif_still_shows(page: Page, data: E2EData, e2e_sta
     page.get_by_test_id("test-template").select_option("alert")
     page.get_by_label("Text", exact=True).fill("Thanks!")
     page.get_by_role("button", name="Show on the overlay").click()
-    expect(page.get_by_text("The asset 'sparkle' doesn't exist: the overlay skips it.")).to_be_visible()
+    expect(page.get_by_text("The asset 'as_sparkle' doesn't exist: the overlay skips it.")).to_be_visible()
     overlay.wait_for_function(
         "(() => { const e = window.overlayStage.elements(); return e.length === 1 && e[0].ready; })()",
         polling=100,

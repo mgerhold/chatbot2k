@@ -125,14 +125,20 @@ def test_the_resolver_finds_the_uploaded_assets(database: Database) -> None:
     assets: Final = DatabaseAssets(database)
     assert [asset.name for asset in assets.all()] == ["chime", "pop", "sparkle"]
     assert [asset.name for asset in assets.sounds()] == ["chime", "pop"]
-    assert assets.find(" Chime ") == Asset(
-        name="chime",
-        kind=AssetKind.SOUND,
-        url="/static/soundboard/stage-assets/chime.wav",
-        description="A bright two-note chime",
-        length_ms=1300,
+    assert (
+        assets.find_by_name(" Chime ")
+        == assets.find("as_chime")
+        == Asset(
+            id="as_chime",
+            name="chime",
+            kind=AssetKind.SOUND,
+            url="/static/soundboard/stage-assets/chime.wav",
+            description="A bright two-note chime",
+            length_ms=1300,
+        )
     )
     assert assets.find("nope") is None
+    assert assets.find("chime") is None  # By ID only (#704).
 
 
 # --- The Assets page --------------------------------------------------------------------------------------------------
@@ -195,7 +201,7 @@ def test_uploading_an_asset(client: TestClient, database: Database, assets_direc
     result: Final = _upload(client, " Logo ", _PNG, "logo.png")
     assert result.startswith("200 ")
     assert "hx-swap-oob" in result
-    row: Final = database.get_stage_asset("logo")
+    row: Final = database.get_stage_asset_by_name("logo")
     assert row is not None
     assert (row.kind, row.size_bytes) == ("image", len(_PNG))
     assert row.filename.endswith(".png")
@@ -226,13 +232,13 @@ def test_replacing_an_asset_needs_a_confirmation(
     assert asked.startswith("422 ")
     assert "'chime' already exists" in asked
     assert 'name="replace" value="chime"' in asked
-    assert database.get_stage_asset("chime").kind == "sound"  # type: ignore[union-attr]
+    assert database.get_stage_asset_by_name("chime").kind == "sound"  # type: ignore[union-attr]
 
     # A confirmation for another name doesn't count.
     assert _upload(client, "chime", _OTHER_GIF, replace="pop").startswith("422 ")
 
     assert _upload(client, "chime", _OTHER_GIF, replace="chime").startswith("200 ")
-    row: Final = database.get_stage_asset("chime")
+    row: Final = database.get_stage_asset_by_name("chime")
     assert row is not None
     assert row.kind == "gif"
     # The description stays; the old file is gone; the hash is the new file's.
@@ -245,9 +251,9 @@ def test_replacing_an_asset_needs_a_confirmation(
 def test_uploads_are_hashed(client: TestClient, database: Database) -> None:
     """#700: every asset knows its file's SHA-256, the bundled ones included."""
     assert _upload(client, "logo", _PNG, "logo.png").startswith("200 ")
-    logo: Final = database.get_stage_asset("logo")
+    logo: Final = database.get_stage_asset_by_name("logo")
     assert logo is not None and logo.sha256 == hashlib.sha256(_PNG).hexdigest()
-    sparkle: Final = database.get_stage_asset("sparkle")
+    sparkle: Final = database.get_stage_asset_by_name("sparkle")
     assert sparkle is not None and sparkle.sha256 == hashlib.sha256(_GIF).hexdigest()
 
 
@@ -264,7 +270,7 @@ def test_the_same_file_is_offered_instead_of_stored_again(
     assert "This file already exists as “sparkle”." in result
     assert "asset-replace-question" not in result
     # On the Assets page, "Use it" opens the existing asset.
-    assert 'hx-get="/admin/assets/sparkle/edit"' in result
+    assert 'hx-get="/admin/assets/as_sparkle/edit"' in result
     assert "use_existing" not in result
     assert [row.name for row in database.get_stage_assets()] == ["chime", "pop", "sparkle"]
     assert sorted(path.name for path in assets_directory.iterdir()) == files_before
@@ -286,15 +292,15 @@ def test_assets_from_before_are_hashed_once(database: Database, assets_directory
     assert [row.name for row in database.get_unhashed_stage_assets()] == ["lost", "old"]
 
     assert hash_unhashed_assets(database, assets_directory) == 1
-    old: Final = database.get_stage_asset("old")
+    old: Final = database.get_stage_asset_by_name("old")
     assert old is not None and old.sha256 == hashlib.sha256(_PNG).hexdigest()
     assert database.find_stage_asset_by_sha256(hashlib.sha256(_PNG).hexdigest()) == old
     assert [row.name for row in database.get_unhashed_stage_assets()] == ["lost"]
     assert hash_unhashed_assets(database, assets_directory) == 0
 
     # A hash for a file the asset no longer has (replaced meanwhile) isn't stored.
-    database.set_stage_asset_sha256(name="old", filename="other.png", sha256="0" * 64)
-    assert database.get_stage_asset("old") == old
+    database.set_stage_asset_sha256(asset_id=old.id, filename="other.png", sha256="0" * 64)
+    assert database.get_stage_asset_by_name("old") == old
 
 
 def _add_script(database: Database, name: str, source_code: str) -> None:
@@ -304,52 +310,46 @@ def _add_script(database: Database, name: str, source_code: str) -> None:
 
 
 def test_the_editor_shows_what_uses_an_asset(client: TestClient, database: Database) -> None:
-    _add_script(database, "follow-alert", "sound_play('chime');")
-    _add_script(database, "other", "PRINT 'chimes';")
-    html: Final = unescape(client.get("/admin/assets/chime/edit", headers=_HTMX).text)
-    assert "Used by the script 'follow-alert'." in html
+    _add_script(database, "follow-alert", 'sound.play("as_chime" /* chime */);')
+    _add_script(database, "by-name", 'let _ = parse<Asset>("chime");')
+    _add_script(database, "other", 'chat.send("chimes");')
+    html: Final = unescape(client.get("/admin/assets/as_chime/edit", headers=_HTMX).text)
+    assert "Used by the script 'by-name', the script 'follow-alert'." in html
     assert "the script 'other'" not in html
-    sparkle: Final = unescape(client.get("/admin/assets/sparkle/edit", headers=_HTMX).text)
+    assert 'data-testid="asset-id">as_chime</code>' in html
+    sparkle: Final = unescape(client.get("/admin/assets/as_sparkle/edit", headers=_HTMX).text)
     assert "Used by the template 'alert'." in sparkle
 
 
-def test_renaming_an_asset_that_scripts_use_needs_a_confirmation(client: TestClient, database: Database) -> None:
-    _add_script(database, "follow-alert", 'sound.play("chime");')
-    asked: Final = client.post(
-        "/admin/assets/chime/update", data={"name": "ding", "description": "Ding"}, headers=_HTMX
-    )
-    assert asked.status_code == 422
-    assert "Used by the script 'follow-alert'" in unescape(asked.text)
-    assert 'name="confirm_rename" value="ding"' in asked.text
-    assert database.get_stage_asset("chime") is not None
-
+def test_renaming_an_asset_needs_no_confirmation(client: TestClient, database: Database) -> None:
+    """Everything refers to the asset by its ID (#704), so renaming breaks nothing."""
+    _add_script(database, "follow-alert", 'sound.play("as_chime");')
     done: Final = client.post(
-        "/admin/assets/chime/update",
-        data={"name": "ding", "description": "Ding", "confirm_rename": "ding"},
-        headers=_HTMX,
+        "/admin/assets/as_chime/update", data={"name": "ding", "description": "Ding"}, headers=_HTMX
     )
     assert done.status_code == 200
-    assert database.get_stage_asset("chime") is None
-    renamed: Final = database.get_stage_asset("ding")
+    assert database.get_stage_asset_by_name("chime") is None
+    renamed: Final = database.get_stage_asset("as_chime")
     assert renamed is not None
-    assert (renamed.kind, renamed.filename, renamed.description) == ("sound", "chime.wav", "Ding")
+    assert (renamed.name, renamed.kind, renamed.filename, renamed.description) == ("ding", "sound", "chime.wav", "Ding")
 
 
 def test_renaming_an_unused_asset_and_name_errors(client: TestClient, database: Database) -> None:
-    taken: Final = client.post("/admin/assets/pop/update", data={"name": "chime"}, headers=_HTMX)
+    taken: Final = client.post("/admin/assets/as_pop/update", data={"name": "chime"}, headers=_HTMX)
     assert taken.status_code == 422
     assert "'chime' already exists" in unescape(taken.text)
-    assert client.post("/admin/assets/pop/update", data={"name": "boop"}, headers=_HTMX).status_code == 200
-    assert database.get_stage_asset("boop") is not None
+    assert client.post("/admin/assets/as_pop/update", data={"name": "boop"}, headers=_HTMX).status_code == 200
+    assert database.get_stage_asset_by_name("boop") is not None
+    assert client.post("/admin/assets/pop/update", data={"name": "x"}, headers=_HTMX).status_code == 404
 
 
 def test_deleting_an_asset(client: TestClient, database: Database, assets_directory: Path) -> None:
-    html: Final = unescape(client.get("/admin/assets/sparkle/edit", headers=_HTMX).text)
+    html: Final = unescape(client.get("/admin/assets/as_sparkle/edit", headers=_HTMX).text)
     assert "Used by the template 'alert': the overlay skips it from now on" in html
-    assert client.post("/admin/assets/sparkle/delete", headers=_HTMX).status_code == 200
-    assert database.get_stage_asset("sparkle") is None
+    assert client.post("/admin/assets/as_sparkle/delete", headers=_HTMX).status_code == 200
+    assert database.get_stage_asset_by_name("sparkle") is None
     assert not (assets_directory / "sparkle.gif").exists()
-    assert client.post("/admin/assets/sparkle/delete", headers=_HTMX).status_code == 404
+    assert client.post("/admin/assets/as_sparkle/delete", headers=_HTMX).status_code == 404
 
 
 # --- The migration ----------------------------------------------------------------------------------------------------

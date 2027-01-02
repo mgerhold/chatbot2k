@@ -240,7 +240,7 @@ def reclassify_animated_webps(database: "Database", directory: Path) -> int:
         if not is_animated_webp(contents):
             continue
         database.set_stage_asset_kind(
-            name=row.name, filename=row.filename, kind=AssetKind.GIF.value, length_ms=webp_length_ms(contents)
+            asset_id=row.id, filename=row.filename, kind=AssetKind.GIF.value, length_ms=webp_length_ms(contents)
         )
         count += 1
     if count:
@@ -257,7 +257,7 @@ def measure_unmeasured_assets(database: "Database", directory: Path) -> int:
         except ValueError:
             continue
         length_ms = measure_asset_length_ms(directory / row.filename, kind) if has_length(kind) else None
-        database.set_stage_asset_length(name=row.name, filename=row.filename, length_ms=length_ms)
+        database.set_stage_asset_length(asset_id=row.id, filename=row.filename, length_ms=length_ms)
         count += 1
     if count:
         logger.info(f"Measured the length of {count} asset(s).")

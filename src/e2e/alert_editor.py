@@ -9,10 +9,12 @@ from playwright.sync_api import expect
 
 from chatbot2k.alerts.document import AlertDocument
 from chatbot2k.alerts.operations import Actor
+from chatbot2k.alerts.operations import EditContext
 from chatbot2k.alerts.service import AlertService
 from chatbot2k.alerts.service import OperationRequest
 from chatbot2k.alerts.service import load_document
 from chatbot2k.database.engine import Database
+from chatbot2k.stage.assets import asset_resolver
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from e2e.helpers import expect_htmx_settled
 
@@ -25,7 +27,8 @@ class FollowAlert:
     def __init__(self, database: Database) -> None:
         database.store_configuration_setting(ConfigurationSettingKind.SCRIPT_EXECUTION_TIMEOUT, "5")
         self.database: Final = database
-        self.service: Final = AlertService(database)
+        # With the assets, as in the app, so a new sound is named after its asset (not its ID, #704).
+        self.service: Final = AlertService(database, context=lambda: EditContext(assets=asset_resolver(database)))
         created: Final = self.service.execute(
             BROADCASTER, OperationRequest(op="create_alert", args={"name": "Follows", "event": "follow"})
         )
@@ -62,7 +65,7 @@ class FollowAlert:
             element=self.title,
             tween={"property": "scale", "to": 1.2, "at_ms": 800, "duration_ms": 200, "easing": "linear"},
         )
-        self.run("add_sound", asset="chime", volume=0.8)
+        self.run("add_sound", asset="as_chime", volume=0.8)
         self.run("set_hold", hold={"mode": "fixed", "ms": 1000})
 
     def run(self, op: str, **args: object) -> Any:  # noqa: ANN401

@@ -57,7 +57,7 @@ function main(trigger: Trigger) {
 
 function alert(message: String) {
     let card = overlay.show("alert", message, Animation::Pop);
-    sound.play("chime");
+    sound.play("as_chime");
     overlay.wait(card);   // the template's duration; the card leaves when the run ends
 }
 """
@@ -140,7 +140,7 @@ function main(trigger: Trigger) {
 
 function fireworks_when_landed() {
     if signal.wait(banner_landed, 5s) {
-        sound.play("fireworks");
+        sound.play("as_fireworks");
     }
 }
 """
@@ -468,7 +468,7 @@ function main(trigger: Trigger) ~> Decision {
 
 function celebrate(user: User) {
     let card = overlay.show("celebration", "{user} redeemed the confetti!");
-    sound.play("confetti");
+    sound.play("as_confetti");
     overlay.wait(card, 10s);
 }
 """

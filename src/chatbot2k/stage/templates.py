@@ -7,9 +7,9 @@ created directly by scripts (#350) can use the same model.
 
 The built-in templates are in `BUILTIN_TEMPLATES`; the broadcaster's own ones are stored in the database (#578,
 `chatbot2k.stage.stored_templates`), and `find_template` finds both. A stored template's name never shadows a built-in
-one's. Images, GIFs, videos and fonts are assets, referred to by name (`chatbot2k.stage.assets`). An asset that doesn't
-exist (any more) isn't an error (#348): that node shows nothing (a text without its font uses the default font), the
-rest of the element shows, and the script run gets a warning.
+one's. Images, GIFs, videos and fonts are assets, referred to by their IDs (#704, `chatbot2k.stage.assets`). An asset
+that doesn't exist (any more) isn't an error (#348): that node shows nothing (a text without its font uses the default
+font), the rest of the element shows, and the script run gets a warning.
 
 Coordinates are pixels of the 1920x1080 canvas. A node's `x`/`y` are relative to its parent; the root's position is
 the element's anchor point: the pop and shake animations scale and shake around it. Text nodes may contain the
@@ -57,6 +57,7 @@ from pydantic import model_validator
 from chatbot2k.stage.animations import MAX_ANIMATION_MS
 from chatbot2k.stage.animations import AnimationPreset
 from chatbot2k.stage.animations import EasingName
+from chatbot2k.stage.assets import SPARKLE_ASSET_ID
 from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import AssetResolver
 from chatbot2k.stage.assets import asset_fits
@@ -174,8 +175,8 @@ class NodeMotion(BaseModel):
 
 @final
 class SoundCue(BaseModel):
-    """A sound asset the overlay plays `at_ms` after the element shows (`volume`: linear gain before the layer and the
-    mixer). The server fills in `src` (its URL) before it sends the element."""
+    """A sound asset (its ID, #704) the overlay plays `at_ms` after the element shows (`volume`: linear gain before the
+    layer and the mixer). The server fills in `src` (its URL) before it sends the element."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -222,8 +223,8 @@ class TextNode(_NodeBase):
 
     type: Literal["text"] = "text"
     text: str = Field(max_length=2_000)
-    # "sans" or "mono" (the fonts of the admin interface), or the name of a font asset (#348). For a font asset, the
-    # server fills in `font_src` (its URL) before it sends the element.
+    # "sans" or "mono" (the fonts of the admin interface), or the ID of a font asset (#348, #704). For a font asset,
+    # the server fills in `font_src` (its URL) before it sends the element.
     font: str = Field(default=BUILTIN_FONTS[0], pattern=r"^[a-z0-9][a-z0-9_-]{0,39}$")
     font_src: Optional[str] = None
     font_size: float = Field(default=48.0, ge=4.0, le=500.0)
@@ -258,7 +259,7 @@ class TextNode(_NodeBase):
 
 
 class _MediaNode(_NodeBase):
-    # The asset's name (`AssetResolver`). The server fills in `src` (its URL) before it sends the element.
+    # The asset's ID (#704, `AssetResolver`). The server fills in `src` (its URL) before it sends the element.
     asset: str = Field(min_length=1, max_length=200)
     src: Optional[str] = None
     # Without a width or height, the media's own size (with only one of them: scaled proportionally).
@@ -380,14 +381,16 @@ def _fill(
             font = assets.find(node.font)
             if font is None or font.kind != AssetKind.FONT:
                 what = "doesn't exist" if font is None else f"is a {font.kind.value}, not a font"
-                warnings.append(f"The font '{node.font}' {what}: the text uses the default font.")
+                label = node.font if font is None else font.name
+                warnings.append(f"The font '{label}' {what}: the text uses the default font.")
                 return filled.model_copy(update={"font": BUILTIN_FONTS[0]})
             return filled.model_copy(update={"font_src": font.url})
         case ImageNode() | GifNode() | VideoNode():
             asset = assets.find(node.asset)
             if asset is None or not asset_fits(asset, _ASSET_KINDS[node.type]):
                 what = "doesn't exist" if asset is None else f"is a {asset.kind.value}, not a {node.type}"
-                warnings.append(f"The asset '{node.asset}' {what}: the overlay skips it.")
+                label = node.asset if asset is None else asset.name
+                warnings.append(f"The asset '{label}' {what}: the overlay skips it.")
                 # Shows nothing.
                 return GroupNode(x=node.x, y=node.y)
             return node.model_copy(update={"src": asset.url})
@@ -437,7 +440,8 @@ def _fill_sound(cue: SoundCue, assets: AssetResolver, warnings: list[str]) -> Op
     asset: Final = assets.find(cue.asset)
     if asset is None or asset.kind != AssetKind.SOUND:
         what: Final = "doesn't exist" if asset is None else f"is a {asset.kind.value}, not a sound"
-        warnings.append(f"The asset '{cue.asset}' {what}, so no sound plays.")
+        label: Final = cue.asset if asset is None else asset.name
+        warnings.append(f"The asset '{label}' {what}, so no sound plays.")
         return None
     return cue.model_copy(update={"src": asset.url})
 
@@ -468,7 +472,7 @@ BUILTIN_TEMPLATES: Final[tuple[StageTemplate, ...]] = (
                     stroke="#8b5cf6",
                     stroke_width=4,
                 ),
-                GifNode(asset="sparkle", x=-400, y=0, width=112, height=112, anchor_y=0.5),
+                GifNode(asset=SPARKLE_ASSET_ID, x=-400, y=0, width=112, height=112, anchor_y=0.5),
                 _shadowed_text(
                     TEXT_PLACEHOLDER,
                     x=-260,

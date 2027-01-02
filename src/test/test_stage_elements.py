@@ -72,10 +72,10 @@ _ASSET_URL: Final = "/static/soundboard/stage-assets"
 # The bundled assets as the migration seeded them, and a font.
 _ASSETS: Final = StaticAssets(
     (
-        Asset(name="sparkle", kind=AssetKind.GIF, url=f"{_ASSET_URL}/sparkle.gif"),
-        Asset(name="chime", kind=AssetKind.SOUND, url=f"{_ASSET_URL}/chime.wav"),
-        Asset(name="pop", kind=AssetKind.SOUND, url=f"{_ASSET_URL}/pop.wav"),
-        Asset(name="comic", kind=AssetKind.FONT, url=f"{_ASSET_URL}/comic.woff2"),
+        Asset(id="as_sparkle", name="sparkle", kind=AssetKind.GIF, url=f"{_ASSET_URL}/sparkle.gif"),
+        Asset(id="as_chime", name="chime", kind=AssetKind.SOUND, url=f"{_ASSET_URL}/chime.wav"),
+        Asset(id="as_pop", name="pop", kind=AssetKind.SOUND, url=f"{_ASSET_URL}/pop.wav"),
+        Asset(id="as_comic", name="comic", kind=AssetKind.FONT, url=f"{_ASSET_URL}/comic.woff2"),
     )
 )
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
@@ -118,18 +118,18 @@ def test_missing_assets_are_skipped_with_a_warning() -> None:
         name="broken",
         root=GroupNode(
             children=[
-                GifNode(asset="nope", x=10, y=20),
-                GifNode(asset="chime"),
-                TextNode(text=TEXT_PLACEHOLDER, font="gone"),
-                ImageNode(asset="nope"),
+                GifNode(asset="as_nope", x=10, y=20),
+                GifNode(asset="as_chime"),
+                TextNode(text=TEXT_PLACEHOLDER, font="as_gone"),
+                ImageNode(asset="as_nope"),
             ]
         ),
     )
     filled: Final = fill_template(template, "Hi", _ASSETS)
     assert filled.warnings == (
-        "The asset 'nope' doesn't exist: the overlay skips it.",
+        "The asset 'as_nope' doesn't exist: the overlay skips it.",
         "The asset 'chime' is a sound, not a gif: the overlay skips it.",
-        "The font 'gone' doesn't exist: the text uses the default font.",
+        "The font 'as_gone' doesn't exist: the text uses the default font.",
     )
     root: Final = filled.root
     assert isinstance(root, GroupNode)
@@ -141,13 +141,13 @@ def test_missing_assets_are_skipped_with_a_warning() -> None:
 
 
 def test_a_text_can_use_a_font_asset() -> None:
-    template: Final = StageTemplate(name="fancy", root=TextNode(text=TEXT_PLACEHOLDER, font="comic"))
+    template: Final = StageTemplate(name="fancy", root=TextNode(text=TEXT_PLACEHOLDER, font="as_comic"))
     filled: Final = fill_template(template, "Hi", _ASSETS)
     assert filled.warnings == ()
-    assert filled.root == TextNode(text="Hi", font="comic", font_src=f"{_ASSET_URL}/comic.woff2")
+    assert filled.root == TextNode(text="Hi", font="as_comic", font_src=f"{_ASSET_URL}/comic.woff2")
     # The built-in fonts need no asset.
     assert fill_template(StageTemplate(name="mono", root=TextNode(text="x", font="mono")), "", _ASSETS).warnings == ()
-    wrong_kind: Final = StageTemplate(name="wrong", root=TextNode(text="x", font="pop"))
+    wrong_kind: Final = StageTemplate(name="wrong", root=TextNode(text="x", font="as_pop"))
     assert fill_template(wrong_kind, "", _ASSETS).warnings == (
         "The font 'pop' is a sound, not a font: the text uses the default font.",
     )
@@ -343,7 +343,7 @@ async def test_persistent_elements_are_saved_and_replayed_without_their_enter_an
 async def test_sounds_play_in_the_overlay_channel_even_with_the_soundboard_off() -> None:
     app_state: Final = _app_state()
     queue: Final = _connect(app_state)
-    chime: Final = _ASSETS.find("chime")
+    chime: Final = _ASSETS.find("as_chime")
     assert chime is not None
     await LiveStageEffects(app_state).play_sound(chime)
     assert _drain(queue) == [

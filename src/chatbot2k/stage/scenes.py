@@ -91,7 +91,7 @@ class SceneItemSpec:
     rule: str
     start_ms: int
     end_ms: Optional[int] = None
-    # An audio item: a sound asset's name, or a prepared speech.
+    # An audio item: a sound asset's ID (#704), or a prepared speech.
     sound: Optional[str] = None
     speech: Optional[PreparedSpeech] = None
     volume: float = 1.0
@@ -114,7 +114,7 @@ class SceneTimingItem(BaseModel):
     start_ms: int
     # `None`: a node that stays until the outro, or an audio item that plays nothing.
     end_ms: Optional[int] = None
-    # The asset's name (sounds) or the text (speech).
+    # The asset's name (sounds; its ID if it doesn't exist) or the text (speech).
     label: str = ""
 
 
@@ -217,14 +217,16 @@ def plan_scene(  # noqa: PLR0913
                 asset = find_asset(name)
                 if asset is None or asset.kind != AssetKind.SOUND:
                     what = "doesn't exist" if asset is None else f"is a {asset.kind.value}, not a sound"
-                    warnings.append(f"The asset '{name}' {what}, so no sound plays.")
+                    warnings.append(f"The asset '{name if asset is None else asset.name}' {what}, so no sound plays.")
                     timing.append(SceneTimingItem(rule=item.rule, kind="sound", start_ms=start, label=name))
                     continue
-                cues.append(SoundCue(asset=asset.name, src=asset.url, at_ms=start, volume=_volume(item.volume)))
+                cues.append(SoundCue(asset=asset.id, src=asset.url, at_ms=start, volume=_volume(item.volume)))
                 end = None if asset.length_ms is None else _clamp(start + asset.length_ms)
                 if end is not None:
                     audio_ends.append(end)
-                timing.append(SceneTimingItem(rule=item.rule, kind="sound", start_ms=start, end_ms=end, label=name))
+                timing.append(
+                    SceneTimingItem(rule=item.rule, kind="sound", start_ms=start, end_ms=end, label=asset.name)
+                )
             case "speech":
                 speech = item.speech
                 if speech is None:

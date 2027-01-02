@@ -28,8 +28,8 @@ from test.scripting.fake_host import FakeHost
 from test.scripting.test_builtins_effects import diagnostic_codes
 from test.scripting.test_builtins_effects import execute
 
-_CHEER: Final = Asset(name="cheer", kind=AssetKind.SOUND, url="/a/cheer.wav", length_ms=2_100)
-_PARTY: Final = Asset(name="party", kind=AssetKind.GIF, url="/a/party.gif", length_ms=1_000)
+_CHEER: Final = Asset(id="as_cheer", name="cheer", kind=AssetKind.SOUND, url="/a/cheer.wav", length_ms=2_100)
+_PARTY: Final = Asset(id="as_party", name="party", kind=AssetKind.GIF, url="/a/party.gif", length_ms=1_000)
 _FADE: Final = MotionClip(preset=AnimationPreset.FADE, duration_ms=500)
 
 
@@ -43,7 +43,7 @@ def _template() -> StageTemplate:
             y=540,
             children=[
                 TextNode(id="el_title", text="title", slot="el_title", motion=NodeMotion(enter=_FADE, exit=_FADE)),
-                GifNode(id="el_gif", asset="party", loops=3, motion=NodeMotion(enter=_FADE, exit=_FADE)),
+                GifNode(id="el_gif", asset="as_party", loops=3, motion=NodeMotion(enter=_FADE, exit=_FADE)),
             ],
         ),
     )
@@ -80,13 +80,13 @@ function main() {
 def test_asset_lengths_are_looked_up_at_run_time() -> None:
     host: Final = _host()
     execute(
-        'function main() { log("{overlay.asset_length("cheer") ?? 0s} {overlay.asset_length("party") ?? 0s}"); }',
+        'function main() { log("{overlay.asset_length("as_cheer") ?? 0s} {overlay.asset_length("as_party") ?? 0s}"); }',
         host=host,
     )
     assert host.output == ["2s 100ms 1s"]
     host.assets["cheer"] = _CHEER.model_copy(update={"length_ms": None})
     host.output.clear()
-    execute('function main() { log("{overlay.asset_length("cheer") ?? 0s}"); }', host=host)
+    execute('function main() { log("{overlay.asset_length("as_cheer") ?? 0s}"); }', host=host)
     assert host.output == ["0s"]
 
 
@@ -99,9 +99,9 @@ def test_duration_min_and_max() -> None:
 _PLAY: Final = """\
 function main() {
     let speech = tts.prepare("hi there");
-    let sound_end = 400ms + (overlay.asset_length("cheer") ?? 0s);
+    let sound_end = 400ms + (overlay.asset_length("as_cheer") ?? 0s);
     let tts_start = sound_end - 300ms;
-    let gif_end = 300ms + (overlay.asset_length("party") ?? 0s) * 3;
+    let gif_end = 300ms + (overlay.asset_length("as_party") ?? 0s) * 3;
     let outro_start = (tts_start + speech.length).max(gif_end).max(4s);
     overlay.play(Scene {
         template: "cheers",
@@ -109,7 +109,7 @@ function main() {
         items: [
             overlay.node("el_title", 0s),
             overlay.node("el_gif", 300ms, gif_end),
-            overlay.sound("sn_cheer", "cheer", 400ms, 0.5),
+            overlay.sound("sn_cheer", "as_cheer", 400ms, 0.5),
             overlay.speech("sn_tts", speech, tts_start),
         ],
         outro_start: outro_start,
@@ -139,7 +139,7 @@ def test_overlay_play_sends_the_whole_scene_and_waits_until_it_has_ended() -> No
     assert gif.motion is not None and (gif.motion.start_ms, gif.motion.end_ms) == (300, 3_300)
     assert isinstance(title, TextNode) and title.text == "Ada cheered!"
     assert [(cue.asset, cue.at_ms, cue.volume, cue.kind) for cue in element.sounds] == [
-        ("cheer", 400, 0.5, "overlay"),
+        ("as_cheer", 400, 0.5, "overlay"),
         ("speech", 2_200, 1.0, "tts"),
     ]
     assert element.scene is not None

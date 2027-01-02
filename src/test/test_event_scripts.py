@@ -207,9 +207,11 @@ async def test_an_event_runs_its_script_with_real_effects(setup: _Setup) -> None
 @pytest.mark.asyncio
 async def test_a_run_with_a_missing_asset_ends_with_warnings(setup: _Setup) -> None:
     # The asset is deleted after the script was saved (saving checks the names of the assets).
-    setup.database.put_stage_asset(name="fanfare", kind="sound", filename="fanfare.wav", size_bytes=1, uploaded_at=_NOW)
-    await setup.add("follow_alert", _v3('    sound.play("fanfare");\n    log("done");'), TwitchEventKind.FOLLOW)
-    setup.database.remove_stage_asset("fanfare")
+    setup.database.put_stage_asset(
+        asset_id="as_fanfare", name="fanfare", kind="sound", filename="fanfare.wav", size_bytes=1, uploaded_at=_NOW
+    )
+    await setup.add("follow_alert", _v3('    sound.play("as_fanfare");\n    log("done");'), TwitchEventKind.FOLLOW)
+    setup.database.remove_stage_asset("as_fanfare")
 
     await setup.handler.handle(_follow())
     await setup.handler.wait_until_idle()
@@ -217,7 +219,7 @@ async def test_a_run_with_a_missing_asset_ends_with_warnings(setup: _Setup) -> N
     assert setup.outcome("follow-1") == EventScriptsOutcome.RAN
     (run,) = setup.runs("follow-1")
     assert (run.output, run.error) == ("done", None)
-    assert run.warnings == "`sound.play`: the asset 'fanfare' doesn't exist, so no sound plays."
+    assert run.warnings == "`sound.play`: the asset 'as_fanfare' doesn't exist, so no sound plays."
 
 
 @pytest.mark.asyncio

@@ -79,7 +79,9 @@ async def test_every_effect_has_a_preview_and_a_timeline_entry() -> None:
         exit=parse_animation("fade", AnimationPhase.EXIT),
         layer_id=None,
     )
-    sound: Final = Asset(name="chime", kind=AssetKind.SOUND, url="/static/soundboard/stage-assets/chime.wav")
+    sound: Final = Asset(
+        id="as_chime", name="chime", kind=AssetKind.SOUND, url="/static/soundboard/stage-assets/chime.wav"
+    )
     # The overlay's effects (`is_overlay_connected` only answers).
     stage_calls: Final[dict[str, Callable[[], Awaitable[object]]]] = {
         "show": lambda: effects.stage.show(request),

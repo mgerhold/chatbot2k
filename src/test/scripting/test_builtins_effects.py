@@ -649,19 +649,19 @@ def test_overlay_connected() -> None:
 
 def test_sound_play_and_clip() -> None:
     host: Final = FakeHost()
-    host.assets["chime"] = Asset(name="chime", kind=AssetKind.SOUND, url="/a/chime.mp3")
-    host.assets["logo"] = Asset(name="logo", kind=AssetKind.IMAGE, url="/a/logo.png")
+    host.assets["chime"] = Asset(id="as_chime", name="chime", kind=AssetKind.SOUND, url="/a/chime.mp3")
+    host.assets["logo"] = Asset(id="as_logo", name="logo", kind=AssetKind.IMAGE, url="/a/logo.png")
     host.clips["airhorn"] = ("/static/soundboard/airhorn.mp3", 0.5)
     source: Final = """\
 function main(a: Asset, b: Asset, c: Clip) {
-    sound.play("chime");
+    sound.play("as_chime");
     sound.play(a);
     sound.play(b);
     sound.clip("airhorn");
     sound.clip(c);
 }
 """
-    execute(source, ["logo", "missing", "nope"], host=host)
+    execute(source, ["as_logo", "missing", "nope"], host=host)
     assert host.preview.recorded == [
         SoundEffect(asset="chime", url="/a/chime.mp3"),
         StageWarningEffect("`sound.play`: the asset 'logo' is a image, not a sound, so no sound plays."),
@@ -791,7 +791,7 @@ def test_spec_tts_reward(verdict: Verdict, outcome: TtsSayOutcome, expected: tup
 
 def test_spec_event_alerts_for_a_follow() -> None:
     host: Final = FakeHost()
-    host.assets["chime"] = Asset(name="chime", kind=AssetKind.SOUND, url="/a/chime.mp3")
+    host.assets["chime"] = Asset(id="as_chime", name="chime", kind=AssetKind.SOUND, url="/a/chime.mp3")
     follow: Final = record_class(BUILTIN_RECORDS["FollowEvent"])((ANN, Timestamp(NOW.ms)))
     execute(
         spec_examples.EVENT_ALERTS,

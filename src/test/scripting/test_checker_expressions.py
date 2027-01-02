@@ -8,6 +8,7 @@ import pytest
 
 from chatbot2k.scripting import ast
 from chatbot2k.scripting.catalogue.triggers import TriggerKind
+from chatbot2k.scripting.checker.declarations import AssetIds
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.declarations import LibraryInterface
 from chatbot2k.scripting.checker.declarations import check_declarations
@@ -916,22 +917,32 @@ def test_interpolation_examples() -> None:
 
 _NAMES: Final = CheckContext(
     trigger=SCRIPT.trigger,
-    managed_names={"Template": frozenset({"alert", "Banner"}), "Asset": frozenset({"chime"})},
+    managed_names={"Template": frozenset({"alert", "Banner"}), "Asset": AssetIds({"chime": "as_chime"})},
 )
 
 
 def test_string_literals_are_accepted_as_name_types() -> None:
-    ok('let _ = overlay.show("alert", "hi"); sound.play("chime");', _NAMES)
+    ok('let _ = overlay.show("alert", "hi"); sound.play("as_chime");', _NAMES)
     ok('let _ = overlay.show("banner");', _NAMES)  # Names compare case-insensitively.
-    assert type_of('"chime"', "Asset") == "Asset"
-    ok('let _: Asset? = "chime";', _NAMES)
+    assert type_of('"as_chime"', "Asset") == "Asset"
+    ok('let _: Asset? = "as_chime";', _NAMES)
 
 
 def test_unknown_names_are_errors_when_saving() -> None:
     assert error('sound.play("chimes");', _NAMES) == (
         C.UNKNOWN_MANAGED_NAME,
-        "there is no asset named `chimes`: did you mean `chime`?",
+        "there is no asset with the ID `chimes`: did you mean `as_chime` (chime)?",
     )
+
+
+def test_an_asset_name_where_an_id_is_expected_has_a_quick_fix() -> None:
+    """Scripts refer to assets by their IDs (#704): a name is an error, with its ID as the suggestion."""
+    (diagnostic,) = _run(_snippet('sound.play("Chime");'), _NAMES)[2]
+    assert diagnostic.code == C.ASSET_NAME_NOT_ID
+    assert diagnostic.message == (
+        '`Chime` is an asset\'s name, but assets are referred to by their ID: write `"as_chime"`'
+    )
+    assert diagnostic.suggestion == '"as_chime"'
 
 
 def test_a_string_value_isnt_a_name() -> None:

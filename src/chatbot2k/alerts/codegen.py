@@ -26,7 +26,7 @@ function otherwise(event: CheerEvent) {
     // When each item starts and ends, from the show.
     let headline_start = 0s;
     let cheer_sound_start = 400ms;
-    let cheer_sound_end = cheer_sound_start + (overlay.asset_length("cheer") ?? 0s);
+    let cheer_sound_end = cheer_sound_start + (overlay.asset_length("as_3f9a2c") ?? 0s);
     let read_message_start = (cheer_sound_end - 300ms).max(0s);
     let read_message_end = read_message_start + read_message.length;
     let intro_end = headline_start + 600ms;
@@ -38,7 +38,7 @@ function otherwise(event: CheerEvent) {
         texts: ["el_title": "{user} cheered {event.bits} bits!"],
         items: [
             overlay.node("el_title", headline_start),
-            overlay.sound("sn_sound", "cheer", cheer_sound_start),
+            overlay.sound("sn_sound", "as_3f9a2c", cheer_sound_start),
             overlay.speech("sn_tts", read_message, read_message_start),
         ],
         outro_start: outro_start,
@@ -554,7 +554,8 @@ def _method(target: ast.Expression, method: str, *arguments: ast.Expression) -> 
 
 
 def _asset_length(asset: str) -> ast.Expression:
-    """`(overlay.asset_length("cheer") ?? 0s)`: looked up at run time, so a replaced asset plays its new length."""
+    """`(overlay.asset_length("as_3f9a2c") ?? 0s)`: by the asset's ID (#704), looked up at run time, so a replaced
+    asset plays its new length."""
     return _binary(_builtin("overlay", "asset_length", _string(asset)), ast.BinaryOperator.COALESCE, _duration(0))
 
 

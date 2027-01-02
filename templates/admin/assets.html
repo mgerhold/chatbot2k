@@ -14,8 +14,9 @@
     <header class="flex flex-col gap-2">
         <p class="eyebrow">Broadcaster / Live</p>
         <h1 class="text-h1 lg:text-display">Assets</h1>
-        <p class="text-fg-secondary">Images, GIFs, videos, sounds and fonts for the overlay. Scripts and templates use
-            them by name, e.g. <code class="text-accent">'sound_play'('chime')</code>. Soundboard clips are separate.</p>
+        <p class="text-fg-secondary">Images, GIFs, videos, sounds and fonts for the overlay. Alerts, templates and scripts
+            refer to them by their ID, e.g. <code class="text-accent">sound.play("as_chime")</code>, so renaming one breaks
+            nothing. Soundboard clips are separate.</p>
     </header>
 
     <section class="card flex flex-col gap-4" aria-labelledby="asset-upload-heading">

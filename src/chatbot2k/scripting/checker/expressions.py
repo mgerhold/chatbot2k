@@ -16,6 +16,7 @@ Items of an imported library (§5.5) are typed from its interface (`LibraryInter
 `lib.points[user]`, `lib.signal`, calls `lib.f(…)`, and UFCS on the library's types (`entry.describe()`, §4.11).
 """
 
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -33,6 +34,7 @@ from chatbot2k.scripting.catalogue.records import BUILTIN_ENUMS
 from chatbot2k.scripting.catalogue.signatures import ParameterMode
 from chatbot2k.scripting.catalogue.signatures import Signature
 from chatbot2k.scripting.checker.declarations import ROLE_NOT_PARSED
+from chatbot2k.scripting.checker.declarations import AssetIds
 from chatbot2k.scripting.checker.declarations import CheckContext
 from chatbot2k.scripting.checker.declarations import DeclarationCheck
 from chatbot2k.scripting.checker.declarations import LibraryFunction
@@ -58,6 +60,7 @@ from chatbot2k.scripting.checker.inference import wraps
 from chatbot2k.scripting.checker.scopes import Symbol
 from chatbot2k.scripting.checker.scopes import SymbolKind
 from chatbot2k.scripting.checker.scopes import closest
+from chatbot2k.scripting.checker.types import ASSET
 from chatbot2k.scripting.checker.types import BOOL
 from chatbot2k.scripting.checker.types import DURATION
 from chatbot2k.scripting.checker.types import FLOAT
@@ -385,11 +388,30 @@ class _ExpressionChecker:
         known: Final = self._context.managed_names.get(type_.name, frozenset())
         if name.lower() in {existing.lower() for existing in known}:
             return
+        if type_ == ASSET:
+            self._check_asset_id(name, known, literal)
+            return
         suggestion: Final = closest(name, known)
         message: Final = f"there is no {type_.name.lower()} named `{name}`" + (
             "" if suggestion is None else f": did you mean `{suggestion}`?"
         )
         self._report(C.UNKNOWN_MANAGED_NAME, message, literal.span)
+
+    def _check_asset_id(self, text: str, known: frozenset[str], literal: ast.StringLiteral) -> None:
+        """Assets are referred to by their IDs (#704): an asset's name gets a quick fix with its ID."""
+        ids_by_name: Final[Mapping[str, str]] = known.ids_by_name if isinstance(known, AssetIds) else {}
+        asset_id: Final = ids_by_name.get(text.lower())
+        if asset_id is not None:
+            self._report(
+                C.ASSET_NAME_NOT_ID,
+                f'`{text}` is an asset\'s name, but assets are referred to by their ID: write `"{asset_id}"`',
+                literal.span,
+                f'"{asset_id}"',
+            )
+            return
+        suggestion: Final = closest(text, ids_by_name.keys())
+        hint: Final = "" if suggestion is None else f": did you mean `{ids_by_name[suggestion]}` ({suggestion})?"
+        self._report(C.UNKNOWN_MANAGED_NAME, f"there is no asset with the ID `{text}`{hint}", literal.span)
 
     def _interpolation(self, interpolation: ast.Interpolation) -> None:
         type_: Final = self._value(interpolation.expression)
