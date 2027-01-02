@@ -714,7 +714,7 @@ def _selection_after(op: str, result: OperationResult, variant: str, element: st
             return result.created, ""
         case "remove_variant":
             return None, ""
-        case "add_element" | "add_sound" | "add_speech":
+        case "add_element" | "add_sound" | "add_speech" | "duplicate_element":
             return variant, result.created or ""
         case "remove_element" | "ungroup_element" | "remove_audio":
             return variant, ""
@@ -912,10 +912,13 @@ def _texts(node: Mapping[str, Any]) -> list[str]:
     return found
 
 
-def _timeline_elements(elements: list[AlertElement], depth: int = 0) -> list[dict[str, Any]]:
-    """The rows of the timeline: every element (groups before their children) with its motions and tweens."""
+def _timeline_elements(
+    elements: list[AlertElement], depth: int = 0, parent: Optional[str] = None
+) -> list[dict[str, Any]]:
+    """The rows of the timeline: every element (groups before their children) with its motions and tweens, its
+    transform, and its place among its siblings."""
     rows: Final[list[dict[str, Any]]] = []
-    for element in elements:
+    for index, element in enumerate(elements):
         motion = element.motion
         rows.append(
             {
@@ -926,6 +929,14 @@ def _timeline_elements(elements: list[AlertElement], depth: int = 0) -> list[dic
                 "depth": depth,
                 "x": element.node.x,
                 "y": element.node.y,
+                # What the canvas's handles and quick actions change (#679).
+                "scale": element.node.scale,
+                "rotation": element.node.rotation,
+                "width": getattr(element.node, "width", None),
+                "height": getattr(element.node, "height", None),
+                "parent": parent,
+                "index": index,
+                "siblings": len(elements),
                 "start": element.start.model_dump(mode="json"),
                 "has_end": element.has_end,
                 "enter": None if motion.enter is None else motion.enter.model_dump(mode="json"),
@@ -933,7 +944,7 @@ def _timeline_elements(elements: list[AlertElement], depth: int = 0) -> list[dic
                 "tweens": [{"id": tween.id, **tween.tween.model_dump(mode="json")} for tween in motion.tweens],
             }
         )
-        rows.extend(_timeline_elements(element.children, depth + 1))
+        rows.extend(_timeline_elements(element.children, depth + 1, element.id))
     return rows
 
 

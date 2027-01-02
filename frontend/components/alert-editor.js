@@ -9,7 +9,12 @@
 // - **The canvas:** dragging an element moves it; on release, one `move_element` goes to the server (design draft §3.2).
 //   An element inside the selected one's bounds is the selected one; otherwise the topmost element under the pointer
 //   (an element before a group). A click without moving selects the element. With the keyboard, the arrow keys move the
-//   selected element by 1 px (Shift: 10 px); the move is sent once the keys rest.
+//   selected element by 1 px (Shift: 10 px); the move is sent once the keys rest. While dragging, the element's center
+//   snaps to the overlay's center (Alt: freely), with a guide (#679). The selection's corner handles scale the element
+//   (`set_element_props` with `scale`; Shift: width and height on their own, for boxes, images, GIFs and videos), its
+//   round handle rotates it (Shift: 15° steps). Right-click or long-press opens the quick actions (center, rotation 0°,
+//   original size, bring to front, send to back, duplicate, delete); the toolbar under the canvas and the element's
+//   inspector have the reset buttons (`data-canvas-action`). Deleting goes through the structure tree's confirmation.
 // - **Optimistic edits** (#681): a moved element, and a moved or resized bar, stay where they were dropped while the
 //   server stores the change and the preview runs again (`optimistic`). Only if the server refuses the change (nothing
 //   is swapped; its toast says why) do they go back, and the note says so. If the draft changed meanwhile (a revision
@@ -52,6 +57,18 @@ const MAX_DURATION_MS = 10_000;
 // A sound whose length isn't known yet (not decoded) is drawn this long.
 const UNKNOWN_SOUND_MS = 1000;
 const MEDIA_KINDS = new Set(["image", "gif", "video"]);
+// The kinds whose width and height can be set (Shift while scaling stretches them, #679).
+const SIZED_KINDS = new Set(["rect", "image", "gif", "video"]);
+// (Overlay pixels.) How close an element's center snaps to the overlay's center while dragging.
+const SNAP_DISTANCE = 12;
+// Shift while rotating snaps to steps of this many degrees.
+const ROTATION_STEP = 15;
+// The smallest and largest scale (`stage/templates.py`).
+const MIN_SCALE = 0.01;
+const MAX_SCALE = 20;
+// How long a touch rests before it opens the quick actions.
+const LONG_PRESS_MS = 550;
+const OVERLAY_CENTER = { x: 960, y: 540 };
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const snap = (ms) => Math.round(ms / STEP_MS) * STEP_MS;
@@ -98,6 +115,23 @@ function matchChildren(container, nodes, found) {
     }
 }
 
+/** Shows a change that is being sent (`this.optimistic`) on a display object. */
+function applyTransform(object, change) {
+    object.position.set(object.x + (change.dx || 0), object.y + (change.dy || 0));
+    if (change.sx || change.sy) object.scale.set(object.scale.x * (change.sx ?? 1), object.scale.y * (change.sy ?? 1));
+    if (change.angle) object.angle += change.angle;
+}
+
+/** An angle in degrees between -180 (excluded) and 180. */
+function normalizeAngle(degrees) {
+    let angle = degrees % 360;
+    if (angle <= -180) angle += 360;
+    if (angle > 180) angle -= 360;
+    return angle;
+}
+
+const round = (value, digits) => Math.round(value * 10 ** digits) / 10 ** digits;
+
 function element(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -110,6 +144,9 @@ class AlertPreview {
         this.card = card;
         this.host = card.querySelector("[data-canvas]");
         this.selection = card.querySelector("[data-selection]");
+        this.guides = { v: card.querySelector('[data-guide="v"]'), h: card.querySelector('[data-guide="h"]') };
+        this.menu = card.querySelector("[data-canvas-menu]");
+        this.toolbar = card.querySelector("[data-canvas-toolbar]");
         this.message = card.querySelector("[data-canvas-message]");
         this.note = card.querySelector("[data-canvas-note]");
         this.playButton = card.querySelector("[data-play]");
@@ -145,11 +182,14 @@ class AlertPreview {
         this.refreshTimer = null;
         this.pin = true; // whether the next run pins the selected variant
         this.pendingOperation = false;
-        // The change being sent, shown before the server has it (#681): `{ revision, element, dx, dy }` (a canvas move,
-        // in the coordinates of the element's group) or `{ revision, bar: { key, at, length } }` (a timeline bar).
+        // The change being sent, shown before the server has it (#681): `{ revision, element, dx, dy, sx, sy, angle }`
+        // (a canvas move in the coordinates of the element's group, a scale factor and a rotation in degrees, #679) or
+        // `{ revision, bar: { key, at, length } }` (a timeline bar).
         this.optimistic = null;
         this.drag = null;
         this.nudge = null;
+        this.longPress = null; // { timer, id, client } while a touch may become a long press
+        this.menuTarget = null; // the element the quick actions are for
         this.timelineScale = 1;
         this.idleWaiters = [];
         this.decoding = 0; // sounds being decoded (their lengths are drawn once known)
@@ -223,6 +263,16 @@ class AlertPreview {
         this.host.addEventListener("pointercancel", () => this.cancelDrag());
         this.host.addEventListener("keydown", (event) => this.canvasKey(event));
         this.host.addEventListener("blur", () => this.commitNudge());
+        this.host.addEventListener("contextmenu", (event) => this.canvasContextMenu(event));
+        // The quick actions and reset buttons (#679): in the canvas's toolbar and menu, and in the element's inspector.
+        document.addEventListener("click", (event) => {
+            const button = event.target.closest?.("[data-canvas-action]");
+            if (!button || !this.card.isConnected) return;
+            event.preventDefault();
+            const id = button.closest("[data-canvas-menu]") ? this.menuTarget : this.state?.element;
+            if (this.menu.matches(":popover-open")) this.menu.hidePopover();
+            if (id) this.action(button.dataset.canvasAction, id);
+        });
 
         this.timeline.addEventListener("pointerdown", (event) => this.timelineDown(event));
         this.timeline.addEventListener("pointermove", (event) => this.timelineMove(event));
@@ -347,7 +397,7 @@ class AlertPreview {
         const moved = this.optimistic;
         if (moved?.element && moved.revision === data.revision) {
             const object = this.objects().get(moved.element);
-            if (object && !object.destroyed) object.position.set(object.x + moved.dx, object.y + moved.dy);
+            if (object && !object.destroyed) applyTransform(object, moved);
             this.renderSelection();
         }
     }
@@ -691,6 +741,11 @@ class AlertPreview {
         if (event.button !== 0 || !this.isEditable()) return;
         this.commitNudge();
         const point = this.stagePoint(event);
+        const handle = event.target.closest?.("[data-handle]");
+        if (handle && this.state?.element) {
+            this.handleDown(event, handle.dataset.handle, point);
+            return;
+        }
         const id = this.hitTest(point);
         if (!id) return;
         const object = this.objects().get(id);
@@ -699,6 +754,18 @@ class AlertPreview {
         this.host.focus({ preventScroll: true });
         this.pause();
         this.host.setPointerCapture(event.pointerId);
+        if (event.pointerType === "touch") {
+            const client = { x: event.clientX, y: event.clientY };
+            this.longPress = {
+                id,
+                client,
+                timer: setTimeout(() => {
+                    this.longPress = null;
+                    this.cancelDrag();
+                    this.openMenu(id, client);
+                }, LONG_PRESS_MS),
+            };
+        }
         this.drag = {
             kind: "canvas",
             id,
@@ -723,21 +790,168 @@ class AlertPreview {
         if (!drag.moved && Math.hypot(event.clientX - drag.client.x, event.clientY - drag.client.y) < DRAG_THRESHOLD) {
             return;
         }
+        this.cancelLongPress();
         drag.moved = true;
+        if (drag.handle) {
+            this.handleMove(event);
+            return;
+        }
         // In the coordinates of the element's group, so a scaled or rotated group moves it with the pointer.
         const parent = drag.object.parent;
         const from = parent.toLocal(drag.point);
         const to = parent.toLocal(this.stagePoint(event));
         drag.delta = { x: to.x - from.x, y: to.y - from.y };
         drag.object.position.set(drag.start.x + drag.delta.x, drag.start.y + drag.delta.y);
+        // The element's center snaps to the overlay's center (Alt: no snapping), with a guide.
+        const snapped = { v: false, h: false };
+        const bounds = event.altKey ? null : this.bounds(drag.id);
+        if (bounds) {
+            const off = {
+                x: OVERLAY_CENTER.x - (bounds.x + bounds.width / 2),
+                y: OVERLAY_CENTER.y - (bounds.y + bounds.height / 2),
+            };
+            snapped.v = Math.abs(off.x) <= SNAP_DISTANCE;
+            snapped.h = Math.abs(off.y) <= SNAP_DISTANCE;
+            if (snapped.v || snapped.h) {
+                const local = this.localDelta(drag.object, snapped.v ? off.x : 0, snapped.h ? off.y : 0);
+                drag.delta = { x: drag.delta.x + local.x, y: drag.delta.y + local.y };
+                drag.object.position.set(drag.start.x + drag.delta.x, drag.start.y + drag.delta.y);
+            }
+        }
+        this.renderGuides(snapped);
         this.renderSelection(drag.id);
+    }
+
+    /** A move by (dx, dy) overlay pixels in the coordinates of the object's group. */
+    localDelta(object, dx, dy) {
+        const parent = object.parent;
+        const from = parent.toLocal({ x: 0, y: 0 });
+        const to = parent.toLocal({ x: dx, y: dy });
+        return { x: to.x - from.x, y: to.y - from.y };
+    }
+
+    renderGuides(snapped = { v: false, h: false }) {
+        if (!this.guides.v || !this.guides.h || !this.stage) return;
+        const canvas = this.stage.app.canvas.getBoundingClientRect();
+        const host = this.host.getBoundingClientRect();
+        const scale = canvas.width / window.StageRenderer.STAGE_WIDTH;
+        this.guides.v.hidden = !snapped.v;
+        this.guides.h.hidden = !snapped.h;
+        Object.assign(this.guides.v.style, {
+            left: `${canvas.left - host.left + OVERLAY_CENTER.x * scale}px`,
+            top: `${canvas.top - host.top}px`,
+            height: `${canvas.height}px`,
+        });
+        Object.assign(this.guides.h.style, {
+            top: `${canvas.top - host.top + OVERLAY_CENTER.y * scale}px`,
+            left: `${canvas.left - host.left}px`,
+            width: `${canvas.width}px`,
+        });
+    }
+
+    // --- Scaling and rotating with the selection's handles (#679) ---
+
+    handleDown(event, handle, point) {
+        const id = this.state.element;
+        const object = this.objects().get(id);
+        const row = this.row(id);
+        if (!object || !row) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.host.focus({ preventScroll: true });
+        this.pause();
+        this.host.setPointerCapture(event.pointerId);
+        const origin = object.getGlobalPosition();
+        this.drag = {
+            kind: "canvas",
+            handle,
+            id,
+            object,
+            row,
+            point,
+            origin: { x: origin.x, y: origin.y },
+            matrix: object.worldTransform.clone(),
+            client: { x: event.clientX, y: event.clientY },
+            start: { x: object.x, y: object.y },
+            startScale: { x: object.scale.x, y: object.scale.y },
+            startAngle: object.angle,
+            local: object.toLocal(point),
+            size: object.getLocalBounds(),
+            delta: { x: 0, y: 0 },
+            change: null,
+            moved: false,
+        };
+    }
+
+    handleMove(event) {
+        const drag = this.drag;
+        const point = this.stagePoint(event);
+        const { origin, row } = drag;
+        if (drag.handle === "rotate") {
+            const before = Math.atan2(drag.point.y - origin.y, drag.point.x - origin.x);
+            const after = Math.atan2(point.y - origin.y, point.x - origin.x);
+            let rotation = row.rotation + ((after - before) * 180) / Math.PI;
+            if (event.shiftKey) rotation = Math.round(rotation / ROTATION_STEP) * ROTATION_STEP;
+            rotation = round(normalizeAngle(rotation), 1);
+            drag.change = { rotation };
+            drag.object.angle = drag.startAngle + (rotation - row.rotation);
+            this.setNote(`“${row.name}” rotated to ${rotation}°.`);
+        } else if (event.shiftKey && SIZED_KINDS.has(row.kind)) {
+            // Free: the width and height change on their own, in the element's own axes.
+            const local = drag.matrix.applyInverse(point);
+            const fx = Math.abs(drag.local.x) > 1 ? Math.max(0.01, local.x / drag.local.x) : 1;
+            const fy = Math.abs(drag.local.y) > 1 ? Math.max(0.01, local.y / drag.local.y) : 1;
+            const width = Math.max(1, Math.round((row.width ?? drag.size.width) * fx));
+            const height = Math.max(1, Math.round((row.height ?? drag.size.height) * fy));
+            drag.change = { width, height, sx: fx, sy: fy };
+            drag.object.scale.set(drag.startScale.x * fx, drag.startScale.y * fy);
+            this.setNote(`“${row.name}” at ${width} × ${height}.`);
+        } else {
+            const before = Math.hypot(drag.point.x - origin.x, drag.point.y - origin.y);
+            const after = Math.hypot(point.x - origin.x, point.y - origin.y);
+            const factor = before > 1 ? after / before : 1;
+            const scale = round(clamp(row.scale * factor, MIN_SCALE, MAX_SCALE), 3);
+            const applied = scale / row.scale;
+            drag.change = { scale, sx: applied, sy: applied };
+            drag.object.scale.set(drag.startScale.x * applied, drag.startScale.y * applied);
+            this.setNote(`“${row.name}” scaled to ${Math.round(scale * 100)} %.`);
+        }
+        this.renderSelection(drag.id);
+    }
+
+    handleUp(drag) {
+        const change = drag.change;
+        if (!change) return;
+        const { row } = drag;
+        if ("rotation" in change) {
+            if (change.rotation === row.rotation) return;
+            this.setProps(row, { rotation: change.rotation }, { angle: change.rotation - row.rotation });
+        } else if ("width" in change) {
+            this.setProps(row, { width: change.width, height: change.height }, { sx: change.sx, sy: change.sy });
+        } else if (change.scale !== row.scale) {
+            this.setProps(row, { scale: change.scale }, { sx: change.sx, sy: change.sy });
+        }
+    }
+
+    /** Sends `set_element_props` with only these fields (`optimistic`: how the canvas already shows it). */
+    setProps(row, props, optimistic = null) {
+        const present = Object.keys(props);
+        const values = { element: row.id, present };
+        for (const [name, value] of Object.entries(props)) values[name] = value == null ? "" : String(value);
+        this.operate("set_element_props", values, optimistic ? { element: row.id, ...optimistic } : null);
     }
 
     canvasUp(event) {
         const drag = this.drag;
         if (!drag || drag.kind !== "canvas") return;
         this.drag = null;
+        this.cancelLongPress();
+        this.renderGuides();
         if (this.host.hasPointerCapture(event.pointerId)) this.host.releasePointerCapture(event.pointerId);
+        if (drag.handle) {
+            this.handleUp(drag);
+            return;
+        }
         if (!drag.moved) {
             if (drag.id !== this.state.element) this.select(drag.id);
             return;
@@ -752,8 +966,14 @@ class AlertPreview {
         const drag = this.drag;
         if (!drag) return;
         this.drag = null;
+        this.cancelLongPress();
         if (drag.kind === "canvas") {
             drag.object.position.set(drag.start.x, drag.start.y);
+            if (drag.handle) {
+                drag.object.scale.set(drag.startScale.x, drag.startScale.y);
+                drag.object.angle = drag.startAngle;
+            }
+            this.renderGuides();
             this.renderSelection();
         } else if (drag.kind === "bar") {
             drag.bar.removeAttribute("data-dragging");
@@ -807,6 +1027,125 @@ class AlertPreview {
             { element: nudge.id, x: Math.round(nudge.row.x + nudge.dx), y: Math.round(nudge.row.y + nudge.dy) },
             { element: nudge.id, dx: nudge.dx, dy: nudge.dy },
         );
+    }
+
+    // --- Quick actions and reset buttons (#679) ---
+
+    cancelLongPress() {
+        if (!this.longPress) return;
+        clearTimeout(this.longPress.timer);
+        this.longPress = null;
+    }
+
+    canvasContextMenu(event) {
+        if (!this.isEditable()) return;
+        const id = this.hitTest(this.stagePoint(event)) || this.state?.element;
+        if (!id) return;
+        event.preventDefault();
+        this.openMenu(id, { x: event.clientX, y: event.clientY });
+    }
+
+    /** Opens the quick actions for an element at a place on the screen. */
+    openMenu(id, client) {
+        if (!this.menu) return;
+        if (this.menu.matches(":popover-open")) this.menu.hidePopover();
+        this.menuTarget = id;
+        const row = this.row(id);
+        const title = this.menu.querySelector("[data-canvas-menu-title]");
+        if (title) title.textContent = row ? row.name : "";
+        for (const button of this.menu.querySelectorAll("[data-canvas-action]")) {
+            button.disabled = !this.canDo(button.dataset.canvasAction, id);
+        }
+        this.menu.showPopover();
+        const width = this.menu.offsetWidth;
+        const height = this.menu.offsetHeight;
+        Object.assign(this.menu.style, {
+            left: `${clamp(client.x, 8, window.innerWidth - width - 8)}px`,
+            top: `${clamp(client.y, 8, window.innerHeight - height - 8)}px`,
+            right: "auto",
+        });
+        this.menu.querySelector("[data-canvas-action]:not(:disabled)")?.focus();
+    }
+
+    /** Whether a quick action changes anything for the element. */
+    canDo(action, id) {
+        const row = this.row(id);
+        if (!row || !this.isEditable()) return false;
+        switch (action) {
+            case "rotation-0":
+                return row.rotation !== 0;
+            case "original-size":
+                return row.scale !== 1 || (MEDIA_KINDS.has(row.kind) && (row.width != null || row.height != null));
+            case "front":
+                return row.index < row.siblings - 1;
+            case "back":
+                return row.index > 0;
+            default:
+                return true;
+        }
+    }
+
+    /** Runs a quick action or reset button on an element. */
+    action(name, id) {
+        const row = this.row(id);
+        if (!row) return;
+        if (name === "delete") {
+            // The tree's 🗑 of the element asks first and says what depends on it.
+            const selector = `[data-tree-row="${CSS.escape(id)}"][data-variant="${CSS.escape(this.state.variant)}"] [data-remove-op]`;
+            document.querySelector(selector)?.click();
+            return;
+        }
+        if (!this.isEditable()) {
+            this.setNote(this.lockedReason());
+            return;
+        }
+        if (!this.canDo(name, id)) return;
+        switch (name) {
+            case "center-h":
+            case "center-v":
+                this.center(row, name === "center-h");
+                break;
+            case "rotation-0":
+                this.setProps(row, { rotation: 0 }, { angle: -row.rotation });
+                break;
+            case "original-size":
+                this.setProps(
+                    row,
+                    MEDIA_KINDS.has(row.kind) ? { scale: 1, width: null, height: null } : { scale: 1 },
+                    MEDIA_KINDS.has(row.kind) ? null : { sx: 1 / row.scale, sy: 1 / row.scale },
+                );
+                break;
+            case "front":
+            case "back":
+                this.operate("reorder_element", {
+                    element: id,
+                    parent: row.parent || "",
+                    position: String(name === "front" ? row.siblings - 1 : 0),
+                });
+                break;
+            case "duplicate":
+                this.operate("duplicate_element", { element: id });
+                break;
+        }
+    }
+
+    /** Moves an element so that its center is on the overlay's center, horizontally or vertically. */
+    center(row, horizontal) {
+        const object = this.objects().get(row.id);
+        const bounds = this.bounds(row.id);
+        if (!object || !bounds) return;
+        const off = horizontal
+            ? { x: OVERLAY_CENTER.x - (bounds.x + bounds.width / 2), y: 0 }
+            : { x: 0, y: OVERLAY_CENTER.y - (bounds.y + bounds.height / 2) };
+        const local = this.localDelta(object, off.x, off.y);
+        const x = Math.round(row.x + local.x);
+        const y = Math.round(row.y + local.y);
+        if (x === Math.round(row.x) && y === Math.round(row.y)) return;
+        const dx = x - row.x;
+        const dy = y - row.y;
+        object.position.set(object.x + dx, object.y + dy);
+        this.renderSelection();
+        this.operate("move_element", { element: row.id, x, y }, { element: row.id, dx, dy });
     }
 
     // --- The timeline ---
@@ -1271,6 +1610,7 @@ class AlertPreview {
     render() {
         this.host.toggleAttribute("data-editable", this.isEditable());
         this.card.toggleAttribute("data-editable", this.isEditable());
+        this.renderToolbar();
         this.renderNote();
         this.renderTimeline();
         this.renderSelection();
@@ -1346,6 +1686,15 @@ class AlertPreview {
     }
 
     /** The outline of the selected element (or of `id`, while it's dragged). */
+    /** The canvas's toolbar and the inspector's reset buttons: usable when they change the selected element. */
+    renderToolbar() {
+        const id = this.state?.element;
+        for (const button of document.querySelectorAll("[data-canvas-action]")) {
+            if (button.closest("[data-canvas-menu]")) continue;
+            button.disabled = !id || !this.row(id) || !this.canDo(button.dataset.canvasAction, id);
+        }
+    }
+
     renderSelection(id = this.state?.element) {
         const bounds = id && this.stage ? this.bounds(id) : null;
         if (!bounds) {
@@ -1355,6 +1704,10 @@ class AlertPreview {
         const canvas = this.stage.app.canvas.getBoundingClientRect();
         const host = this.host.getBoundingClientRect();
         const scale = canvas.width / window.StageRenderer.STAGE_WIDTH;
+        // The handles only for the selected element while it can be edited; the rotation handle goes below the
+        // element when there's no room for it above (the canvas clips it).
+        this.selection.toggleAttribute("data-handles", id === this.state?.element && this.isEditable());
+        this.selection.toggleAttribute("data-rotate-below", canvas.top - host.top + bounds.y * scale < 32);
         Object.assign(this.selection.style, {
             left: `${canvas.left - host.left + bounds.x * scale}px`,
             top: `${canvas.top - host.top + bounds.y * scale}px`,

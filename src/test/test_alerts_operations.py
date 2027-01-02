@@ -333,6 +333,39 @@ def test_nested_groups() -> None:
     assert [element.id for element in walk_elements(editor.elements())] == [card]
 
 
+def test_duplicating_an_element_copies_it_with_new_ids_in_front_of_it() -> None:
+    editor: Final = _Editor()
+    variant: Final = editor.otherwise
+    card: Final = editor("add_element", variant=variant, kind="rect", props={"x": 10, "y": 20}).created
+    title: Final = editor("add_element", variant=variant, kind="text", props={"x": 30, "y": 40}).created
+    other: Final = editor("add_element", variant=variant, kind="rect").created
+    assert card is not None and title is not None and other is not None
+    group: Final = editor("group_elements", variant=variant, elements=[card, title], name="Card").created
+    assert group is not None
+    editor("set_start", variant=variant, item=title, start={"mode": "after", "item": card, "edge": "entered"})
+    editor(
+        "add_tween",
+        variant=variant,
+        element=title,
+        tween={"property": "scale", "to": 1.2, "at_ms": 0, "duration_ms": 200},
+    )
+    edit: Final = editor("duplicate_element", variant=variant, element=group)
+    copy_id: Final = edit.created
+    assert copy_id is not None and edit.summary == "Duplicated 'Card' in 'Otherwise'"
+    # Just in front of the original, moved a little.
+    assert [element.id for element in editor.elements()] == [group, copy_id, other]
+    copy: Final = editor.elements()[1]
+    original: Final = editor.elements()[0]
+    assert copy.name == "Card copy"
+    assert (copy.node.x - original.node.x, copy.node.y - original.node.y) == (20, 20)
+    # Its children are copies with new IDs; a start after a copied item follows the copy.
+    copied_card, copied_title = copy.children
+    assert {copied_card.id, copied_title.id}.isdisjoint({card, title, group})
+    assert copied_title.start == AfterStart(item=copied_card.id, edge="entered")
+    assert copied_title.motion.tweens[0].id != original.children[1].motion.tweens[0].id
+    assert len(editor.document.ids()) == len(list(walk_elements(editor.elements()))) + 4
+
+
 def test_ungrouping_a_transformed_group_warns() -> None:
     editor: Final = _Editor()
     variant: Final = editor.otherwise
