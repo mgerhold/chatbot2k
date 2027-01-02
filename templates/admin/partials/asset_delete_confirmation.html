@@ -1,0 +1,48 @@
+{% from "components/buttons.html" import button %}
+{#- The delete confirmation of an asset (#703): in its sheet (`dialog_id` "asset-delete") and loaded into the dialog of
+    the list's 🗑 button (`dialog_id` "asset-delete-confirmation"). `alerts`: the alerts that use the asset, with the
+    variants and items (`alerts.asset_uses.AlertAssetUses`); confirming takes it out of them. `users`: scripts and
+    templates that use it (only a warning). -#}
+{%- set action = request.app.url_path_for("delete_asset", asset_id=asset.id) -%}
+{%- set kind_labels = {"image": "image", "gif": "GIF", "video": "video", "sound": "sound", "text": "text"} -%}
+<div class="dialog-handle" aria-hidden="true"></div>
+<div class="dialog-header">
+    <h2 class="dialog-title break-all" id="{{ dialog_id }}-title">
+        {%- if alerts %}Delete “{{ asset.name }}” and remove it from these alerts?{% else %}Delete “{{ asset.name }}”?{% endif -%}
+    </h2>
+    {{ button("Close", variant="icon", icon="x", icon_only=True, attrs={"data-dialog-close": ""}) }}
+</div>
+<div class="dialog-body">
+    <form method="post" action="{{ action }}" hx-post="{{ action }}" hx-swap="none" hx-disabled-elt="find button[type=submit]"
+          class="flex flex-col gap-4" data-testid="asset-delete-form">
+        {%- if alerts %}
+        <ul class="flex flex-col gap-2" data-testid="asset-delete-alerts">
+            {%- for alert in alerts %}
+            <li data-testid="asset-delete-alert">
+                <span class="font-semibold">{{ alert.name }}</span>
+                <ul class="text-small text-fg-secondary">
+                    {%- for variant in alert.variants %}
+                    <li>{{ variant }}:
+                        {% for use in alert.uses | selectattr("variant", "equalto", variant) -%}
+                        {{ use.item }} ({% if use.is_font %}font of the text{% else %}{{ kind_labels.get(use.kind, use.kind) }}{% endif %}){{ ", " if not loop.last }}
+                        {%- endfor %}</li>
+                    {%- endfor %}
+                </ul>
+            </li>
+            {%- endfor %}
+        </ul>
+        <p class="text-fg-secondary">
+            Their images, GIFs, videos and sounds with it are removed from the drafts and the published versions (which get their scripts again); what started after them keeps its start time.
+            A text with it as its font gets the default font.</p>
+        {%- endif %}
+        {%- if users %}
+        <p class="text-fg-secondary" data-testid="asset-delete-users">
+            Used by {{ users | join(", ") }}: the overlay skips it from now on, and their runs get a warning.</p>
+        {%- endif %}
+        <p class="text-fg-secondary">The file is deleted for good.</p>
+        <div class="dialog-actions">
+            {{ button("Cancel", variant="secondary", attrs={"data-dialog-close": ""}) }}
+            {{ button("Delete and remove" if alerts else "Delete", variant="danger", type="submit") }}
+        </div>
+    </form>
+</div>

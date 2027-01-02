@@ -39,6 +39,10 @@ from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
 from chatbot2k import constants
+from chatbot2k.alerts.asset_uses import AssetLength
+from chatbot2k.alerts.operations import OperationError
+from chatbot2k.alerts.publish import AlertPublisher
+from chatbot2k.alerts.service import AlertService
 from chatbot2k.app_state import AppState
 from chatbot2k.database.tables import StageAsset
 from chatbot2k.dependencies import get_app_state
@@ -139,22 +143,51 @@ def _template_uses(template: StageTemplate, asset_id: str) -> bool:
 
 
 def asset_users(app_state: AppState, asset: StageAsset) -> list[str]:
-    """What refers to the asset: scripts that contain its ID or its name as a text literal ("as_3f9k2a"; the name, e.g.
-    for `parse<Asset>`: a guess, since it could also be put together at run time) and the templates (built-in and
-    stored, #578) that show or play it."""
+    """What refers to the asset besides alerts: scripts that contain its ID or its name as a text literal ("as_3f9k2a";
+    the name, e.g. for `parse<Asset>`: a guess, since it could also be put together at run time) and the templates
+    (built-in and stored, #578) that show or play it. The scripts and templates of alerts aren't listed: the
+    confirmation lists the alerts themselves (`_alert_service(…).asset_uses`, #703)."""
     alternatives: Final = "|".join(re.escape(text) for text in (asset.id, asset.name))
     pattern: Final = re.compile(rf"(['\"])(?:{alternatives})\1", re.IGNORECASE)
+    database: Final = app_state.database
     scripts: Final = [
         f"the script '{script.name}'"
-        for script in app_state.database.get_scripts()
-        if pattern.search(script.source_code) is not None
+        for script in database.get_scripts()
+        if script.managed_by_alert_id is None and pattern.search(script.source_code) is not None
     ]
+    of_alerts: Final = {row.name for row in database.get_stored_templates() if row.managed_by_alert_id is not None}
     templates: Final = [
         f"the template '{template.name}'"
-        for template in [*BUILTIN_TEMPLATES, *stored_templates(app_state.database)]
-        if _template_uses(template, asset.id)
+        for template in [*BUILTIN_TEMPLATES, *stored_templates(database)]
+        if template.name not in of_alerts and _template_uses(template, asset.id)
     ]
     return scripts + templates
+
+
+def _alert_service(app_state: AppState) -> AlertService:
+    """The alert service with code generation, to take a deleted asset out of the alerts (#703)."""
+    return AlertService(app_state.database, publisher=AlertPublisher(app_state))
+
+
+def _asset_length(app_state: AppState) -> AssetLength:
+    def length(asset_id: str) -> Optional[int]:
+        row: Final = app_state.database.get_stage_asset(asset_id)
+        return None if row is None else row.length_ms
+
+    return length
+
+
+def _deletion_context(app_state: AppState, asset: StageAsset) -> dict[str, object]:
+    """What the delete confirmation shows: the asset, the alerts that use it (with their variants and items) and the
+    other users (scripts and templates); `used_by`: all of them, as the sheet lists them."""
+    users: Final = asset_users(app_state, asset)
+    alerts: Final = _alert_service(app_state).asset_uses(asset.id)
+    return {
+        "asset": _entry(asset).model_dump(),
+        "users": users,
+        "alerts": alerts,
+        "used_by": [f"the alert '{alert.name}'" for alert in alerts] + users,
+    }
 
 
 def _limits() -> list[AssetKindLimit]:
@@ -400,16 +433,14 @@ def _editor_response(
     values: Optional[dict[str, str]] = None,
     errors: Optional[dict[str, str]] = None,
 ) -> Response:
-    """The asset's sheet: preview, name and description, delete."""
-    users: Final = asset_users(app_state, asset)
+    """The asset's sheet: preview, name and description, delete (with the same confirmation as the list's button)."""
     return templates.TemplateResponse(
         request=request,
         name="admin/partials/asset_editor.html",
         context={
-            "asset": _entry(asset).model_dump(),
+            **_deletion_context(app_state, asset),
             "values": values or {"name": asset.name, "description": asset.description},
             "errors": errors or {},
-            "users": users,
             "max_name_length": MAX_ASSET_NAME_LENGTH,
             "max_description_length": MAX_ASSET_DESCRIPTION_LENGTH,
         },
@@ -467,6 +498,21 @@ async def update_asset(
     return _list_response(request, app_state, templates, Toast(kind=ToastKind.SUCCESS, message=message), close=True)
 
 
+@router.get("/{asset_id}/delete-confirmation", name="asset_delete_confirmation")
+async def asset_delete_confirmation(
+    request: Request,
+    asset_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The delete confirmation of the list's 🗑 button (loaded with htmx into its dialog), the same as in the sheet."""
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/asset_delete_confirmation.html",
+        context={**_deletion_context(app_state, _find(app_state, asset_id)), "dialog_id": "asset-delete-confirmation"},
+    )
+
+
 @router.post("/{asset_id}/delete", name="delete_asset")
 async def delete_asset(
     request: Request,
@@ -474,13 +520,31 @@ async def delete_asset(
     app_state: Annotated[AppState, Depends(get_app_state)],
     templates: Annotated[Jinja2Templates, Depends(get_templates)],
 ) -> Response:
-    """Delete an asset and its file. The overlay skips it from now on (the confirmation names its users)."""
+    """Delete an asset and its file. It's taken out of the alerts that use it first (their drafts and published
+    versions, #703); scripts and templates that use it skip it from now on (the confirmation names them)."""
+    asset: Final = _find(app_state, asset_id)
+    try:
+        changed: Final = _alert_service(app_state).remove_asset(asset.id, asset.name, _asset_length(app_state))
+    except OperationError as error:
+        message: Final = f"'{asset.name}' wasn't deleted: {error}"
+        if not is_htmx_request(request):
+            raise HTTPException(status_code=409, detail=message) from None
+        failed: Final = Response(status_code=200, headers={HX_RESWAP_HEADER: "none"})
+        return trigger_toast(failed, Toast(kind=ToastKind.ERROR, message=message))
+    for name in changed:
+        logger.info(f"Removed the asset '{asset.name}' ({asset.id}) from the alert '{name}'.")
     try:
         removed: Final = app_state.database.remove_stage_asset(asset_id)
     except KeyError as e:
         raise HTTPException(status_code=404, detail="The asset doesn't exist anymore.") from e
     _delete_file(removed.filename)
     logger.info(f"Deleted the asset '{removed.name}' ({removed.id}).")
+    count: Final = len(changed)
+    message_text: Final = (
+        f"'{removed.name}' deleted and removed from {count} alert{'' if count == 1 else 's'}."
+        if count
+        else f"'{removed.name}' deleted."
+    )
     return _list_response(
-        request, app_state, templates, Toast(kind=ToastKind.SUCCESS, message=f"'{removed.name}' deleted."), close=True
+        request, app_state, templates, Toast(kind=ToastKind.SUCCESS, message=message_text), close=True
     )

@@ -23,6 +23,7 @@ from sqlmodel import SQLModel
 
 from chatbot2k import constants
 from chatbot2k.admin_navigation import ADMIN_NAV_GROUPS
+from chatbot2k.alerts.service import AlertService
 from chatbot2k.config import DATABASE_FILE_ENV_VARIABLE
 from chatbot2k.database.engine import Database
 from chatbot2k.database.tables import Script
@@ -46,6 +47,10 @@ from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
 from test.html_helpers import find_all_by_test_id
 from test.html_helpers import find_by_test_id
+from test.test_alerts_service import counting_ids
+from test.test_alerts_service import create
+from test.test_alerts_service import edit
+from test.test_alerts_service import otherwise
 from test.web_access_fakes import grant_all_to_broadcaster
 
 _BROADCASTER: Final = UserInfo(id="1", login="streamer", display_name="Streamer")
@@ -350,6 +355,50 @@ def test_deleting_an_asset(client: TestClient, database: Database, assets_direct
     assert database.get_stage_asset_by_name("sparkle") is None
     assert not (assets_directory / "sparkle.gif").exists()
     assert client.post("/admin/assets/as_sparkle/delete", headers=_HTMX).status_code == 404
+
+
+def test_every_asset_has_a_delete_button_with_the_same_confirmation(client: TestClient) -> None:
+    """#703: the list's 🗑 button loads the confirmation the sheet has."""
+    page: Final = client.get("/admin/assets").text
+    buttons: Final = find_all_by_test_id(page, "asset-delete")
+    assert len(buttons) == 3
+    assert 'hx-get="/admin/assets/as_sparkle/delete-confirmation"' in page
+    assert 'id="asset-delete-confirmation"' in page
+    confirmation: Final = unescape(client.get("/admin/assets/as_sparkle/delete-confirmation", headers=_HTMX).text)
+    assert "Delete “sparkle”?" in confirmation
+    assert "Used by the template 'alert': the overlay skips it from now on" in confirmation
+    assert 'hx-post="/admin/assets/as_sparkle/delete"' in confirmation
+    sheet: Final = unescape(client.get("/admin/assets/as_sparkle/edit", headers=_HTMX).text)
+    assert "Delete “sparkle”?" in sheet
+    assert client.get("/admin/assets/as_nope/delete-confirmation", headers=_HTMX).status_code == 404
+
+
+def test_deleting_an_asset_that_alerts_use(client: TestClient, database: Database) -> None:
+    """#703: the confirmation lists the alerts with their variants and items; confirming takes it out of them."""
+    context: Final = counting_ids()
+    service: Final = AlertService(database, context=lambda: context)
+    alert: Final = create(service, "Cheers")
+    fallback: Final = otherwise(service, alert)
+    edit(service, alert, "add_sound", variant=fallback, asset="as_chime", name="Ding")
+    edit(service, alert, "add_element", variant=fallback, kind="text", props={"text": "{user} cheered"})
+    _add_script(database, "by-id", 'sound.play("as_chime");')
+
+    confirmation: Final = unescape(client.get("/admin/assets/as_chime/delete-confirmation", headers=_HTMX).text)
+    assert "Delete “chime” and remove it from these alerts?" in confirmation
+    assert len(find_all_by_test_id(confirmation, "asset-delete-alert")) == 1
+    assert "Cheers Otherwise: Ding (sound)" in " ".join(re.sub(r"<[^>]+>", " ", confirmation).split())
+    assert "Used by the script 'by-id': the overlay skips it from now on" in confirmation
+    assert "Delete and remove" in confirmation
+    sheet: Final = unescape(client.get("/admin/assets/as_chime/edit", headers=_HTMX).text)
+    assert "Used by the alert 'Cheers', the script 'by-id'." in sheet
+
+    deleted: Final = client.post("/admin/assets/as_chime/delete", headers=_HTMX)
+    assert deleted.status_code == 200
+    assert "'chime' deleted and removed from 1 alert." in unescape(deleted.headers["HX-Trigger"])
+    assert database.get_stage_asset("as_chime") is None
+    draft, _ = service.draft(alert)
+    assert draft.otherwise.audio == []
+    assert len(draft.otherwise.scene.elements) == 1
 
 
 # --- The migration ----------------------------------------------------------------------------------------------------

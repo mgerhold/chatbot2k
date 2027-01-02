@@ -10,11 +10,19 @@ import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
+from typing import cast
 
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
 from chatbot2k import constants
+from chatbot2k.alerts.publish import AlertPublisher
+from chatbot2k.alerts.service import AlertService
+from chatbot2k.alerts.service import OperationRequest
+from chatbot2k.alerts.service import load_document
+from chatbot2k.app_state import AppState
+from e2e.alert_editor import BROADCASTER
+from e2e.alert_editor import FollowAlert
 from e2e.helpers import REPOSITORY_ROOT
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
@@ -113,13 +121,53 @@ def test_upload_preview_rename_and_delete(page: Page, data: E2EData) -> None:
     # Deleting: the confirmation says what uses it.
     page.get_by_role("button", name="Edit the asset logo").click()
     page.get_by_role("dialog", name="logo").get_by_role("button", name="Delete").click()
-    confirm = page.get_by_role("dialog", name="Delete logo?")
+    confirm = page.get_by_role("dialog", name="Delete “logo”?")
     expect(confirm).to_contain_text("The file is deleted for good.")
     confirm.get_by_role("button", name="Delete").click()
     expect(page.get_by_role("status").filter(has_text="'logo' deleted.")).to_be_visible()
     expect(page.get_by_test_id("asset")).to_have_count(5)
     assert data.database.get_stage_asset_by_name("logo") is None
     assert not (constants.STAGE_ASSETS_DIRECTORY / logo.filename).exists()
+
+
+def test_the_delete_button_removes_the_asset_from_the_alerts(page: Page, e2e_state: E2EAppState) -> None:
+    """#703: the 🗑 button of an asset asks first, listing the alerts (and variants) that use it; confirming takes it
+    out of them, also out of the published version and its script."""
+    alert: Final = FollowAlert(e2e_state.database)
+    service: Final = AlertService(e2e_state.database, publisher=AlertPublisher(cast(AppState, e2e_state)))
+    service.execute(
+        BROADCASTER, OperationRequest(op="publish", alert=alert.id, base_revision=alert.revision(), args={})
+    )
+    row = e2e_state.database.get_stage_alert(alert.id)
+    assert row is not None and row.script_name is not None
+
+    page.goto("/admin/assets")
+    page.get_by_role("button", name="Delete the asset chime").click()
+    confirm: Final = page.get_by_role("dialog", name="Delete “chime” and remove it from these alerts?")
+    expect(confirm.get_by_test_id("asset-delete-alert")).to_have_count(1)
+    expect(confirm.get_by_test_id("asset-delete-alert")).to_contain_text("Follows")
+    expect(confirm.get_by_test_id("asset-delete-alert")).to_contain_text("Otherwise:")
+    expect(confirm).to_contain_text("The file is deleted for good.")
+    assert_accessible(page)
+
+    # Cancel keeps it.
+    confirm.get_by_role("button", name="Cancel").click()
+    expect(confirm).to_be_hidden()
+    assert e2e_state.database.get_stage_asset("as_chime") is not None
+
+    page.get_by_role("button", name="Delete the asset chime").click()
+    confirm.get_by_role("button", name="Delete and remove").click()
+    expect(page.get_by_role("status").filter(has_text="'chime' deleted and removed from 1 alert.")).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page.get_by_test_id("asset").filter(has_text="chime")).to_have_count(0)
+    assert e2e_state.database.get_stage_asset("as_chime") is None
+    row = e2e_state.database.get_stage_alert(alert.id)
+    assert row is not None and row.published_json is not None and row.script_name is not None
+    assert row.published_revision == row.draft_revision
+    assert load_document(row.published_json).otherwise.audio == []
+    assert alert.document().otherwise.audio == []
+    script: Final = e2e_state.database.get_script(row.script_name)
+    assert script is not None and "as_chime" not in script.source_code
 
 
 def test_replacing_an_asset_needs_a_confirmation(page: Page, data: E2EData) -> None:

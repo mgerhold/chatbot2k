@@ -1,11 +1,13 @@
 {% from "components/lists.html" import record %}
 {% from "components/icons.html" import icon %}
-{#- The assets as record cards, with a small preview. `oob`: replaces the list's content out of band (after a
+{#- The assets as record cards, with a small preview, an edit and a delete button (#703). `oob`: replaces the list's content out of band (after a
     change). Fonts get a @font-face each (their names are lowercase letters, digits, '-' and '_'). -#}
 <div id="asset-list" class="grid gap-3 lg:grid-cols-2" data-library-items{% if oob is defined and oob %} hx-swap-oob="innerHTML"{% endif %}>
     {%- for asset in assets %}
     {% call record(request.app.url_path_for("asset_editor", asset_id=asset.id), "Edit the asset " ~ asset.name,
-                   search=asset.name ~ " " ~ asset.kind ~ " " ~ asset.description, testid="asset") %}
+                   search=asset.name ~ " " ~ asset.kind ~ " " ~ asset.description, testid="asset",
+                   delete_url=request.app.url_path_for("asset_delete_confirmation", asset_id=asset.id),
+                   delete_label="Delete the asset " ~ asset.name, delete_dialog="asset-delete-confirmation") %}
     <div class="flex items-center gap-3">
         <div class="flex size-14 flex-none items-center justify-center overflow-hidden rounded-md bg-raised" aria-hidden="true">
             {%- if asset.kind in ("image", "gif") %}

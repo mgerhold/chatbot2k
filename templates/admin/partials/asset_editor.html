@@ -1,10 +1,9 @@
 {% from "components/buttons.html" import button %}
 {% from "components/forms.html" import text_field %}
 {% from "components/media.html" import clip_player %}
-{% from "components/overlays.html" import confirm_dialog %}
-{#- Content of the asset sheet (#record-editor-panel): the preview, renaming, the description, and deleting. `users`:
-    what uses the asset (scripts, templates). Renaming needs no confirmation: everything refers to the asset by its ID
-    (#704), which the sheet shows for script writers. -#}
+{#- Content of the asset sheet (#record-editor-panel): the preview, renaming, the description, and deleting. `used_by`:
+    what uses the asset (alerts, scripts, templates); `users` and `alerts` for the delete confirmation (#703). Renaming
+    needs no confirmation: everything refers to the asset by its ID (#704), which the sheet shows for script writers. -#}
 {%- set action = request.app.url_path_for("update_asset", asset_id=asset.id) -%}
 <div class="dialog-handle" aria-hidden="true"></div>
 <div class="dialog-header">
@@ -38,8 +37,8 @@
                       attrs={"autocomplete": "off", "autocapitalize": "off", "spellcheck": "false", "maxlength": max_name_length}) }}
         {{ text_field("description", "Description", value=values.description, id="asset-description", optional=True,
                       error=errors.get("description"), attrs={"maxlength": max_description_length}) }}
-        {%- if users %}
-        <p class="text-small text-fg-secondary" data-testid="asset-users">Used by {{ users | join(", ") }}.</p>
+        {%- if used_by %}
+        <p class="text-small text-fg-secondary" data-testid="asset-users">Used by {{ used_by | join(", ") }}.</p>
         {%- endif %}
 
         <div class="dialog-actions">
@@ -49,8 +48,8 @@
         </div>
     </form>
 </div>
-{{ confirm_dialog("asset-delete", "Delete %s?" % asset.name,
-                  ("Used by %s: the overlay skips it from now on, and their runs get a warning. " % (users | join(", ")) if users else "")
-                  ~ "The file is deleted for good.",
-                  request.app.url_path_for("delete_asset", asset_id=asset.id), "Delete",
-                  hx_attrs={"hx-swap": "none", "hx-disabled-elt": "find button[type=submit]"}) }}
+<dialog id="asset-delete" class="dialog" aria-labelledby="asset-delete-title">
+    <div>
+        {%- with dialog_id = "asset-delete" %}{% include "admin/partials/asset_delete_confirmation.html" %}{% endwith %}
+    </div>
+</dialog>

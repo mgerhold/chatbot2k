@@ -9,6 +9,8 @@ script and the templates of an alert.
   alert's next publish changes them. The script keeps its name from the first publish on; whether it is switched off
   (the alert's "enabled", `set_enabled`) stays.
 - **Delete** deletes the alert with its history, its script and its templates.
+- **Republish** replaces the published document (and writes its script and templates) without publishing the draft:
+  for a deleted asset taken out of an alert with unpublished changes (#703, `AlertService.remove_asset`).
 - **Convert to script** turns the published version into an ordinary script for good: the script (its header comment
   now says it was converted) and the templates lose their mark and keep their names, and the alert with its history is
   deleted. The draft's unpublished changes are lost (the editor offers to publish them first).
@@ -28,6 +30,7 @@ from chatbot2k.app_state import AppState
 from chatbot2k.database.engine import AlertScriptRow
 from chatbot2k.database.tables import StageAlert
 from chatbot2k.lanes import RunMode
+from chatbot2k.script_versions import CheckedV3Script
 from chatbot2k.script_versions import V3SaveError
 from chatbot2k.script_versions import check_v3_script
 from chatbot2k.script_versions import forget_deleted_script
@@ -78,9 +81,11 @@ class AlertPublisher:
             return row.script_name
         return script_name(document, {script.name for script in database.get_scripts()})
 
-    def publish(self, row: StageAlert, document: AlertDocument, base_revision: int, now: datetime) -> str:
-        """Publishes `document` (the draft at `base_revision`) and returns the script's name. Raises `PublishError`,
-        and `ValueError`/`KeyError`/`StageAlertConflict` from the database."""
+    def _checked(
+        self, row: StageAlert, document: AlertDocument
+    ) -> tuple[GeneratedAlert, AlertScriptRow, CheckedV3Script]:
+        """The generated script and templates of `document`, the script's row, and the checked script. Raises
+        `PublishError`."""
         generated: Final = self.generated(row, document)
         name: Final = self.script_name(row, document)
         for template in generated.templates:
@@ -100,22 +105,43 @@ class AlertPublisher:
         except V3SaveError as error:
             raise PublishError(f"The alert can't be published: {error}", error.diagnostics) from None
         lane: Final = document.lane
+        script: Final = AlertScriptRow(
+            name=name,
+            source_code=generated.source,
+            event_kind=document.event.value,
+            run_mode=lane.run_mode.value,
+            lane=None if lane.run_mode is RunMode.PARALLEL else lane.name,
+        )
+        return generated, script, checked
+
+    def publish(self, row: StageAlert, document: AlertDocument, base_revision: int, now: datetime) -> str:
+        """Publishes `document` (the draft at `base_revision`) and returns the script's name. Raises `PublishError`,
+        and `ValueError`/`KeyError`/`StageAlertConflict` from the database."""
+        generated, script, checked = self._checked(row, document)
         self._app_state.database.publish_stage_alert(
             alert_id=row.id,
             base_revision=base_revision,
             now=now,
-            script=AlertScriptRow(
-                name=name,
-                source_code=generated.source,
-                event_kind=document.event.value,
-                run_mode=lane.run_mode.value,
-                lane=None if lane.run_mode is RunMode.PARALLEL else lane.name,
-            ),
+            script=script,
             templates=[(template.name, template.model_dump_json()) for template in generated.templates],
         )
         # The same code again, for the caches (compiled form, stores, importers).
         store_v3_script(self._app_state, checked, is_code_public=False)
-        return name
+        return script.name
+
+    def republish(self, row: StageAlert, document: AlertDocument, now: datetime) -> None:
+        """Replaces the published document with `document` and writes its script and templates, without publishing
+        the draft (a deleted asset taken out of the published version, #703). Raises `PublishError`, and
+        `ValueError`/`KeyError` from the database."""
+        generated, script, checked = self._checked(row, document)
+        self._app_state.database.replace_stage_alert_published(
+            alert_id=row.id,
+            document_json=document.model_dump_json(),
+            now=now,
+            script=script,
+            templates=[(template.name, template.model_dump_json()) for template in generated.templates],
+        )
+        store_v3_script(self._app_state, checked, is_code_public=False)
 
     def delete(self, row: StageAlert, base_revision: int) -> None:
         """Deletes the alert with its history, its script and its templates."""
