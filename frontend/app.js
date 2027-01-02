@@ -8,6 +8,7 @@
 import htmx from "htmx.org";
 
 import { initAlertEditorContent } from "./components/alert-editor.js";
+import { initAlertTreeContent } from "./components/alert-tree.js";
 import { initBlocksEditorContent } from "./components/blocks-editor.js";
 import { initBroadcastPreviewContent } from "./components/broadcast-preview.js";
 import { initBusyRequests } from "./components/busy-request.js";
@@ -140,4 +141,5 @@ htmx.onLoad((root) => {
     initScriptCheckContent(root);
     initRoleRuleContent(root);
     initAlertEditorContent(root);
+    initAlertTreeContent(root);
 });

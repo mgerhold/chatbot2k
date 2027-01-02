@@ -240,7 +240,7 @@ def test_adding_a_variant_selects_it_and_keeps_otherwise_last(client: TestClient
     assert editor.variant == document.variants[0].id
     assert find_by_test_id(response.text, "alert-status")
     assert "Added the variant" in response.text
-    assert len(find_all_by_test_id(response.text, "alert-variant")) == 2
+    assert len(find_all_by_test_id(response.text, "alert-tree-variant")) == 2
 
 
 def test_conditions_are_added_changed_and_removed(client: TestClient, database: Database) -> None:
@@ -394,6 +394,72 @@ def test_elements_are_grouped_reordered_and_removed(client: TestClient, database
     assert [element.id for element in editor.document().variants[0].scene.elements] == [text]
 
 
+def test_the_structure_tree_lists_the_alert_its_variants_and_their_items(
+    client: TestClient, database: Database
+) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    otherwise: Final = editor.variant
+    editor.post("add_element", {"kind": "rect"})
+    card: Final = editor.element
+    editor.post("add_element", {"kind": "text"})
+    text: Final = editor.element
+    editor.post("set_start", {"item": text, "mode": "after", "after": f"{card}:entered", "offset": "0"})
+    editor.post("add_sound", {"asset": "chime", "volume": "100"})
+    sound: Final = editor.element
+    editor.post("add_variant", {})
+    html: Final = client.get(f"/admin/alerts/{editor.alert}?variant={otherwise}&element={card}").text
+
+    rows: Final = [(row["data-kind"], row["data-tree-row"]) for row in find_all_by_test_id(html, "alert-tree-variant")]
+    assert [kind for kind, _ in rows] == ["variant", "variant"]
+    assert rows[1][1] == otherwise
+    # Front to back: the text is drawn on top of the card, so it comes first.
+    elements: Final = find_all_by_test_id(html, "alert-tree-element")
+    assert [row["data-tree-row"] for row in elements] == [text, card]
+    assert [row["data-position"] for row in elements] == ["1", "0"]
+    assert elements[0]["data-reorder"] == f"elements:{otherwise}:"
+    (audio,) = find_all_by_test_id(html, "alert-tree-audio")
+    assert (audio["data-tree-row"], audio["data-reorder"]) == (sound, f"audio:{otherwise}")
+    # The default variant can't be dragged or deleted; the other one can.
+    variants: Final = find_all_by_test_id(html, "alert-tree-variant")
+    assert variants[0]["data-reorder"] == "variants" and variants[1].get("data-reorder") is None
+    removes: Final = find_all_by_test_id(html, "alert-tree-remove")
+    assert [button["data-remove-op"] for button in removes] == [
+        "remove_variant",
+        "remove_element",
+        "remove_element",
+        "remove_audio",
+    ]
+    # Deleting the card says that the text starts after it and keeps its current start.
+    card_remove: Final = removes[2]
+    assert card_remove["data-remove-element"] == card
+    assert "“Text” starts after it" in (card_remove["data-remove-body"] or "")
+    # The inspector shows the selected element; selecting the alert shows its settings and code.
+    assert find_by_test_id(html, "alert-element-card")
+    alert_html: Final = client.get(f"/admin/alerts/{editor.alert}?variant={otherwise}&element=alert").text
+    assert find_by_test_id(alert_html, "alert-settings-card")
+    assert find_by_test_id(alert_html, "alert-code")
+    sound_html: Final = client.get(f"/admin/alerts/{editor.alert}?variant={otherwise}&element={sound}").text
+    assert find_by_test_id(sound_html, "alert-audio-item")
+
+
+def test_tree_drags_reorder_elements_and_audio(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "rect"})
+    card: Final = editor.element
+    editor.post("add_element", {"kind": "text"})
+    text: Final = editor.element
+    editor.post("reorder_element", {"element": text, "parent": "", "position": "0"})
+    assert [element.id for element in editor.document().variants[0].scene.elements] == [text, card]
+    editor.post("add_sound", {"asset": "chime", "volume": "100"})
+    first: Final = editor.element
+    editor.post("add_speech", {"text": "Thanks!", "name": "TTS"})
+    second: Final = editor.element
+    response: Final = editor.post("reorder_audio", {"sound": second, "position": "0"})
+    assert response.status_code == 200
+    assert [item.id for item in editor.document().variants[0].audio] == [second, first]
+    assert editor.post("reorder_audio", {"sound": second, "position": "5"}).status_code == 422
+
+
 def test_motions_and_tweens(client: TestClient, database: Database) -> None:
     editor: Final = _Editor(client, database, _create(client))
     editor.post("add_element", {"kind": "text"})
@@ -498,7 +564,8 @@ def test_publishing_writes_the_script_and_shows_the_code(client: TestClient, dat
     editor: Final = _Editor(client, database, _create(client))
     editor.post("add_element", {"kind": "text"})
     editor.post("set_element_props", _props(text="{user} cheered {bits} bits!"))
-    html = client.get(f"/admin/alerts/{editor.alert}").text
+    # The code is in the inspector of the alert itself (#678).
+    html = client.get(f"/admin/alerts/{editor.alert}?element=alert").text
     code: Final = html.split('data-testid="alert-code"')[1]
     assert "// Generated from the alert &#34;Cheers&#34;." in code
     assert "let Trigger::Cheer(event) = trigger;" in code
@@ -725,6 +792,7 @@ def test_the_canvas_gets_the_scene_and_the_timeline_as_json(client: TestClient, 
         "add_tween",
         {"property": "scale", "to": "1.2", "at": "1", "duration": "0.25", "easing": "backOut", "yoyo": "on"},
     )
+    element: Final = editor.element
     editor.post("add_sound", {"asset": "chime", "volume": "80"})
     layer: Final = database.add_stage_layer(name="Alerts")
 
@@ -742,7 +810,7 @@ def test_the_canvas_gets_the_scene_and_the_timeline_as_json(client: TestClient, 
     variant: Final = data["variant"]
     assert variant["id"] == editor.variant
     (row,) = variant["elements"]
-    assert (row["id"], row["kind"], row["depth"]) == (editor.element, "text", 0)
+    assert (row["id"], row["kind"], row["depth"]) == (element, "text", 0)
     assert row["enter"] == {"preset": "pop", "at_ms": 150, "duration_ms": 450, "easing": None}
     assert row["exit"]["preset"] == "fade"
     (tween,) = row["tweens"]
@@ -752,7 +820,7 @@ def test_the_canvas_gets_the_scene_and_the_timeline_as_json(client: TestClient, 
     assert (sound["asset"], sound["start"], sound["volume"]) == ("chime", {"mode": "at", "at_ms": 0}, 0.8)
     # The scene's timing, by the rules' IDs (#683).
     show: Final = next(event for event in data["preview"]["events"] if "element_show" in event)
-    assert {item["rule"] for item in show["element_show"]["scene"]["items"]} == {editor.element, sound["id"]}
+    assert {item["rule"] for item in show["element_show"]["scene"]["items"]} == {element, sound["id"]}
     assert variant["hold"]["mode"] == "until_last"
     # The saved mixer settings, as the overlay gets them (the preview plays its sounds through the mixer graph, #660).
     assert [item["id"] for item in data["mixer"]["layers"]] == [layer.id]

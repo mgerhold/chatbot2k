@@ -554,6 +554,41 @@ def test_selecting_a_variant_fills_in_a_test_event_that_plays_it(page: Page, dat
     expect(page.get_by_test_id("alert-canvas")).to_have_attribute("data-editable", "")
 
     # Selecting "Otherwise" fills in a value below the threshold.
-    page.get_by_test_id("alert-variant").filter(has_text="Otherwise").get_by_role("link").first.click()
+    page.get_by_test_id("alert-tree-variant").filter(has_text="Otherwise").get_by_test_id("alert-tree-select").click()
     expect(bits).to_have_value("499")
     expect(page.get_by_test_id("alert-canvas")).to_have_attribute("data-editable", "")
+
+
+def test_deleting_an_item_of_another_variant_keeps_the_start_of_what_follows_it(page: Page, data: E2EData) -> None:
+    """#683, #678: 🗑 on an element of a variant that isn't on the canvas first shows that variant, so the title that
+    starts after the card has entered keeps its current start time (0.45 s) when the card is deleted."""
+    alert: Final = _Alert(data.database)
+    alert.run("set_start", item=alert.title, start={"mode": "after", "item": alert.card, "edge": "entered"})
+    # A copy above "Otherwise" (it plays every follow, so "Otherwise" can't be on the canvas).
+    added: Final = alert.service.execute(
+        _BROADCASTER,
+        OperationRequest(
+            op="add_variant", alert=alert.id, base_revision=alert.revision(), args={"copy_from": alert.variant}
+        ),
+    )
+    copy: Final = added.created
+    assert copy is not None
+    page.goto(f"/admin/alerts/{alert.id}?variant={alert.variant}")
+    expect_htmx_settled(page)
+    page.wait_for_function("() => window.alertEditorPreview !== undefined")
+    _idle(page)
+
+    page.locator(
+        f'[data-testid="alert-tree-remove"][data-remove-variant="{copy}"][data-remove-element="{alert.card}"]'
+    ).click()
+    confirm: Final = page.get_by_role("dialog", name="Delete “Rect”?")
+    expect(confirm).to_be_visible(timeout=20_000)
+    expect(confirm.get_by_test_id("alert-remove-body")).to_contain_text("“Text” starts after it")
+    # The canvas shows the copy now.
+    expect(page).to_have_url(re.compile(rf"variant={copy}"))
+    assert page.evaluate("() => window.alertEditorPreview.data.variant.id") == copy
+    confirm.get_by_test_id("alert-remove-confirm").click()
+    expect(page.get_by_test_id("alert-status")).to_contain_text("Removed")
+    _idle(page)
+    (title,) = alert.document().variant(copy).scene.elements
+    assert title.start == AtStart(at_ms=450)

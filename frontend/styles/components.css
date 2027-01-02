@@ -3902,6 +3902,126 @@
         }
     }
 
+    /* The alert editor's structure tree (#678, frontend/components/alert-tree.js): one row per alert, variant,
+       element and audio item, indented by `--depth`; the selected row is highlighted, rows being dragged over show
+       where the dragged row goes. */
+    .alert-tree {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+    }
+
+    .alert-tree-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-height: 36px;
+        padding: 2px 4px 2px calc(var(--depth, 0) * 16px + 4px);
+        border-radius: var(--radius-sm);
+        border-block: 2px solid transparent;
+    }
+
+    .alert-tree-row:hover {
+        background: var(--cb-raised);
+    }
+
+    .alert-tree-row.is-selected {
+        background: color-mix(in oklab, var(--cb-accent) 16%, transparent);
+    }
+
+    .alert-tree-row.is-dragging {
+        opacity: 0.5;
+    }
+
+    .alert-tree-row.is-drop-above {
+        border-top-color: var(--cb-accent);
+    }
+
+    .alert-tree-row.is-drop-below {
+        border-bottom-color: var(--cb-accent);
+    }
+
+    .alert-tree-heading {
+        min-height: 28px;
+        color: var(--cb-fg-muted);
+        font-size: var(--text-small);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+    }
+
+    .alert-tree-heading:hover {
+        background: transparent;
+    }
+
+    .alert-tree-twisty {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--cb-fg-secondary);
+        cursor: pointer;
+    }
+
+    .alert-tree-twisty[aria-expanded="false"] > .icon {
+        transform: rotate(-90deg);
+    }
+
+    .alert-tree-grip {
+        flex: none;
+        color: var(--cb-fg-muted);
+        cursor: grab;
+    }
+
+    .alert-tree-icon {
+        flex: none;
+        width: 20px;
+        text-align: center;
+    }
+
+    .alert-tree-name {
+        min-width: 0;
+        overflow: hidden;
+        color: var(--cb-fg);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .alert-tree-row.is-selected .alert-tree-name {
+        font-weight: 600;
+    }
+
+    .alert-tree-meta {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        color: var(--cb-fg-muted);
+        font-size: var(--text-small);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .alert-tree-actions {
+        display: flex;
+        flex: none;
+        gap: 2px;
+        margin-left: auto;
+    }
+
+    .alert-tree-button.btn {
+        min-width: 32px;
+        min-height: 32px;
+        padding: 4px;
+    }
+
+    .alert-tree-menu {
+        width: min(220px, calc(100vw - 24px));
+    }
+
     /* The alert editor's preview (#349 A8, frontend/components/alert-editor.js): the overlay's 1920×1080 canvas, with a
        checkerboard for what's transparent and an outline around the selected element. */
     .alert-canvas {

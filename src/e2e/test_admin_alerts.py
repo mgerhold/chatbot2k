@@ -10,6 +10,7 @@ import pytest
 from playwright.sync_api import Page
 from playwright.sync_api import expect
 
+from chatbot2k.alerts.service import load_document
 from chatbot2k.types.configuration_setting_kind import ConfigurationSettingKind
 from e2e.helpers import E2EData
 from e2e.helpers import assert_accessible
@@ -30,7 +31,17 @@ def _status(page: Page, text: str) -> None:
     expect_htmx_settled(page)
 
 
+def _add(page: Page, kind: str) -> None:
+    """Adds an element to the selected variant with "+" on its row in the structure tree (#678)."""
+    row: Final = page.locator('[data-testid="alert-tree-variant"].is-current')
+    row.get_by_test_id("alert-tree-add").click()
+    row.get_by_test_id(f"alert-add-{kind}").click()
+
+
 def _preview(page: Page, bits: str) -> None:
+    # (A run that pins the selected variant writes its values into the form: it has to be done first.)
+    page.wait_for_function("() => window.alertEditorPreview !== undefined")
+    page.evaluate("() => window.alertEditorPreview.idle()")
     form: Final = page.get_by_test_id("alert-test-form")
     form.get_by_label("Viewer", exact=True).fill("Ada")
     form.get_by_label("Bits").fill(bits)
@@ -53,7 +64,7 @@ def test_create_edit_preview_and_publish_an_alert(page: Page, data: E2EData) -> 
     dismiss_toasts(page)
 
     # A text in the "Otherwise" variant.
-    page.get_by_test_id("alert-add-text").click()
+    _add(page, "text")
     _status(page, "Added the text")
     text: Final = page.get_by_test_id("alert-element-props").get_by_label("Text")
     text.fill("{user} cheered {bits} bits!")
@@ -69,7 +80,9 @@ def test_create_edit_preview_and_publish_an_alert(page: Page, data: E2EData) -> 
     page.reload()
 
     # A "Big" variant for 100 bits and more, as a copy of "Otherwise".
-    page.get_by_test_id("alert-copy-variant").click()
+    alert_row: Final = page.get_by_test_id("alert-tree-alert")
+    alert_row.get_by_test_id("alert-tree-add").click()
+    alert_row.get_by_test_id("alert-copy-variant").click()
     _status(page, "Added the variant")
     label: Final = page.get_by_test_id("alert-variant-card").get_by_label("Name")
     label.fill("Big")
@@ -83,8 +96,8 @@ def test_create_edit_preview_and_publish_an_alert(page: Page, data: E2EData) -> 
     value.fill("100")
     value.blur()
     _status(page, "bits >= 100")
-    expect(page.get_by_test_id("alert-variant")).to_have_count(2)
-    expect(page.get_by_test_id("alert-variant").first).to_contain_text("1. Big")
+    expect(page.get_by_test_id("alert-tree-variant")).to_have_count(2)
+    expect(page.get_by_test_id("alert-tree-variant").first).to_contain_text("Big")
     assert_accessible(page)
 
     # Fake events: 500 bits play "Big", 50 bits "Otherwise".
@@ -103,6 +116,9 @@ def test_create_edit_preview_and_publish_an_alert(page: Page, data: E2EData) -> 
     script: Final = data.database.get_script("alert_cheers")
     assert script is not None
     dismiss_toasts(page)
+    alert_row.get_by_test_id("alert-tree-select").click()
+    expect(page.get_by_test_id("alert-settings-card")).to_be_visible()
+    expect_htmx_settled(page)
     page.get_by_test_id("alert-code").locator("summary").click()
     code: Final = page.get_by_label("The generated code")
     expect(code).to_contain_text("let Trigger::Cheer(event) = trigger;")
@@ -130,7 +146,7 @@ def test_a_text_is_switched_to_shrink_to_fit_its_box(page: Page) -> None:
     dialog.get_by_role("button", name="Create").click()
     expect(page.get_by_test_id("alert-name")).to_have_text("Memes")
     dismiss_toasts(page)
-    page.get_by_test_id("alert-add-text").click()
+    _add(page, "text")
     _status(page, "Added the text")
 
     # Switching to "Shrink to fit" gives the text a box (#622).
@@ -166,8 +182,11 @@ def test_test_on_stream_then_convert_to_script(page: Page, data: E2EData, e2e_st
     dialog.get_by_role("button", name="Create").click()
     expect(page.get_by_test_id("alert-name")).to_have_text("Cheers")
     dismiss_toasts(page)
-    page.get_by_test_id("alert-add-text").click()
+    _add(page, "text")
     _status(page, "Added the text")
+    page.get_by_test_id("alert-tree-variant").get_by_test_id("alert-tree-select").click()
+    expect(page.get_by_test_id("alert-variant-card")).to_be_visible()
+    expect_htmx_settled(page)
     chat: Final = page.get_by_test_id("alert-chat").get_by_label("Message")
     chat.fill("Thanks, {user}!")
     chat.blur()
@@ -222,3 +241,53 @@ def test_test_on_stream_then_convert_to_script(page: Page, data: E2EData, e2e_st
     script: Final = data.database.get_script("alert_cheers")
     assert script is not None
     assert script.managed_by_alert_id is None
+
+
+def test_the_structure_tree_collapses_deletes_and_reorders(page: Page, data: E2EData) -> None:
+    """The structure tree (#678): collapsing is remembered, 🗑 asks first, and rows are dragged to reorder them."""
+    page.goto("/admin/alerts")
+    page.get_by_test_id("new-alert").click()
+    dialog: Final = page.get_by_role("dialog", name="New alert")
+    dialog.get_by_label("Name").fill("Follows")
+    dialog.get_by_label("Event").select_option("follow")
+    dialog.get_by_role("button", name="Create").click()
+    expect(page.get_by_test_id("alert-name")).to_have_text("Follows")
+    dismiss_toasts(page)
+    _add(page, "rect")
+    _status(page, "Added the rect")
+    _add(page, "text")
+    _status(page, "Added the text")
+
+    # Front to back: the text (drawn last) is listed first.
+    elements: Final = page.get_by_test_id("alert-tree-element")
+    expect(elements).to_have_count(2)
+    expect(elements.first).to_contain_text("Text")
+    assert_accessible(page)
+
+    # Dragging the rect above the text puts it in front.
+    elements.nth(1).drag_to(elements.first, target_position={"x": 40, "y": 2})
+    _status(page, "Rect")
+    expect(elements.first).to_contain_text("Rect")
+    alert: Final = page.url.rsplit("/", 1)[1].split("?")[0]
+    document = load_document(data.database.get_stage_alert(alert).draft_json)  # type: ignore[union-attr]
+    assert [element.name for element in document.variants[0].scene.elements] == ["Text", "Rect"]
+
+    # Collapsing the variant hides its items, also after reloading.
+    variant: Final = page.get_by_test_id("alert-tree-variant")
+    variant.get_by_role("button", name="Collapse Otherwise").click()
+    expect(elements.first).to_be_hidden()
+    page.goto(f"/admin/alerts/{alert}")
+    expect(page.get_by_test_id("alert-tree-element").first).to_be_hidden()
+    page.get_by_test_id("alert-tree-variant").get_by_role("button", name="Expand Otherwise").click()
+    expect(page.get_by_test_id("alert-tree-element").first).to_be_visible()
+
+    # 🗑 asks first and says what is deleted.
+    page.get_by_test_id("alert-tree-element").filter(has_text="Text").get_by_test_id("alert-tree-remove").click()
+    confirm: Final = page.get_by_role("dialog", name="Delete “Text”?")
+    expect(confirm.get_by_test_id("alert-remove-body")).to_contain_text("removed from the variant “Otherwise”")
+    confirm.get_by_role("button", name="Cancel").click()
+    expect(page.get_by_test_id("alert-tree-element")).to_have_count(2)
+    page.get_by_test_id("alert-tree-element").filter(has_text="Text").get_by_test_id("alert-tree-remove").click()
+    confirm.get_by_test_id("alert-remove-confirm").click()
+    _status(page, "Removed")
+    expect(page.get_by_test_id("alert-tree-element")).to_have_count(1)

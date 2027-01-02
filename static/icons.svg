@@ -24,6 +24,7 @@
 <symbol id="code" viewBox="0 0 24 24"><path d="M8 6L2 12L8 18M16 6L22 12L16 18M13 3L11 21"/></symbol>
 <symbol id="edit" viewBox="0 0 24 24"><path d="M14 6L18 10M4 20L9 19L20 8L16 4L5 15L4 20Z"/></symbol>
 <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12H19"/></symbol>
+<symbol id="trash" viewBox="0 0 24 24"><path d="M4 7H20M10 11V17M14 11V17M5 7L6 19C6 20.1 6.9 21 8 21H16C17.1 21 18 20.1 18 19L19 7M9 7V4C9 3.4 9.4 3 10 3H14C14.6 3 15 3.4 15 4V7"/></symbol>
 <symbol id="grip" viewBox="0 0 24 24"><path d="M9 5H9.01M15 5H15.01M9 12H9.01M15 12H15.01M9 19H9.01M15 19H15.01"/></symbol>
 <symbol id="inbox" viewBox="0 0 24 24"><path d="M2 15V19H22V15L20 5H4L2 15ZM22 15H16L14 17H10L8 15H2"/></symbol>
 <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3L4 6V11C4 15.9 7.4 19.7 12 21C16.6 19.7 20 15.9 20 11V6L12 3Z"/></symbol>

@@ -38,6 +38,7 @@ from starlette.responses import RedirectResponse
 from starlette.responses import Response
 from starlette.templating import Jinja2Templates
 
+from chatbot2k.alerts.document import MAX_AUDIO
 from chatbot2k.alerts.document import AfterStart
 from chatbot2k.alerts.document import AlertDocument
 from chatbot2k.alerts.document import AlertElement
@@ -319,26 +320,168 @@ def _conditions_view(document: AlertDocument, variant_id: str) -> list[dict[str,
     return rows
 
 
-def _element_rows(document: AlertDocument, variant_id: str, element_id: Optional[str]) -> list[dict[str, Any]]:
-    rows: Final[list[dict[str, Any]]] = []
+# The selection value for the alert itself (`element=alert`), next to elements (`el_…`) and audio items (`sn_…`).
+ALERT_SELECTION: Final = "alert"
+_KIND_ICONS: Final = {
+    "text": "T",
+    "rect": "▭",
+    "image": "🖼",
+    "gif": "🖼",
+    "video": "🎞",
+    "group": "▣",
+    "sound": "🔊",
+    "speech": "🗣",
+}
 
-    def add(elements: list[Any], depth: int) -> None:
-        for index, element in enumerate(elements):
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _follows_text(names: list[str]) -> str:
+    """What a removal says about the items that start after the removed one (decided on #683)."""
+    if not names:
+        return ""
+    quoted: Final = ", ".join(f"“{name}”" for name in names)
+    if len(names) == 1:
+        return f" {quoted} starts after it; it will start at its current time instead."
+    return f" {quoted} start after it; they will start at their current time instead."
+
+
+def _tree(document: AlertDocument, selected_variant: str, selected: Optional[str]) -> list[dict[str, Any]]:
+    """The rows of the structure tree (#678): the alert, its variants, and per variant its visual elements front to
+    back (groups with their children) and its audio items. Each row says what it is, where it can be dragged to
+    (`reorder`: rows with the same value reorder among each other), what "+" adds and what 🗑 removes (with the
+    confirmation's text)."""
+    rows: Final[list[dict[str, Any]]] = [
+        {
+            "kind": "alert",
+            "id": document.id,
+            "depth": 0,
+            "icon": "🔔",
+            "name": document.name,
+            "meta": f"Event: {_event_label(document.event.value)}",
+            "ancestors": "",
+            "selection": (selected_variant, ALERT_SELECTION),
+            "is_selected": selected == ALERT_SELECTION,
+            "has_children": True,
+            "add": "variant",
+        }
+    ]
+    last: Final = len(document.variants) - 1
+    for index, variant in enumerate(document.variants):
+        is_otherwise = index == last
+        conditions = ", ".join(condition_text(condition) for condition in variant.when)
+        items = variant.items()
+        rows.append(
+            {
+                "kind": "variant",
+                "id": variant.id,
+                "variant": variant.id,
+                "depth": 1,
+                "icon": "◆",
+                "name": variant.label + ("" if variant.plays else " (no alert)"),
+                "meta": "otherwise" if is_otherwise else (conditions or "no conditions"),
+                "ancestors": document.id,
+                "selection": (variant.id, None),
+                "is_selected": variant.id == selected_variant and not selected,
+                "is_current": variant.id == selected_variant,
+                "has_children": bool(items),
+                "add": "element",
+                "can_add_audio": len(variant.audio) < MAX_AUDIO,
+                "reorder": None if is_otherwise else "variants",
+                "position": index,
+                "remove": None
+                if is_otherwise
+                else {
+                    "op": "remove_variant",
+                    "values": {"variant": variant.id},
+                    "title": f"Delete the variant “{variant.label}”?",
+                    "body": f"Its conditions and its {_plural(len(items), 'item')} are deleted with it. Events that "
+                    + "matched it play the next matching variant instead.",
+                },
+            }
+        )
+
+        def add_elements(
+            elements: list[AlertElement], depth: int, ancestors: str, parent: Optional[str], variant: Variant = variant
+        ) -> None:
+            # Front to back: the last element in drawing order first.
+            for position in reversed(range(len(elements))):
+                element = elements[position]
+                children = sum(1 for _ in walk_elements(element.children))
+                body = f"It is removed from the variant “{variant.label}”" + (
+                    f", with its {_plural(children, 'element')}." if children else "."
+                )
+                rows.append(
+                    {
+                        "kind": "element",
+                        "id": element.id,
+                        "variant": variant.id,
+                        "depth": depth,
+                        "icon": _KIND_ICONS.get(element.kind, "•"),
+                        "name": element.name,
+                        "meta": f"{element.repeat}× · own lifetime"
+                        if element.has_end
+                        else start_text(element.start, variant),
+                        "ancestors": ancestors,
+                        "selection": (variant.id, element.id),
+                        "is_selected": variant.id == selected_variant and element.id == selected,
+                        "has_children": bool(element.children),
+                        "reorder": f"elements:{variant.id}:{parent or ''}",
+                        "parent": parent or "",
+                        "position": position,
+                        "remove": {
+                            "op": "remove_element",
+                            "values": {"variant": variant.id, "element": element.id},
+                            "title": f"Delete “{element.name}”?",
+                            "body": body + _follows_text(dependents(variant, element.id)),
+                        },
+                    }
+                )
+                add_elements(element.children, depth + 1, f"{ancestors} {element.id}", element.id)
+
+        branch = f"{document.id} {variant.id}"
+        if variant.scene.elements:
             rows.append(
                 {
-                    "id": element.id,
-                    "name": element.name,
-                    "kind": element.kind,
-                    "kind_label": _KIND_LABELS.get(element.kind, element.kind),
-                    "depth": depth,
-                    "is_first": index == 0,
-                    "is_last": index == len(elements) - 1,
-                    "is_selected": element.id == element_id,
+                    "kind": "heading",
+                    "id": f"{variant.id}-visual",
+                    "depth": 2,
+                    "name": "Visual · front to back",
+                    "ancestors": branch,
                 }
             )
-            add(element.children, depth + 1)
-
-    add(document.variant(variant_id).scene.elements, 0)
+            add_elements(variant.scene.elements, 2, branch, None)
+        if variant.audio:
+            rows.append(
+                {"kind": "heading", "id": f"{variant.id}-audio", "depth": 2, "name": "Audio", "ancestors": branch}
+            )
+        for position, item in enumerate(variant.audio):
+            rows.append(
+                {
+                    "kind": "audio",
+                    "id": item.id,
+                    "variant": variant.id,
+                    "depth": 2,
+                    "icon": _KIND_ICONS[item.kind],
+                    "name": item.name,
+                    "meta": start_text(item.start, variant),
+                    "ancestors": branch,
+                    "selection": (variant.id, item.id),
+                    "is_selected": variant.id == selected_variant and item.id == selected,
+                    "has_children": False,
+                    "reorder": f"audio:{variant.id}",
+                    "position": position,
+                    "remove": {
+                        "op": "remove_audio",
+                        "values": {"variant": variant.id, "sound": item.id},
+                        "title": f"Delete “{item.name}”?",
+                        "body": f"It is removed from the variant “{variant.label}”."
+                        + _follows_text(dependents(variant, item.id)),
+                    },
+                }
+            )
     return rows
 
 
@@ -432,6 +575,21 @@ def _editor_view(
     document: Final = load_document(row.draft_json)
     variant: Final = selected_variant(document, variant_id)
     element: Final = selected_element(variant, element_id)
+    audio_rows: Final = _audio_rows(variant)
+    audio_item: Final = next((row for row in audio_rows if row["id"] == element_id), None)
+    selected_kind: Final = (
+        "alert"
+        if element_id == ALERT_SELECTION
+        else "element"
+        if element is not None
+        else "audio"
+        if audio_item is not None
+        else "variant"
+    )
+    selection: Final = (
+        ALERT_SELECTION if selected_kind == "alert" else (element_id if selected_kind != "variant" else None)
+    )
+    tree: Final = _tree(document, variant.id, selection)
     event: Final = document.event
     assets: Final = _assets(app_state)
     current: Final = database.get_stage_alert_revision(alert_id, row.draft_revision)
@@ -469,14 +627,18 @@ def _editor_view(
             if field.name not in used_fields
         ],
         "has_condition_fields": bool(known_fields),
-        "elements": _element_rows(document, variant.id, None if element is None else element.id),
         "element": element_view,
         "element_kinds": list(ELEMENT_KINDS),
         "placeholders": [{"name": item.name, "description": item.description} for item in placeholders(event)],
         "has_anonymous": any(item.kind is PlaceholderKind.OPTIONAL_USER for item in placeholders(event)),
         "has_message": has_message(event),
         "sound_assets": [(name, name) for name in assets[AssetKind.SOUND]],
-        "audio": _audio_rows(variant),
+        "audio": audio_rows,
+        "audio_item": audio_item,
+        "selected_kind": selected_kind,
+        "selection": selection,
+        "tree": tree,
+        "selected_row": next((row for row in tree if row.get("is_selected")), None),
         "fonts": [
             *((font, font.capitalize()) for font in BUILTIN_FONTS),
             *((name, name) for name in assets[AssetKind.FONT]),
@@ -516,10 +678,7 @@ def _render_editor(
         status_code=status_code,
     )
     response.headers["HX-Replace-Url"] = _editor_url(
-        request,
-        view["alert"]["alert"],
-        view["variant"]["id"],
-        None if view["element"] is None else view["element"]["id"],
+        request, view["alert"]["alert"], view["variant"]["id"], view["selection"]
     )
     return response
 
@@ -555,9 +714,9 @@ def _selection_after(op: str, result: OperationResult, variant: str, element: st
             return result.created, ""
         case "remove_variant":
             return None, ""
-        case "add_element":
+        case "add_element" | "add_sound" | "add_speech":
             return variant, result.created or ""
-        case "remove_element" | "ungroup_element":
+        case "remove_element" | "ungroup_element" | "remove_audio":
             return variant, ""
         case _:
             return variant, element

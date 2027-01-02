@@ -736,6 +736,14 @@ class RemoveAudioArguments(_VariantArguments):
 
 
 @final
+class ReorderAudioArguments(_VariantArguments):
+    """Puts a sound or TTS item at `position` in the variant's audio list."""
+
+    sound: SoundId
+    position: int = Field(ge=0)
+
+
+@final
 class SetStartArguments(_VariantArguments):
     """When an element or audio item starts: at a time after the show, or after another item ends or has entered."""
 
@@ -1460,6 +1468,21 @@ def _remove_audio(document: AlertDocument, args: RemoveAudioArguments, context: 
     )
 
 
+def _reorder_audio(document: AlertDocument, args: ReorderAudioArguments, context: EditContext) -> Edit:
+    del context
+    variant: Final = _variant(document, args.variant)
+    item: Final = _audio(variant, args.sound)
+    others: Final = [other for other in variant.audio if other.id != item.id]
+    if args.position > len(others):
+        raise OperationError(f"The position must be between 0 and {len(others)}.")
+    others.insert(args.position, item)
+    return _edit(
+        _with_audio(document, variant, others),
+        f"Put '{item.name}' at position {args.position + 1} of the audio",
+        (f"{_variant_path(variant)}/audio",),
+    )
+
+
 def start_text(rule: StartRule, variant: Variant) -> str:
     """A start rule as people read it ("at 0.4 s", "after 'Cheer sound' ends, -0.3 s")."""
     if isinstance(rule, AtStart):
@@ -1668,6 +1691,9 @@ def _operations() -> Iterator[Operation[Any]]:
         "Removes a sound or TTS item (items that start after it start at their current time).",
         RemoveAudioArguments,
         _remove_audio,
+    )
+    yield _edit_operation(
+        "reorder_audio", "Moves a sound or TTS item in the variant's audio list.", ReorderAudioArguments, _reorder_audio
     )
     yield _edit_operation(
         "set_start",
