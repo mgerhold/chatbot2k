@@ -711,6 +711,8 @@ def _alert_script_page(  # noqa: PLR0913
             "alert_id": alert.id,
             "alert_name": alert.name,
             "events": [kind_label(kind) for kind in kinds],
+            # The code's hover help (#697) checks it with its triggers.
+            "triggers": kinds,
             "lane": script.lane,
             "run_mode": RunMode(script.run_mode).label.lower(),
             "is_switched_off": script.is_switched_off,

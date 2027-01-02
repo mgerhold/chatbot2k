@@ -1,0 +1,21 @@
+{% from "components/feedback.html" import alert %}
+{% from "components/buttons.html" import button %}
+
+{#- The code generated from the alert's draft (#696), in the editor's code dialog (loaded when it opens, see
+    `chatbot2k.routes.admin_alerts.alert_code`): read-only, with the code editor's hover help (#697). -#}
+{%- if code_error %}
+{{ alert("The code can't be generated", code_error, tone="danger") }}
+{%- else %}
+<p class="text-small text-fg-secondary">Read-only, from the draft. Publishing saves this script{% if script %} as
+    <code class="text-accent">{{ script }}</code>{% endif %}. It runs for every {{ event_label | lower }} event.</p>
+<div class="code-viewer" data-code-viewer data-code-editor="{{ asset_url('js/code_editor.bundle.js') }}" data-code-viewer-lines="40"
+     data-check-url="{{ request.app.url_path_for('v3_script_check') }}"
+     data-catalogue-url="{{ request.app.url_path_for('v3_script_catalogue') }}"
+     data-triggers="{{ trigger }}" data-script-name="{{ script or '' }}" data-testid="alert-code">
+    <pre class="code-viewer-fallback" tabindex="0" aria-label="The generated code"><code>{{ code }}</code></pre>
+</div>
+{%- endif %}
+<div class="dialog-actions">
+    {{ button("Convert to script…", icon="code", attrs={"data-dialog-open": "alert-convert-dialog", "aria-haspopup": "dialog", "data-testid": "alert-code-convert"}) }}
+    {{ button("Close", attrs={"data-dialog-close": ""}) }}
+</div>

@@ -13,8 +13,8 @@
 //   snaps to the overlay's center (Alt: freely), with a guide (#679). The selection's corner handles scale the element
 //   (`set_element_props` with `scale`; Shift: width and height on their own, for boxes, images, GIFs and videos), its
 //   round handle rotates it (Shift: 15° steps). Right-click or long-press opens the quick actions (center, rotation 0°,
-//   original size, bring to front, send to back, duplicate, delete); the toolbar under the canvas and the element's
-//   inspector have the reset buttons (`data-canvas-action`). Deleting goes through the structure tree's confirmation.
+//   original size, bring to front, send to back, duplicate, delete); the element's inspector has the reset buttons
+//   (`data-canvas-action`). Deleting goes through the structure tree's confirmation.
 // - **Optimistic edits** (#681): a moved element, and a moved or resized bar, stay where they were dropped while the
 //   server stores the change and the preview runs again (`optimistic`). Only if the server refuses the change (nothing
 //   is swapped; its toast says why) do they go back, and the note says so. If the draft changed meanwhile (a revision
@@ -94,6 +94,19 @@ function treeOf(rows) {
     return roots;
 }
 
+/** The timeline's rows in the structure tree's order (#696): front to back, each group before its children. */
+function frontToBack(rows) {
+    const ordered = [];
+    const walk = (nodes) => {
+        for (const node of [...nodes].reverse()) {
+            ordered.push(rows.find((row) => row.id === node.id));
+            walk(node.children);
+        }
+    };
+    walk(treeOf(rows));
+    return ordered;
+}
+
 /** Whether a display object looks like an image, GIF or video (a sprite, not a text, a box or a group). */
 function looksLikeMedia(object) {
     return Boolean(object.texture) && typeof object.text !== "string" && !object.context;
@@ -152,7 +165,6 @@ class AlertPreview {
         this.selection = card.querySelector("[data-selection]");
         this.guides = { v: card.querySelector('[data-guide="v"]'), h: card.querySelector('[data-guide="h"]') };
         this.menu = card.querySelector("[data-canvas-menu]");
-        this.toolbar = card.querySelector("[data-canvas-toolbar]");
         this.message = card.querySelector("[data-canvas-message]");
         this.note = card.querySelector("[data-canvas-note]");
         this.playButton = card.querySelector("[data-play]");
@@ -259,8 +271,10 @@ class AlertPreview {
         });
         this.soundButton.addEventListener("click", () => {
             this.sound = !this.sound;
-            this.soundButton.setAttribute("aria-pressed", String(this.sound));
-            this.soundButton.querySelector(".sr-only").textContent = this.sound ? "Sound" : "Sound (muted)";
+            // Pressed while muted, with a struck-through speaker (#696).
+            this.soundButton.setAttribute("aria-pressed", String(!this.sound));
+            this.soundButton.querySelector(".btn-leading-icon use")?.setAttribute("href", `/static/icons.svg#${this.sound ? "volume" : "volume-off"}`);
+            this.soundButton.title = this.sound ? "Mute the preview" : "The preview is muted: switch the sound on";
             if (this.master) this.master.gain.value = this.sound ? 1 : 0;
         });
 
@@ -271,7 +285,7 @@ class AlertPreview {
         this.host.addEventListener("keydown", (event) => this.canvasKey(event));
         this.host.addEventListener("blur", () => this.commitNudge());
         this.host.addEventListener("contextmenu", (event) => this.canvasContextMenu(event));
-        // The quick actions and reset buttons (#679): in the canvas's toolbar and menu, and in the element's inspector.
+        // The quick actions and reset buttons (#679): in the canvas's menu and in the element's inspector.
         document.addEventListener("click", (event) => {
             const button = event.target.closest?.("[data-canvas-action]");
             if (!button || !this.card.isConnected) return;
@@ -298,6 +312,11 @@ class AlertPreview {
         });
         this.timeline.addEventListener("click", (event) => {
             const name = event.target.closest("[data-select]");
+            // (Not the click that ends dragging a lane.)
+            if (this.laneDropped) {
+                this.laneDropped = false;
+                return;
+            }
             if (name) this.select(name.dataset.select);
         });
         document.addEventListener("keydown", (event) => {
@@ -305,13 +324,17 @@ class AlertPreview {
         });
     }
 
-    /** The editor was (re)rendered: its revision or selection may have changed. */
+    /** The editor (or its inspector) was rendered again: its revision or selection may have changed. */
     update(state) {
+        const previous = this.state;
+        const wasOperation = this.pendingOperation || this.optimistic !== null;
         this.state = state;
         this.pendingOperation = false;
         // (The same revision: the operation stored nothing, so there's nothing to show on top.)
         if (this.optimistic && state.revision === this.optimistic.revision) this.optimistic = null;
-        this.refresh();
+        // Only the selection changed (#696): the scene is the same, so the preview doesn't run again.
+        const sameScene = previous && !wasOperation && previous.revision === state.revision && previous.variant === state.variant;
+        if (!sameScene) this.refresh();
         this.render();
     }
 
@@ -994,6 +1017,8 @@ class AlertPreview {
             this.renderTimeline();
         } else if (drag.kind === "scrub") {
             this.renderTime(this.position);
+        } else if (drag.kind === "lane") {
+            this.clearLaneMarks();
         }
     }
 
@@ -1370,8 +1395,11 @@ class AlertPreview {
                 nameNode = element("button", "alert-timeline-label", name);
                 nameNode.type = "button";
                 nameNode.dataset.select = options.select;
-                nameNode.title = `Select “${name}”`;
-                if (options.select === this.state?.element) nameNode.dataset.selected = "";
+                nameNode.title = `Select “${name}”. Drag up or down (or Alt+↑/↓) to reorder it.`;
+                if (options.select === this.state?.selection) nameNode.dataset.selected = "";
+                // A lane reorders among the lanes of its group, like the rows of the structure tree (#696).
+                Object.assign(nameNode.dataset, { lane: options.lane, position: String(options.position) });
+                row.dataset.lane = options.lane;
             } else {
                 nameNode = element("div", "alert-timeline-label", name);
             }
@@ -1444,21 +1472,22 @@ class AlertPreview {
             track.append(node);
         };
 
-        for (const row of this.data.variant.elements) {
-            const track = addRow(row.name, { select: row.id, depth: row.depth });
+        // The lanes in the structure tree's order (#696): the elements front to back, then each sound and TTS.
+        for (const row of frontToBack(this.data.variant.elements)) {
+            const track = addRow(row.name, {
+                select: row.id,
+                depth: row.depth,
+                lane: `elements:${row.parent || ""}`,
+                position: row.index,
+            });
             track.dataset.element = row.id;
             for (const bar of bars) if (bar.row === row) makeBar(track, bar);
         }
-        const sounds = bars.filter((bar) => bar.kind === "sound");
-        if (sounds.length) {
-            const track = addRow("Sounds");
-            for (const bar of sounds) makeBar(track, bar);
-        }
-        const tts = bars.filter((bar) => bar.kind === "tts");
-        if (tts.length) {
-            const track = addRow("TTS");
-            for (const bar of tts) makeBar(track, bar);
-        }
+        (this.data.variant.audio || []).forEach((audio, position) => {
+            const track = addRow(audio.name, { select: audio.id, lane: "audio", position });
+            track.dataset.audio = audio.id;
+            for (const bar of bars) if (bar.id === audio.id && !bar.row) makeBar(track, bar);
+        });
 
         this.renderLinks(bars, timing, span);
 
@@ -1549,6 +1578,13 @@ class AlertPreview {
 
     timelineDown(event) {
         if (event.button !== 0) return;
+        const lane = event.target.closest("[data-lane][data-select]");
+        if (lane) {
+            // (The pointer is captured once it moves: a click without moving stays a click on the name.)
+            this.commitNudge();
+            this.drag = { kind: "lane", node: lane, pointerId: event.pointerId, clientY: event.clientY, moved: false };
+            return;
+        }
         const barNode = event.target.closest("[data-bar]");
         const ruler = event.target.closest("[data-ruler]");
         if (ruler) {
@@ -1584,6 +1620,10 @@ class AlertPreview {
     timelineMove(event) {
         const drag = this.drag;
         if (!drag) return;
+        if (drag.kind === "lane") {
+            this.laneMove(event);
+            return;
+        }
         if (drag.kind === "scrub") {
             this.seek(this.trackTime(event, drag.track));
             return;
@@ -1618,16 +1658,94 @@ class AlertPreview {
         if (!drag) return;
         this.drag = null;
         if (this.timeline.hasPointerCapture(event.pointerId)) this.timeline.releasePointerCapture(event.pointerId);
+        if (drag.kind === "lane") {
+            this.laneUp(drag);
+            return;
+        }
         if (drag.kind !== "bar") return;
         drag.node.removeAttribute("data-dragging");
         if (!drag.moved) {
             // A click: the element (if it isn't selected) and the playhead to the bar's start.
             this.seek(drag.bar.base + drag.bar.at);
             const id = drag.bar.row ? drag.bar.row.id : drag.bar.id;
-            if (id && id !== this.state.element) this.select(id);
+            if (id && id !== this.state.selection) this.select(id);
             return;
         }
         this.commitBar(drag.bar, drag.at, drag.length);
+    }
+
+    // --- Reordering lanes (#696) ---
+
+    /** The lane names of the same group as `lane` (the elements of one group, or the audio), top to bottom. */
+    lanesOf(lane) {
+        return [...this.timeline.querySelectorAll("[data-lane][data-select]")].filter(
+            (other) => other.dataset.lane === lane.dataset.lane,
+        );
+    }
+
+    clearLaneMarks() {
+        for (const row of this.timeline.querySelectorAll(".is-drop-above, .is-drop-below, .is-dragging")) {
+            row.classList.remove("is-drop-above", "is-drop-below", "is-dragging");
+        }
+    }
+
+    laneMove(event) {
+        const drag = this.drag;
+        if (!drag.moved && Math.abs(event.clientY - drag.clientY) < DRAG_THRESHOLD) return;
+        if (!drag.moved) this.timeline.setPointerCapture(drag.pointerId);
+        drag.moved = true;
+        this.clearLaneMarks();
+        drag.node.parentElement.classList.add("is-dragging");
+        // The lane of the same group under the pointer, and whether the pointer is in its lower half.
+        drag.target = null;
+        for (const other of this.lanesOf(drag.node)) {
+            if (other === drag.node) continue;
+            const rect = other.parentElement.getBoundingClientRect();
+            if (event.clientY >= rect.top && event.clientY <= rect.bottom) {
+                drag.target = { node: other, below: event.clientY > rect.top + rect.height / 2 };
+                other.parentElement.classList.add(drag.target.below ? "is-drop-below" : "is-drop-above");
+            }
+        }
+    }
+
+    laneUp(drag) {
+        this.clearLaneMarks();
+        if (!drag.moved) return;
+        // (The click that follows the drag doesn't select.)
+        this.laneDropped = true;
+        setTimeout(() => {
+            this.laneDropped = false;
+        }, 0);
+        if (drag.target) this.reorderLane(drag.node, drag.target.node, drag.target.below);
+    }
+
+    /**
+     * Moves the item of the lane `source` above or below the lane `target` (same group), with the operation the
+     * structure tree uses. Positions are in the model's order (elements: drawing order, shown front to back), counted
+     * after the moved item is taken out.
+     */
+    reorderLane(source, target, below) {
+        if (!this.isEditable()) {
+            this.setNote(this.lockedReason());
+            return;
+        }
+        const from = Number(source.dataset.position);
+        const to = Number(target.dataset.position);
+        const isAudio = source.dataset.lane === "audio";
+        const after = isAudio ? below : !below;
+        let position = after ? to + 1 : to;
+        if (from < position) position -= 1;
+        if (position === from) return;
+        const id = source.dataset.select;
+        if (isAudio) {
+            this.operate("reorder_audio", { sound: id, position: String(position) });
+        } else {
+            this.operate("reorder_element", {
+                element: id,
+                parent: this.row(id)?.parent || "",
+                position: String(position),
+            });
+        }
     }
 
     /** Sends a bar's new start (`at`, ms after the show or hide) and length as the operation of its kind. */
@@ -1681,6 +1799,15 @@ class AlertPreview {
     }
 
     timelineKey(event) {
+        const lane = event.target.closest("[data-lane][data-select]");
+        if (lane && event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+            // Alt+↑/↓ on a lane's name moves it past its neighbor in its group, as in the structure tree.
+            event.preventDefault();
+            const lanes = this.lanesOf(lane);
+            const neighbor = lanes[lanes.indexOf(lane) + (event.key === "ArrowUp" ? -1 : 1)];
+            if (neighbor) this.reorderLane(lane, neighbor, event.key === "ArrowDown");
+            return;
+        }
         const knob = event.target.closest("[data-knob]");
         if (knob) {
             const steps = {
@@ -1709,7 +1836,8 @@ class AlertPreview {
             const bar = this.barData(barNode.dataset.bar);
             if (!bar) return;
             this.seek(bar.base + bar.at);
-            if (bar.row && bar.row.id !== this.state.element) this.select(bar.row.id);
+            const id = bar.row ? bar.row.id : bar.id;
+            if (id && id !== this.state.selection) this.select(id);
             return;
         }
         const direction = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
@@ -1773,11 +1901,23 @@ class AlertPreview {
             });
     }
 
-    select(id) {
+    /**
+     * Selects an item (`id`: an element, an audio item, "alert", or "" for the variant) of `variant`. In the selected
+     * variant (#696), the canvas, the timeline and the structure tree show it at once, and only the inspector is
+     * loaded; another variant loads the editor.
+     */
+    select(id, variant = this.state?.variant) {
         const state = this.state;
         if (!state) return;
-        const url = `${state.editor_url}?variant=${encodeURIComponent(state.variant)}&element=${encodeURIComponent(id)}`;
-        editorRequest("GET", url);
+        const query = `variant=${encodeURIComponent(variant)}${id ? `&element=${encodeURIComponent(id)}` : ""}`;
+        if (variant !== state.variant) {
+            editorRequest("GET", `${state.editor_url}?${query}`);
+            return;
+        }
+        this.state = { ...state, element: this.row(id) ? id : null, selection: id || null };
+        markTreeSelection(variant, id || null);
+        this.render();
+        editorRequest("GET", `${state.editor_url}?${query}&part=inspector`, {}, "outerHTML", "#alert-inspector");
     }
 
     // --- Rendering ---
@@ -1830,11 +1970,8 @@ class AlertPreview {
             this.setNote(reason);
             return;
         }
-        this.setNote(
-            this.data.variant.elements.length
-                ? "Drag an element to move it, or a bar on the timeline to change when it plays."
-                : "Add an element to see it here.",
-        );
+        // (How to edit is in the canvas's label; the note only says what's in the way, #696.)
+        this.setNote(this.data.variant.elements.length ? "" : "Add an element to see it here.");
     }
 
     setNote(text) {
@@ -1861,7 +1998,7 @@ class AlertPreview {
     }
 
     /** The outline of the selected element (or of `id`, while it's dragged). */
-    /** The canvas's toolbar and the inspector's reset buttons: usable when they change the selected element. */
+    /** The inspector's reset buttons: usable when they change the selected element. */
     renderToolbar() {
         const id = this.state?.element;
         for (const button of document.querySelectorAll("[data-canvas-action]")) {
@@ -1897,6 +2034,35 @@ class AlertPreview {
     frame() {
         return this.stage.clock.frame();
     }
+}
+
+/** Marks the selected row of the structure tree (the server marks it, too, when it renders the tree). */
+function markTreeSelection(variant, selection) {
+    const tree = document.querySelector("[data-alert-tree]");
+    if (!tree) return;
+    let row;
+    if (selection === "alert") row = tree.querySelector('[data-kind="alert"]');
+    else if (!selection) row = tree.querySelector(`[data-kind="variant"][data-tree-row="${CSS.escape(variant)}"]`);
+    else {
+        row = [...tree.querySelectorAll(`[data-tree-row="${CSS.escape(selection)}"]`)].find((candidate) =>
+            (candidate.dataset.ancestors || "").split(" ").includes(variant),
+        );
+    }
+    for (const other of tree.querySelectorAll(".alert-tree-row.is-selected")) {
+        other.classList.remove("is-selected");
+        other.querySelector("[aria-current]")?.removeAttribute("aria-current");
+    }
+    if (!row) return;
+    row.classList.add("is-selected");
+    row.querySelector(".alert-tree-name")?.setAttribute("aria-current", "true");
+}
+
+/** Selects an item in the editor's preview (the structure tree's rows, #696); false if there's no preview. */
+export function selectInEditor(variant, id) {
+    const preview = document.querySelector("[data-alert-preview]")?.alertPreview;
+    if (!preview?.state) return false;
+    preview.select(id, variant);
+    return true;
 }
 
 /** Runs for the page and for every swap of the editor: starts the preview once and passes it the editor's state. */

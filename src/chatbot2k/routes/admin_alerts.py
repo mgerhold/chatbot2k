@@ -101,6 +101,7 @@ from chatbot2k.roles.web import WebAccess
 from chatbot2k.routes.admin_assets import store_asset_upload
 from chatbot2k.routes.admin_assets import upload_feedback_response
 from chatbot2k.routes.admin_scripts import event_script_editor_url
+from chatbot2k.scripting.catalogue.triggers import TriggerKind as V3TriggerKind
 from chatbot2k.stage.animations import AnimationPreset
 from chatbot2k.stage.animations import EasingName
 from chatbot2k.stage.assets import ASSET_UPLOAD_ACCEPT_ATTRIBUTE
@@ -319,6 +320,8 @@ def _conditions_view(document: AlertDocument, variant_id: str) -> list[dict[str,
                 "index": index,
                 "field": condition.field,
                 "label": condition.field.replace("_", " "),
+                # Its meaning, in a tooltip (#697).
+                "description": "" if field is None else field.description,
                 "kind": kind.value,
                 "op": op,
                 "value": str(value),
@@ -603,7 +606,6 @@ def _editor_view(
     event: Final = document.event
     assets: Final = _assets(app_state)
     current: Final = database.get_stage_alert_revision(alert_id, row.draft_revision)
-    code, code_error = _generated_code(app_state, row, document)
     known_fields: Final = condition_fields(event)
     used_fields: Final = {condition.field for condition in variant.when}
     element_view: Optional[dict[str, Any]] = None
@@ -630,6 +632,9 @@ def _editor_view(
         "variant": variant.model_dump(mode="json"),
         "variant_index": document.variants.index(variant),
         "is_otherwise": variant is document.otherwise,
+        # A Sub alert's variant for gifted subs (#696): the "Gift subs" event thanks the gifter.
+        "is_gifted_variant": event is TwitchEventKind.SUBSCRIBE
+        and any(condition.field == "is_gift" and condition.value is True for condition in variant.when),
         "conditions": _conditions_view(document, variant.id),
         "condition_fields": [
             (field.name, field.name.replace("_", " "), field.description)
@@ -665,8 +670,6 @@ def _editor_view(
         "easings": [(easing, easing) for easing in _EASINGS],
         "tween_properties": list(_TWEEN_PROPERTIES),
         "hold_seconds": _seconds(variant.hold.ms if isinstance(variant.hold, FixedHold) else variant.hold.min_ms),
-        "code": code,
-        "code_error": code_error,
         "can_undo": current is not None and current.parent_revision is not None,
         "can_redo": database.get_stage_alert_redo_revision(alert_id, row.draft_revision) is not None,
         "test_fields": [field.__dict__ for field in FAKE_EVENT_FIELDS[event]],
@@ -684,11 +687,12 @@ def _render_editor(
     *,
     status: Optional[str] = None,
     status_code: int = 200,
+    part: Optional[str] = None,
 ) -> Response:
     response: Final = templates.TemplateResponse(
         request=request,
         name="admin/partials/alert_editor.html",
-        context={"editor": view, "status": status},
+        context={"editor": view, "status": status, "part": part},
         status_code=status_code,
     )
     response.headers["HX-Replace-Url"] = _editor_url(
@@ -708,17 +712,44 @@ async def alert_editor(
     service: Annotated[AlertService, Depends(get_alert_service)],
     variant: Optional[str] = None,
     element: Optional[str] = None,
+    part: Optional[str] = None,
 ) -> Response:
-    """The editor; with htmx (choosing a variant or an element) only its content."""
+    """The editor; with htmx (choosing a variant or an element) only its content, or with `part=inspector` only the
+    inspector (selecting another item of the same variant, #696)."""
     view: Final = _editor_view(app_state, service, actor, alert_id, variant, element)
     if is_htmx_request(request):
-        return _render_editor(request, templates, view)
+        return _render_editor(request, templates, view, part="inspector" if part == "inspector" else None)
     context: Final = AdminAlertEditorContext(
         **common_context.model_dump(),
         active_page=AdminDashboardActivePage.ALERTS,
         editor=view,
     )
     return templates.TemplateResponse(request=request, name="admin/alert_editor.html", context=context.model_dump())
+
+
+@router.get("/{alert_id}/code", name="alert_code")
+async def alert_code(
+    request: Request,
+    alert_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+) -> Response:
+    """The code generated from the draft, for the editor's code dialog (#696); loaded when the dialog opens, so the
+    editor's other answers don't generate it."""
+    row: Final = _row(app_state, alert_id)
+    document: Final = load_document(row.draft_json)
+    code, code_error = _generated_code(app_state, row, document)
+    return templates.TemplateResponse(
+        request=request,
+        name="admin/partials/alert_code.html",
+        context={
+            "code": code,
+            "code_error": code_error,
+            "script": row.script_name,
+            "event_label": _event_label(document.event.value),
+            "trigger": V3TriggerKind.for_event(document.event).value,
+        },
+    )
 
 
 def _selection_after(op: str, result: OperationResult, variant: str, element: str) -> tuple[Optional[str], str]:

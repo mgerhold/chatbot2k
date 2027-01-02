@@ -95,7 +95,8 @@ def test_the_canvas_plays_the_test_event_and_scrubs_to_the_same_frames(page: Pag
     alert: Final = _Alert(data.database)
     _open(page, alert)
     preview: Final = page.get_by_test_id("alert-preview-card")
-    expect(preview.get_by_test_id("alert-canvas-note")).to_contain_text("Drag an element")
+    # Nothing in the way: the note is empty (how to edit is in the canvas's label, #696).
+    expect(preview.get_by_test_id("alert-canvas-note")).to_have_text("")
     # It starts after the intro, where every element has entered.
     assert _position(page) == _INTRO_MS
     expect(preview.get_by_test_id("alert-time")).to_have_text(f"0.65 s / {(_HIDE_MS + 400) / 1000:.2f} s")
@@ -449,7 +450,7 @@ def test_selecting_a_variant_fills_in_a_test_event_that_plays_it(page: Page, dat
     expect(card).to_have_attribute("data-state", "ready")
     bits: Final = page.get_by_test_id("alert-test-form").get_by_label("Bits")
     expect(bits).to_have_value("500")
-    expect(page.get_by_test_id("alert-canvas-note")).to_contain_text("Drag an element")
+    expect(page.get_by_test_id("alert-canvas-note")).to_have_text("")
     expect(page.get_by_test_id("alert-canvas")).to_have_attribute("data-editable", "")
 
     # The form's own values play "Otherwise": the note says so, and "Play “Big”" pins it again.
@@ -512,9 +513,9 @@ def _handle(page: Page, name: str) -> tuple[float, float]:
     return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
 
 
-def test_the_handles_scale_and_rotate_and_the_toolbar_centers(page: Page, data: E2EData) -> None:
+def test_the_handles_scale_and_rotate_and_the_inspector_centers(page: Page, data: E2EData) -> None:
     """#679: the corner handles scale the selected element, the round one rotates it (Shift: 15° steps), the
-    toolbar's buttons center it and reset its rotation and size; every change is one operation."""
+    inspector's buttons center it and reset its rotation and size; every change is one operation."""
     alert: Final = _Alert(data.database)
     _open(page, alert, alert.card)
     page.get_by_test_id("alert-canvas").scroll_into_view_if_needed()
@@ -538,8 +539,8 @@ def test_the_handles_scale_and_rotate_and_the_toolbar_centers(page: Page, data: 
     rotation: Final = alert.element(alert.card).node.rotation
     assert rotation != 0 and rotation % 15 == 0
 
-    # The toolbar: rotation 0°, original size, centered horizontally.
-    toolbar: Final = page.get_by_test_id("alert-canvas-toolbar")
+    # The inspector's buttons: rotation 0°, original size, centered horizontally.
+    toolbar: Final = page.get_by_test_id("alert-element-resets")
     toolbar.get_by_test_id("alert-reset-rotation-0").click()
     expect(page.get_by_test_id("alert-status")).to_contain_text("rotation")
     _settle(page, alert)

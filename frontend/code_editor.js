@@ -25,7 +25,7 @@ import {
     lineNumbers,
 } from "@codemirror/view";
 
-import { analysisEffect, assist } from "./code-editor/assist.js";
+import { analysisEffect, assist, hoverHelp } from "./code-editor/assist.js";
 import { editorKeymap, viewerKeymap } from "./code-editor/keymap.js";
 import { v3 } from "./code-editor/language.js";
 import { difference, positionIndex } from "./code-editor/positions.js";
@@ -246,8 +246,27 @@ export function mountCodeEditor(textarea, options = {}) {
     return { view, setCode, select };
 }
 
+// The analysis of read-only code for its hover help (#697): the live check of the script editors (with the view's
+// `data-check-url`, `data-triggers`, `data-script-name`) answers with it in `script[data-script-analysis]`.
+async function loadAnalysis(container, source) {
+    const body = new FormData();
+    body.append("source_code", source);
+    body.append("script_name", container.dataset.scriptName ?? "");
+    for (const trigger of (container.dataset.triggers ?? "").split(",").filter(Boolean)) {
+        body.append("triggers", trigger);
+    }
+    const response = await fetch(container.dataset.checkUrl, { method: "POST", body });
+    if (!response.ok) {
+        return null;
+    }
+    const html = new DOMParser().parseFromString(await response.text(), "text/html");
+    const analysis = html.querySelector("script[data-script-analysis]");
+    return analysis ? JSON.parse(analysis.textContent) : null;
+}
+
 // A read-only code view of `container` (`[data-code-viewer]`): its code is the JSON in `[data-code-viewer-source]`
-// (or the text of its fallback <pre>), shown instead of the fallback. At most 20 lines show; longer code scrolls.
+// (or the text of its fallback <pre>), shown instead of the fallback. At most 20 lines show (`data-code-viewer-lines`:
+// another number); longer code scrolls. With `data-catalogue-url` (and `data-check-url`) it has the hover help.
 export function mountCodeViewer(container) {
     const fallback = container.querySelector(".code-viewer-fallback");
     if (!fallback) {
@@ -255,12 +274,16 @@ export function mountCodeViewer(container) {
     }
     const sourceElement = container.querySelector("[data-code-viewer-source]");
     const source = (sourceElement ? JSON.parse(sourceElement.textContent) : fallback.textContent).replace(/\n$/, "");
-    const visibleLines = Math.min(source.split("\n").length, VIEWER_MAX_LINES);
+    const maxLines = Number(container.dataset.codeViewerLines) || VIEWER_MAX_LINES;
+    const visibleLines = Math.min(source.split("\n").length, maxLines);
+    // The hover help (#697), where the view says where the built-ins and the analysis come from.
+    const catalogue = container.dataset.catalogueUrl ? loadCatalogue(container.dataset.catalogueUrl) : null;
     const view = new EditorView({
         state: EditorState.create({
             doc: source,
             extensions: [
                 ...commonExtensions(),
+                ...(catalogue ? [hoverHelp(() => catalogue.value)] : []),
                 viewerKeymap(),
                 EditorState.readOnly.of(true),
                 EditorView.editable.of(false),
@@ -274,5 +297,14 @@ export function mountCodeViewer(container) {
     view.dom.classList.add("code-viewer-editor");
     view.dom.style.maxHeight = `${visibleLines * lineHeight() + 16 + 2}px`;
     fallback.replaceWith(view.dom);
+    if (catalogue && container.dataset.checkUrl) {
+        loadAnalysis(container, source)
+            .then((data) => {
+                if (data) {
+                    view.dispatch({ effects: analysisEffect(view.state, data, source) });
+                }
+            })
+            .catch(() => {});
+    }
     return { view };
 }

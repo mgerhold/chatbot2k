@@ -336,7 +336,8 @@ def test_elements_are_added_selected_and_their_properties_changed(client: TestCl
         None,
     )
     # Only what changed is sent: the history names it.
-    assert "Changed anchor_y, font_size, text, x of" in response.text
+    # (A new text is centered, #696: the form's left alignment moves its anchor to its left edge.)
+    assert "Changed align, anchor_x, anchor_y, font_size, text, x of" in response.text
 
     revision: Final = editor.revision()
     response = editor.post("set_element_props", props)
@@ -491,7 +492,9 @@ def test_the_structure_tree_lists_the_alert_its_variants_and_their_items(
     assert find_by_test_id(html, "alert-element-card")
     alert_html: Final = client.get(f"/admin/alerts/{editor.alert}?variant={otherwise}&element=alert").text
     assert find_by_test_id(alert_html, "alert-settings-card")
-    assert find_by_test_id(alert_html, "alert-code")
+    # The code is in its own dialog, loaded when it opens (#696).
+    assert find_all_by_test_id(alert_html, "alert-code") == []
+    assert find_by_test_id(alert_html, "alert-code-open")
     sound_html: Final = client.get(f"/admin/alerts/{editor.alert}?variant={otherwise}&element={sound}").text
     assert find_by_test_id(sound_html, "alert-audio-item")
 
@@ -723,9 +726,9 @@ def test_publishing_writes_the_script_and_shows_the_code(client: TestClient, dat
     editor: Final = _Editor(client, database, _create(client))
     editor.post("add_element", {"kind": "text"})
     editor.post("set_element_props", _props(text="{user} cheered {bits} bits!"))
-    # The code is in the inspector of the alert itself (#678).
-    html = client.get(f"/admin/alerts/{editor.alert}?element=alert").text
-    code: Final = html.split('data-testid="alert-code"')[1]
+    # The code dialog loads it (#696).
+    code: Final = client.get(f"/admin/alerts/{editor.alert}/code").text
+    assert 'data-triggers="cheer"' in code
     assert "// Generated from the alert &#34;Cheers&#34;." in code
     assert "let Trigger::Cheer(event) = trigger;" in code
     assert "{event.bits} bits!" in code
@@ -1027,3 +1030,49 @@ def test_the_canvas_pins_the_selected_variant(client: TestClient, database: Data
     data = client.post(url, data={"canvas": "1", "test_bits": "500", "pin": otherwise}).json()
     assert data["pin"]["values"] is None
     assert "“Big” above it has no conditions" in data["pin"]["problem"]
+
+
+def test_a_new_sub_alert_ignores_gifted_subs(client: TestClient, database: Database) -> None:
+    """#696: a gift of N subs also sends N Sub events (`is_gift`); a new Sub alert starts with a variant for them that
+    plays nothing, and says that the "Gift subs" event thanks the gifter."""
+    editor: Final = _Editor(client, database, _create(client, "Subs", "subscribe"))
+    gifted, otherwise = editor.document().variants
+    assert (gifted.label, gifted.plays) == ("Gifted", False)
+    assert [condition.model_dump() for condition in gifted.when] == [{"field": "is_gift", "op": "==", "value": True}]
+    assert otherwise.label == "Otherwise"
+    html: Final = client.get(f"/admin/alerts/{editor.alert}?variant={gifted.id}").text
+    assert find_by_test_id(html, "alert-gifted-help")
+    assert "“Gift subs” event" in html
+    assert (
+        find_all_by_test_id(
+            client.get(f"/admin/alerts/{editor.alert}?variant={otherwise.id}").text, "alert-gifted-help"
+        )
+        == []
+    )
+    # Other events start with "Otherwise" only.
+    cheers: Final = _Editor(client, database, _create(client))
+    assert [variant.label for variant in cheers.document().variants] == ["Otherwise"]
+
+
+def test_a_new_text_is_centered(client: TestClient, database: Database) -> None:
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "text"})
+    node: Final = editor.document().variants[0].scene.elements[0].node
+    assert isinstance(node, TextNode)
+    assert (node.align, node.anchor_x) == ("center", 0.5)
+
+
+def test_selecting_in_a_variant_can_load_only_the_inspector(client: TestClient, database: Database) -> None:
+    """#696: `part=inspector` answers with the inspector (and the editor's state) only."""
+    editor: Final = _Editor(client, database, _create(client))
+    editor.post("add_element", {"kind": "text"})
+    element: Final = editor.element
+    response: Final = client.get(
+        f"/admin/alerts/{editor.alert}?variant={editor.variant}&element={element}&part=inspector", headers=_HTMX
+    )
+    assert response.status_code == 200
+    assert find_by_test_id(response.text, "alert-inspector")
+    assert find_by_test_id(response.text, "alert-element-card")
+    assert find_all_by_test_id(response.text, "alert-tree") == []
+    assert 'id="alert-editor-state"' in response.text
+    assert response.headers["HX-Replace-Url"].endswith(f"element={element}")
