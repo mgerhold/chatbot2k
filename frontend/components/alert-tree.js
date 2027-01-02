@@ -8,6 +8,9 @@
 // - "+" opens a menu next to its button; 🗑 opens the shared confirmation, filled from the button's `data-remove-*`.
 //   For an element or audio item of a variant the preview doesn't show, 🗑 first selects the item (so the canvas
 //   shows its variant) and waits for that preview: the items that start after it keep their current start times.
+// - A file dropped on the tree (or chosen with "Upload a file…" in a variant's "+" menu) opens the upload dialog
+//   (#680) with the file, a name made from its file name, what kind of file it is, and the variant it's added to:
+//   the variant of the row it was dropped on, else the selected one.
 
 const STORAGE_PREFIX = "alert-tree-collapsed:";
 
@@ -154,6 +157,97 @@ function initDragging(tree) {
     });
 }
 
+const FONT_EXTENSIONS = new Set(["ttf", "otf", "woff", "woff2"]);
+
+/** What kind of asset a file becomes, from its type and name (the server checks its contents). */
+function fileKind(file) {
+    const extension = (file.name.split(".").pop() || "").toLowerCase();
+    if (file.type === "image/gif" || extension === "gif") return "gif";
+    if (file.type.startsWith("image/")) return "image";
+    if (file.type.startsWith("video/")) return "video";
+    if (file.type.startsWith("audio/")) return "sound";
+    if (file.type.startsWith("font/") || FONT_EXTENSIONS.has(extension)) return "font";
+    return null;
+}
+
+const KIND_TEXTS = {
+    image: "An image: it becomes an image element.",
+    gif: "A GIF: it becomes a GIF element.",
+    video: "A video: it becomes a video element.",
+    sound: "A sound: it becomes a sound of the variant.",
+    font: "A font: texts can use it (it isn't added to the variant).",
+};
+
+/** An asset name from a file name: lowercase letters, digits, '-' and '_' (the server checks it, too). */
+function assetName(fileName, maxLength) {
+    const stem = fileName.replace(/\.[^.]*$/, "").toLowerCase();
+    return stem
+        .replace(/[^a-z0-9_-]+/g, "_")
+        .replace(/^[^a-z0-9]+/, "")
+        .replace(/_+$/, "")
+        .slice(0, maxLength);
+}
+
+/** Fills the upload dialog for `files` (or none: the file is chosen there) and the variant, and opens it. */
+function openUpload(variant, variantLabel, files = null) {
+    const dialog = document.getElementById("alert-upload-dialog");
+    if (!dialog) return;
+    const form = dialog.querySelector("[data-alert-upload-form]");
+    form.reset();
+    dialog.querySelector("#alert-upload-feedback").replaceChildren();
+    form.querySelector("[data-upload-variant]").value = variant;
+    form.querySelector("[data-upload-add-label]").textContent = `Add it to the variant “${variantLabel}”`;
+    const input = form.querySelector('input[type="file"]');
+    if (files?.length) {
+        const transfer = new DataTransfer();
+        transfer.items.add(files[0]);
+        input.files = transfer.files;
+    }
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    if (!dialog.open) dialog.showModal();
+    (files?.length ? form.querySelector('[name="name"]') : input).focus();
+}
+
+/** The chosen file changed: its kind, and a name unless one was typed. */
+function onUploadFileChosen(form) {
+    const input = form.querySelector('input[type="file"]');
+    const file = input.files?.[0] ?? null;
+    const kind = file ? fileKind(file) : null;
+    form.querySelector("[data-upload-kind]").textContent = file
+        ? (KIND_TEXTS[kind] ?? "This kind of file can't be used.")
+        : "An image, GIF, video, sound or font.";
+    const add = form.querySelector("[data-upload-add]");
+    add.disabled = kind === "font";
+    const name = form.querySelector('[name="name"]');
+    if (file && (!name.value || name.dataset.auto === name.value)) {
+        name.value = assetName(file.name, Number(name.maxLength) > 0 ? name.maxLength : 40);
+        name.dataset.auto = name.value;
+    }
+}
+
+function initDropping(tree) {
+    const hasFiles = (event) => [...(event.dataTransfer?.types ?? [])].includes("Files");
+    tree.addEventListener("dragover", (event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        tree.classList.add("is-file-over");
+    });
+    tree.addEventListener("dragleave", (event) => {
+        if (!tree.contains(event.relatedTarget)) tree.classList.remove("is-file-over");
+    });
+    tree.addEventListener("drop", (event) => {
+        if (!hasFiles(event)) return;
+        event.preventDefault();
+        tree.classList.remove("is-file-over");
+        const row = event.target.closest?.("[data-variant]");
+        const variant = row?.dataset.variant || tree.dataset.currentVariant;
+        const variantRow = tree.querySelector(`[data-kind="variant"][data-tree-row="${CSS.escape(variant)}"]`);
+        const label = variantRow?.querySelector(".alert-tree-name")?.textContent || tree.dataset.currentVariantLabel;
+        openUpload(variant, label, event.dataTransfer.files);
+    });
+}
+
 function initTree(tree) {
     const collapsed = loadCollapsed(tree);
     // The selected row's branch stays open.
@@ -172,6 +266,7 @@ function initTree(tree) {
         applyCollapsed(tree, collapsed);
     });
     initDragging(tree);
+    initDropping(tree);
     for (const menu of tree.querySelectorAll("[data-tree-menu]")) {
         menu.addEventListener("toggle", (event) => {
             if (event.newState === "open") placeMenu(menu);
@@ -274,6 +369,16 @@ function listen() {
         },
         true,
     );
+    document.addEventListener("click", (event) => {
+        const opener = event.target.closest?.("[data-upload-open]");
+        if (!opener) return;
+        opener.closest("[popover]")?.hidePopover();
+        openUpload(opener.dataset.variant, opener.dataset.variantLabel);
+    });
+    document.addEventListener("change", (event) => {
+        const form = event.target.closest?.("[data-alert-upload-form]");
+        if (form && event.target.matches('input[type="file"]')) onUploadFileChosen(form);
+    });
     document.addEventListener("submit", (event) => {
         const form = event.target.closest?.("[data-remove-form]");
         if (!form) return;

@@ -13,11 +13,14 @@ can use it.
 import asyncio
 import logging
 import re
+from dataclasses import dataclass
+from dataclasses import field
 from datetime import UTC
 from datetime import datetime
 from typing import Annotated
 from typing import Final
 from typing import Optional
+from typing import final
 from uuid import uuid4
 
 from fastapi import APIRouter
@@ -233,17 +236,25 @@ def _delete_file(filename: str) -> None:
         logger.exception(f"Deleting the asset file '{filename}' failed.")
 
 
-@router.post("/upload", name="upload_asset")
-async def upload_asset(
-    request: Request,
-    app_state: Annotated[AppState, Depends(get_app_state)],
-    templates: Annotated[Jinja2Templates, Depends(get_templates)],
-    name: Annotated[str, Form()] = "",
-    file: Annotated[Optional[UploadFile], File()] = None,
-    replace: Annotated[str, Form()] = "",
-) -> Response:
-    """Upload an asset. Under a name that exists only with `replace` (the confirmation): the old file is deleted."""
-    htmx: Final = is_htmx_request(request)
+@final
+@dataclass(frozen=True)
+class UploadOutcome:
+    """What storing an upload did: `errors` (nothing stored), `existing` (an asset with the name exists and the upload
+    needs the confirmation), or the stored `asset` (`replaced`: it replaced one with the same name)."""
+
+    name: str
+    errors: list[str] = field(default_factory=list[str])
+    existing: Optional[StageAsset] = None
+    asset: Optional[StageAsset] = None
+    replaced: bool = False
+
+
+async def store_asset_upload(
+    app_state: AppState, name: str, file: Optional[UploadFile], replace: str = ""
+) -> UploadOutcome:
+    """Checks and stores an uploaded asset file under `name`, measuring how long it plays (#683). Under a name that
+    exists only with `replace` (the confirmation, naming the asset): the old file is then deleted. Also used by the
+    alert editor's uploads (#680)."""
     normalized: Final = normalize_asset_name(name)
     errors: Final[list[str]] = []
     name_error: Final = asset_name_error(normalized)
@@ -271,16 +282,12 @@ async def upload_asset(
             + f"(this one has {_size_label(len(contents))})."
         )
     if errors or contents is None or detected is None:
-        if not htmx:
-            raise HTTPException(status_code=400, detail=" ".join(errors))
-        return _feedback_response(request, templates, errors=errors, name=normalized)
+        return UploadOutcome(name=normalized, errors=errors)
 
     existing: Final = app_state.database.get_stage_asset(normalized)
     if existing is not None and replace != normalized:
         # The confirmation names the asset, so a confirmation for another name doesn't count.
-        if not htmx:
-            raise HTTPException(status_code=409, detail=f"An asset '{normalized}' already exists.")
-        return _feedback_response(request, templates, errors=[], replace=_entry(existing), name=normalized)
+        return UploadOutcome(name=normalized, existing=existing)
 
     filename: Final = f"{uuid4().hex}.{detected.extension}"
     path: Final = constants.STAGE_ASSETS_DIRECTORY / filename
@@ -302,7 +309,43 @@ async def upload_asset(
     if replaced is not None and replaced.filename != filename:
         _delete_file(replaced.filename)
     logger.info(f"{'Replaced' if replaced else 'Uploaded'} the asset '{normalized}' ({detected.kind.value}).")
-    message: Final = f"'{normalized}' replaced." if replaced is not None else f"'{normalized}' uploaded."
+    stored: Final = app_state.database.get_stage_asset(normalized)
+    return UploadOutcome(name=normalized, asset=stored, replaced=replaced is not None)
+
+
+def upload_feedback_response(request: Request, templates: Jinja2Templates, outcome: UploadOutcome) -> Response:
+    """The feedback for an upload that wasn't stored (422): its errors, or the question whether to replace."""
+    existing: Final = outcome.existing
+    return _feedback_response(
+        request,
+        templates,
+        errors=outcome.errors,
+        replace=None if existing is None else _entry(existing),
+        name=outcome.name,
+    )
+
+
+@router.post("/upload", name="upload_asset")
+async def upload_asset(
+    request: Request,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    name: Annotated[str, Form()] = "",
+    file: Annotated[Optional[UploadFile], File()] = None,
+    replace: Annotated[str, Form()] = "",
+) -> Response:
+    """Upload an asset. Under a name that exists only with `replace` (the confirmation): the old file is deleted."""
+    htmx: Final = is_htmx_request(request)
+    outcome: Final = await store_asset_upload(app_state, name, file, replace)
+    if outcome.errors:
+        if not htmx:
+            raise HTTPException(status_code=400, detail=" ".join(outcome.errors))
+        return _feedback_response(request, templates, errors=outcome.errors, name=outcome.name)
+    if outcome.existing is not None:
+        if not htmx:
+            raise HTTPException(status_code=409, detail=f"An asset '{outcome.name}' already exists.")
+        return _feedback_response(request, templates, errors=[], replace=_entry(outcome.existing), name=outcome.name)
+    message: Final = f"'{outcome.name}' replaced." if outcome.replaced else f"'{outcome.name}' uploaded."
     return _list_response(request, app_state, templates, Toast(kind=ToastKind.SUCCESS, message=message), close=False)
 
 

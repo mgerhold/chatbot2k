@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 from sqlmodel import SQLModel
 
+from chatbot2k import constants
 from chatbot2k.admin_navigation import ADMIN_NAV_GROUPS
 from chatbot2k.alerts.document import AfterStart
 from chatbot2k.alerts.document import AlertSound
@@ -499,6 +500,58 @@ def test_the_canvas_quick_actions_duplicate_reorder_and_transform(client: TestCl
         "index": 2,
         "siblings": 3,
     }
+
+
+_STATIC: Final = Path(__file__).resolve().parents[2] / "static"
+
+
+def test_a_file_uploaded_in_the_editor_becomes_an_asset_and_an_item(
+    client: TestClient, database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#680: a file dropped on the structure tree is stored as an asset (measured) and added to the variant."""
+    monkeypatch.setattr(constants, "STAGE_ASSETS_DIRECTORY", tmp_path / "stage-assets")
+    editor: Final = _Editor(client, database, _create(client))
+    gif: Final = (_STATIC / "stage" / "sparkle.gif").read_bytes()
+    wav: Final = (_STATIC / "stage" / "chime.wav").read_bytes()
+
+    def upload(name: str, contents: bytes, **data: str) -> Response:
+        return client.post(
+            f"/admin/alerts/{editor.alert}/upload",
+            data={"name": name, "variant": editor.variant, **data},
+            files={"file": ("file.bin", contents, "application/octet-stream")},
+            headers=_HTMX,
+        )
+
+    response = upload("party", gif, add="1")
+    assert response.status_code == 200
+    assert (response.headers["HX-Retarget"], response.headers["HX-Reswap"]) == ("#alert-editor", "outerHTML")
+    assert "'party' uploaded." in _toast(response)
+    asset: Final = database.get_stage_asset("party")
+    assert asset is not None and asset.kind == "gif" and asset.length_ms is not None
+    (element,) = editor.document().variants[0].scene.elements
+    assert (element.kind, element.name, element.node.asset) == ("gif", "party", "party")
+    # The new element is selected, and the pickers list the new asset.
+    assert f"element={element.id}" in response.headers["HX-Replace-Url"]
+    assert 'value="party"' in response.text
+
+    response = upload("ding", wav, add="1")
+    (sound,) = editor.document().variants[0].audio
+    assert (sound.kind, sound.asset, sound.name) == ("sound", "ding", "ding")
+    # Without "add", it only becomes an asset.
+    upload("ding2", wav)
+    assert database.get_stage_asset("ding2") is not None
+    assert len(editor.document().variants[0].audio) == 1
+
+    # A name that exists asks first (in the dialog); what's wrong goes back into the dialog, too.
+    response = upload("chime", gif, add="1")
+    assert response.status_code == 422
+    assert find_by_test_id(response.text, "asset-replace-question")
+    response = upload("Bad Name!", gif, add="1")
+    assert response.status_code == 422
+    assert find_by_test_id(response.text, "asset-upload-errors")
+    response = upload("chime", gif, add="1", replace="chime")
+    assert response.status_code == 200
+    assert "'chime' replaced." in _toast(response)
 
 
 def test_motions_and_tweens(client: TestClient, database: Database) -> None:

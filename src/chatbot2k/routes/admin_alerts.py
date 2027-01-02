@@ -31,7 +31,10 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter
 from fastapi import Depends
+from fastapi import File
+from fastapi import Form
 from fastapi import HTTPException
+from fastapi import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.responses import RedirectResponse
@@ -95,9 +98,14 @@ from chatbot2k.fake_events import fake_event_defaults
 from chatbot2k.lanes import RUN_MODE_CHOICES
 from chatbot2k.mixer import load_mixer_state
 from chatbot2k.roles.web import WebAccess
+from chatbot2k.routes.admin_assets import store_asset_upload
+from chatbot2k.routes.admin_assets import upload_feedback_response
 from chatbot2k.routes.admin_scripts import event_script_editor_url
 from chatbot2k.stage.animations import AnimationPreset
 from chatbot2k.stage.animations import EasingName
+from chatbot2k.stage.assets import ASSET_UPLOAD_ACCEPT_ATTRIBUTE
+from chatbot2k.stage.assets import MAX_ASSET_NAME_LENGTH
+from chatbot2k.stage.assets import MAX_ASSET_UPLOAD_BYTES
 from chatbot2k.stage.assets import AssetKind
 from chatbot2k.stage.assets import asset_resolver
 from chatbot2k.stage.templates import BUILTIN_FONTS
@@ -108,6 +116,8 @@ from chatbot2k.types.template_contexts import AdminDashboardActivePage
 from chatbot2k.types.template_contexts import AlertListEntry
 from chatbot2k.types.template_contexts import CommonContext
 from chatbot2k.types.user_info import UserInfo
+from chatbot2k.utils.htmx import HX_RESWAP_HEADER
+from chatbot2k.utils.htmx import HX_RETARGET_HEADER
 from chatbot2k.utils.htmx import Toast
 from chatbot2k.utils.htmx import ToastKind
 from chatbot2k.utils.htmx import htmx_error_response
@@ -633,6 +643,10 @@ def _editor_view(
         "has_anonymous": any(item.kind is PlaceholderKind.OPTIONAL_USER for item in placeholders(event)),
         "has_message": has_message(event),
         "sound_assets": [(name, name) for name in assets[AssetKind.SOUND]],
+        # The upload dialog (#680).
+        "upload_accept": ASSET_UPLOAD_ACCEPT_ATTRIBUTE,
+        "max_upload_bytes": MAX_ASSET_UPLOAD_BYTES,
+        "max_asset_name_length": MAX_ASSET_NAME_LENGTH,
         "audio": audio_rows,
         "audio_item": audio_item,
         "selected_kind": selected_kind,
@@ -783,6 +797,70 @@ async def alert_operation(
     view: Final = _editor_view(app_state, service, actor, alert_id, selection[0], selection[1] or None)
     response: Final = _render_editor(request, templates, view, status=status)
     return response if toast is None else trigger_toast(response, toast)
+
+
+# What an uploaded file becomes in the variant (#680): an element of its kind, or a sound. Fonts only become assets.
+_UPLOAD_ELEMENT_KINDS: Final = {AssetKind.IMAGE: "image", AssetKind.GIF: "gif", AssetKind.VIDEO: "video"}
+
+
+@router.post("/{alert_id}/upload", name="upload_alert_asset")
+async def upload_alert_asset(
+    request: Request,
+    alert_id: str,
+    app_state: Annotated[AppState, Depends(get_app_state)],
+    templates: Annotated[Jinja2Templates, Depends(get_templates)],
+    actor: Annotated[Actor, Depends(get_actor)],
+    service: Annotated[AlertService, Depends(get_alert_service)],
+    name: Annotated[str, Form()] = "",
+    file: Annotated[Optional[UploadFile], File()] = None,
+    replace: Annotated[str, Form()] = "",
+    variant: Annotated[str, Form()] = "",
+    add: Annotated[str, Form()] = "",
+) -> Response:
+    """Uploads a file dropped on the structure tree or chosen in its "+" menu (#680) as an asset (measured, like on
+    the Assets page), and with `add` adds it to the variant: an image, GIF or video as an element, a sound as a sound.
+    Answers with the editor, the new item selected; what's wrong with the upload goes back into its dialog."""
+    row: Final = _row(app_state, alert_id)
+    outcome: Final = await store_asset_upload(app_state, name, file, replace)
+    if outcome.asset is None:
+        return upload_feedback_response(request, templates, outcome)
+    kind: Final = AssetKind(outcome.asset.kind)
+    message = f"'{outcome.name}' {'replaced' if outcome.replaced else 'uploaded'}."
+    toast_kind = ToastKind.SUCCESS
+    selection: tuple[Optional[str], str] = (variant or None, "")
+    status: Optional[str] = None
+    if add and (kind in _UPLOAD_ELEMENT_KINDS or kind is AssetKind.SOUND):
+        args: Final[dict[str, Any]] = (
+            {
+                "variant": variant,
+                "kind": _UPLOAD_ELEMENT_KINDS[kind],
+                "name": outcome.name,
+                "props": {"asset": outcome.name},
+            }
+            if kind in _UPLOAD_ELEMENT_KINDS
+            else {"variant": variant, "asset": outcome.name, "name": outcome.name, "volume": 1.0}
+        )
+        op: Final = "add_sound" if kind is AssetKind.SOUND else "add_element"
+        try:
+            result = service.execute(
+                actor, OperationRequest(op=op, alert=alert_id, base_revision=row.draft_revision, args=args)
+            )
+        except OperationError as error:
+            message += f" It wasn't added: {error}"
+            toast_kind = ToastKind.WARNING
+        else:
+            selection = (variant, result.created or "")
+            status = result.summary
+    response: Final = _render_editor(
+        request,
+        templates,
+        _editor_view(app_state, service, actor, alert_id, selection[0], selection[1] or None),
+        status=status,
+    )
+    # (The upload's form targets its feedback; a stored file swaps the whole editor.)
+    response.headers[HX_RETARGET_HEADER] = "#alert-editor"
+    response.headers[HX_RESWAP_HEADER] = "outerHTML"
+    return trigger_toast(response, Toast(kind=toast_kind, message=message))
 
 
 @router.post("/{alert_id}/duplicate", name="duplicate_alert")
