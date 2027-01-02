@@ -122,6 +122,7 @@ def test_the_resolver_finds_the_uploaded_assets(database: Database) -> None:
         kind=AssetKind.SOUND,
         url="/static/soundboard/stage-assets/chime.wav",
         description="A bright two-note chime",
+        length_ms=1300,
     )
     assert assets.find("nope") is None
 

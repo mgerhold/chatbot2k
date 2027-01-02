@@ -19,7 +19,7 @@
         </div>
         <div class="min-w-0">
             <code class="command-chip">{{ asset.name }}</code>
-            <p class="mt-1 truncate text-small text-fg-secondary">{{ asset.kind_label }} · {{ asset.format }} · {{ asset.size_label }}{% if asset.description %} · {{ asset.description }}{% endif %}</p>
+            <p class="mt-1 truncate text-small text-fg-secondary">{{ asset.kind_label }} · {{ asset.format }} · {{ asset.size_label }}{% if asset.length_label %} · <span data-testid="asset-length">{{ asset.length_label }}</span>{% endif %}{% if asset.description %} · {{ asset.description }}{% endif %}</p>
         </div>
     </div>
     {% endcall %}

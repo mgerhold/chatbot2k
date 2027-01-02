@@ -160,6 +160,8 @@ class Asset(BaseModel):
     # Where the overlay loads it from (a path on this server).
     url: str
     description: str = ""
+    # How long it plays (#683): a sound's or video's length, one loop of a GIF. `None`: no length or unmeasured.
+    length_ms: Optional[int] = None
 
 
 def asset_of(row: "StageAsset") -> Optional[Asset]:
@@ -168,7 +170,13 @@ def asset_of(row: "StageAsset") -> Optional[Asset]:
         kind: Final = AssetKind(row.kind)
     except ValueError:
         return None
-    return Asset(name=row.name, kind=kind, url=asset_url(row.filename), description=row.description)
+    return Asset(
+        name=row.name,
+        kind=kind,
+        url=asset_url(row.filename),
+        description=row.description,
+        length_ms=row.length_ms,
+    )
 
 
 class AssetResolver(ABC):
@@ -246,6 +254,8 @@ def seed_bundled_assets(database: "Database", directory: Path) -> None:
     for bundled in BUNDLED_ASSETS:
         source = BUNDLED_STAGE_ASSETS_DIRECTORY / bundled.filename
         shutil.copyfile(source, directory / bundled.filename)
+        from chatbot2k.stage.asset_lengths import measure_asset_length_ms  # noqa: PLC0415 (imports this module)
+
         database.put_stage_asset(
             name=bundled.name,
             kind=bundled.kind.value,
@@ -253,4 +263,5 @@ def seed_bundled_assets(database: "Database", directory: Path) -> None:
             size_bytes=source.stat().st_size,
             uploaded_at=datetime.now(UTC),
             description=bundled.description,
+            length_ms=measure_asset_length_ms(directory / bundled.filename, bundled.kind),
         )

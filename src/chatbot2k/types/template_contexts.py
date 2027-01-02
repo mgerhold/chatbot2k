@@ -371,6 +371,8 @@ class AssetEntry(BaseModel):
     # E.g. "PNG".
     format: str
     size_label: str
+    # How long it plays, e.g. "2.1 s" (empty: no length, e.g. an image).
+    length_label: str = ""
     description: str
 
 

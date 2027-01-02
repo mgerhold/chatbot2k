@@ -2977,10 +2977,19 @@ class Database:
             return s.get(StageAsset, name)
 
     def put_stage_asset(
-        self, *, name: str, kind: str, filename: str, size_bytes: int, uploaded_at: datetime, description: str = ""
+        self,
+        *,
+        name: str,
+        kind: str,
+        filename: str,
+        size_bytes: int,
+        uploaded_at: datetime,
+        description: str = "",
+        length_ms: Optional[int] = None,
     ) -> Optional[StageAsset]:
         """Adds an asset, or replaces the one with this name (its description stays unless a new one is given). Returns
-        the replaced asset (`None` if there was none), so that its file can be deleted."""
+        the replaced asset (`None` if there was none), so that its file can be deleted. `length_ms`: as measured
+        (`chatbot2k.stage.asset_lengths`)."""
         with self._session() as s:
             existing: Final = s.get(StageAsset, name)
             replaced: Final = None if existing is None else StageAsset.model_validate(existing.model_dump())
@@ -2993,6 +3002,8 @@ class Database:
                         size_bytes=size_bytes,
                         uploaded_at=uploaded_at,
                         description=description,
+                        length_ms=length_ms,
+                        length_measured=True,
                     )
                 )
             else:
@@ -3000,11 +3011,29 @@ class Database:
                 existing.filename = filename
                 existing.size_bytes = size_bytes
                 existing.uploaded_at = uploaded_at
+                existing.length_ms = length_ms
+                existing.length_measured = True
                 if description:
                     existing.description = description
                 s.add(existing)
             s.commit()
             return replaced
+
+    def get_unmeasured_stage_assets(self) -> list[StageAsset]:
+        """The assets whose length was never measured (uploaded before #683)."""
+        with self._session() as s:
+            return list(s.exec(select(StageAsset).where(col(StageAsset.length_measured).is_(False))).all())
+
+    def set_stage_asset_length(self, *, name: str, filename: str, length_ms: Optional[int]) -> None:
+        """Stores a measured length, unless the asset was deleted or replaced (another file) in the meantime."""
+        with self._session() as s:
+            asset: Final = s.get(StageAsset, name)
+            if asset is None or asset.filename != filename:
+                return
+            asset.length_ms = length_ms
+            asset.length_measured = True
+            s.add(asset)
+            s.commit()
 
     def update_stage_asset(self, *, old_name: str, name: str, description: str) -> None:
         """Renames an asset and changes its description. Raises `KeyError` if it doesn't exist, `ValueError` if the new
