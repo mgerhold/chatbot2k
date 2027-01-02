@@ -4270,8 +4270,56 @@
         background: color-mix(in oklab, var(--cb-success) 40%, var(--cb-surface));
     }
 
-    .alert-timeline-bar[data-kind="tts"] {
-        cursor: default;
+    /* The whole time an element shows (#683), behind its motions and tweens; striped per play when it plays a
+       number of times (`--loops`). */
+    .alert-timeline-bar[data-kind="life"] {
+        top: 2px;
+        bottom: 2px;
+        background: color-mix(in oklab, var(--cb-accent) 18%, var(--cb-surface));
+        color: var(--cb-fg-secondary);
+        font-size: var(--text-small);
+    }
+
+    .alert-timeline-bar[data-kind="life"][data-loops] {
+        background-image: linear-gradient(
+            90deg,
+            transparent calc(100% - 2px),
+            color-mix(in oklab, var(--cb-accent) 60%, transparent) calc(100% - 2px)
+        );
+        background-size: calc(100% / var(--loops)) 100%;
+    }
+
+    .alert-timeline-bar[data-kind="enter"],
+    .alert-timeline-bar[data-kind="exit"],
+    .alert-timeline-bar[data-kind="tween"] {
+        top: 7px;
+        bottom: 7px;
+        line-height: 14px;
+        font-size: var(--text-small);
+    }
+
+    .alert-timeline-track[data-element] {
+        min-height: 34px;
+    }
+
+    /* The arrows from an item to the items that start after it. */
+    .alert-timeline-links {
+        position: absolute;
+        top: 0;
+        left: 0;
+        overflow: visible;
+        pointer-events: none;
+    }
+
+    .alert-timeline-links path {
+        fill: none;
+        stroke: var(--cb-fg-muted);
+        stroke-width: 1.5;
+    }
+
+    .alert-timeline-links marker path {
+        fill: var(--cb-fg-muted);
+        stroke: none;
     }
 
     .alert-timeline-bar[data-dragging] {

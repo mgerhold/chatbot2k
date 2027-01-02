@@ -1017,6 +1017,8 @@ def _timeline_elements(
                 "siblings": len(elements),
                 "start": element.start.model_dump(mode="json"),
                 "has_end": element.has_end,
+                "repeat": element.repeat,
+                "keep_last_frame": element.keep_last_frame,
                 "enter": None if motion.enter is None else motion.enter.model_dump(mode="json"),
                 "exit": None if motion.exit is None else motion.exit.model_dump(mode="json"),
                 "tweens": [{"id": tween.id, **tween.tween.model_dump(mode="json")} for tween in motion.tweens],
