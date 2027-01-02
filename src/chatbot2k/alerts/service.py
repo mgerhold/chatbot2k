@@ -34,10 +34,15 @@ from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import ValidationError
 
+from chatbot2k.alerts.asset_uses import AlertAssetUses
+from chatbot2k.alerts.asset_uses import AssetLength
+from chatbot2k.alerts.asset_uses import document_asset_uses
+from chatbot2k.alerts.asset_uses import without_asset
 from chatbot2k.alerts.document import SCHEMA_VERSION
 from chatbot2k.alerts.document import AlertDocument
 from chatbot2k.alerts.operations import Actor
 from chatbot2k.alerts.operations import Arguments
+from chatbot2k.alerts.operations import Author
 from chatbot2k.alerts.operations import CreateAlertArguments
 from chatbot2k.alerts.operations import DuplicateAlertArguments
 from chatbot2k.alerts.operations import Edit
@@ -550,6 +555,66 @@ class AlertService:
             warnings=("The draft's unpublished changes were dropped.",) if lost else (),
             data={"script": script_name},
         )
+
+    # --- Deleted assets ---
+
+    def asset_uses(self, asset_id: str) -> list[AlertAssetUses]:
+        """The alerts whose draft or published version uses the asset, with the items that use it (#703)."""
+        found: Final[list[AlertAssetUses]] = []
+        for row in self._database.get_stage_alerts():
+            documents = [load_document(row.draft_json)]
+            if row.published_json is not None:
+                documents.append(load_document(row.published_json))
+            uses = list(dict.fromkeys(use for document in documents for use in document_asset_uses(document, asset_id)))
+            if uses:
+                found.append(AlertAssetUses(alert=row.id, name=row.name, uses=tuple(uses)))
+        return found
+
+    def remove_asset(
+        self, asset_id: str, asset_name: str, asset_length: AssetLength, author: Author = Author.UI
+    ) -> list[str]:
+        """Takes a deleted asset out of every alert (`alerts.asset_uses.without_asset`) and returns the names of the
+        alerts it changed (#703). The draft gets a new revision (so it can be undone in the editor); the published
+        version is changed, too, and its script generated again: an alert without unpublished changes publishes the
+        new revision, one with unpublished changes gets only its published document replaced. Raises `OperationError`
+        (e.g. `RevisionConflict` if an alert changes meanwhile)."""
+        changed: Final[list[str]] = []
+        summary: Final = f"Removed the deleted asset '{asset_name}'"
+        operation_json: Final = json.dumps({"op": "remove_asset", "args": {"asset": asset_id}, "summary": summary})
+        for row in self._database.get_stage_alerts():
+            draft = without_asset(load_document(row.draft_json), asset_id, asset_length)
+            published_document = None if row.published_json is None else load_document(row.published_json)
+            published = (
+                None if published_document is None else without_asset(published_document, asset_id, asset_length)
+            )
+            if draft is None and published is None:
+                continue
+            in_sync = row.published_json is not None and row.published_revision == row.draft_revision
+            try:
+                if draft is not None:
+                    revision = self._database.add_stage_alert_revision(
+                        alert_id=row.id,
+                        base_revision=row.draft_revision,
+                        name=draft.name,
+                        document_json=_dump(draft),
+                        operation_json=operation_json,
+                        author=author.value,
+                        now=self._now(),
+                        keep=MAX_REVISIONS,
+                    )
+                    if in_sync:
+                        self._publish(self._row(row.id), revision)
+                if published is not None and not (in_sync and draft is not None):
+                    if self._publisher is None:
+                        self._database.replace_stage_alert_published(
+                            alert_id=row.id, document_json=_dump(published), now=self._now()
+                        )
+                    else:
+                        self._publisher.republish(self._row(row.id), published, self._now())
+            except StageAlertConflict as conflict:
+                raise RevisionConflict(conflict.current_revision) from None
+            changed.append(row.name)
+        return changed
 
 
 def _source_document(row: StageAlert, source: str, verb: str) -> tuple[AlertDocument, Optional[int]]:

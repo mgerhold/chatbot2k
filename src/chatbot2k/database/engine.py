@@ -3364,6 +3364,35 @@ class Database:
             s.add(alert)
             s.commit()
 
+    def replace_stage_alert_published(
+        self,
+        *,
+        alert_id: str,
+        document_json: str,
+        now: datetime,
+        script: Optional[AlertScriptRow] = None,
+        templates: Iterable[tuple[str, str]] = (),
+    ) -> None:
+        """Replaces the published document of an alert without publishing its draft (a deleted asset taken out of
+        it, #703): the draft, the history and the published revision's number stay. With `script`, writes the alert's
+        script and templates in the same transaction, as `publish_stage_alert` does. Raises `KeyError` if the alert
+        doesn't exist, `ValueError` if it was never published or a script or template of the name exists that the
+        alert doesn't manage."""
+        with self._session() as s:
+            alert: Final = s.get(StageAlert, alert_id)
+            if alert is None:
+                raise KeyError(f"Alert '{alert_id}' not found")
+            if alert.published_json is None:
+                raise ValueError(f"Alert '{alert_id}' was never published")
+            if script is not None:
+                self._write_alert_templates(s, alert_id, templates, now)
+                self._write_alert_script(s, alert_id, script)
+                alert.script_name = script.name
+            alert.published_json = document_json
+            alert.updated_at = now
+            s.add(alert)
+            s.commit()
+
     @staticmethod
     def _write_alert_templates(s: Session, alert_id: str, templates: Iterable[tuple[str, str]], now: datetime) -> None:
         wanted: Final = dict(templates)

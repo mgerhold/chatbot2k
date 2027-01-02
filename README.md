@@ -168,7 +168,10 @@ asset breaks nothing. The code editor offers assets by name and inserts their ID
 ID, and offers to replace a name by its ID; the block editor shows a dropdown of the assets' names. Viewers still type
 names (a command's `Asset` argument, `parse<Asset>`). Upload, preview, rename, describe and delete them there;
 uploading under an existing name replaces that asset's file after a confirmation (the old file is gone for good; the
-ID stays), and deleting one that scripts use warns first. When an asset is missing, the overlay skips it (an alert shows without its GIF, `sound.play` plays
+ID stays). Deleting one (🗑 in the list, or in its sheet) asks first and lists the alerts and variants that use it:
+confirming removes its images, GIFs, videos and sounds from those alerts' drafts and published versions (what started
+after them keeps its start time; a text in that font gets the default font), and scripts and templates that use it
+are named as a warning. When an asset is missing, the overlay skips it (an alert shows without its GIF, `sound.play` plays
 nothing), and the script run gets a warning (in test runs and in the Event Log). The bot used to come with three
 assets (`sparkle`, `chime` and `pop`, with the IDs `as_sparkle`, `as_chime` and `as_pop`); an update copies them into
 the Assets page once, where they are ordinary assets from then on. The files are stored next to the soundboard clips (`static/soundboard/stage-assets/`). Soundboard clips

@@ -275,7 +275,7 @@ def _variant(document: AlertDocument, variant_id: str) -> Variant:
         raise OperationError(str(error.args[0])) from None
 
 
-def _replace_variant(document: AlertDocument, variant: Variant) -> AlertDocument:
+def replace_variant(document: AlertDocument, variant: Variant) -> AlertDocument:
     variants: Final = [variant if other.id == variant.id else other for other in document.variants]
     return document.model_copy(update={"variants": variants})
 
@@ -441,7 +441,7 @@ def _kept_in_place(element: AlertElement, old: _Transform, new: _Transform) -> A
 
 def _with_elements(document: AlertDocument, variant: Variant, elements: list[AlertElement]) -> AlertDocument:
     scene: Final = variant.scene.model_copy(update={"elements": elements})
-    return _replace_variant(document, variant.model_copy(update={"scene": scene}))
+    return replace_variant(document, variant.model_copy(update={"scene": scene}))
 
 
 def _check_group(variant: Variant, parent: Optional[str]) -> None:
@@ -506,7 +506,7 @@ def _detached[T: AlertElement | AlertSound | AlertSpeech](
     return item.model_copy(update={"start": AtStart(at_ms=at)})
 
 
-def _without_items(variant: Variant, removed: AbstractSet[str], starts: Mapping[str, int]) -> Variant:
+def without_items(variant: Variant, removed: AbstractSet[str], starts: Mapping[str, int]) -> Variant:
     """The variant with the items in `removed` taken out (elements with their children) and what followed them
     detached (`_detached`)."""
 
@@ -998,7 +998,7 @@ def _retarget_variant(
             "scene": variant.scene.model_copy(update={"elements": elements}),
         }
     )
-    return _without_items(fixed, emptied, {}) if emptied else fixed
+    return without_items(fixed, emptied, {}) if emptied else fixed
 
 
 def retarget(document: AlertDocument, event: TwitchEventKind) -> tuple[AlertDocument, tuple[str, ...]]:
@@ -1108,7 +1108,7 @@ def _rename_variant(document: AlertDocument, args: RenameVariantArguments, conte
     variant: Final = _variant(document, args.variant)
     changed: Final = variant.model_copy(update={"label": args.label})
     summary: Final = f"Renamed the variant '{variant.label}' to '{args.label}'"
-    return _edit(_replace_variant(document, changed), summary, (_variant_path(variant),))
+    return _edit(replace_variant(document, changed), summary, (_variant_path(variant),))
 
 
 def _set_conditions(document: AlertDocument, args: SetConditionsArguments, context: EditContext) -> Edit:
@@ -1124,7 +1124,7 @@ def _set_conditions(document: AlertDocument, args: SetConditionsArguments, conte
     texts: Final = ", ".join(condition_text(condition) for condition in args.when) or "none"
     summary: Final = f"Set the conditions of '{variant.label}' to: {texts}"
     changed: Final = variant.model_copy(update={"when": list(args.when)})
-    return _edit(_replace_variant(document, changed), summary, (f"{_variant_path(variant)}/when",))
+    return _edit(replace_variant(document, changed), summary, (f"{_variant_path(variant)}/when",))
 
 
 def _set_plays(document: AlertDocument, args: SetPlaysArguments, context: EditContext) -> Edit:
@@ -1132,7 +1132,7 @@ def _set_plays(document: AlertDocument, args: SetPlaysArguments, context: EditCo
     variant: Final = _variant(document, args.variant)
     summary: Final = f"'{variant.label}' {'plays' if args.plays else 'plays no alert'}"
     changed: Final = variant.model_copy(update={"plays": args.plays})
-    return _edit(_replace_variant(document, changed), summary, (f"{_variant_path(variant)}/plays",))
+    return _edit(replace_variant(document, changed), summary, (f"{_variant_path(variant)}/plays",))
 
 
 # --- Apply functions: elements ---
@@ -1192,7 +1192,7 @@ def _remove_element(document: AlertDocument, args: RemoveElementArguments, conte
     removed: Final = {element.id for element in walk_elements([found.element])}
     summary: Final = f"Removed '{found.element.name}' from '{variant.label}'"
     return _edit(
-        _replace_variant(document, _without_items(variant, removed, args.starts)),
+        replace_variant(document, without_items(variant, removed, args.starts)),
         summary,
         (_element_path(variant, args.element),),
     )
@@ -1431,7 +1431,7 @@ def _set_anchor(document: AlertDocument, args: SetAnchorArguments, context: Edit
     variant: Final = _variant(document, args.variant)
     scene: Final = variant.scene.model_copy(update={"anchor": Point(x=args.x, y=args.y)})
     return _edit(
-        _replace_variant(document, variant.model_copy(update={"scene": scene})),
+        replace_variant(document, variant.model_copy(update={"scene": scene})),
         f"Moved the anchor of '{variant.label}' to {args.x:g}, {args.y:g}",
         (f"{_variant_path(variant)}/scene/anchor",),
     )
@@ -1521,7 +1521,7 @@ def _audio(variant: Variant, sound_id: str) -> AlertAudio:
 
 
 def _with_audio(document: AlertDocument, variant: Variant, audio: list[AlertAudio]) -> AlertDocument:
-    return _replace_variant(document, variant.model_copy(update={"audio": audio}))
+    return replace_variant(document, variant.model_copy(update={"audio": audio}))
 
 
 def _new_audio_start(variant: Variant, start: Optional[StartRule]) -> StartRule:
@@ -1626,7 +1626,7 @@ def _remove_audio(document: AlertDocument, args: RemoveAudioArguments, context: 
     variant: Final = _variant(document, args.variant)
     item: Final = _audio(variant, args.sound)
     return _edit(
-        _replace_variant(document, _without_items(variant, {item.id}, args.starts)),
+        replace_variant(document, without_items(variant, {item.id}, args.starts)),
         f"Removed '{item.name}' from '{variant.label}'",
         (f"{_variant_path(variant)}/audio",),
     )
@@ -1711,7 +1711,7 @@ def _set_chat_message(document: AlertDocument, args: SetChatMessageArguments, co
     variant: Final = _variant(document, args.variant)
     summary: Final = f"{'Removed' if args.text is None else 'Set'} the chat message of '{variant.label}'"
     return _edit(
-        _replace_variant(document, variant.model_copy(update={"chat": args.text})),
+        replace_variant(document, variant.model_copy(update={"chat": args.text})),
         summary,
         (f"{_variant_path(variant)}/chat",),
     )
@@ -1727,7 +1727,7 @@ def _set_hold(document: AlertDocument, args: SetHoldArguments, context: EditCont
         else f"{hold.ms} ms"
     )
     return _edit(
-        _replace_variant(document, variant.model_copy(update={"hold": hold})),
+        replace_variant(document, variant.model_copy(update={"hold": hold})),
         f"Set the hold of '{variant.label}' to {what}",
         (f"{_variant_path(variant)}/hold",),
     )
