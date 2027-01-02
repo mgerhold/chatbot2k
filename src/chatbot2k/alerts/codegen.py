@@ -4,7 +4,7 @@ The script is built as a v3 syntax tree and printed with the canonical printer (
 together from strings, so a text with quotes or braces can't break the code: the printer escapes it. `publish` checks
 the printed code with the v3 checker before anything is saved; a generated script that doesn't check is a bug.
 
-What the code looks like (the cheer example of the design draft, §5.2):
+What the code looks like (the cheer example of the redesign, #683):
 
 ```
 // Generated from the alert "Cheers". Read-only: change the alert, or convert it into a script.
@@ -19,15 +19,31 @@ function main(trigger: Trigger) {
     }
 }
 
-function big(event: CheerEvent) {
+function otherwise(event: CheerEvent) {
     let user = event.user?.name ?? "An anonymous cheerer";
-    let card = overlay.show_texts("alert-cheers-big", ["el_title": "{user} cheered {event.bits} bits!"]);
-    if not event.message.is_empty() {
-        let _ = tts.say("{user} says: {event.message}");
-    }
-    overlay.wait(card, 4s);
-    overlay.hide(card);
-    time.wait(400ms);
+    // Prepared first, so its length is known.
+    let read_message = tts.prepare("{user} says: {event.message}");
+    // When each item starts and ends, from the show.
+    let headline_start = 0s;
+    let cheer_sound_start = 400ms;
+    let cheer_sound_end = cheer_sound_start + (overlay.asset_length("cheer") ?? 0s);
+    let read_message_start = (cheer_sound_end - 300ms).max(0s);
+    let read_message_end = read_message_start + read_message.length;
+    let intro_end = headline_start + 600ms;
+    // The outro: after the hold, once every item with an end has ended.
+    let outro_start = (intro_end + 4s).max(cheer_sound_end).max(read_message_end);
+    chat.send("Thanks for the {event.bits} bits, {user}!");
+    overlay.play(Scene {
+        template: "alert-cheers-otherwise",
+        texts: ["el_title": "{user} cheered {event.bits} bits!"],
+        items: [
+            overlay.node("el_title", headline_start),
+            overlay.sound("sn_sound", "cheer", cheer_sound_start),
+            overlay.speech("sn_tts", read_message, read_message_start),
+        ],
+        outro_start: outro_start,
+        layer: none,
+    });
 }
 ```
 
@@ -40,14 +56,18 @@ function big(event: CheerEvent) {
 - Placeholders are fields of the event's record (`alerts.placeholders`): `{bits}` is `{event.bits}`, a `User` is
   `{event.user}` (its display name), a `User?` is a local `user` with the alert's anonymous name as the fallback, an
   `Int?` is a local text that is empty without a value, an enum is the variant's name.
-- Every text element is a **slot** of the variant's template, named after the element's ID, and the code passes its
-  text (`overlay.show_texts`), so viewers' texts reach the overlay already filled in.
-- The timeline (#577): the template's nodes carry the enter and exit motions and tweens, and the template carries the
-  sound cues, so the code only shows the element, waits for the hold and hides it. `overlay.wait(card, hold)` waits
-  for the intro and the hold. With the hold "until TTS ends", TTS is said (and waited for) right after the show, then
-  `overlay.wait` waits for whatever is left of the minimum; with a fixed hold, TTS is spawned, so it doesn't stretch
-  the hold. After the hide, the code waits for the outro, so the next alert in the lane doesn't overlap.
-- The chat message is sent right after the show.
+- Every text element is a **slot** of the variant's template, named after the element's ID, and the scene passes its
+  text, so viewers' texts reach the overlay already filled in.
+- **Timing (#683, decided 2027-01-01):** the code first prepares the TTS items (`tts.prepare`; "only with a message":
+  `none` without one), so their lengths are known. Then it computes every start and end in plain code, in the order
+  the start rules need, with the asset lengths looked up at run time (`overlay.asset_length`). Names come from the
+  items' names (`<name>_start`, `<name>_end`). An end is computed only where something uses it. The intro ends with
+  the last entrance of the elements that stay until the outro; the outro starts after the hold (`intro_end + hold`),
+  and with the hold "until the last timed item ends" not before every end. One `Scene` describes the whole run: each
+  element (with its end if it has its own lifetime) and audio item, with its ID as the rule it came from, so the
+  editor maps the preview's times back to the rules. `overlay.play` returns when the scene is over, so the next
+  alert in the lane doesn't overlap.
+- The chat message is sent when the alert starts.
 """
 
 import re
@@ -56,15 +76,24 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from dataclasses import replace
 from typing import Final
 from typing import Optional
 from typing import final
 
+from chatbot2k.alerts.document import AfterStart
 from chatbot2k.alerts.document import AlertDocument
 from chatbot2k.alerts.document import AlertElement
+from chatbot2k.alerts.document import AlertSound
+from chatbot2k.alerts.document import AlertSpeech
+from chatbot2k.alerts.document import AtStart
 from chatbot2k.alerts.document import Condition
-from chatbot2k.alerts.document import UntilTtsHold
+from chatbot2k.alerts.document import FixedHold
+from chatbot2k.alerts.document import TimedItem
+from chatbot2k.alerts.document import UntilLastHold
 from chatbot2k.alerts.document import Variant
+from chatbot2k.alerts.document import has_end
+from chatbot2k.alerts.document import timing_order
 from chatbot2k.alerts.document import variant_texts
 from chatbot2k.alerts.document import walk_elements
 from chatbot2k.alerts.placeholders import HAS_MESSAGE
@@ -88,12 +117,13 @@ from chatbot2k.scripting.lexer import DurationValue
 from chatbot2k.scripting.printer import print_script
 from chatbot2k.scripting.source import Position
 from chatbot2k.scripting.source import Span
+from chatbot2k.stage.templates import GifNode
 from chatbot2k.stage.templates import GroupNode
 from chatbot2k.stage.templates import Node
 from chatbot2k.stage.templates import NodeMotion
-from chatbot2k.stage.templates import SoundCue
 from chatbot2k.stage.templates import StageTemplate
 from chatbot2k.stage.templates import TextNode
+from chatbot2k.stage.templates import VideoNode
 
 _SPAN: Final = Span(0, 0, Position(1, 1), Position(1, 1))
 
@@ -106,8 +136,11 @@ _MAX_VARIANT_SLUG: Final = 14
 # Names the code uses for its own values, and other names a variant function can't have.
 _EVENT: Final = "event"
 _TRIGGER: Final = "trigger"
-_CARD: Final = "card"
-_RESERVED_FUNCTION_NAMES: Final = frozenset({"main", _EVENT, _TRIGGER, _CARD, "log", "as", "parse"})
+_INTRO_END: Final = "intro_end"
+_OUTRO_START: Final = "outro_start"
+_RESERVED_FUNCTION_NAMES: Final = frozenset({"main", _EVENT, _TRIGGER, "log", "as", "parse"})
+# Names a variant function's timing values can't have.
+_RESERVED_LOCALS: Final = frozenset({_EVENT, _TRIGGER, _INTRO_END, _OUTRO_START, "main", "log", "as", "parse"})
 
 
 @final
@@ -276,13 +309,6 @@ def _block(
     )
 
 
-def _if(condition: ast.Expression, statements: Sequence[ast.Statement]) -> ast.ExpressionStatement:
-    expression: Final = ast.IfExpression(
-        condition=condition, then_block=_block(statements), else_branch=None, span=_SPAN
-    )
-    return ast.ExpressionStatement(expression=expression, semicolon=False, span=_SPAN)
-
-
 def _comment(text: str) -> ast.Comment:
     return ast.Comment(text=f"// {text}", blank_line_before=False, span=_SPAN)
 
@@ -427,27 +453,32 @@ def _conjunction(expressions: Sequence[ast.Expression]) -> ast.Expression:
 
 
 def _node(element: AlertElement) -> Node:
+    """The element's template node: its ID (the scene items refer to it), its motions, its repeat count, and for a
+    text its slot."""
     motion: Final = element.motion
     node_motion: Final = (
         NodeMotion(enter=motion.enter, exit=motion.exit, tweens=[tween.tween for tween in motion.tweens])
         if motion.enter is not None or motion.exit is not None or motion.tweens
         else None
     )
-    update: Final[dict[str, object]] = {"motion": node_motion}
+    update: Final[dict[str, object]] = {"motion": node_motion, "id": element.id}
     if isinstance(element.node, TextNode):
         update["slot"] = element.id
+    if isinstance(element.node, GifNode | VideoNode):
+        update["loops"] = element.repeat
     if isinstance(element.node, GroupNode):
         update["children"] = [_node(child) for child in element.children]
     return element.node.model_copy(update=update)
 
 
 def _hold_ms(variant: Variant) -> int:
-    return variant.hold.min_ms if isinstance(variant.hold, UntilTtsHold) else variant.hold.ms
+    return variant.hold.ms if isinstance(variant.hold, FixedHold) else variant.hold.min_ms
 
 
 def variant_template(document: AlertDocument, variant: Variant, name: str) -> StageTemplate:
-    """The template a variant shows: its scene around the anchor, its motions on the nodes (the template's own enter
-    and exit animations are `none`), its text elements as slots and its sound cues."""
+    """The template a variant shows: its scene around the anchor, with each element's ID, motions and repeat count on
+    its node (the template's own enter and exit animations are `none`) and its text elements as slots. When each node
+    shows, and the audio, come from the scene the script plays (`overlay.play`)."""
     scene: Final = variant.scene
     template: Final = StageTemplate(
         name=name,
@@ -456,7 +487,6 @@ def variant_template(document: AlertDocument, variant: Variant, name: str) -> St
         enter="none",
         exit="none",
         root=GroupNode(x=scene.anchor.x, y=scene.anchor.y, children=[_node(element) for element in scene.elements]),
-        sounds=[SoundCue(asset=sound.asset, at_ms=sound.at_ms, volume=sound.volume) for sound in variant.sounds],
     )
     # Validated again: the node copies above skip validation.
     return StageTemplate.model_validate(template.model_dump())
@@ -470,52 +500,268 @@ def _variant_uses(variant: Variant) -> frozenset[str]:
     if not variant.plays:
         return frozenset()
     used: Final = {name for text in variant_texts(variant) for name in used_placeholders(text)}
-    if variant.tts is not None and variant.tts.only_with_message:
+    if any(speech.only_with_message for speech in variant.speech_items()):
         used.add("message")
     return frozenset(used)
+
+
+def _stays_until_outro(element: AlertElement) -> bool:
+    return not element.has_end
+
+
+@final
+class _Timing:
+    """The names of a variant's timing values: per item `<name>_start` and `<name>_end`, and for TTS items the
+    prepared speech (`<name>`), from the items' names."""
+
+    def __init__(self, variant: Variant, reserved: AbstractSet[str]) -> None:
+        taken: Final = {*reserved, *RESERVED_KEYWORDS, *NAMESPACES, *_RESERVED_LOCALS}
+        self.base: Final[dict[str, str]] = {}
+        for item in timing_order(variant):
+            words = _words(item.name)
+            base = "_".join(words) if words else item.kind
+            if not base[0].isalpha():
+                base = f"item_{base}"
+            if base in taken:
+                base = f"{base}_item"
+            name = base
+            counter = 2
+            while name in taken or name in self.base.values():
+                name = f"{base}_{counter}"
+                counter += 1
+            self.base[item.id] = name
+
+    def start(self, item_id: str) -> str:
+        return f"{self.base[item_id]}_start"
+
+    def end(self, item_id: str) -> str:
+        return f"{self.base[item_id]}_end"
+
+    def speech(self, item_id: str) -> str:
+        return self.base[item_id]
+
+
+def _plus(left: ast.Expression, ms: int) -> ast.Expression:
+    """`left + 300ms`, `left - 300ms`, or `left`."""
+    if ms == 0:
+        return left
+    operator: Final = ast.BinaryOperator.ADD if ms > 0 else ast.BinaryOperator.SUBTRACT
+    return _binary(left, operator, _duration(abs(ms)))
+
+
+def _method(target: ast.Expression, method: str, *arguments: ast.Expression) -> ast.Call:
+    return _call(_field(target, method), *arguments)
+
+
+def _asset_length(asset: str) -> ast.Expression:
+    """`(overlay.asset_length("cheer") ?? 0s)`: looked up at run time, so a replaced asset plays its new length."""
+    return _binary(_builtin("overlay", "asset_length", _string(asset)), ast.BinaryOperator.COALESCE, _duration(0))
+
+
+def _start_expression(item: TimedItem, items: Mapping[str, TimedItem], timing: _Timing) -> ast.Expression:
+    rule: Final = item.start
+    if isinstance(rule, AtStart):
+        return _duration(rule.at_ms)
+    target: Final = items[rule.item]
+    if rule.edge == "end":
+        base: ast.Expression = _ref(timing.end(target.id))
+        offset = rule.offset_ms
+    else:
+        if not isinstance(target, AlertElement):
+            raise AssertionError("the document checked its start rules")
+        base = _ref(timing.start(target.id))
+        entered = target.motion.enter.end_ms if target.motion.enter is not None else 0
+        offset = entered + rule.offset_ms
+    shifted: Final = _plus(base, offset)
+    # A start before the show is at the show.
+    return _method(shifted, "max", _duration(0)) if offset < 0 else shifted
+
+
+def _length_expression(item: TimedItem, timing: _Timing) -> ast.Expression:
+    match item:
+        case AlertSound(asset=asset):
+            return _asset_length(asset)
+        case AlertSpeech(only_with_message=only_with_message):
+            speech = _ref(timing.speech(item.id))
+            if only_with_message:
+                return _binary(_field(speech, "length", optional=True), ast.BinaryOperator.COALESCE, _duration(0))
+            return _field(speech, "length")
+        case AlertElement(node=node, repeat=repeat):
+            if repeat is None or not isinstance(node, GifNode | VideoNode):
+                raise AssertionError("only elements with their own lifetime have a length")
+            length = _asset_length(node.asset)
+            return length if repeat == 1 else _binary(length, ast.BinaryOperator.MULTIPLY, _int(repeat))
+
+
+def _typed_let(name: str, type_: ast.TypeExpression, value: ast.Expression) -> ast.LetStatement:
+    return ast.LetStatement(
+        mutable=False, target=ast.BindingPattern(name=_name(name), span=_SPAN), type=type_, value=value, span=_SPAN
+    )
+
+
+def _prepare_speech(speech: AlertSpeech, values: _Values, name: str) -> ast.LetStatement:
+    """`let read_message = tts.prepare("…");`, or with "only with a message" `none` without one."""
+    arguments: Final[list[ast.Expression]] = [values.text(speech.text)]
+    if speech.language is not None:
+        arguments.append(_variant_ref("Language", speech.language.capitalize()))
+    prepare: Final = _builtin("tts", "prepare", *arguments)
+    if not speech.only_with_message:
+        return _let(name, prepare)
+    choice: Final = ast.IfExpression(
+        condition=values.message_is_empty(),
+        then_block=_block([], value=ast.NoneLiteral(span=_SPAN)),
+        else_branch=_block([], value=prepare),
+        span=_SPAN,
+    )
+    return _typed_let(name, ast.OptionalType(inner=_named_type("Speech"), span=_SPAN), choice)
+
+
+def _latest(expressions: Sequence[ast.Expression]) -> ast.Expression:
+    """`a.max(b).max(c)`."""
+    result = expressions[0]
+    for expression in expressions[1:]:
+        result = _method(result, "max", expression)
+    return result
+
+
+def _volume(volume: float) -> tuple[ast.Expression, ...]:
+    if volume == 1.0:
+        return ()
+    return (ast.FloatLiteral(value=round(volume, 4), span=_SPAN),)
 
 
 def _variant_body(
     document: AlertDocument, variant: Variant, template: str, values: _Values, uses: frozenset[str]
 ) -> list[ast.Statement]:
-    body: Final[list[ast.Statement]] = [
-        values.local(name)
+    locals_: Final = [
+        name
         for name in (placeholder.name for placeholder in placeholders(document.event))
         if name in uses and values.needs_local(name)
     ]
+    body: Final[list[ast.Statement]] = [values.local(name) for name in locals_]
+    items: Final = variant.items()
+    order: Final = timing_order(variant)
+    timing: Final = _Timing(variant, set(locals_))
+    until_last: Final = isinstance(variant.hold, UntilLastHold)
+    # The ends the code needs: those that others follow, the elements' own lifetimes, and for the hold "until the last
+    # timed item ends" every end.
+    followed: Final = {
+        item.start.item for item in order if isinstance(item.start, AfterStart) and item.start.edge == "end"
+    }
+    needed_ends: Final = {
+        item.id
+        for item in order
+        if has_end(item) and (until_last or item.id in followed or isinstance(item, AlertElement))
+    }
+
+    speeches: Final = variant.speech_items()
+    for index, speech in enumerate(speeches):
+        statement = _prepare_speech(speech, values, timing.speech(speech.id))
+        if index == 0:
+            statement = _with_comment(statement, "Prepared first, so its length is known.")
+        body.append(statement)
+
+    first_timing = True
+    for item in order:
+        statement = _let(timing.start(item.id), _start_expression(item, items, timing))
+        if first_timing:
+            statement = _with_comment(statement, "When each item starts and ends, from the show.")
+            first_timing = False
+        body.append(statement)
+        if item.id in needed_ends:
+            body.append(
+                _let(
+                    timing.end(item.id),
+                    _binary(_ref(timing.start(item.id)), ast.BinaryOperator.ADD, _length_expression(item, timing)),
+                )
+            )
+
+    # The intro: the last entrance of the elements that stay until the outro; the hold starts after it.
+    entrances: Final = [
+        _plus(_ref(timing.start(element.id)), element.motion.enter.end_ms if element.motion.enter is not None else 0)
+        for element in walk_elements(variant.scene.elements)
+        if _stays_until_outro(element)
+    ]
+    hold_ms: Final = _hold_ms(variant)
+    intro_end: Optional[ast.Expression] = None
+    if entrances:
+        body.append(_let(_INTRO_END, _latest(entrances)))
+        intro_end = _ref(_INTRO_END)
+    hold_start: Final = _duration(hold_ms) if intro_end is None else _plus(intro_end, hold_ms)
+    ends: Final = [_ref(timing.end(item.id)) for item in order if until_last and has_end(item)]
+    body.append(
+        _with_comment(
+            _let(_OUTRO_START, _latest([hold_start, *ends])),
+            "The outro: after the hold" + (", once every item with an end has ended." if until_last else "."),
+        )
+    )
+
+    if variant.chat is not None:
+        body.append(_statement(_builtin("chat", "send", values.text(variant.chat))))
+
     texts: Final = [
         (element.id, element.node.text)
         for element in walk_elements(variant.scene.elements)
         if isinstance(element.node, TextNode)
     ]
-    layer: Final = () if document.layer is None else (ast.NoneLiteral(span=_SPAN), _string(document.layer))
-    if texts:
-        entries = tuple(ast.MapEntry(key=_string(slot), value=values.text(text), span=_SPAN) for slot, text in texts)
-        show = _builtin("overlay", "show_texts", _string(template), ast.MapLiteral(entries=entries, span=_SPAN), *layer)
-    else:
-        show = _builtin("overlay", "show", _string(template), *((_string(), *layer) if layer else ()))
-    body.append(_let(_CARD, show))
-    if variant.chat is not None:
-        body.append(_statement(_builtin("chat", "send", values.text(variant.chat))))
-    until_tts: Final = isinstance(variant.hold, UntilTtsHold)
-    if variant.tts is not None:
-        arguments: list[ast.Expression] = [values.text(variant.tts.text)]
-        if variant.tts.language is not None:
-            arguments.append(_variant_ref("Language", variant.tts.language.capitalize()))
-        say = _builtin("tts", "say", *arguments)
-        speak: ast.Statement = _let("_", say) if until_tts else ast.SpawnStatement(call=say, span=_SPAN)
-        body.append(_if(values.has_message(), [speak]) if variant.tts.only_with_message else speak)
-    body.append(_statement(_builtin("overlay", "wait", _ref(_CARD), _duration(_hold_ms(variant)))))
-    body.append(_statement(_builtin("overlay", "hide", _ref(_CARD))))
-    outro_ms: Final = variant_template(document, variant, template).outro_ms
-    if outro_ms > 0:
-        body.append(
-            _statement(
-                _builtin("time", "wait", _duration(outro_ms)),
-                ast.Layout(comments_after=(_comment("the outro, so the next alert doesn't overlap"),)),
+    scene_items: Final[list[ast.Expression]] = []
+    for element in walk_elements(variant.scene.elements):
+        arguments: list[ast.Expression] = [_string(element.id), _ref(timing.start(element.id))]
+        if element.has_end:
+            arguments.append(_ref(timing.end(element.id)))
+        scene_items.append(_builtin("overlay", "node", *arguments))
+    for audio in variant.audio:
+        if isinstance(audio, AlertSound):
+            scene_items.append(
+                _builtin(
+                    "overlay",
+                    "sound",
+                    _string(audio.id),
+                    _string(audio.asset),
+                    _ref(timing.start(audio.id)),
+                    *_volume(audio.volume),
+                )
             )
-        )
+        else:
+            scene_items.append(
+                _builtin(
+                    "overlay",
+                    "speech",
+                    _string(audio.id),
+                    _ref(timing.speech(audio.id)),
+                    _ref(timing.start(audio.id)),
+                    *_volume(audio.volume),
+                )
+            )
+    text_map: Final = ast.MapLiteral(
+        entries=tuple(ast.MapEntry(key=_string(slot), value=values.text(text), span=_SPAN) for slot, text in texts),
+        span=_SPAN,
+    )
+    layer: Final[ast.Expression] = ast.NoneLiteral(span=_SPAN) if document.layer is None else _string(document.layer)
+    scene: Final = ast.RecordLiteral(
+        library=None,
+        name=_name("Scene"),
+        fields=(
+            _field_init("template", _string(template)),
+            _field_init("texts", text_map),
+            _field_init("items", ast.ListLiteral(elements=tuple(scene_items), span=_SPAN)),
+            _field_init("outro_start", _ref(_OUTRO_START)),
+            _field_init("layer", layer),
+        ),
+        base=None,
+        multiline=True,
+        span=_SPAN,
+    )
+    body.append(_statement(_builtin("overlay", "play", scene)))
     return body
+
+
+def _field_init(name: str, value: ast.Expression) -> ast.FieldInitializer:
+    return ast.FieldInitializer(name=_name(name), value=value, shorthand=False, span=_SPAN)
+
+
+def _with_comment(statement: ast.LetStatement, text: str) -> ast.LetStatement:
+    return replace(statement, layout=ast.Layout(comments_before=(_comment(text),)))
 
 
 def _header(document: AlertDocument, *, managed: bool) -> tuple[ast.Comment, ...]:

@@ -106,7 +106,7 @@ def test_publish_writes_the_checked_script_and_the_templates(
     assert not script.is_code_public
     assert (script.run_mode, script.lane) == ("queue", "alerts")
     assert script.source_code.startswith('// Generated from the alert "Cheers".')
-    assert 'overlay.show_texts("alert-cheers-big"' in script.source_code
+    assert 'template: "alert-cheers-big"' in script.source_code
     triggers: Final = database.get_script_triggers(name)
     assert [(trigger.kind, trigger.argument) for trigger in triggers] == [("event", "cheer")]
     assert sorted(_managed_templates(database, alert)) == ["alert-cheers-big", "alert-cheers-otherwise"]

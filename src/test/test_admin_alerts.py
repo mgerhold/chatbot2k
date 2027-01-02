@@ -19,6 +19,10 @@ from httpx2 import Response
 from sqlmodel import SQLModel
 
 from chatbot2k.admin_navigation import ADMIN_NAV_GROUPS
+from chatbot2k.alerts.document import AfterStart
+from chatbot2k.alerts.document import AlertSound
+from chatbot2k.alerts.document import AlertSpeech
+from chatbot2k.alerts.document import AtStart
 from chatbot2k.alerts.preview import AlertPreviewer
 from chatbot2k.alerts.publish import AlertPublisher
 from chatbot2k.alerts.service import AlertService
@@ -416,22 +420,35 @@ def test_motions_and_tweens(client: TestClient, database: Database) -> None:
 
 def test_sounds_tts_hold_and_chat(client: TestClient, database: Database) -> None:
     editor: Final = _Editor(client, database, _create(client))
-    editor.post("add_sound", {"asset": "chime", "at": "0", "volume": "100"})
-    sound = editor.document().variants[0].sounds[0]
-    editor.post("update_sound", {"sound": sound.id, "asset": "fanfare", "at": "0.5", "volume": "80"})
-    sound = editor.document().variants[0].sounds[0]
-    assert (sound.asset, sound.at_ms, sound.volume) == ("fanfare", 500, 0.8)
-    editor.post("remove_sound", {"sound": sound.id, "asset": "fanfare", "at": "0.5", "volume": "80"})
-    assert editor.document().variants[0].sounds == []
+    editor.post("add_sound", {"asset": "chime", "volume": "100"})
+    sound = editor.document().variants[0].audio[0]
+    editor.post("update_sound", {"sound": sound.id, "asset": "fanfare", "name": "Fanfare", "volume": "80"})
+    sound = editor.document().variants[0].audio[0]
+    assert isinstance(sound, AlertSound)
+    assert (sound.asset, sound.name, sound.volume) == ("fanfare", "Fanfare", 0.8)
+    editor.post("set_start", {"item": sound.id, "mode": "at", "at": "0.5", "after": ""})
+    assert editor.document().variants[0].audio[0].start == AtStart(at_ms=500)
 
-    editor.post("set_tts", {"enabled": "on", "text": "{user} says: {message}", "only_with_message": "on"})
-    tts = editor.document().variants[0].tts
-    assert tts is not None
+    page: Final = editor.post(
+        "add_speech", {"text": "{user} says: {message}", "only_with_message": "on", "name": "Read message"}
+    ).text
+    tts = editor.document().variants[0].audio[1]
+    assert isinstance(tts, AlertSpeech)
     assert (tts.text, tts.only_with_message, tts.language) == ("{user} says: {message}", True, None)
-    editor.post("set_hold", {"mode": "until_tts", "min_seconds": "4", "seconds": "4"})
-    assert editor.document().variants[0].hold.model_dump() == {"mode": "until_tts", "min_ms": 4000}
-    editor.post("set_tts", {"text": "{user} says: {message}"})
-    assert editor.document().variants[0].tts is None
+    # It starts after the sound; the form says so.
+    assert tts.start == AfterStart(item=sound.id)
+    assert "Starts after &#39;Fanfare&#39; ends." in page
+    editor.post("set_start", {"item": tts.id, "mode": "after", "after": f"{sound.id}:end", "offset": "-0.3"})
+    assert editor.document().variants[0].audio[1].start == AfterStart(item=sound.id, offset_ms=-300)
+    editor.post("set_hold", {"mode": "until_last", "min_seconds": "4", "seconds": "4"})
+    assert editor.document().variants[0].hold.model_dump() == {"mode": "until_last", "min_ms": 4000}
+    # Removing the sound keeps the TTS at its current time (the preview's, sent along).
+    editor.post("remove_audio", {"sound": sound.id, "starts": json.dumps({tts.id: 2200})})
+    assert [item.id for item in editor.document().variants[0].audio] == [tts.id]
+    assert editor.document().variants[0].audio[0].start == AtStart(at_ms=2200)
+    editor.post("update_speech", {"sound": tts.id, "text": "{message}", "name": "Message", "volume": "50"})
+    tts = editor.document().variants[0].audio[0]
+    assert isinstance(tts, AlertSpeech) and (tts.text, tts.volume, tts.only_with_message) == ("{message}", 0.5, False)
 
     editor.post("set_chat_message", {"text": "Thanks for the {bits} bits, {user}!"})
     assert editor.document().variants[0].chat == "Thanks for the {bits} bits, {user}!"
@@ -708,7 +725,7 @@ def test_the_canvas_gets_the_scene_and_the_timeline_as_json(client: TestClient, 
         "add_tween",
         {"property": "scale", "to": "1.2", "at": "1", "duration": "0.25", "easing": "backOut", "yoyo": "on"},
     )
-    editor.post("add_sound", {"asset": "chime", "at": "0.5", "volume": "80"})
+    editor.post("add_sound", {"asset": "chime", "volume": "80"})
     layer: Final = database.add_stage_layer(name="Alerts")
 
     response: Final = client.post(
@@ -720,7 +737,7 @@ def test_the_canvas_gets_the_scene_and_the_timeline_as_json(client: TestClient, 
     assert data["errors"] == []
     assert data["revision"] == editor.revision()
     assert data["preview"]["seed"] == 7
-    assert [next(key for key in event if key != "t_ms") for event in data["preview"]["events"]][0] == "element_show"
+    assert "element_show" in [next(key for key in event if key != "t_ms") for event in data["preview"]["events"]]
     assert "Otherwise" in data["result_html"]
     variant: Final = data["variant"]
     assert variant["id"] == editor.variant
@@ -730,9 +747,13 @@ def test_the_canvas_gets_the_scene_and_the_timeline_as_json(client: TestClient, 
     assert row["exit"]["preset"] == "fade"
     (tween,) = row["tweens"]
     assert (tween["property"], tween["at_ms"], tween["yoyo"]) == ("scale", 1000, True)
-    (sound,) = variant["sounds"]
-    assert (sound["asset"], sound["at_ms"], sound["volume"]) == ("chime", 500, 0.8)
-    assert variant["hold"]["mode"] == "fixed"
+    assert row["start"] == {"mode": "at", "at_ms": 0} and row["has_end"] is False
+    (sound,) = variant["audio"]
+    assert (sound["asset"], sound["start"], sound["volume"]) == ("chime", {"mode": "at", "at_ms": 0}, 0.8)
+    # The scene's timing, by the rules' IDs (#683).
+    show: Final = next(event for event in data["preview"]["events"] if "element_show" in event)
+    assert {item["rule"] for item in show["element_show"]["scene"]["items"]} == {editor.element, sound["id"]}
+    assert variant["hold"]["mode"] == "until_last"
     # The saved mixer settings, as the overlay gets them (the preview plays its sounds through the mixer graph, #660).
     assert [item["id"] for item in data["mixer"]["layers"]] == [layer.id]
     assert data["mixer"]["master"]["volume"] == 1.0

@@ -62,6 +62,13 @@ class _FakeTts:
             failed=False,
         )
 
+    async def prepare(self, text: str, *, language: Optional[TtsLanguage] = None) -> TtsPreview:
+        return await self.preview(text, language=language)
+
+    @property
+    def pause_between_chunks_ms(self) -> int:
+        return 250
+
     def detect_language(self, text: str) -> TtsLanguage:
         del text
         return TtsLanguage.ENGLISH
@@ -99,8 +106,8 @@ def service(database: Database, app_state: _AppState, tts: _FakeTts) -> AlertSer
 
 def _cheers(service: AlertService) -> tuple[str, str, str]:
     """The alert "Cheers": "Otherwise" shows a text that fades in (500 ms) and out (400 ms), holds 4 s and sends a chat
-    message; "Big" (from 100 bits) is a copy that holds until TTS has read the message, at least 4 s. Returns the
-    alert's, the "Big" variant's and the "Otherwise" variant's IDs."""
+    message; "Big" (from 100 bits) is a copy that reads the message out and holds until the last timed item (the TTS)
+    ends, at least 4 s. Returns the alert's, the "Big" variant's and the "Otherwise" variant's IDs."""
     alert: Final = create(service)
     fallback: Final = otherwise(service, alert)
     added: Final = edit(
@@ -117,9 +124,8 @@ def _cheers(service: AlertService) -> tuple[str, str, str]:
     assert big is not None
     edit(service, alert, "set_conditions", variant=big, when=[{"field": "bits", "op": ">=", "value": 100}])
     edit(service, alert, "set_chat_message", variant=big, text=None)
-    edit(service, alert, "set_hold", variant=big, hold={"mode": "until_tts", "min_ms": 4000})
-    tts_settings: Final = {"text": "{user} says: {message}", "only_with_message": True}
-    edit(service, alert, "set_tts", variant=big, tts=tts_settings)
+    edit(service, alert, "set_hold", variant=big, hold={"mode": "until_last", "min_ms": 4000})
+    edit(service, alert, "add_speech", variant=big, text="{user} says: {message}", only_with_message=True)
     return alert, big, fallback
 
 
@@ -141,33 +147,47 @@ def _text_of(event: dict[str, Any]) -> str:
     return event["element_show"]["root"]["children"][0]["text"]
 
 
+def _show(data: dict[str, Any]) -> dict[str, Any]:
+    return next(event for event in data["events"] if "element_show" in event)
+
+
 def test_a_fixed_hold_shows_for_intro_and_hold_then_hides(service: AlertService) -> None:
     alert, _, fallback = _cheers(service)
     data: Final = _data(_preview(service, alert, event=_EVENT, seed=7))
-    # Shown at 0 with the chat message; `overlay.wait(card, 4s)` waits for the intro (500 ms) and the hold.
-    assert _kinds(data) == [(0, "element_show"), (0, "chat"), (4500, "element_hide")]
-    show: Final = data["events"][0]
+    # The chat message, then the scene: it hides itself after the intro (500 ms) and the hold (4 s).
+    assert _kinds(data) == [(0, "chat"), (0, "element_show")]
+    show: Final = data["events"][1]
     assert _text_of(show) == "Ada cheered 50 bits"
     assert show["element_show"]["template"] == "alert-cheers-otherwise"
-    assert data["events"][1]["chat"] == {"text": "Thanks, Ada!", "is_reply": False}
-    # The hide leaves with the element's exit; the scene lasts until the nodes' exit motion (400 ms) is over.
-    assert data["events"][2]["element_hide"]["id"] == show["element_show"]["id"]
+    assert data["events"][0]["chat"] == {"text": "Thanks, Ada!", "is_reply": False}
+    assert (show["element_show"]["hide_at_ms"], show["element_show"]["remove_at_ms"]) == (4500, 4900)
+    # The scene lasts until the nodes' exit motion (400 ms) is over.
     assert data["duration_ms"] == 4900
     assert data["variant"] == fallback
     assert data["seed"] == 7
     assert data["error"] is None
-    assert 'overlay.show_texts("alert-cheers-otherwise"' in data["code"]
+    assert "overlay.play(Scene {" in data["code"]
 
 
-def test_the_hold_until_tts_ends_follows_the_synthesized_length(service: AlertService, tts: _FakeTts) -> None:
+def test_the_hold_until_the_last_item_ends_follows_the_synthesized_length(service: AlertService, tts: _FakeTts) -> None:
     alert, big, _ = _cheers(service)
     data: Final = _data(_preview(service, alert, event=_BIG_EVENT))
     assert tts.texts == ["Ada says: Hello there"]
-    # TTS (6 s) is longer than intro + minimum (4.5 s): the hide comes when it has been read out.
-    assert _kinds(data) == [(0, "element_show"), (0, "tts"), (6000, "element_hide")]
-    assert data["events"][1]["tts"]["chunks"] == [
-        {"text": "Ada says: Hello there", "audio_url": "/tts/audio/fake.wav", "duration_ms": 6000}
+    # The TTS is prepared first; it (6 s) is longer than intro + minimum (4.5 s): the outro starts when it ends.
+    assert _kinds(data) == [(0, "prepared_speech"), (0, "element_show")]
+    show: Final = data["events"][1]["element_show"]
+    assert show["sounds"] == [
+        {
+            "asset": "speech",
+            "src": "/tts/audio/fake.wav",
+            "at_ms": 0,
+            "volume": 1.0,
+            "kind": "tts",
+        }
     ]
+    speech: Final = next(item for item in show["scene"]["items"] if item["kind"] == "speech")
+    assert (speech["start_ms"], speech["end_ms"]) == (0, 6000)
+    assert show["scene"]["outro_start_ms"] == 6000
     assert data["duration_ms"] == 6400
     assert data["variant"] == big
     assert isinstance(data["seed"], int)
@@ -179,7 +199,7 @@ def test_the_same_seed_gives_the_same_scene(service: AlertService) -> None:
     second: Final = _data(_preview(service, alert, event=_EVENT, seed=1234))
     other: Final = _data(_preview(service, alert, event=_EVENT, seed=1235))
     assert first["events"] == second["events"]
-    assert first["events"][0]["element_show"]["seed"] != other["events"][0]["element_show"]["seed"]
+    assert _show(first)["element_show"]["seed"] != _show(other)["element_show"]["seed"]
 
 
 def test_the_draft_is_previewed_unless_the_published_version_is_asked_for(
@@ -194,10 +214,10 @@ def test_the_draft_is_previewed_unless_the_published_version_is_asked_for(
     element: Final = service.draft(alert)[0].otherwise.scene.elements[0].id
     edit(service, alert, "set_text", variant=fallback, element=element, text="New: {user}")
     draft: Final = _preview(service, alert, event=_EVENT)
-    assert _text_of(_data(draft)["events"][0]) == "New: Ada"
+    assert _text_of(_show(_data(draft))) == "New: Ada"
     assert _data(draft)["revision"] == service.draft(alert)[1]
     published: Final = _data(_preview(service, alert, event=_EVENT, source="published"))
-    assert _text_of(published["events"][0]) == "Ada cheered 50 bits"
+    assert _text_of(_show(published)) == "Ada cheered 50 bits"
     assert published["revision"] is None
     # Nothing was written.
     assert sorted(template.name for template in database.get_stored_templates()) == templates_before
@@ -240,3 +260,57 @@ def test_the_preview_operation_has_a_schema() -> None:
     schema: Final = OPERATIONS["preview"].input_schema()
     assert schema["required"] == ["alert"]
     assert set(schema["properties"]) == {"alert", "event", "seed", "source"}
+
+
+def test_the_generated_script_computes_every_start_and_end(service: AlertService, database: Database) -> None:
+    """The case of #683: a text fades in, a GIF that plays three times starts after the text has entered, a sound
+    plays, the TTS starts 300 ms before the sound ends, and the outro starts when the last of them ends."""
+    database.put_stage_asset(
+        name="party", kind="gif", filename="party.gif", size_bytes=1, uploaded_at=_NOW, length_ms=1_000
+    )
+    database.put_stage_asset(
+        name="cheer", kind="sound", filename="cheer.wav", size_bytes=1, uploaded_at=_NOW, length_ms=2_100
+    )
+    alert: Final = create(service)
+    variant: Final = otherwise(service, alert)
+    text: Final = edit(service, alert, "add_element", variant=variant, kind="text", props={"text": "{user}!"}).created
+    gif: Final = edit(service, alert, "add_element", variant=variant, kind="gif", props={"asset": "party"}).created
+    assert text is not None and gif is not None
+    fade: Final = {"preset": "fade", "at_ms": 0, "duration_ms": 500}
+    for element in (text, gif):
+        for phase in ("enter", "exit"):
+            edit(service, alert, "set_motion", variant=variant, element=element, phase=phase, clip=fade)
+    edit(service, alert, "set_repeat", variant=variant, element=gif, repeat=3)
+    after_text: Final = {"mode": "after", "item": text, "edge": "entered", "offset_ms": 200}
+    edit(service, alert, "set_start", variant=variant, item=gif, start=after_text)
+    sound: Final = edit(
+        service, alert, "add_sound", variant=variant, asset="cheer", start={"mode": "at", "at_ms": 400}
+    ).created
+    assert sound is not None
+    speech: Final = edit(service, alert, "add_speech", variant=variant, text="{user} says: {message}").created
+    assert speech is not None
+    edit(
+        service,
+        alert,
+        "set_start",
+        variant=variant,
+        item=speech,
+        start={"mode": "after", "item": sound, "offset_ms": -300},
+    )
+    edit(service, alert, "set_hold", variant=variant, hold={"mode": "until_last", "min_ms": 1000})
+
+    data: Final = _data(_preview(service, alert, event=_EVENT))
+    assert data["error"] is None, data
+    show: Final = _show(data)["element_show"]
+    times: Final = {item["rule"]: (item["start_ms"], item["end_ms"]) for item in show["scene"]["items"]}
+    assert times == {
+        text: (0, None),
+        gif: (700, 3_700),
+        sound: (400, 2_500),
+        speech: (2_200, 8_200),
+    }
+    assert show["scene"]["outro_start_ms"] == 8_200
+    # The text's exit (500 ms) after the outro starts.
+    assert data["duration_ms"] == 8_700
+    gif_node: Final = show["root"]["children"][1]
+    assert (gif_node["loops"], gif_node["motion"]["start_ms"], gif_node["motion"]["end_ms"]) == (3, 700, 3_700)

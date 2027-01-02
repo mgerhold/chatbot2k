@@ -210,7 +210,7 @@ def test_duplicating_to_another_event_drops_what_doesnt_fit(service: AlertServic
     big: Final = document.variants[0].id
     edit(service, alert, "set_conditions", variant=big, when=[{"field": "bits", "op": ">=", "value": 100}])
     edit(service, alert, "add_element", variant=big, kind="text", props={"text": "{user} cheered {bits} {{bits}}!"})
-    edit(service, alert, "set_tts", variant=big, tts={"text": "{message}", "only_with_message": True})
+    edit(service, alert, "add_speech", variant=big, text="{message}", only_with_message=True)
     edit(service, alert, "set_chat_message", variant=big, text="Thanks {user}!")
     result: Final = run(service, "duplicate_alert", alert, name="Raids", event="raid")
     assert result.alert is not None
@@ -221,7 +221,8 @@ def test_duplicating_to_another_event_drops_what_doesnt_fit(service: AlertServic
     text: Final = variant.scene.elements[0].node
     assert isinstance(text, TextNode)
     assert text.text == "{user} cheered  {{bits}}!"
-    assert variant.tts is None
+    # The TTS only read the message, which raids don't have: it's gone.
+    assert variant.audio == []
     assert variant.chat == "Thanks {user}!"
     assert any("conditions" in warning for warning in result.warnings)
     assert any("placeholders" in warning for warning in result.warnings)

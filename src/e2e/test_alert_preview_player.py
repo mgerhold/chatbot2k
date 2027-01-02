@@ -120,7 +120,10 @@ def _quad_out(t: float) -> float:
 def test_the_preview_scene_plays_back_to_fixed_times(page: Page, e2e_state: E2EAppState) -> None:
     scene: Final = _scene(e2e_state)
     kinds: Final = [(event["t_ms"], next(key for key in event if key != "t_ms")) for event in scene["events"]]
-    assert kinds == [(0, "element_show"), (_HIDE_MS, "element_hide")]
+    # One scene (#683): the element hides itself at the outro's start and is removed when its exits are over.
+    assert kinds == [(0, "element_show")]
+    show: Final = scene["events"][0]["element_show"]
+    assert (show["hide_at_ms"], show["remove_at_ms"]) == (_HIDE_MS, _HIDE_MS + 400)
     assert scene["duration_ms"] == _HIDE_MS + 400
     overlay: Final = _open(page, e2e_state, scene)
     empty: Final = overlay.frame_hash()  # (at 0 the card is still invisible: it pops in from alpha 0)

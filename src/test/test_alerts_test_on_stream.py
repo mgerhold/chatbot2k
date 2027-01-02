@@ -31,8 +31,8 @@ from chatbot2k.script_runs.effects import DiscordSendOutcome
 from chatbot2k.script_runs.effects import Effects
 from chatbot2k.script_runs.preview_effects import ChatMessageEffect
 from chatbot2k.script_runs.preview_effects import DiscordMessageEffect
+from chatbot2k.script_runs.preview_effects import PrepareSpeechEffect
 from chatbot2k.script_runs.preview_effects import PreviewEffects
-from chatbot2k.script_runs.preview_effects import TtsEffect
 from chatbot2k.script_runs.virtual_time import virtual_time
 from chatbot2k.stage.script_effects import OverlayShowEffect
 from chatbot2k.tts.player import TtsPlayer
@@ -146,7 +146,8 @@ def test_tts_is_read_out_for_real(service: AlertService, live: FakeLive) -> None
     data: Final = _test(service, alert, event=_BIG_EVENT)
     assert data["variant"] == big
     assert data["tts"] == [{"text": "Ada says: Hello there", "outcome": "played"}]
-    assert [effect.text for effect in live.effects[0].recorded if isinstance(effect, TtsEffect)] == [
+    # Prepared for the scene (#683), which plays it on the overlay.
+    assert [effect.text for effect in live.effects[0].recorded if isinstance(effect, PrepareSpeechEffect)] == [
         "Ada says: Hello there"
     ]
 

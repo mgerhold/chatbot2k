@@ -12,10 +12,13 @@ import pytest
 from pydantic import ValidationError
 
 from chatbot2k.alerts.document import MAX_VARIANTS
+from chatbot2k.alerts.document import AfterStart
 from chatbot2k.alerts.document import AlertDocument
 from chatbot2k.alerts.document import AlertElement
+from chatbot2k.alerts.document import AlertSpeech
+from chatbot2k.alerts.document import AtStart
 from chatbot2k.alerts.document import FixedHold
-from chatbot2k.alerts.document import UntilTtsHold
+from chatbot2k.alerts.document import UntilLastHold
 from chatbot2k.alerts.document import condition_text
 from chatbot2k.alerts.document import walk_elements
 from chatbot2k.alerts.operations import OPERATIONS
@@ -248,7 +251,7 @@ def test_a_copied_variant_keeps_its_element_ids() -> None:
     variant: Final = editor.document.variant(copy)
     assert variant.label == "Otherwise (copy)"
     assert [element.id for element in variant.scene.elements] == [title]
-    assert variant.sounds == editor.document.otherwise.sounds
+    assert variant.audio == editor.document.otherwise.audio
     # Changing the copy leaves the original alone.
     editor("set_text", variant=copy, element=title, text="Big {user}")
     node: Final = editor.elements()[0].node
@@ -434,37 +437,52 @@ def test_motions_and_tweens() -> None:
 def test_sounds() -> None:
     editor: Final = _Editor(context=_context(_Assets(fanfare=AssetKind.SOUND, logo=AssetKind.IMAGE)))
     variant: Final = editor.otherwise
-    edit = editor("add_sound", variant=variant, asset="fanfare", at_ms=0, volume=0.8)
+    edit = editor("add_sound", variant=variant, asset="fanfare", volume=0.8)
     sound: Final = edit.created
     assert sound is not None and edit.warnings == ()
+    assert editor.document.otherwise.audio[0].name == "fanfare"
+    assert editor.document.otherwise.audio[0].start == AtStart()
     assert (
-        "no asset 'chime'" in editor("update_sound", variant=variant, sound=sound, asset="chime", at_ms=500).warnings[0]
+        "no asset 'chime'"
+        in editor("update_sound", variant=variant, sound=sound, asset="chime", name="Chime").warnings[0]
     )
-    assert editor.document.otherwise.sounds[0].at_ms == 500
+    assert editor.document.otherwise.audio[0].name == "Chime"
     with pytest.raises(OperationError, match="is a image, not a sound"):
         editor("add_sound", variant=variant, asset="logo")
     with pytest.raises(OperationError, match="volume"):
         editor("add_sound", variant=variant, asset="fanfare", volume=2)
-    editor("remove_sound", variant=variant, sound=sound)
-    assert editor.document.otherwise.sounds == []
-    with pytest.raises(OperationError, match="no sound"):
-        editor("remove_sound", variant=variant, sound=sound)
+    # A new sound starts after the last audio item ends.
+    second: Final = editor("add_sound", variant=variant, asset="fanfare").created
+    assert editor.document.otherwise.audio[1].start == AfterStart(item=sound)
+    editor("remove_audio", variant=variant, sound=sound, starts={second: 2100})
+    assert [item.id for item in editor.document.otherwise.audio] == [second]
+    # What started after the removed sound starts at its current time.
+    assert editor.document.otherwise.audio[0].start == AtStart(at_ms=2100)
+    with pytest.raises(OperationError, match="no sound or TTS"):
+        editor("remove_audio", variant=variant, sound=sound)
 
 
 def test_tts_chat_and_hold() -> None:
     editor: Final = _Editor()
     variant: Final = editor.otherwise
-    editor(
-        "set_tts", variant=variant, tts={"text": "{user} says: {message}", "only_with_message": True, "language": "de"}
+    speech: Final = editor(
+        "add_speech", variant=variant, text="{user} says: {message}", only_with_message=True, language="de"
+    ).created
+    item = editor.document.otherwise.audio[0]
+    assert isinstance(item, AlertSpeech) and item.language == "de" and item.id == speech
+    editor("update_speech", variant=variant, sound=speech, text="{message}", name="Read it")
+    item = editor.document.otherwise.audio[0]
+    assert isinstance(item, AlertSpeech) and (item.text, item.name, item.only_with_message) == (
+        "{message}",
+        "Read it",
+        False,
     )
-    tts = editor.document.otherwise.tts
-    assert tts is not None and tts.language == "de"
-    assert editor("set_hold", variant=variant, hold={"mode": "until_tts", "min_ms": 4000}).summary == (
-        "Set the hold of 'Otherwise' to until TTS ends, at least 4000 ms"
+    with pytest.raises(OperationError, match="isn't a sound"):
+        editor("update_sound", variant=variant, sound=speech, asset="chime")
+    assert editor("set_hold", variant=variant, hold={"mode": "until_last", "min_ms": 4000}).summary == (
+        "Set the hold of 'Otherwise' to until the last timed item ends, at least 4000 ms"
     )
-    assert isinstance(editor.document.otherwise.hold, UntilTtsHold)
-    edit = editor("set_tts", variant=variant, tts=None)
-    assert "has no TTS" in edit.warnings[0]
+    assert isinstance(editor.document.otherwise.hold, UntilLastHold)
     editor("set_hold", variant=variant, hold={"mode": "fixed", "ms": 3000})
     assert editor.document.otherwise.hold == FixedHold(ms=3000)
     with pytest.raises(OperationError, match="mode"):
@@ -475,7 +493,69 @@ def test_tts_chat_and_hold() -> None:
     assert editor.document.otherwise.chat is None
     raid: Final = _Editor("raid")
     with pytest.raises(OperationError, match="needs an event with a message"):
-        raid("set_tts", variant=raid.otherwise, tts={"text": "{user} raids", "only_with_message": True})
+        raid("add_speech", variant=raid.otherwise, text="{user} raids", only_with_message=True)
+
+
+# --- Timing (#683) ---
+
+
+def test_start_rules_follow_items_with_an_end() -> None:
+    editor: Final = _Editor()
+    variant: Final = editor.otherwise
+    title: Final = editor("add_element", variant=variant, kind="text", props={"text": "{user}"}).created
+    gif: Final = editor("add_element", variant=variant, kind="gif", props={"asset": "party"}).created
+    sound: Final = editor("add_sound", variant=variant, asset="chime").created
+    assert title is not None and gif is not None and sound is not None
+    edit = editor("set_start", variant=variant, item=title, start={"mode": "after", "item": sound, "offset_ms": -300})
+    assert edit.summary == "'Text' starts after 'chime' ends, -0.3 s"
+    # A GIF that loops forever has no end: it can't be followed, but it can be followed once it has entered.
+    with pytest.raises(OperationError, match="has no end"):
+        editor("set_start", variant=variant, item=sound, start={"mode": "after", "item": gif})
+    editor("set_start", variant=variant, item=sound, start={"mode": "after", "item": gif, "edge": "entered"})
+    with pytest.raises(OperationError, match="only elements enter"):
+        editor("set_start", variant=variant, item=gif, start={"mode": "after", "item": sound, "edge": "entered"})
+    with pytest.raises(OperationError, match="go in a circle"):
+        editor("set_start", variant=variant, item=gif, start={"mode": "after", "item": title, "edge": "entered"})
+    with pytest.raises(OperationError, match="itself"):
+        editor("set_start", variant=variant, item=title, start={"mode": "after", "item": title, "edge": "entered"})
+    with pytest.raises(OperationError, match="no item"):
+        editor("set_start", variant=variant, item="el_404", start={"mode": "at", "at_ms": 0})
+
+
+def test_repeat_counts_give_gifs_and_videos_their_own_lifetime() -> None:
+    editor: Final = _Editor()
+    variant: Final = editor.otherwise
+    gif: Final = editor("add_element", variant=variant, kind="gif", props={"asset": "party"}).created
+    title: Final = editor("add_element", variant=variant, kind="text", props={"text": "Hi"}).created
+    assert gif is not None and title is not None
+    assert editor("set_repeat", variant=variant, element=gif, repeat=3).summary == "'Gif' plays 3×"
+    assert editor.elements()[0].has_end
+    editor("set_start", variant=variant, item=title, start={"mode": "after", "item": gif})
+    # Without its own lifetime the GIF has no end, so what follows it must change first.
+    with pytest.raises(OperationError, match="Change their start first"):
+        editor("set_repeat", variant=variant, element=gif, repeat=3, keep_last_frame=True)
+    with pytest.raises(OperationError, match="Change their start first"):
+        editor("set_repeat", variant=variant, element=gif, repeat=None)
+    editor("set_start", variant=variant, item=title, start={"mode": "at", "at_ms": 0})
+    editor("set_repeat", variant=variant, element=gif, repeat=2, keep_last_frame=True)
+    assert not editor.elements()[0].has_end
+    with pytest.raises(OperationError, match="only GIFs and videos repeat"):
+        editor("set_repeat", variant=variant, element=title, repeat=2)
+    with pytest.raises(OperationError, match="keep its last frame"):
+        editor("set_repeat", variant=variant, element=gif, repeat=None, keep_last_frame=True)
+
+
+def test_removing_an_element_detaches_what_started_after_it() -> None:
+    editor: Final = _Editor()
+    variant: Final = editor.otherwise
+    group: Final = editor("add_element", variant=variant, kind="group").created
+    gif: Final = editor("add_element", variant=variant, kind="gif", parent=group, props={"asset": "party"}).created
+    sound: Final = editor("add_sound", variant=variant, asset="chime").created
+    assert gif is not None and sound is not None
+    editor("set_start", variant=variant, item=sound, start={"mode": "after", "item": gif, "edge": "entered"})
+    editor("remove_element", variant=variant, element=group, starts={sound: 650})
+    assert editor.elements() == []
+    assert editor.document.otherwise.audio[0].start == AtStart(at_ms=650)
 
 
 # --- The document ---
@@ -488,7 +568,7 @@ def test_documents_round_trip_as_json() -> None:
     loaded: Final = AlertDocument.model_validate_json(editor.document.model_dump_json())
     assert loaded == editor.document
     data: Final = json.loads(editor.document.model_dump_json())
-    assert data["schema_version"] == 1
+    assert data["schema_version"] == 2
     assert data["trigger"] == {"type": "event", "event": "cheer"}
 
 
