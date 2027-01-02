@@ -4308,6 +4308,13 @@
         }
     }
 
+    /* A file dragged over the Assets page can be dropped to upload it (#694). */
+    .asset-drop-zone.is-file-over {
+        border-radius: var(--radius-md);
+        outline: 2px dashed var(--cb-accent);
+        outline-offset: 8px;
+    }
+
     /* A file dragged over the structure can be dropped to upload it (#680). */
     .alert-tree-card.is-file-over {
         outline: 2px dashed var(--cb-accent);

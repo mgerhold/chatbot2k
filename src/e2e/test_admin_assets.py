@@ -1,7 +1,8 @@
 """End-to-end tests for the Assets page (/admin/assets, #348): upload with previews, replacing an asset only after a
-confirmation, renaming with a warning about scripts that use the name, deleting, and an alert whose asset is gone
-still showing on the overlay (without it)."""
+confirmation, uploading by dropping a file on the page (#694), renaming with a warning about scripts that use the name,
+deleting, and an alert whose asset is gone still showing on the overlay (without it)."""
 
+import re
 import struct
 import time
 import zlib
@@ -138,6 +139,55 @@ def test_replacing_an_asset_needs_a_confirmation(page: Page, data: E2EData) -> N
     assert chime is not None and chime.kind == "image"
     assert not (constants.STAGE_ASSETS_DIRECTORY / "chime.wav").exists()
     expect(page.get_by_test_id("asset")).to_have_count(3)
+
+
+_DROP_SCRIPT: Final = """([type, files]) => {
+    const transfer = new DataTransfer();
+    for (const [name, mime, bytes] of files) {
+        transfer.items.add(new File([new Uint8Array(bytes)], name, { type: mime }));
+    }
+    const target = document.querySelector('[data-testid="asset-limits"]');
+    target.dispatchEvent(new DragEvent(type, { dataTransfer: transfer, bubbles: true, cancelable: true }));
+}"""
+
+
+def _drag(page: Page, event_type: str, *files: tuple[str, str, bytes]) -> None:
+    """Sends a drag event with these files (name, MIME type, contents) to the page, as the browser does."""
+    page.evaluate(_DROP_SCRIPT, [event_type, [[name, mime, list(contents)] for name, mime, contents in files]])
+
+
+def test_a_file_dropped_on_the_page_fills_the_upload_form(page: Page, data: E2EData) -> None:
+    """#694: a file dropped anywhere on the page goes into the upload form, named from its file name; the page is
+    highlighted while a file is dragged over it. Of several files, only the first is used, with a note."""
+    page.goto("/admin/assets")
+    zone: Final = page.get_by_test_id("asset-drop-zone")
+    form: Final = page.get_by_test_id("asset-upload-form")
+    logo: Final = ("Big Logo!.png", "image/png", _png())
+
+    _drag(page, "dragover", logo)
+    expect(zone).to_have_class(re.compile(r"\bis-file-over\b"))
+    page.evaluate("document.dispatchEvent(new DragEvent('dragleave', { bubbles: true }))")
+    expect(zone).not_to_have_class(re.compile(r"\bis-file-over\b"))
+
+    _drag(page, "dragover", logo)
+    _drag(page, "drop", logo, ("other.png", "image/png", _png(3, 3)))
+    expect(zone).not_to_have_class(re.compile(r"\bis-file-over\b"))
+    expect(form.get_by_label("Name")).to_have_value("big_logo")
+    expect(form.get_by_label("Name")).to_be_focused()
+    expect(form.get_by_test_id("asset-drop-note")).to_contain_text("the other file was ignored")
+    assert form.locator("input[type=file]").evaluate("(input) => input.files[0].name") == "Big Logo!.png"
+    assert_accessible(page)
+
+    # A name that was typed stays.
+    form.get_by_label("Name").fill("logo")
+    _drag(page, "drop", ("again.png", "image/png", _png(4, 4)))
+    expect(form.get_by_label("Name")).to_have_value("logo")
+    expect(form.get_by_test_id("asset-drop-note")).to_be_hidden()
+    form.get_by_role("button", name="Upload", exact=True).click()
+    expect(page.get_by_role("status").filter(has_text="'logo' uploaded.")).to_be_visible()
+    logo_row: Final = data.database.get_stage_asset("logo")
+    assert logo_row is not None
+    assert (constants.STAGE_ASSETS_DIRECTORY / logo_row.filename).read_bytes() == _png(4, 4)
 
 
 def test_an_alert_without_its_gif_still_shows(page: Page, data: E2EData, e2e_state: E2EAppState) -> None:

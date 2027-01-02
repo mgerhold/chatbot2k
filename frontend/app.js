@@ -11,6 +11,7 @@ import { initAlertEditorContent } from "./components/alert-editor.js";
 import { initAlertLayout } from "./components/alert-layout.js";
 import { initAlertRequests } from "./components/alert-requests.js";
 import { initAlertTreeContent } from "./components/alert-tree.js";
+import { initAssetUploadContent } from "./components/asset-upload.js";
 import { initBlocksEditorContent } from "./components/blocks-editor.js";
 import { initBroadcastPreviewContent } from "./components/broadcast-preview.js";
 import { initBusyRequests } from "./components/busy-request.js";
@@ -148,4 +149,5 @@ htmx.onLoad((root) => {
     initRoleRuleContent(root);
     initAlertEditorContent(root);
     initAlertTreeContent(root);
+    initAssetUploadContent(root);
 });
